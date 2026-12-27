@@ -29,6 +29,39 @@ action = "turn.cancel"
 input = { turn = "t1", caller = "service:mitzo" }
 expect = { reply = "forbidden" }
 
+# The same for the schema rules of one command: an override list that names a
+# native tool, `resume` with a seed, and a restart that names an instance and
+# sets a start kind.
+[[step]]
+action = "session.overrides"
+input = { tools = ["Bash"], caller = "service:mitzo" }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "session.overrides"
+input = { tools = [], caller = "service:mitzo" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "session.restart"
+input = { start = "resume", seed = "sd1", caller = "service:mitzo" }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "session.restart"
+input = { instance = 1, start = "fresh", caller = "service:mitzo" }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "session.restart"
+input = { instance = 1, caller = "service:mitzo" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", start = "resume", seed = "sd1", for_owner = "another" }
+expect = { reply = "invalid" }
+
 [[step]]
 action = "observe.log"
 expect = { steps = [] }

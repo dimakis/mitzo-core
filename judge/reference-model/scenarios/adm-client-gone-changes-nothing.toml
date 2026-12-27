@@ -42,6 +42,11 @@ input = { turn = "t1", connection = "a" }
 expect = { reply = "disconnected" }
 
 [[step]]
+action = "credential.remove"
+input = { credential = "owner", connection = "a" }
+expect = { reply = "disconnected" }
+
+[[step]]
 action = "credential.add"
 input = { credential = "owner-2" }
 expect = { reply = "ok" }

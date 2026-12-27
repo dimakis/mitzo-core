@@ -49,6 +49,12 @@ action = "session.open"
 input = { session = "s2", connection = "x" }
 expect = { reply = "unauthenticated" }
 
+# A message that does not exist, and a credential that does.
+[[step]]
+action = "credential.remove"
+input = { credential = "owner", connection = "x" }
+expect = { reply = "unauthenticated" }
+
 [[step]]
 action = "observe.log"
 expect = { steps = [] }

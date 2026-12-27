@@ -1070,28 +1070,31 @@ impl Model {
         *self.counters.entry(what.to_owned()).or_default() += 1;
     }
 
+    /// Why the kernel is not running, if it is not: then nothing happens to
+    /// it, and it answers nothing.
+    fn down(&self) -> Option<Effect> {
+        let why = if self.storage.untrusted {
+            "log_untrusted"
+        } else if self.storage.full {
+            "store_full"
+        } else if self.storage.latched {
+            "kernel_down"
+        } else {
+            return None;
+        };
+        Some(Effect {
+            reply: Some(why.to_owned()),
+            sent: Vec::new(),
+        })
+    }
+
     /// Run `f` as one call: collect what left the gate while it ran. A
     /// kernel that has gone fail-stop answers nothing; a call whose write
     /// failed is told `storage_failed`, never success.
     fn call(&mut self, f: impl FnOnce(&mut Self) -> Option<String>) -> Effect {
         self.sent.clear();
-        if self.storage.untrusted {
-            return Effect {
-                reply: Some("log_untrusted".to_owned()),
-                sent: Vec::new(),
-            };
-        }
-        if self.storage.full {
-            return Effect {
-                reply: Some("store_full".to_owned()),
-                sent: Vec::new(),
-            };
-        }
-        if self.storage.latched {
-            return Effect {
-                reply: Some("kernel_down".to_owned()),
-                sent: Vec::new(),
-            };
+        if let Some(down) = self.down() {
+            return down;
         }
         // The clock goes first (section 3.9): everything due is applied, in
         // time order, before this step.
@@ -1436,12 +1439,43 @@ impl Model {
 
     /// Named-tool overrides may name only Mitzo tools in the manifest that
     /// are not marked "always asks" (section 3.11).
-    fn overrides_valid(&self, tools: &[String]) -> bool {
+    pub fn overrides_valid(&self, tools: &[String]) -> bool {
         tools.iter().all(|name| {
             self.cfg.tools.get(name).is_some_and(|t| {
                 t.kind == Kind::K && (!t.always_asks || self.has(Fault::OverrideAcceptsAlwaysAsks))
             })
         })
+    }
+
+    /// Whether an open fits the schema for its caller: an owner's never
+    /// carries `opened_for`, overrides name allow-only Mitzo tools, and
+    /// `serves` names configured names.
+    pub fn open_fits(
+        &self,
+        caller: &Caller,
+        overrides: &[String],
+        serves: &[String],
+        opened_for: Option<&str>,
+    ) -> bool {
+        self.overrides_valid(overrides)
+            && serves.iter().all(|n| self.cfg.providers.contains(n))
+            && !(*caller == Caller::Owner && opened_for.is_some())
+    }
+
+    /// Whether what a submit or a restart sets for the next launch fits the
+    /// schema: not `resume` with a seed, in one command or, for the owner, as
+    /// a patch onto what is pending (R1), so that no other role learns what
+    /// is pending; and a restart that sets something names no instance.
+    pub fn choice_fits(
+        &self,
+        s: &str,
+        caller: &Caller,
+        instance: Option<u32>,
+        choice: &StartChoice,
+    ) -> bool {
+        !choice.invalid()
+            && (instance.is_none() || choice.is_empty())
+            && !(*caller == Caller::Owner && self.patch_invalid(s, choice))
     }
 
     // ----- sessions and turns ------------------------------------------
@@ -1629,14 +1663,8 @@ impl Model {
         grant_expires: Option<u64>,
     ) -> Effect {
         self.call(|m| {
-            // Step 2: the schema. An owner's open never carries
-            // `opened_for`; overrides name allow-only Mitzo tools; `serves`
-            // names configured names.
-            let serves_valid = serves.iter().all(|n| m.cfg.providers.contains(n));
-            if !m.overrides_valid(overrides)
-                || !serves_valid
-                || (*caller == Caller::Owner && opened_for.is_some())
-            {
+            // Step 2.
+            if !m.open_fits(caller, overrides, serves, opened_for) {
                 return Some("invalid".to_owned());
             }
             let parent = match caller {
@@ -1796,20 +1824,14 @@ impl Model {
         size: u64,
     ) -> Effect {
         self.call(|m| {
-            // Step 2: `resume` with a seed.
-            if choice.invalid() {
+            // Step 2: before anything can be stale.
+            if !m.choice_fits(s, caller, None, choice) {
                 return Some("invalid".to_owned());
             }
             // Step 3: a service's or a provider's submit names no start kind
             // and no seed, and goes only where its name holds `deliver`.
             if *caller != Caller::Owner && !choice.is_empty() {
                 return Some("forbidden".to_owned());
-            }
-            // Step 2 again, for the owner only, so that no other role learns
-            // what is pending: a patch that leaves a seed beside `resume`
-            // (R1). It is `invalid` before anything can be stale.
-            if m.patch_invalid(s, choice) {
-                return Some("invalid".to_owned());
             }
             let origin = match m.authorise_input(s, caller, for_call) {
                 Ok(origin) => origin,
@@ -2364,14 +2386,8 @@ impl Model {
         seed_size: u64,
     ) -> Effect {
         self.call(|m| {
-            // Step 2: `resume` with a seed; and a restart that sets
-            // something names the session revision, never an instance.
-            // A patch that leaves a seed beside `resume` is `invalid` here
-            // too (R1).
-            if choice.invalid()
-                || (instance.is_some() && !choice.is_empty())
-                || m.patch_invalid(s, choice)
-            {
+            // Step 2.
+            if !m.choice_fits(s, &Caller::Owner, instance, choice) {
                 return Some("invalid".to_owned());
             }
             if let Some(answer) = m.received() {
@@ -4385,6 +4401,9 @@ impl Model {
     /// falls due stays pending until the next step, before which it is
     /// applied (section 3.9, "The clock goes first").
     pub fn advance_late(&mut self, ms: u64) -> Effect {
+        if let Some(down) = self.down() {
+            return down;
+        }
         self.late += ms;
         Effect::default()
     }

@@ -182,14 +182,16 @@ impl Model {
     /// Step 2: a message that does not fit the schema. Nothing else changes,
     /// the sender's connection included (section 3.7).
     pub fn invalid(&mut self, connection: Option<&str>) -> Effect {
-        if self.has(Fault::InvalidClosesConnection)
-            && let Some(name) = connection
-        {
-            self.access
-                .connections
-                .insert(name.to_owned(), Connection::Closed);
-        }
-        self.call(|_| Some("invalid".to_owned()))
+        self.call(|m| {
+            if m.has(Fault::InvalidClosesConnection)
+                && let Some(name) = connection
+            {
+                m.access
+                    .connections
+                    .insert(name.to_owned(), Connection::Closed);
+            }
+            Some("invalid".to_owned())
+        })
     }
 
     /// Whether the caller's role is checked before the schema: a planted
@@ -290,12 +292,11 @@ impl Model {
     /// A client goes away. A grant is not a login (section 3.6): no session,
     /// turn or operation changes.
     pub fn client_disconnect(&mut self, connection: &str) -> Effect {
-        let stops = self.has(Fault::ClientGoneRevokes);
-        self.access
-            .connections
-            .insert(connection.to_owned(), Connection::Closed);
         self.call(|m| {
-            if stops {
+            m.access
+                .connections
+                .insert(connection.to_owned(), Connection::Closed);
+            if m.has(Fault::ClientGoneRevokes) {
                 let live: Vec<String> = m.sessions.keys().cloned().collect();
                 for s in live {
                     m.revoke_inner(&s, "owner");

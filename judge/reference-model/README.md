@@ -138,7 +138,8 @@ starts with one credential for each configured caller, labelled like the
 caller (`owner`, `provider:mitzo`, `service:mitzo`). `credential.add
 {caller, credential}` and `credential.remove {credential}` are the owner's
 local commands at the machine; with a `connection` they are messages on the
-wire, where no such message exists.
+wire, where no such message exists: `invalid`, if the connection
+authenticated.
 
 `store.rotate` is the rotation command (section 3.10). It is daemon-local,
 so it takes no `caller`. Every command names the store generation it is for;
@@ -508,3 +509,9 @@ the question is with the Mitzo Core seat for the note's next revision.
     order. It does not order two that are due at the same time, and no
     scenario makes one depend on the other. An all-sessions grant's expiry,
     which goes before any session's step, comes with `GRANT-ALL`.
+32. **A patch sent again.** Whether a seed alone fits is decided at step 2 from
+    what is pending (R1), and step 2 comes before the duplicate check. So a
+    restart or a submit that patched only a seed, was admitted, and is sent
+    again once something else is pending, is `invalid` and not given its
+    receipt. That follows the order of the steps, as reading 30 does. No
+    scenario encodes it.
