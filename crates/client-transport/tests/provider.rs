@@ -1,7 +1,7 @@
 //! A provider's connection end to end: the server and the client library
 //! over a socket pair, with a fake provider side in place of the kernel.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -177,6 +177,26 @@ impl Drop for Rig {
     }
 }
 
+/// The last read of a connection that is to close: what came first, which is
+/// to be nothing, or how the read failed. It waits up to [`WAIT`].
+///
+/// On macOS a read that is already waiting can miss the other end's
+/// `shutdown` for as long as that end keeps another handle to the socket, as
+/// a [`Client`] and a [`ProviderLink`] do. The next read sees it. So this
+/// waits in short reads, and only one that timed out is tried again.
+fn read_the_end(reader: &mut BufReader<UnixStream>) -> std::io::Result<String> {
+    let short = Duration::from_millis(100);
+    reader.get_ref().set_read_timeout(Some(short)).unwrap();
+    let deadline = Instant::now() + WAIT;
+    let mut line = String::new();
+    loop {
+        match reader.read_line(&mut line) {
+            Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {}
+            r => return r.map(|_| line),
+        }
+    }
+}
+
 /// A raw connection, for what the client library never sends or shows.
 struct Raw {
     stream: UnixStream,
@@ -219,10 +239,9 @@ impl Raw {
 
     /// The connection closed with nothing more written.
     fn closed_unanswered(&mut self) {
-        let mut l = String::new();
-        match self.reader.read_line(&mut l) {
-            Ok(n) => assert_eq!(n, 0, "answered: {l}"),
-            Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset, "{e}"),
+        match read_the_end(&mut self.reader) {
+            Ok(l) => assert_eq!(l, "", "answered"),
+            Err(e) => assert_eq!(e.kind(), ErrorKind::ConnectionReset, "{e}"),
         }
     }
 }
@@ -495,8 +514,7 @@ impl Peer {
 
     /// The client closed the connection, though nobody has dropped it.
     fn sees_the_end(&mut self) {
-        let mut line = String::new();
-        assert_eq!(self.reader.read_line(&mut line).unwrap(), 0, "{line}");
+        assert_eq!(read_the_end(&mut self.reader).unwrap(), "");
     }
 }
 
