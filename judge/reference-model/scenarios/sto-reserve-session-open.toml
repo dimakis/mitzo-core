@@ -1,0 +1,55 @@
+format = 1
+id = "sto-reserve-session-open"
+row = "STO-reserve"
+title = "Opening a session pays for the session and its first launch"
+
+# Less than the session's own records and one launch's need, whatever is
+# set aside for further starts.
+[[step]]
+action = "storage.fill"
+input = { leave = { records = 31, receipts = 3 } }
+expect = {}
+
+[[step]]
+action = "session.open"
+input = { session = "s1" }
+expect = { reply = "capacity" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "none" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "storage.fill"
+input = { leave = { records = 200, receipts = 50 } }
+expect = {}
+
+[[step]]
+action = "session.open"
+input = { session = "s2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.opening s2 instance=1 mode=agent"]] }
+
+# The launch it paid for can be recorded at the bound.
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "launch.ready"
+input = { session = "s2" }
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s2" }
+expect = { state = "open" }

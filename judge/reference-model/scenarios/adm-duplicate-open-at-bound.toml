@@ -1,0 +1,40 @@
+format = 1
+id = "adm-duplicate-open-at-bound"
+row = "ADM-9-capacity"
+title = "A repeat of an open already admitted gets the first receipt even when the store is full"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.open_session", via = "inband", args = { model = "m1" } }
+expect = {}
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "session.open"
+input = { session = "s2", caller = "provider:mitzo", opened_for = "c1", args = { model = "m1" } }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "session.open"
+input = { session = "s2", caller = "provider:mitzo", opened_for = "c1", args = { model = "m1" } }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }

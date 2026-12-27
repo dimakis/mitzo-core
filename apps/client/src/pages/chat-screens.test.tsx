@@ -142,14 +142,21 @@ async function open(path: string, events: Wire[] = []) {
     expect(FakeSource.opened.map((s) => s.url)).toContain(`/api/events?after=${listCursor}`),
   );
   const chat = /^\/chats\/(.+)$/.exec(path);
-  if (chat) {
-    await vi.waitFor(() =>
-      expect(FakeSource.opened.map((s) => s.url)).toContain(
-        `/api/events?after=start&session=${chat[1]}`,
-      ),
-    );
-  }
+  if (chat) await chatStream(chat[1]);
   await stream(...events);
+}
+
+/**
+ * Waits until the chat's own stream is open. It opens after the read of the
+ * chat's turns, so the chat's screen shows first: events sent before then would
+ * go to the list's stream.
+ */
+async function chatStream(session: string) {
+  await vi.waitFor(() =>
+    expect(FakeSource.opened.map((s) => s.url)).toContain(
+      `/api/events?after=start&session=${session}`,
+    ),
+  );
 }
 
 /**
@@ -225,6 +232,7 @@ describe('the chat list', () => {
 
     await userEvent.click(screen.getByRole('link', { name: 'Open List the files' }));
     expect(await screen.findByText('Loading this chat…')).toBeInTheDocument();
+    await chatStream('1');
     await stream(...waitingSession());
     expect(await screen.findByRole('log', { name: 'Conversation' })).toBeInTheDocument();
     // The chat reads its own events; the list's stream stays as it was.

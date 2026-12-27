@@ -14,6 +14,8 @@ pub mod adapter;
 pub mod config;
 pub mod fault;
 pub mod model;
+pub mod reserve;
 
 pub use adapter::ModelAdapter;
 pub use fault::Fault;
+pub use reserve::Sizes;

@@ -16,12 +16,14 @@ use toml::{Table, Value};
 use crate::config::Config;
 use crate::fault::Fault;
 use crate::model::{Caller, Effect, Mode, Model, StartChoice, StartKind, Via, WriteFault};
+use crate::reserve::{Sizes, Space};
 
 /// Drives the reference model, optionally with planted faults.
 #[derive(Debug)]
 pub struct ModelAdapter {
     name: String,
     faults: BTreeSet<Fault>,
+    sizes: Sizes,
     config: Config,
     model: Option<Model>,
     configurable: bool,
@@ -33,6 +35,7 @@ impl ModelAdapter {
         Self {
             name: "reference-model".to_owned(),
             faults: BTreeSet::new(),
+            sizes: Sizes::default(),
             config: Config::default(),
             model: None,
             configurable: true,
@@ -44,6 +47,15 @@ impl ModelAdapter {
         let mut adapter = Self::new();
         adapter.name = format!("reference-model with {fault:?}");
         adapter.faults.insert(fault);
+        adapter
+    }
+
+    /// The correct model with other maximum record sizes, to show that no
+    /// scenario depends on them.
+    pub fn with_sizes(sizes: Sizes) -> Self {
+        let mut adapter = Self::new();
+        adapter.name = format!("reference-model with {sizes:?}");
+        adapter.sizes = sizes;
         adapter
     }
 
@@ -121,6 +133,43 @@ fn list(step: &Step, key: &str) -> Result<Vec<String>, AdapterError> {
             .collect(),
         Some(_) => Err(bad(step, &format!("input '{key}' must be a list"))),
     }
+}
+
+fn count(step: &Step, key: &str, default: u64) -> Result<u64, AdapterError> {
+    match step.input.get(key) {
+        None => Ok(default),
+        Some(_) => number(step, key),
+    }
+}
+
+/// An amount of the store's space: a table of `records`, `receipts`,
+/// `results` and `contents`.
+fn space(step: &Step, key: &str) -> Result<Space, AdapterError> {
+    let mut space = Space::default();
+    let table = match step.input.get(key) {
+        None => return Ok(space),
+        Some(Value::Table(table)) => table,
+        Some(_) => return Err(bad(step, &format!("input '{key}' must be a table"))),
+    };
+    for (name, value) in table {
+        let amount = value
+            .as_integer()
+            .and_then(|v| u64::try_from(v).ok())
+            .ok_or_else(|| bad(step, &format!("'{name}' must be a non-negative integer")))?;
+        match name.as_str() {
+            "records" => space.records = amount,
+            "receipts" => space.receipts = amount,
+            "results" => space.results = amount,
+            "contents" => space.contents = amount,
+            _ => {
+                return Err(bad(
+                    step,
+                    &format!("'{name}' is not records, receipts, results or contents"),
+                ));
+            }
+        }
+    }
+    Ok(space)
 }
 
 /// Canonical arguments: the input table `args`, rendered with sorted keys.
@@ -222,7 +271,10 @@ impl Adapter for ModelAdapter {
     }
 
     fn begin(&mut self, _scenario: &Scenario) -> Result<(), AdapterError> {
-        self.config = Config::default();
+        self.config = Config {
+            sizes: self.sizes,
+            ..Config::default()
+        };
         self.model = None;
         self.configurable = true;
         Ok(())
@@ -428,12 +480,21 @@ impl Adapter for ModelAdapter {
                 };
                 self.model().arm_write_fault(pass, kind)
             }
+            "storage.fill" => {
+                let leave = space(step, "leave")?;
+                let short = count(step, "short", 0)?;
+                if short > leave.units(&self.config) {
+                    return Err(bad(step, "'short' is more than 'leave'"));
+                }
+                self.model().fill(leave, short)
+            }
             "kernel.restart" => {
+                let raise = space(step, "raise")?;
                 let unavailable = list(step, "unavailable")?;
                 let self_test = flag(step, "self_test", true)?;
                 let corrupt = flag(step, "corrupt", false)?;
                 self.model()
-                    .kernel_restart(&unavailable, self_test, corrupt)
+                    .kernel_restart(&unavailable, self_test, corrupt, raise)
             }
             "clock.advance" => {
                 let ms = number(step, "ms")?;
@@ -463,7 +524,16 @@ impl Adapter for ModelAdapter {
                 let error = flag(step, "error", false)?;
                 let digest = text(step, "digest", Some("d"))?.to_owned();
                 let instance = opt_number(step, "instance")?;
-                self.model().result(&s, instance, &call, error, &digest)
+                let size = count(step, "size", 0)?;
+                self.model()
+                    .result(&s, instance, &call, error, &digest, size)
+            }
+            "harness.content" => {
+                let size = number(step, "size")?;
+                if !self.model().has_turn(&s) {
+                    return Err(bad(step, "content belongs to a turn, and there is none"));
+                }
+                self.model().content(&s, size)
             }
             "harness.withdraw" => {
                 let call = text(step, "call", None)?.to_owned();
@@ -505,8 +575,9 @@ impl Adapter for ModelAdapter {
                 let ok = flag(step, "ok", true)?;
                 let not_applied = flag(step, "not_applied", false)?;
                 let digest = text(step, "digest", Some("d"))?.to_owned();
+                let size = count(step, "size", 0)?;
                 self.model()
-                    .provider_result(&provider, &call, ok, not_applied, &digest)
+                    .provider_result(&provider, &call, ok, not_applied, &digest, size)
             }
             "provider.violation" => {
                 let call = opt_text(step, "call")?.map(str::to_owned);
@@ -537,6 +608,9 @@ impl Adapter for ModelAdapter {
                     self.model().take_log().into_iter().flatten().collect();
                 records.sort();
                 return Ok(one("records", strings(records)));
+            }
+            "observe.receipts" => {
+                return Ok(one("receipts", strings(self.model().take_receipts())));
             }
             "observe.op" => {
                 let call = text(step, "call", None)?;
@@ -589,8 +663,19 @@ impl Adapter for ModelAdapter {
         Ok(effect(e))
     }
 
+    /// The correct model writes no record that nothing paid for and never
+    /// goes over the store's bound (section 3.10): the formula is checked
+    /// against everything the scenarios make the model write.
     fn end(&mut self) -> Result<(), AdapterError> {
-        self.model = None;
+        let Some(model) = self.model.take() else {
+            return Ok(());
+        };
+        if self.faults.is_empty() && !model.unpaid().is_empty() {
+            return Err(AdapterError::Failed(format!(
+                "nothing paid for: {}",
+                model.unpaid().join("; ")
+            )));
+        }
         Ok(())
     }
 }

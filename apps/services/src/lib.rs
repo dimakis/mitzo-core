@@ -4,8 +4,9 @@
 //! The application's server is two processes so that code handling an
 //! agent's input holds none of the owner's credentials (application spec,
 //! section 3.4). This is the second of them. The gateway holds the owner's
-//! kernel credential and his GitHub login; this process holds neither, and
-//! its configuration has no field for either, so it cannot load them.
+//! kernel credential and his GitHub login; this process holds neither: its
+//! configuration has no field for either, and it keeps nothing it inherits
+//! that could be one ([`boundary`]).
 //!
 //! It does three things, and nothing else:
 //!
@@ -32,6 +33,7 @@
 //! the inbox (slice 18) and the providers (slice 15). Stopping this process,
 //! or any named service in it, stops no turn.
 
+pub mod boundary;
 pub mod config;
 pub mod feed;
 pub mod http;
