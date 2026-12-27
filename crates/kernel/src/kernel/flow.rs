@@ -2319,6 +2319,21 @@ impl<S: Storage> Kernel<S> {
             });
             return Ok(());
         }
+        // Section 3.12: `not_applied` goes with a failure only. A success that
+        // carries it says two things at once, so it is an invalid message for
+        // the operation it names.
+        let msg = match msg {
+            ProviderMsg::Result {
+                op,
+                ok: true,
+                not_applied: true,
+                ..
+            } => ProviderMsg::Invalid {
+                op: Some(op),
+                detail: "a success said to be not applied".into(),
+            },
+            msg => msg,
+        };
         match msg {
             ProviderMsg::Connected => {
                 self.connected.insert(name.clone(), connection);
@@ -2497,8 +2512,6 @@ impl<S: Storage> Kernel<S> {
         };
         let sid = o.session;
         let result = BoundedResult::new(content, !ok, self.cfg.reserve.result_bound);
-        // Rows 12 and 18: `not_applied` only with a failure.
-        let not_applied = not_applied && !ok;
         match o.state {
             OpState::Dispatching if self.queued_only(op, sid) => {
                 // Row 29: nothing was sent, so nothing can have been done.

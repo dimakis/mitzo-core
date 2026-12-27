@@ -91,6 +91,9 @@ pub struct Config {
     pub relay_profiles: u64,
     /// How many further kernel starts are kept paid for (section 3.10).
     pub paid_starts: u64,
+    /// N of section 4.3: the kernel writes a budget count every N requests.
+    /// Never 0.
+    pub count_every: u64,
     /// The maximum sizes of a record and a receipt. Not a scenario's to
     /// set: no scenario may depend on them.
     pub sizes: Sizes,
@@ -147,6 +150,7 @@ impl Default for Config {
             content_limit: 1_000,
             relay_profiles: 1,
             paid_starts: 2,
+            count_every: 10,
             sizes: Sizes::default(),
             interrupt_stops_tools: true,
         }
@@ -174,6 +178,12 @@ impl Config {
                 "content_limit" => self.content_limit = int(key, value)?,
                 "relay_profiles" => self.relay_profiles = int(key, value)?,
                 "paid_starts" => self.paid_starts = int(key, value)?,
+                "count_every" => {
+                    self.count_every = int(key, value)?;
+                    if self.count_every == 0 {
+                        return Err("config key 'count_every' must be at least 1".to_owned());
+                    }
+                }
                 "interrupt_stops_tools" => {
                     self.interrupt_stops_tools = value
                         .as_bool()

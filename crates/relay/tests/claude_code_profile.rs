@@ -2,11 +2,11 @@
 //! recorded sending, on every test run.
 //!
 //! `tests/claude_code_capture.rs` proves the profile against a live Claude
-//! Code binary, so it is ignored by default: CI has no Claude Code, and
-//! installing one is a workflow change (a protected path) plus a download on
-//! every run. Its phase 1 output, reduced to names and fixed values, is
-//! recorded in `tests/fixtures/claude-code-2.1.322.json`. These tests check
-//! that the profile admits exactly that shape:
+//! Code binary, so it is ignored by default. The Admission workflow, which
+//! installs the pinned one, runs it. Its phase 1 output, reduced to names and
+//! fixed values, is recorded in `tests/fixtures/claude-code-2.1.322.json`.
+//! These tests need no binary, and check that the profile admits exactly that
+//! shape:
 //!
 //! - **complete**: a request carrying every recorded route, header, beta,
 //!   field, block type and source type is forwarded through a relay with the

@@ -289,4 +289,60 @@ faults! {
     /// Step R1: the outstanding markers of a closed session's launch are not
     /// removed.
     ClosedMarkersForgotten,
+    /// ROT-allowed: the log is rotated while a session is not `closed` or
+    /// `abandoned`.
+    RotationWithLiveSession,
+    /// ROT-allowed: the log is rotated while a provider still has an
+    /// operation.
+    RotationStrandsOperation,
+    /// ROT-allowed: the log is rotated while an unknown outcome is not
+    /// acknowledged.
+    RotationStrandsUnknown,
+    /// ROT-allowed: the log is rotated while a closed session's markers are
+    /// not recorded removed. Revision 21 (R40) added the condition.
+    RotationForgetsOwedMarkers,
+    /// Section 3.10: a rotation is refused when the store is at its bound.
+    RotationNeedsFreeSpace,
+    /// ROT-command: a rotation that names an older generation rotates again.
+    RotationIgnoresGeneration,
+    /// ROT-command: `busy` (step 7) is decided before `stale` (step 6).
+    RotationBusyBeforeStale,
+    /// ROT-command: a rotation stores a receipt.
+    RotationStoresReceipt,
+    /// ROT-carried: the new generation's first record names the digest of
+    /// another record than the old generation's last.
+    RotatedDigestWrong,
+    /// ROT-carried: the carried records are a durable step of their own, so
+    /// a crash can leave a generation without them.
+    CarriedInOwnStep,
+    /// ROT-carried: abandoned sessions are not carried.
+    AbandonedNotCarried,
+    /// ROT-carried: an abandoned session is carried without its relay port,
+    /// so the port's quarantine ends.
+    CarriedWithoutPort,
+    /// ROT-carried: what one rotation carried, the next does not.
+    CarriedOnlyOnce,
+    /// ROT-carried: the next session ID is not carried, so a new session gets
+    /// an old one's. Revision 21 (R41) added it to the list.
+    SessionIdNotCarried,
+    /// ROT-epoch-history: the epoch in force is not carried.
+    EpochNotCarried,
+    /// ROT-cap-history: the daily cap is not carried.
+    CapNotCarried,
+    /// ROT-cap-history: the day's count is not carried.
+    DayCountNotCarried,
+    /// ROT-cap-history: the count is carried to the day of the rotation, not
+    /// the day it was charged to.
+    CarriedDayIsToday,
+    /// ROT-cap-history: a start does not add its allowance to a carried
+    /// count.
+    CarriedCountNoAllowance,
+    /// ROT-cap-history: a rotation adds a start's allowance to the count,
+    /// though the kernel did not restart.
+    RotationAddsAllowance,
+    /// ROT-not-carried: a command naming an older generation is admitted.
+    CommandIgnoresGeneration,
+    /// ROT-not-carried: a message about an operation of an older generation
+    /// is a violation.
+    EarlierGenerationIsViolation,
 }

@@ -76,8 +76,8 @@ network but the model relay, and it is marked a prototype.
 | 2.1 | The admission suites run in CI on macOS for the pinned Claude Code (2.1.322) | merged (#76) | |
 | 2.2 | The suites are code-owner protected (decision D11, option A) | merged (#52); kept by the narrowing in #141 | |
 | 2.3 | Suite 6's last row, a planting that survives a restart (`6.self-planted.restart`), is on `main` | merged (#104, the port of #54) | |
-| 2.4 | **Suite 5 covers compaction.** The kernel note's suite 5 row requires a session long enough to compact, with the compaction carried as content and the session not stopped. `crates/admission/src/suite5.rs` has one check, `5.full-session`, a short turn that does not compact. The kernel's record and the daemon's events have a compaction content kind, and the client draws it, but the Claude Code codec reads `compact_boundary` as an unknown system subtype (`crates/claude-protocol/src/output.rs`), so nothing produces that kind. A capture of 2.1.322 behind a relay (a custom `ANTHROPIC_BASE_URL`) found that it never compacts on its own unless `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (or a window in its settings) is configured; with one set, it emits `compact_boundary` and the session goes on. So under today's manifest a long session never compacts: it runs into the model's context limit instead | not merged. Three slices, all touching the containment boundary (the owner's merge): (a) the codec, the adapter, the harness event and the driver carry `compact_boundary` as compaction content, with a two-line mapping in the Claude seam `crates/admission/src/claude/seam.rs`, which the driver depends on; (b) the Claude plan sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` per model, a change to the deployed manifest (decision 11); (c) a suite 5 row, `5.compaction`, in which the stub model reports usage near the window | MVP 1 gaps builder A (kernel and launcher) |
-| 2.5 | One full run passes suites 1, 2 and 4 to 8 for that harness under the profile, with 2.3 and 2.4 in it. Run 49342628694 passed 48 of 48 for suites 4 to 6 on #48's branch, before #49 and #54. Suite 2's Claude Code profile test is marked ignored in CI (`crates/relay/tests/claude_code_capture.rs`), so its content is not covered | partly | MVP 1 gaps builder A, to run and record it against the deployed manifest's digest |
+| 2.4 | **Suite 5 covers compaction.** The kernel note's suite 5 row requires a session long enough to compact, with the compaction carried as content and the session not stopped. Behind a relay (a custom `ANTHROPIC_BASE_URL`), 2.1.322 never compacts on its own unless `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is set, so the Claude plan sets it (decision 11), and `5.compaction` shows a session compact and go on | merged. The compaction carried as content, from the codec to the kernel (#150); the window and the suite 5 row (#173) | |
+| 2.5 | **One recorded admission run** (decision 13). On one commit of `main`, suites 1, 2 and 4 to 8 all pass for Claude Code 2.1.322, with 2.3 and 2.4 in them: suites 1, 7 and 8 and most of suite 2 in the CI workflow; suites 4 to 6, under the profile, and suite 2's Claude Code profile test in the Admission workflow. The record names that commit, the runs, and the digest of the manifest that an installation built from it runs, read on the owner's Mac. Admission's launch plan is not the installed one, and three differences are accepted for the prototype: the extra tools the suites need (a sub-agent and two test tools of Mitzo's), the program's path (it is `argv[0]`, so every installation has its own digest), and, until a change that follows #122, the timeout for a call to a Mitzo tool. Admission must run the installation's exact plan before the first network prototype (N9), because decision 4 asks every suite to pass for that exact manifest, and so before the release gate | partly. Everything but the record: #179 adds suite 2's Claude Code profile test to the Admission workflow, runs the suites as the installer's default model, lets that model's compaction through the relay (its request carries a beta that Haiku's does not, so the relay refused it), and logs the manifest's digest at start | MVP 1 gaps builder A records the run; **owner's step**: reading the digest (section 5, step 5) |
 | 2.6 | The manifest is marked a prototype, and a session under it has no proxy port and no network profile | merged. The mark merged (#111). The relay's network front merged (#47), but `mitzo-kerneld` starts no network port ("this build starts no network port", `crates/kerneld/src/session.rs`), which holds today by absence, not by a check | |
 | 2.7 | The approval expiry is no longer than the hold suite 4 showed to work, for both a native tool and a Mitzo tool (kernel note, section 4.6), and the daemon enforces that cap | partly. The cap merged (#111) and per-tool expiry merged (#125): `approval_expiry_ms` defaults to an hour and `approval_expiry_by_tool` sets each tool, both capped at the admitted hold, which is suite 4's 150 seconds today. The one-hour hold run is step 3a of #122, not merged, which the owner approved on 2026-12-22 | The landing worker; **owner's step**: the one-hour run (section 5, step 2). A pull request then raises the admitted hold to the run's result |
 | 2.8 | The manifest's tools include the shell and file edits, so a chat can run tests and make local commits in its working copy | merged (#110 configures read, write, edit and shell). It depended on 3.3b, which has merged (#147) | |
@@ -134,8 +134,8 @@ tab.
 
 At the snapshot, these lines are not on `main`, or only partly:
 
-- compaction, in the codec and in suite 5 (2.4), and the recorded admission
-  of the prototype that follows it (2.5): MVP 1 gaps builder A;
+- the recorded admission run of the prototype (2.5): MVP 1 gaps builder A,
+  then the owner;
 - the macOS smoke (1.4): the MVP 1 close-out worker;
 - the one-hour hold run (2.7): the landing worker, then the owner;
 - a chat following its repository's instructions (3.3c, decision 12) and
@@ -163,7 +163,7 @@ produces `opened_for`. Slice 9 (the transcript) meets its acceptance on
 
 The owner's own steps are section 5's sitting, plus his approval of the
 pull requests that change the containment boundary: those of line 1.4
-(`.github/`), and of lines 2.4 and 2.7 (`crates/admission/`).
+(`.github/`), 2.5 (both paths) and 2.7 (`crates/admission/`).
 
 ## 3. MVP 2: switching for daily coding
 
@@ -423,7 +423,8 @@ against stubs early, and land when their Integrates-after column is met.
 **The owner answered on 2026-12-22**: (a) for decisions 1, 4, 5, 6, 9, 10,
 11 and 12; for 7, (b), reads of mail, calendar and documents too; for 8,
 (b), rooms in MVP 2 (track R), because their real blocker is the session
-inbox, not MVP 2's end. The table keeps each question as it was put.
+inbox, not MVP 2's end. **On 2026-12-26 he answered (a) for decision 13.**
+The table keeps each question as it was put.
 
 **On 2026-12-26 he accepted revision 22 of the kernel note and changed two
 rules this plan was written on** (kernel note, decision V20):
@@ -463,6 +464,7 @@ reviewed.
 | 10 | **The Work tab's real service (MVP 1 line 5.2).** The gateway forwards six operations (list, get, edit and update an item; find and read artifacts). Today's app serves four of them only on internal routes that need a live session's client ID, serves list, search and edit in-process only, and has no ranged artifact read. So the Work tab cannot reach real work items, and slice 3's hand run cannot be done. | (a) A small route in today's app (`dimakis/mitzo`, built by its seat) that serves the six operations at one path, over its existing stores, for a credential of the gateway's own, with a ranged artifact read, exactly as the gateway forwards them; slice 29 later serves the same contract, and only the gateway's `url` changes; (b) slice 3's real-service run moves to slice 29 in MVP 2, and MVP 1's Work tab stays on the stub; (c) slice 29 moves into MVP 1 and is the path | **(a)**. A Work tab on a stub is not daily use, and MVP 1's purpose is daily use beside today's app. The route is small and its contract is the one slice 29 must serve anyway, so the gateway and its tests are not redone. (c) is the right end state but a larger job, and it would hold MVP 1 to it. |
 | 11 | **Compaction in the prototype (MVP 1 line 2.4).** Behind the relay, Claude Code 2.1.322 never compacts unless a window is configured, so a long session runs into the model's context limit instead of compacting. Setting the window changes the deployed manifest, so its digest changes and the admission run (line 2.5) is recorded for the new one. | (a) The Claude plan sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` per model, below each model's context limit, and suite 5 gains `5.compaction`; (b) no compaction in the prototype: a session that fills its context is ended, and the owner starts a new chat (slice 23, fresh context in place, is MVP 2) | **(a)**. Long coding sessions compact in today's app, so without it the prototype is worse than what he uses now, and suite 5's row then proves the session survives. 2.5's run is still to be done, so the new digest costs no second run if (a) lands first. |
 | 12 | **A chat and its repository's instructions (MVP 1 line 3.3c).** Today's app's chats follow each repository's `AGENTS.md`; the prototype's do not, and suite 6 rules out letting Claude Code load project files itself. | (a) When a chat opens with a working copy, its session instructions carry one fixed line: read `AGENTS.md` (and `CLAUDE.md`) at the working copy's root before anything else; the model reads the file inside its sandbox; (b) the opener puts the file's text into the session instructions; (c) nothing in MVP 1 | **(a)**. It needs no new data path and no protected change: the plan already carries session instructions, and the model reads the file where it is allowed to. (b) would have the application read the working copy from outside a sandbox, which the application's design forbids (section 4.5 of `app.md`, from the kernel note's section 4.6). (a) relies on the model following one line; a kernel-delivered instructions file is a later design if that proves unreliable. |
+| 13 | **What the prototype's admission run is recorded against (MVP 1 line 2.5).** The kernel note's section 4.6 admits a manifest when that same manifest passes the suites. The deployed manifest's digest covers the program's path, the model, the tools and the in-band timeout, and the Admission workflow launches its own plan, so no CI run is of the deployed manifest itself. | (a) For the prototype, record one commit on which every suite but suite 3 passes, with the installed manifest's digest and the differences between the two plans, which the owner accepts; (b) admission runs the installation's exact plan, from its `kerneld.json` | **(a)** for the prototype, and **(b)** before the release gate. The suites need tools the installed plan does not have, so (b) changes the suites and the gate, which are protected, and would hold up the prototype. |
 
 ## 5. The owner at the keys: one sitting
 
@@ -510,7 +512,9 @@ expect. Send the seat the outputs listed at the end.
    now `scripts/app-install/app-install.sh`: `S install`, `S postgres`,
    `S kerneld`, `S tls`, `S gateway`, `S plists`, `S start`, then
    `S status`. Expect the gateway to answer at
-   `https://<mac>.<tailnet>.ts.net:8643/` with `401`.
+   `https://<mac>.<tailnet>.ts.net:8643/` with `401`. Then read the installed
+   manifest's digest (line 2.5), the last line that
+   `grep 'manifest claude-code' ~/.mitzo-app/kerneld/kerneld.log` prints.
 6. **The phone.** Trust the local CA on the phone (`docs/install.md` step
    5), build and install the shell from Xcode (`apps/client/README.md`),
    and sign in with the passphrase.
@@ -557,10 +561,13 @@ expect. Send the seat the outputs listed at the end.
     showed both on its own.
 
 **Send the seat:** the hold run's report (step 9), the dry run's last
-lines (step 3), the smoke's output (step 4), `S status` (step 5), whether
-the test notification arrived (step 7), and what step 8 showed or why it
-waited. The seat then opens the pull request that raises the admitted hold
-to the run's result, and records each line's evidence.
+lines (step 3), the smoke's output (step 4), `S status` and the manifest's
+digest (step 5), whether the test notification arrived (step 7), and what
+step 8 showed or why it waited. The seat then opens the pull request that
+raises the admitted hold to the run's result, and records each line's
+evidence. The hold sets the in-band timeout, so raising it changes the
+manifest's digest: line 2.5 is recorded again for the installation that has
+it.
 
 ## 6. Keeping this current
 
