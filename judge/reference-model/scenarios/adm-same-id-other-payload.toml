@@ -1,0 +1,37 @@
+format = 1
+id = "adm-same-id-other-payload"
+row = "ADM-5-mismatch"
+title = "A command ID used again with another payload is refused mismatch and changes nothing"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto", id = "k1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.mode"
+input = { mode = "ask", id = "k1" }
+expect = { reply = "mismatch" }
+
+# Another command altogether.
+[[step]]
+action = "session.budget"
+input = { value = 5, id = "k1" }
+expect = { reply = "mismatch" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+# The mode is still Auto.
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash" }
+expect = { sent = ["harness allow c1 hook"] }

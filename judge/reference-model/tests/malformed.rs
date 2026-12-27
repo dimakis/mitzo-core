@@ -140,3 +140,107 @@ fn a_rotation_leaves_labels_behind() {
         step(&mut adapter, action, input).expect(action);
     }
 }
+
+#[test]
+fn a_message_says_only_what_its_command_can() {
+    let mut adapter = ModelAdapter::new();
+    step(&mut adapter, "start", "").expect("the start");
+    for (action, input, why) in [
+        ("harness.exit", r#"id = "k1""#, "only a command takes 'id'"),
+        ("relay.ask", "malformed = true", "only a command takes"),
+        (
+            "start",
+            r#"session = "s2", connection = "a""#,
+            "only a command takes",
+        ),
+        (
+            "turn.cancel",
+            r#"turn = "t1", stale = true"#,
+            "names a revision",
+        ),
+        ("grant.revoke", "stale = true", "names a revision"),
+        (
+            "session.mode",
+            r#"mode = "auto", stale = true"#,
+            "names a revision",
+        ),
+        (
+            "session.restart",
+            "instance = 1, stale = true",
+            "names a revision",
+        ),
+        (
+            "session.close",
+            r#"policy = "current""#,
+            "names a policy revision",
+        ),
+        (
+            "turn.submit",
+            r#"turn = "t2", policy = "old""#,
+            "current or before",
+        ),
+        ("session.close", r#"for_owner = "me""#, "for_owner"),
+        (
+            "turn.submit",
+            r#"turn = "t2", seed_size = 5"#,
+            "goes with a seed",
+        ),
+        ("turn.submit", r#"turn = "t1", id = "k1""#, "already in use"),
+    ] {
+        let input = input.replace(", ", "\n");
+        refused(step(&mut adapter, action, &input), why);
+    }
+}
+
+/// An open sent again makes no session, so it cannot have a new label.
+#[test]
+fn the_same_open_keeps_its_label() {
+    let mut adapter = ModelAdapter::new();
+    let open = |label: &str| format!("session = \"{label}\"\nid = \"o1\"");
+    step(&mut adapter, "session.open", &open("s1")).expect("the open");
+    step(&mut adapter, "session.open", &open("s1")).expect("the same open");
+    refused(step(&mut adapter, "session.open", &open("s2")), "the label");
+}
+
+#[test]
+fn a_connection_is_made_before_it_is_used() {
+    let mut adapter = ModelAdapter::new();
+    step(&mut adapter, "start", "").expect("the start");
+    let close = "connection = \"a\"";
+    refused(step(&mut adapter, "session.close", close), "no connection");
+    refused(
+        step(&mut adapter, "client.disconnect", close),
+        "no such connection",
+    );
+    let connect = "connection = \"a\"\ncredential = \"owner\"";
+    step(&mut adapter, "client.connect", connect).expect("the first connection");
+    refused(
+        step(&mut adapter, "client.connect", connect),
+        "already in use",
+    );
+    let both = "connection = \"a\"\ncaller = \"owner\"";
+    refused(
+        step(&mut adapter, "session.close", both),
+        "says who the caller is",
+    );
+    refused(
+        step(&mut adapter, "credential.add", "credential = \"owner\""),
+        "already in use",
+    );
+    refused(
+        step(&mut adapter, "credential.remove", "credential = \"other\""),
+        "no such credential",
+    );
+}
+
+/// When a late timer fires is the kernel's affair, so a scenario may not
+/// look before the next step makes it fire.
+#[test]
+fn late_timers_are_not_observed() {
+    let mut adapter = ModelAdapter::new();
+    step(&mut adapter, "start", "").expect("the start");
+    step(&mut adapter, "clock.advance", "ms = 1\ntimers_late = true").expect("the clock moves");
+    refused(step(&mut adapter, "observe.log", ""), "timers are late");
+    step(&mut adapter, "session.mode", "mode = \"auto\"").expect("the next step");
+    step(&mut adapter, "observe.log", "").expect("nothing is late any more");
+}

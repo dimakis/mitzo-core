@@ -1,0 +1,57 @@
+format = 1
+id = "adm-connection-is-one-caller"
+row = "ADM-credentials"
+title = "A connection is exactly the one caller its credential proves, and no caller can make or remove a credential"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "client.connect"
+input = { connection = "s", credential = "service:mitzo" }
+expect = { reply = "ok" }
+
+# One process may hold two credentials, with a connection for each.
+[[step]]
+action = "client.connect"
+input = { connection = "o", credential = "owner" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1", connection = "s" }
+expect = { reply = "forbidden" }
+
+# There is no such message on the wire, for the owner's connection either.
+[[step]]
+action = "credential.add"
+input = { connection = "s", credential = "mine" }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "credential.add"
+input = { connection = "o", credential = "mine" }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "credential.remove"
+input = { connection = "o", credential = "service:mitzo" }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "client.connect"
+input = { connection = "m", credential = "mine" }
+expect = { reply = "unauthenticated" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1", connection = "o" }
+expect = { reply = "ok", sent = ["harness interrupt t1"] }

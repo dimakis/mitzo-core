@@ -1,0 +1,64 @@
+format = 1
+id = "adm-unauthenticated-learns-nothing"
+row = "ADM-1-authenticate"
+title = "A caller that did not authenticate gets the same answer to everything, a command ID in use included"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto", id = "k1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "client.connect"
+input = { connection = "x", credential = "wrong" }
+expect = { reply = "unauthenticated" }
+
+# A command that was admitted, sent again.
+[[step]]
+action = "session.mode"
+input = { mode = "auto", id = "k1", connection = "x" }
+expect = { reply = "unauthenticated" }
+
+# The same ID with another payload.
+[[step]]
+action = "session.mode"
+input = { mode = "ask", id = "k1", connection = "x" }
+expect = { reply = "unauthenticated" }
+
+# An ID never used.
+[[step]]
+action = "session.mode"
+input = { mode = "ask", id = "k2", connection = "x" }
+expect = { reply = "unauthenticated" }
+
+# A message that does not fit the schema.
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1", malformed = true, connection = "x" }
+expect = { reply = "unauthenticated" }
+
+[[step]]
+action = "session.open"
+input = { session = "s2", connection = "x" }
+expect = { reply = "unauthenticated" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s2" }
+expect = { state = "none" }
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "running" }

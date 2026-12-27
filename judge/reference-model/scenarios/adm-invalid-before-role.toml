@@ -1,0 +1,43 @@
+format = 1
+id = "adm-invalid-before-role"
+row = "ADM-2-validate"
+title = "A message that does not fit the schema is refused invalid, before the caller's role is looked at, and changes nothing"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "observe.receipts"
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1", malformed = true }
+expect = { reply = "invalid" }
+
+# A service may not cancel a turn, but step 2 comes before step 3.
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1", malformed = true, caller = "service:mitzo" }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1", caller = "service:mitzo" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.receipts"
+expect = { receipts = [] }
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "running" }

@@ -8,6 +8,7 @@ it, and the planted bugs they must catch.
 | Path | Contents |
 |---|---|
 | `src/model.rs` | The model: a pure state machine with no I/O, no threads and no clock of its own |
+| `src/model/admission.rs` | Admitting a command (section 3.6): command IDs and receipts, what a message names, callers' credentials and connections |
 | `src/model/rotation.rs` | Rotating the log (section 3.10), and the part of the day's budget a rotation carries |
 | `src/adapter.rs` | `ModelAdapter`, which drives the model through the runner's `Adapter` trait |
 | `src/config.rs` | The manifest's tool table and the limits of section 3.8, with defaults |
@@ -78,14 +79,17 @@ of section 4.3: a budget count is written every N requests), `providers` (the co
 and `interrupt_stops_tools` (the manifest's capability, rows T4 and 30; on
 by default here so that most scenarios see the ordinary row T4, though the
 note's manifests declare it off until an admission shows otherwise).
-`start {mode, overrides, serves, turn}` opens a session, releases its
-launch and submits turn `t1`.
+`start {mode, overrides, serves, turn, grant_expires}` opens a session,
+releases its launch and submits turn `t1`. `grant_expires` is when the
+session's grant ends by itself, in milliseconds from now; without it the
+grant has no expiry.
 
 **Commands.** `session.open {session, mode, overrides, serves, caller,
-opened_for, args}`, `turn.submit {turn, caller, for_call, stale, start,
-seed}`, `turn.steer {turn, steer, caller, for_call, instance}`,
-`turn.cancel {turn}`, `session.close`, `session.restart {instance, start,
-seed}`, `grant.revoke`, `session.mode {mode}`, `session.overrides {tools}`,
+opened_for, args, grant_expires}`, `turn.submit {turn, caller, for_call,
+start, seed, size, seed_size}`, `turn.steer {turn, steer, caller, for_call,
+instance, size}`, `turn.cancel {turn}`, `session.close`, `session.restart
+{instance, start, seed, seed_size}`, `grant.revoke`, `session.mode {mode}`,
+`session.overrides {tools}`,
 `session.budget {value}`, `session.retry`, `session.abandon`,
 `approval.approve {call, other_approval}`, `approval.reject {call}`,
 `op.acknowledge {call}`, `budget.cap {value}` (the installation's daily cap;
@@ -109,6 +113,33 @@ label already used, is a malformed scenario, not a refusal. The same holds
 for a label left behind in an earlier generation of the store: it names what
 it named, and nothing new.
 
+**A command's message.** Any command also takes what section 3.6 checks
+before the command itself:
+
+| Input | Meaning |
+|---|---|
+| `id` | The command ID. A command without one has an ID no other has. The same command sent again with the same ID **is the same message**: it names the session revision, the policy revision, the instance and the generation it named the first time, and its labels are the ones it had. Any other input under that ID is another payload |
+| `stale = true` | It names the session revision before the current one. For the commands that name one: a submit, a close, a restart that names no instance, a budget change, a retry and an abandon |
+| `policy` | For a submit or a steer: it names the `current` policy revision, or the one `before` it |
+| `malformed = true` | It does not fit the schema |
+| `for_owner = "another"` | It names another owner |
+| `connection` | The connection it comes on, instead of `caller`: the caller is the one the connection authenticated as |
+
+`size` is a prompt's or a steer's length and `seed_size` a seed's, in units
+of content, 0 by default.
+
+**Connections and credentials.** `client.connect {connection, credential}`
+replies `ok`, or `unauthenticated` for a credential the kernel does not
+accept. A command on such a connection is answered `unauthenticated`,
+whatever it says, and one on a connection that has closed `disconnected`:
+these two are the seam's words, not codes of the closed list.
+`client.disconnect {connection}` is a client going away. The scenario
+starts with one credential for each configured caller, labelled like the
+caller (`owner`, `provider:mitzo`, `service:mitzo`). `credential.add
+{caller, credential}` and `credential.remove {credential}` are the owner's
+local commands at the machine; with a `connection` they are messages on the
+wire, where no such message exists.
+
 `store.rotate` is the rotation command (section 3.10). It is daemon-local,
 so it takes no `caller`. Every command names the store generation it is for;
 a scenario's names the current one unless it says `old_generation = true`,
@@ -125,21 +156,27 @@ length in units, 0 by default, and `digest` is the full content's),
 input was `queued`, `started`, `completed` or `cancelled`, or the harness
 `refused` it and will never run it, row T9b),
 `harness.announce {input}` (a turn was announced), `harness.exit`,
-`harness.violation`, `harness.reading {reading}`. A turn's input ID is its
+`harness.violation`, `harness.unknown {display_only}` (a message the kernel
+does not know, inside an envelope the schema marks display-only or not),
+`harness.reading {reading}`. A turn's input ID is its
 own ID; a turn begun from a steer has the steer's ID as both.
 
 **A scripted provider.** `provider.result {call, ok, not_applied, digest,
 size, provider}` (`not_applied`: the provider holds a durable no-apply record,
 rows 12 and 18),
-`provider.violation {call}`, `provider.disconnect`, `provider.connect`,
+`provider.violation {call}`, `provider.disconnect`, `provider.connect
+{credential}` (its first credential, if none is given),
 `provider.reading {reading}`, `provider.query_answer {call, answer}`.
 
 **The session's relay.** `relay.ask {session}`: the relay asks to forward one
 model request (row B1). The reply is `yes`, or `no` and the reason, for
 example `no daily_cap`.
 
-**Seams the judge owns** (section 7.1). `clock.advance {ms}` (the clock
-starts at a midnight in the installation's time zone),
+**Seams the judge owns** (section 7.1). `clock.advance {ms, timers_late}`
+(the clock starts at a midnight in the installation's time zone; with
+`timers_late = true` the time has passed and the kernel's own timers have
+not fired yet, so what fell due is still pending when the next step arrives,
+and nothing can be observed before that step),
 `launch.ready`, `launch.failed`,
 `containment.report {result, reason, cleanup_fails}`, `relay.fail`.
 `cleanup_fails` makes that many marker removals fail, starting with this
@@ -392,9 +429,12 @@ the question is with the Mitzo Core seat for the note's next revision.
 16. **A result that reconciles.** Section 3.10 bounds a result; the table
     pays for a reconciliation as a record. The note does not say whether
     `op.reconciled` holds the late result. No scenario gives one a size.
-17. **What the model does not size yet.** Prompts, seeds and a steer's
-    content (R16) have no size, so nothing here covers them; they belong to
-    `LIM-content`. An all-sessions grant has its own row in the reserve's
+17. **What the model does not size yet.** A prompt, a seed and a steer are
+    each refused `limit` when they are larger than a turn's content limit
+    (`lim-content-of-an-input`), but an admitted one takes no space, and a
+    seed is not counted against its first turn's content, as section 3.10
+    says it is. No scenario gives a turn both a sized seed and output near
+    the limit. An all-sessions grant has its own row in the reserve's
     table and comes with `GRANT-ALL`; until then no scenario shows that a
     live one makes a rotation `busy`. An abandoned session's last record
     waits for row S10.
@@ -429,4 +469,42 @@ the question is with the Mitzo Core seat for the note's next revision.
     counts a message about an operation that was not carried. For a message
     that also breaks the protocol, the model applies section 3.7: the
     connection is dropped, and no operation changes. No scenario encodes it.
-
+24. **The scope of a revocation's ID.** Section 3.6 makes a command ID unique
+    in the session "for calls about a session" and in the installation "for
+    `session.open` and for grants". A revocation of a session's grant is
+    both. The model takes the installation, as section 3.9 does for grants.
+    No scenario gives a revocation an ID.
+25. **One ID, two callers.** The scope of a command ID does not name the
+    caller. So a service that sends a command the owner already sent, with
+    the same ID and payload, gets the owner's receipt if its role may send
+    that command at all, and `mismatch` if the payload differs. No scenario
+    encodes it.
+26. **What a change of mode names.** Section 3.6 has "every other command
+    about a session" name the session revision "except `session.serve`,
+    which names none and is decided by the session's state alone, as a mode
+    change is". Read one way a mode change names none either; read the other
+    way it is not among the exceptions. The same goes for a change of
+    overrides. A revocation is not among the exceptions, so a revocation
+    written just before a turn ended would be `stale`, which the owner may
+    not intend. The adapter refuses `stale` on these three, so no scenario
+    depends on an answer.
+27. **The answer to a caller that did not authenticate.** The closed list has
+    no code for it, and it "learns nothing". The scenario checks only that
+    every message gets the same answer (`adm-unauthenticated-learns-nothing`).
+28. **Which senders have a display-only envelope.** Section 3.7's first rule
+    names no sender. The model gives it to the harness only, whose content
+    has one (section 3.12).
+29. **Operations sent on an earlier connection.** For a provider's message
+    that cannot be read, section 3.7 names every operation "dispatched on
+    that connection"; row 13 does not say which. The model follows section
+    3.7: one whose invoke left on an earlier connection stays `dispatching`
+    until its result or its deadline (`unk-provider-by-operation`).
+30. **A retry by a provider whose operation has ended.** A provider's submit
+    or steer names an operation it is serving, checked at step 3, before the
+    duplicate check. So a submit that was admitted, and is sent again after
+    its operation failed, is `forbidden` and not given its receipt. That
+    follows the order of the steps. No scenario encodes it.
+31. **Due at the same moment.** Section 3.9 applies what is due in time
+    order. It does not order two that are due at the same time, and no
+    scenario makes one depend on the other. An all-sessions grant's expiry,
+    which goes before any session's step, comes with `GRANT-ALL`.

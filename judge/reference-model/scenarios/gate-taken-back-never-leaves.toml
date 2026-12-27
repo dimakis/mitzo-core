@@ -1,0 +1,55 @@
+format = 1
+id = "gate-taken-back-never-leaves"
+row = "GATE-handover"
+title = "An action taken back from the queue never leaves, and its operation is cancelled as not sent"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "provider.reading"
+input = { reading = false }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.search", via = "inband" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.withdraw"
+input = { call = "c1" }
+expect = { sent = ["harness not_run c1"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.cancelled c1 reason=not_sent cause=in_band_cancelled"]] }
+
+[[step]]
+action = "provider.reading"
+input = { reading = true }
+expect = { sent = ["mitzo invoke c2"] }
+
+# This one has left, so it can only be asked to stop.
+[[step]]
+action = "harness.withdraw"
+input = { call = "c2" }
+expect = { sent = ["mitzo cancel c2"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c2" }
+expect = { state = "dispatching" }

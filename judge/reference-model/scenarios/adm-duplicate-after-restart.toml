@@ -1,0 +1,55 @@
+format = 1
+id = "adm-duplicate-after-restart"
+row = "ADM-4-duplicate"
+title = "The deduplication records are durable: a command admitted before a restart gets its original receipt after it"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto", id = "k1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", id = "k2" }
+expect = { reply = "ok", sent = ["harness prompt t2"] }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+# No launch, no turn: it was admitted already.
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", id = "k2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "ask", id = "k3" }
+expect = { reply = "ok" }
+
+# The mode is not changed back.
+[[step]]
+action = "session.mode"
+input = { mode = "auto", id = "k1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.mode s1 mode=ask"]] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "quiesced" }

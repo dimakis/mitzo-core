@@ -109,7 +109,7 @@ expect = { reply = "ok" }
 
 [[step]]
 action = "observe.receipts"
-expect = { receipts = ["approval.reject with op.denied c1 reason=approver", "approval.approve with op.dispatching c2", "turn.cancel with turn.cancelling t1 cause=owner", "session.close with session.close_requested s1", "grant.revoke with grant.revoked s1, op.outcome_unknown c2 reason=revoked scope=local, session.stopping s1 cause=revoked, steer.discarded st1 cause=stopped, turn.ended t1 reason=cancelled"] }
+expect = { receipts = ["approval.reject with op.denied c1 reason=approver", "approval.approve with op.dispatching c2", "turn.cancel with turn.cancelling t1 cause=owner", "session.close with session.close_requested s1", "grant.revoke with grant.revoked s1 cause=owner, op.outcome_unknown c2 reason=revoked scope=local, session.stopping s1 cause=revoked, steer.discarded st1 cause=stopped, turn.ended t1 reason=cancelled"] }
 
 [[step]]
 action = "op.acknowledge"

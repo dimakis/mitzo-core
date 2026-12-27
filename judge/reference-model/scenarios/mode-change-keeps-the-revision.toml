@@ -1,0 +1,43 @@
+format = 1
+id = "mode-change-keeps-the-revision"
+row = "MODE-change"
+title = "A change of mode does not move the session revision: a submit written before it is not stale"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 60000 }
+expect = { sent = ["harness unknown c1"] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", id = "k1" }
+expect = { reply = "outcome_unknown" }
+
+[[step]]
+action = "op.acknowledge"
+input = { call = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "ok" }
+
+# The same message, naming the same revision.
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", id = "k1" }
+expect = { reply = "ok", sent = ["harness prompt t2"] }

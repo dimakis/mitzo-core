@@ -1,0 +1,51 @@
+format = 1
+id = "adm-refused-command-decided-again"
+row = "ADM-10-admit"
+title = "A refusal stores nothing, so the same command sent again is decided again"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "observe.receipts"
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st2", id = "k1" }
+expect = { reply = "steer_pending" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.receipts"
+expect = { receipts = [] }
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "queued" }
+expect = {}
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "completed" }
+expect = {}
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st2", id = "k1" }
+expect = { reply = "ok", sent = ["harness steer st2"] }
+
+[[step]]
+action = "observe.receipts"
+expect = { receipts = ["turn.steer with turn.steer st2 turn=t1 origin=owner"] }
