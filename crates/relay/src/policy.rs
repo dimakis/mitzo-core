@@ -1199,7 +1199,10 @@ mod tests {
                 BlockNotAllowed,
             ),
             // The toolset form and the tool-change form of a reference.
-            (r#"[{"type":"tool_reference","name":"found"}]"#, BlockNotAllowed),
+            (
+                r#"[{"type":"tool_reference","name":"found"}]"#,
+                BlockNotAllowed,
+            ),
             (
                 r#"[{"type":"mcp_toolset_reference","server_name":"s"}]"#,
                 BlockNotAllowed,
