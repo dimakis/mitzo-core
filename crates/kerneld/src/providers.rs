@@ -280,7 +280,10 @@ impl ProviderService for Providers {
 
     fn ready(&self, name: &Name, _connection: u64) {
         // A failure is reported by `drive`; the kernel has then stopped.
-        let _reported = self.drive(name, "ready", |k, links, provider, _now| {
+        let _reported = self.drive(name, "ready", |k, links, provider, now| {
+            // What is due goes first: a queued invoke whose deadline or
+            // grant has passed does not leave.
+            k.tick(now)?;
             pump(k, links, provider)
         });
     }

@@ -8,6 +8,7 @@ use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -48,6 +49,10 @@ const WAIT: Duration = Duration::from_secs(20);
 /// Far longer than a whole test takes. The client's calls and the daemon's
 /// stop have no limit of their own.
 const STALLED: Duration = Duration::from_secs(120);
+/// How often the kernel applies what is due, with nothing else to do.
+const TICK: Duration = Duration::from_millis(20);
+/// A provider's time to answer, from when its call is dispatched.
+const PROVIDER_DEADLINE_MS: u64 = 600_000;
 /// Long enough for something that should not happen to happen.
 const QUIET: Duration = Duration::from_millis(150);
 
@@ -96,7 +101,7 @@ fn config() -> Config {
         max_grant_all_ms: 3_600_000,
         launch_deadline_ms: 600_000,
         providers: BTreeSet::from([mitzo()]),
-        provider_deadline_ms: 600_000,
+        provider_deadline_ms: PROVIDER_DEADLINE_MS,
         native_deadline_ms: 600_000,
         cancel_deadline_ms: 600_000,
         approval_expiry_ms: 600_000,
@@ -118,6 +123,7 @@ struct Rig {
     owner: String,
     provider: String,
     unconfigured: String,
+    time: Time,
     run: Option<Run>,
     dir: tempfile::TempDir,
     watchdog: Watchdog,
@@ -157,6 +163,20 @@ impl Watchdog {
     }
 }
 
+/// The daemon's time: how often it ticks, and how many milliseconds its
+/// clock is ahead of the system's.
+#[derive(Clone)]
+struct Time {
+    tick: Duration,
+    ahead: Arc<AtomicU64>,
+}
+
+impl Time {
+    fn now(&self) -> u64 {
+        system_clock()() + self.ahead.load(Ordering::SeqCst)
+    }
+}
+
 struct Run {
     daemon: Daemon,
     harness: TransportHandle,
@@ -164,7 +184,7 @@ struct Run {
     latch: FailStop,
 }
 
-fn start(dir: &Path) -> Run {
+fn start(dir: &Path, time: &Time) -> Run {
     let (backend, handle) = FakeBackend::new();
     handle.script(|sc| {
         sc.accounts = BTreeMap::from([(ACCOUNT.to_owned(), Account::usable(ACCOUNT_KIND))]);
@@ -173,6 +193,7 @@ fn start(dir: &Path) -> Run {
     let (transport, harness) = FakeTransport::new();
     let diags = Arc::new(Mutex::new(Vec::new()));
     let d = diags.clone();
+    let clock = time.clone();
     let latch = FailStop::isolated();
     let opts = Options {
         data_dir: dir.to_owned(),
@@ -182,10 +203,10 @@ fn start(dir: &Path) -> Run {
             poll: Duration::from_millis(20),
             ..ServerConfig::default()
         },
-        tick: Duration::from_millis(20),
+        tick: time.tick,
         credential_poll: Duration::from_millis(40),
         latch: latch.clone(),
-        clock: system_clock(),
+        clock: Arc::new(move || clock.now()),
         diagnostics: Arc::new(move |x| d.lock().unwrap().push(x)),
     };
     let daemon = Daemon::start_unattached(
@@ -208,6 +229,14 @@ fn start(dir: &Path) -> Run {
 
 impl Rig {
     fn new() -> Self {
+        Self::ticking(TICK)
+    }
+
+    fn ticking(tick: Duration) -> Self {
+        let time = Time {
+            tick,
+            ahead: Arc::default(),
+        };
         let dir = tempfile::tempdir().unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let store = Store::new(dir.path());
@@ -217,7 +246,8 @@ impl Rig {
             owner: secret("owner"),
             provider: secret("provider:mitzo"),
             unconfigured: secret("provider:notes"),
-            run: Some(start(dir.path())),
+            run: Some(start(dir.path(), &time)),
+            time,
             dir,
         }
     }
@@ -232,7 +262,7 @@ impl Rig {
         self.watchdog.at("the daemon was told to stop");
         drop(self.run.take());
         self.watchdog.at("the daemon was started again");
-        self.run = Some(start(self.dir.path()));
+        self.run = Some(start(self.dir.path(), &self.time));
     }
 
     fn connect(&self) -> Client {
@@ -269,6 +299,11 @@ impl Rig {
     /// An open session with a running turn, in Auto mode, where `post` is
     /// allowed without asking.
     fn session(&self, id: &str) -> SessionId {
+        self.session_until(id, None)
+    }
+
+    /// The same, under a grant that expires at `grant_expiry`.
+    fn session_until(&self, id: &str, grant_expiry: Option<u64>) -> SessionId {
         let c = self.connect();
         let generation = c
             .authenticate(CallerName::Owner, self.owner.as_str())
@@ -295,7 +330,7 @@ impl Rig {
                 mode: Mode::Auto,
                 overrides: None,
                 budget: 100,
-                grant_expiry: None,
+                grant_expiry,
                 write_roots: Some(vec!["/workspace".into()]),
             },
             opened_for: None,
@@ -818,4 +853,79 @@ fn a_result_for_a_call_still_at_the_gate_drops_the_connection() {
     );
     assert_eq!(rig.diagnosed("protocol_violation"), 1);
     assert!(rig.turn_runs(sid));
+}
+
+/// Section 3.9: what is due goes before anything else. `MANY` calls are
+/// dispatched to a provider that does not read, `ms` pass, and the provider
+/// reads again before the kernel has ticked. Returns the cancel of each call
+/// that was still at the gate; none of them was sent.
+fn cancelled_when_read_after(rig: &Rig, mut slow: Slow, sid: SessionId, ms: u64) -> Vec<Value> {
+    many(rig, sid);
+    rig.time.ahead.fetch_add(ms, Ordering::SeqCst);
+    let (tx, rx) = mpsc::channel();
+    // It ends with the connection.
+    std::thread::spawn(move || {
+        while let Some(v) = slow.recv() {
+            assert_eq!(v["method"], json!("provider.invoke"), "{v}");
+            if tx.send(v["params"]["op"].clone()).is_err() {
+                return;
+            }
+        }
+    });
+
+    let deadline = Instant::now() + WAIT;
+    let mut sent = Vec::new();
+    let cancelled = loop {
+        sent.extend(rx.try_iter());
+        let events = rig.op_events().into_iter();
+        let cancelled: Vec<Value> = events
+            .filter(|(k, _)| k == "op.cancelled")
+            .map(|(_, d)| d)
+            .collect();
+        if sent.len() + cancelled.len() >= MANY {
+            break cancelled;
+        }
+        assert!(Instant::now() < deadline, "{} sent", sent.len());
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(!cancelled.is_empty(), "every call was sent, however late");
+    std::thread::sleep(QUIET);
+    sent.extend(rx.try_iter());
+    assert_eq!(sent.len() + cancelled.len(), MANY);
+    for c in &cancelled {
+        assert!(!sent.contains(&c["op"]), "sent and cancelled: {c}");
+    }
+    cancelled
+}
+
+/// A tick that no test waits for.
+const NO_TICK: Duration = Duration::from_secs(3_600);
+
+/// Row 29: a call whose deadline passes at the send gate is cancelled when
+/// the provider can take it, and is not sent. The turn goes on.
+#[test]
+fn a_call_past_its_deadline_is_not_sent_when_the_provider_reads_again() {
+    let rig = Rig::ticking(NO_TICK);
+    let slow = Slow::connect(&rig);
+    let sid = rig.session("a");
+    for c in cancelled_when_read_after(&rig, slow, sid, PROVIDER_DEADLINE_MS) {
+        let expected = json!({"op": c["op"], "not_sent": true, "cause": "deadline"});
+        assert_eq!(c, expected);
+    }
+    assert!(rig.turn_runs(sid));
+}
+
+/// Rows 24 and 29: the same for a call whose session's grant has expired,
+/// well before the call's own deadline.
+#[test]
+fn a_call_under_an_expired_grant_is_not_sent_when_the_provider_reads_again() {
+    let rig = Rig::ticking(NO_TICK);
+    let slow = Slow::connect(&rig);
+    let lasts = PROVIDER_DEADLINE_MS / 2;
+    let sid = rig.session_until("a", Some(rig.time.now() + lasts));
+    for c in cancelled_when_read_after(&rig, slow, sid, lasts) {
+        let expected = json!({"op": c["op"], "not_sent": true, "cause": "gate_closed"});
+        assert_eq!(c, expected);
+    }
+    assert!(!rig.turn_runs(sid));
 }
