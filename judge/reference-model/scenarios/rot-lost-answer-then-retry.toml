@@ -1,0 +1,61 @@
+format = 1
+id = "rot-lost-answer-then-retry"
+row = "ROT-command"
+title = "A rotation whose rename reached the disk has happened: after the restart its retry is told stale"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.close"
+input = { session = "s1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { session = "s1", result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "ack_lost" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "storage_failed" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+# The new generation is the only authority.
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "none" }
+
+[[step]]
+action = "store.rotate"
+input = { old_generation = true }
+expect = { reply = "stale" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }

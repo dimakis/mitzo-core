@@ -1,0 +1,64 @@
+format = 1
+id = "rot-command-names-its-generation"
+row = "ROT-command"
+title = "The rotation command is refused stale when the generation it names is not current, before busy is decided, and has no receipt"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+# Step 6 comes before step 7: the session is open, and the answer is not busy.
+[[step]]
+action = "store.rotate"
+input = { old_generation = true }
+expect = { reply = "stale" }
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "busy" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.close"
+input = { session = "s1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { session = "s1", result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }
+
+[[step]]
+action = "observe.receipts"
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.receipts"
+expect = { receipts = [] }
+
+[[step]]
+action = "observe.log"
+
+# The same command again: it does not rotate twice.
+[[step]]
+action = "store.rotate"
+input = { old_generation = true }
+expect = { reply = "stale" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
