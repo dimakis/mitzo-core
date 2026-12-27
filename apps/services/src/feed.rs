@@ -11,9 +11,25 @@
 //!   becomes the new cursor; an ended subscription (`rules_changed`, or a
 //!   subscriber that fell behind) is caught up again by read from the
 //!   cursor it named, so a large backlog is drained in pages and not a
-//!   bounded buffer; a rotated history is resumed from the first cursor
-//!   the feed names, as a device resumes; a closed connection is made
-//!   again from the stored cursor.
+//!   bounded buffer; a closed connection is made again from the stored
+//!   cursor. At most `live_queue` batches wait here for a slow service:
+//!   past that the connection is closed, the failure is reported, and the
+//!   service catches up from its stored cursor, so it never holds more
+//!   memory the further behind it is.
+//!
+//! **A rotated history is not recovered yet.** When the log no longer
+//! reaches the stored cursor, what changed in between can be learned only
+//! from each session's current state as of a new cursor (application spec,
+//! section 3.4), and the gateway's feed does not offer that: it refuses
+//! every current-state read. Reading on from the first event the feed still
+//! has would leave a session that then stays quiet missing or stale for
+//! good. So the session ends with `feed_history_rotated`, the stored cursor
+//! stays where it is, and the service hands nothing over until that read
+//! exists. A service with no cursor is in the same place once the log's
+//! beginning is gone. The feed does not refuse that one by itself: it
+//! answers `start` from the first event it still has. So whatever was asked
+//! for from `start` is checked with a second read before any of it is
+//! handed over (`still_from_the_beginning`).
 //!
 //! No gap: every cursor written is one the feed itself returned, and every
 //! read starts after the last one written. A stored cursor that cannot be
@@ -37,9 +53,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use mitzo_client_events::{After, Cursor, LoggedEvent, Name};
+use mitzo_client_events::{After, Cursor, LoggedEvent, Name, Position};
 use mitzo_client_transport::wire::{
-    CallerName, ReadParams, ReadRefusalCode, ReadResult, SubscribeParams,
+    CallerName, ReadParams, ReadRefusal, ReadRefusalCode, ReadResult, SubscribeParams,
 };
 use mitzo_client_transport::{Client, ClientError, SubscriptionMessage};
 
@@ -108,6 +124,14 @@ pub enum FeedFailure {
     /// credential does not match); retrying will not fix it, but the
     /// service stays configured and the failure stays visible.
     Refused(String),
+    /// The log was rotated past the stored cursor (its first event is now
+    /// after this one). Nothing is handed over and the cursor stays: what
+    /// is missing is each session's current state, which the feed does not
+    /// offer yet. Trying again does not help until it does.
+    Rotated(Position),
+    /// This service took its live events more slowly than they came, and
+    /// its queue is full. Try again from the stored cursor.
+    Behind,
     /// This process's own store could not be read or written, or the cursor
     /// it holds does not parse. Try again from the stored cursor.
     Store(String),
@@ -119,6 +143,8 @@ impl FeedFailure {
         match self {
             FeedFailure::Unavailable(_) => "feed_unavailable",
             FeedFailure::Refused(_) => "feed_refused",
+            FeedFailure::Rotated(_) => "feed_history_rotated",
+            FeedFailure::Behind => "feed_behind",
             FeedFailure::Store(_) => "store_unavailable",
         }
     }
@@ -129,6 +155,15 @@ impl std::fmt::Display for FeedFailure {
         match self {
             FeedFailure::Unavailable(d) => write!(f, "the feed is unavailable: {d}"),
             FeedFailure::Refused(d) => write!(f, "the feed refused this caller: {d}"),
+            FeedFailure::Rotated(first) => write!(
+                f,
+                "the feed's history now starts after {first}, past the stored cursor, which \
+                 is kept: the sessions' current state must be read first, and the feed does \
+                 not offer it yet"
+            ),
+            FeedFailure::Behind => {
+                f.write_str("this service fell behind its live events; it catches up by reading")
+            }
             FeedFailure::Store(d) => write!(f, "the store is unavailable: {d}"),
         }
     }
@@ -329,6 +364,48 @@ pub fn run_session(
     }
 }
 
+/// A refused read or subscription, as the session's failure.
+fn refused(call: &str, r: &ReadRefusal) -> FeedFailure {
+    match (r.code, r.first_cursor) {
+        (ReadRefusalCode::HistoryRotated, Some(first)) => FeedFailure::Rotated(first),
+        _ => FeedFailure::Refused(format!("{call}: {}", r.code.code())),
+    }
+}
+
+/// The lowest position a log can hold.
+const LOWEST: Position = Position::new(0, 0);
+
+/// Checks that the feed's log still has its beginning, after a call from
+/// `start` was answered.
+///
+/// `start` is never refused: on a rotated log it means the first event that
+/// is left. A position before that event is refused `history_rotated`, so
+/// one event is asked for after the lowest position there is. Its answer is
+/// not used. A log is never un-rotated, so asking after the call also covers
+/// a rotation just before it.
+fn still_from_the_beginning(link: &Link<'_>) -> Result<(), FeedFailure> {
+    let asked = link.call(|c| {
+        c.read(&ReadParams {
+            after: After::Cursor(LOWEST),
+            filter: None,
+            limit: Some(1),
+        })
+    });
+    match asked {
+        Ok(_) => Ok(()),
+        // An empty log: nothing was rotated away.
+        Err(ClientError::Read(r))
+            if r.code == ReadRefusalCode::CursorAhead && r.head == Some(Cursor::Start) =>
+        {
+            Ok(())
+        }
+        Err(ClientError::Read(r)) => Err(refused("read from the beginning", &r)),
+        Err(e) => Err(FeedFailure::Unavailable(format!(
+            "read from the beginning: {e}"
+        ))),
+    }
+}
+
 /// Reads pages from `after` to the log's head, applying each page's cursor.
 /// Returns `None` when `stop` is set.
 fn catch_up(s: &Session<'_>, link: &Link<'_>, after: After) -> Result<Option<After>, FeedFailure> {
@@ -346,24 +423,12 @@ fn catch_up(s: &Session<'_>, link: &Link<'_>, after: After) -> Result<Option<Aft
         });
         let ReadResult { events, next, head } = match page {
             Ok(r) => r,
-            Err(ClientError::Read(r)) if r.code == ReadRefusalCode::HistoryRotated => {
-                // The feed says where it can serve from; resume there, as a
-                // device does. What is between is each session's current
-                // state, which a content-free feed re-delivers in any case.
-                let Some(first) = r.first_cursor else {
-                    return Err(FeedFailure::Unavailable(
-                        "read: history_rotated without a first cursor".into(),
-                    ));
-                };
-                s.apply(Cursor::At(first))?;
-                after = After::Cursor(first);
-                continue;
-            }
-            Err(ClientError::Read(r)) => {
-                return Err(FeedFailure::Refused(format!("read: {}", r.code.code())));
-            }
+            Err(ClientError::Read(r)) => return Err(refused("read", &r)),
             Err(e) => return Err(FeedFailure::Unavailable(format!("read: {e}"))),
         };
+        if after == After::Start {
+            still_from_the_beginning(link)?;
+        }
         (s.on_event)(&events);
         s.apply(next)?;
         after = After::from(next);
@@ -377,24 +442,30 @@ fn catch_up(s: &Session<'_>, link: &Link<'_>, after: After) -> Result<Option<Aft
 /// set.
 fn live(s: &Session<'_>, link: &Link<'_>, after: After) -> Live {
     let subscribed = link.call(|c| {
-        c.subscribe(&SubscribeParams {
+        let params = SubscribeParams {
             after,
             filter: None,
-        })
+        };
+        c.subscribe_bounded(&params, s.follower.timing.live_queue)
     });
     let subscription = match subscribed {
         Ok(subscription) => subscription,
-        Err(ClientError::Read(r)) => {
-            return Live::Failed(FeedFailure::Refused(format!(
-                "subscribe: {}",
-                r.code.code()
-            )));
-        }
+        Err(ClientError::Read(r)) => return Live::Failed(refused("subscribe", &r)),
         Err(e) => return Live::Failed(FeedFailure::Unavailable(format!("subscribe: {e}"))),
     };
+    if after == After::Start
+        && let Err(e) = still_from_the_beginning(link)
+    {
+        return Live::Failed(e);
+    }
     loop {
         if s.stop.load(Ordering::Relaxed) {
             return Live::Stopped;
+        }
+        // Nothing more is read from the connection. What is still queued is
+        // read again, from the stored cursor.
+        if subscription.fell_behind() {
+            return Live::Failed(FeedFailure::Behind);
         }
         match subscription.recv_timeout(s.follower.timing.recv_tick) {
             None => continue,
@@ -416,7 +487,11 @@ fn live(s: &Session<'_>, link: &Link<'_>, after: After) -> Live {
                 return Live::Ended(After::from(end.resume_after));
             }
             Some(SubscriptionMessage::KernelFailing) | Some(SubscriptionMessage::Disconnected) => {
-                return Live::Failed(FeedFailure::Unavailable("the feed connection ended".into()));
+                return Live::Failed(if subscription.fell_behind() {
+                    FeedFailure::Behind
+                } else {
+                    FeedFailure::Unavailable("the feed connection ended".into())
+                });
             }
         }
     }

@@ -16,7 +16,7 @@ use std::io::{self, BufReader};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -95,6 +95,7 @@ pub struct ClientSubscription {
     /// The log's head when it began.
     pub head: Cursor,
     rx: Receiver<SubscriptionMessage>,
+    behind: Arc<AtomicBool>,
 }
 
 impl ClientSubscription {
@@ -104,6 +105,57 @@ impl ClientSubscription {
             Ok(m) => Some(m),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => Some(SubscriptionMessage::Disconnected),
+        }
+    }
+
+    /// Whether the client stopped reading its connection because this
+    /// subscription's bound was reached (see [`Client::subscribe_bounded`]).
+    pub fn fell_behind(&self) -> bool {
+        self.behind.load(Ordering::SeqCst)
+    }
+}
+
+/// The reader thread's end of a subscription's channel.
+enum Route {
+    /// It holds whatever arrives until the consumer takes it.
+    Unbounded(Sender<SubscriptionMessage>),
+    /// It holds a fixed number of messages; `behind` is set by the first
+    /// one that does not fit.
+    Bounded {
+        tx: SyncSender<SubscriptionMessage>,
+        behind: Arc<AtomicBool>,
+    },
+}
+
+impl Route {
+    /// Hands `message` to the consumer, or says why the connection must
+    /// end. A consumer that went away has nothing to be told.
+    fn send(&self, message: SubscriptionMessage) -> Result<(), String> {
+        match self {
+            Self::Unbounded(tx) => {
+                let _unheard = tx.send(message);
+            }
+            Self::Bounded { tx, behind } => {
+                if let Err(TrySendError::Full(_)) = tx.try_send(message) {
+                    behind.store(true, Ordering::SeqCst);
+                    return Err("a subscriber fell behind its bound".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Tells the consumer that the connection closed. One whose channel is
+    /// full learns it when it has taken the rest, because the channel
+    /// closes too.
+    fn close(self) {
+        match self {
+            Self::Unbounded(tx) => {
+                let _unheard = tx.send(SubscriptionMessage::Disconnected);
+            }
+            Self::Bounded { tx, .. } => {
+                let _unheard = tx.try_send(SubscriptionMessage::Disconnected);
+            }
         }
     }
 }
@@ -156,8 +208,8 @@ struct State {
     pending: HashMap<u64, Pending>,
     /// A subscription's channel, by the request ID of its `event.subscribe`,
     /// until its result names the subscription.
-    waiting: HashMap<u64, Sender<SubscriptionMessage>>,
-    subs: HashMap<GeneralId, Sender<SubscriptionMessage>>,
+    waiting: HashMap<u64, Route>,
+    subs: HashMap<GeneralId, Route>,
     /// Where a provider's requests go, on a connection that asked to be one.
     provider: Option<Sender<ProviderInbound>>,
     closed: bool,
@@ -326,9 +378,40 @@ impl Client {
         self.call(Kind::Read, method::EVENT_READ, params)
     }
 
-    /// `event.subscribe`.
+    /// `event.subscribe`. Messages wait for the consumer without a bound:
+    /// one that may fall far behind uses [`Client::subscribe_bounded`].
     pub fn subscribe(&self, params: &SubscribeParams) -> Result<ClientSubscription, ClientError> {
         let (tx, rx) = mpsc::channel();
+        self.subscribe_over(params, Route::Unbounded(tx), rx, Arc::default())
+    }
+
+    /// `event.subscribe`, with at most `bound` messages (and at least one)
+    /// waiting for the consumer. Nothing is dropped from the middle: the
+    /// first message that does not fit ends the connection, and
+    /// [`ClientSubscription::fell_behind`] says so. The messages already
+    /// waiting are still delivered, in order; read on from the last one
+    /// taken, on a new connection.
+    pub fn subscribe_bounded(
+        &self,
+        params: &SubscribeParams,
+        bound: usize,
+    ) -> Result<ClientSubscription, ClientError> {
+        let (tx, rx) = mpsc::sync_channel(bound.max(1));
+        let behind = Arc::new(AtomicBool::new(false));
+        let route = Route::Bounded {
+            tx,
+            behind: Arc::clone(&behind),
+        };
+        self.subscribe_over(params, route, rx, behind)
+    }
+
+    fn subscribe_over(
+        &self,
+        params: &SubscribeParams,
+        route: Route,
+        rx: Receiver<SubscriptionMessage>,
+        behind: Arc<AtomicBool>,
+    ) -> Result<ClientSubscription, ClientError> {
         // The reader thread registers the channel when it reads the result,
         // before any batch for it. It finds the channel here.
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
@@ -345,7 +428,7 @@ impl Client {
                     reply: rtx,
                 },
             );
-            st.waiting.insert(id, tx);
+            st.waiting.insert(id, route);
         }
         let params =
             serde_json::to_value(params).map_err(|e| ClientError::Protocol(e.to_string()))?;
@@ -363,6 +446,7 @@ impl Client {
             id: r.subscription,
             head: r.head,
             rx,
+            behind,
         })
     }
 
@@ -425,15 +509,17 @@ fn read_loop(shared: &Shared, stream: UnixStream) {
     }
     // Its receiver then reads `Disconnected`.
     st.provider = None;
-    let subs: Vec<_> = st.subs.drain().map(|(_, tx)| tx).collect();
-    let waiting: Vec<_> = st.waiting.drain().map(|(_, tx)| tx).collect();
-    for tx in subs.into_iter().chain(waiting) {
-        let _unheard = tx.send(SubscriptionMessage::Disconnected);
+    let subs: Vec<_> = st.subs.drain().map(|(_, route)| route).collect();
+    let waiting: Vec<_> = st.waiting.drain().map(|(_, route)| route).collect();
+    for route in subs.into_iter().chain(waiting) {
+        route.close();
     }
 }
 
 /// One line from the kernel. `Err`: the kernel broke the wire, and nothing
-/// after it can be trusted, so the connection is closed.
+/// after it can be trusted, or a subscriber fell behind its bound, and
+/// skipping what it has no room for would lose events. Either way the
+/// connection is not read again.
 fn handle(shared: &Shared, line: &[u8]) -> Result<(), String> {
     match rpc::parse_incoming(line).ok_or("not a JSON-RPC 2.0 message")? {
         Incoming::Result { id, result } => answer(shared, &id, Ok(result)),
@@ -488,12 +574,12 @@ fn answer(shared: &Shared, id: &Value, result: Result<Value, ClientError>) -> Re
         .ok_or_else(|| format!("an answer to unknown request {n}"))?;
     let waiting = st.waiting.remove(&n);
     let result = match (p.kind, result, waiting) {
-        (Kind::Subscribe, Ok(v), Some(tx)) => {
+        (Kind::Subscribe, Ok(v), Some(route)) => {
             match serde_json::from_value::<SubscribeResult>(v.clone()) {
                 // Registered before the next line is read, so before any
                 // batch for it.
                 Ok(r) => {
-                    st.subs.insert(r.subscription, tx);
+                    st.subs.insert(r.subscription, route);
                     Ok(v)
                 }
                 Err(e) => Err(ClientError::Protocol(e.to_string())),
@@ -513,15 +599,15 @@ fn notify(shared: &Shared, m: &str, params: Value) -> Result<(), String> {
                 serde_json::from_value(params).map_err(|e| format!("event.batch: {e}"))?;
             // None: unsubscribed by this client; batches written before the
             // server saw the unsubscribe may still arrive.
-            if let Some(tx) = lock(&shared.state).subs.get(&b.subscription) {
-                let _unheard = tx.send(SubscriptionMessage::Batch(b.events));
+            if let Some(route) = lock(&shared.state).subs.get(&b.subscription) {
+                route.send(SubscriptionMessage::Batch(b.events))?;
             }
         }
         method::EVENT_END => {
             let e: EventEnd =
                 serde_json::from_value(params).map_err(|e| format!("event.end: {e}"))?;
-            if let Some(tx) = lock(&shared.state).subs.remove(&e.subscription) {
-                let _unheard = tx.send(SubscriptionMessage::End(e));
+            if let Some(route) = lock(&shared.state).subs.remove(&e.subscription) {
+                route.send(SubscriptionMessage::End(e))?;
             }
         }
         method::KERNEL_FAILING => {
@@ -529,11 +615,11 @@ fn notify(shared: &Shared, m: &str, params: Value) -> Result<(), String> {
                 serde_json::from_value(params).map_err(|e| format!("kernel.failing: {e}"))?;
             shared.failing.store(true, Ordering::SeqCst);
             let st = lock(&shared.state);
-            for tx in st.subs.values() {
-                let _unheard = tx.send(SubscriptionMessage::KernelFailing);
-            }
             if let Some(tx) = &st.provider {
                 let _unheard = tx.send(ProviderInbound::KernelFailing);
+            }
+            for route in st.subs.values() {
+                route.send(SubscriptionMessage::KernelFailing)?;
             }
         }
         other => {

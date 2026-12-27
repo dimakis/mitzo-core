@@ -3,9 +3,10 @@
 -- Each named service's place on the gateway's forwarded state feed: the
 -- last cursor it applied, written together with what it learned from it.
 -- This is **derived**: a pure function of the forwarded events up to that
--- cursor, so dropping it loses nothing. A named service starts from `start`
--- and rebuilds its view; the cursor itself is only where to resume, so it
--- does not need rebuilding. It is not backed up.
+-- cursor. While the log still holds its beginning, dropping it loses
+-- nothing: a named service starts from `start` and rebuilds its view. After
+-- a rotation it cannot, until the gateway offers each session's current
+-- state (src/feed.rs). It is not backed up.
 --
 -- kind: derived
 
