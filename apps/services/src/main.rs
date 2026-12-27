@@ -5,10 +5,12 @@
 //! mitzo-services serve --config FILE
 //! ```
 //!
-//! `serve` reads `FILE` (see the `config` module), applies the services
-//! schema's migrations — refusing to start against a store whose recorded
-//! versions it does not know — starts every named service the file names,
-//! and listens on the loopback control surface (see the `http` module).
+//! `serve` first runs itself again with a clean environment and no
+//! inherited descriptor (see the `boundary` module). It then reads `FILE`
+//! (see the `config` module), applies the services schema's migrations —
+//! refusing to start against a store whose recorded versions it does not
+//! know — starts every named service the file names, and listens on the
+//! loopback control surface (see the `http` module).
 //!
 //! Stopping it stops no turn: each named service is stopped cleanly (its
 //! feed session ends, its cursor stays), and nothing here has ever sent a
@@ -17,6 +19,7 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use mitzo_services::boundary;
 use mitzo_services::config::{self, Config};
 use mitzo_services::http;
 use mitzo_services::service::Registry;
@@ -48,8 +51,13 @@ async fn serve(cfg: Config) -> Result<(), String> {
         .await
         .map_err(|e| format!("bind {}: {e}", cfg.listen))?;
     let store = Store::postgres(cfg.database.clone(), diag.clone());
-    // Refuses a store whose recorded versions this build does not know.
-    store.migrate().await?;
+    // Refuses a store whose recorded versions this build does not know. A
+    // stop does not wait for it: what it has not committed is rolled back.
+    tokio::select! {
+        migrated = store.migrate() => migrated?,
+        _ = terminate.recv() => return Ok(()),
+        _ = interrupt.recv() => return Ok(()),
+    }
     let registry = Arc::new(Registry::new(
         &cfg,
         cfg.timing(),
@@ -90,7 +98,8 @@ fn stop_signal(kind: SignalKind) -> Result<Signal, String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        Some("serve") => config_path(&args)
+        Some("serve") => boundary::enter()
+            .and_then(|()| config_path(&args))
             .and_then(|p| config::load(&p))
             .and_then(|cfg| {
                 tokio::runtime::Builder::new_multi_thread()

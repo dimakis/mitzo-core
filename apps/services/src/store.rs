@@ -7,6 +7,12 @@
 //! sections 3.4 and 3.5), and the tests that check each role's rights run
 //! against PostgreSQL in CI.
 //!
+//! That split holds only for a process that connects as `mitzo_services`,
+//! so [`local_database`] refuses a connection string that names another
+//! role, or a server that is not on this machine, before anything connects;
+//! and every connection is checked again before it is used, for a role that
+//! has gained an administrator's right or a membership in another role.
+//!
 //! Every migration is idempotent and only goes forward. The store records
 //! the versions it has applied in `services.applied_migrations` (owned: the
 //! store's own bookkeeping), and the process refuses to start against a
@@ -18,10 +24,13 @@
 //! the single-file stand-in slice 1 asks for, as the gateway's is.
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use mitzo_client_events::{Cursor, Name};
 use tokio_postgres::NoTls;
+use tokio_postgres::config::Host;
 
 use crate::{Diagnostic, DiagnosticSink};
 
@@ -32,17 +41,57 @@ pub const MIGRATIONS: &[(&str, &str)] = &[(
 )];
 
 /// The longest a connection attempt may take.
-pub const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The PostgreSQL store over one connection string.
+/// The longest the migrations may take, waiting for their lock included.
+pub const MIGRATE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The services' own role.
+pub const ROLE: &str = "mitzo_services";
+
+/// Who the connection is, and whether that role has a right it should not
+/// have: an attribute that passes the schemas' rights, or a membership in
+/// any other role.
+const WHO: &str = "SELECT session_user::text, current_user::text, \
+     r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls, \
+     EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid) \
+     FROM pg_catalog.pg_roles r WHERE r.rolname = session_user";
+
+/// Reads a connection string, and refuses one that names another role than
+/// [`ROLE`] or a host that is not a local socket or a literal loopback
+/// address. The string is never part of the error: it may hold a password.
+pub fn local_database(text: &str) -> Result<tokio_postgres::Config, String> {
+    let config: tokio_postgres::Config = text
+        .parse()
+        .map_err(|_| "database is not a PostgreSQL connection string".to_owned())?;
+    if config.get_user() != Some(ROLE) {
+        return Err(format!("database must name user={ROLE}"));
+    }
+    let hosts = config.get_hosts();
+    let addresses = config.get_hostaddrs();
+    let local = hosts.iter().all(|h| match h {
+        Host::Unix(_) => true,
+        Host::Tcp(name) => name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()),
+    }) && addresses.iter().all(IpAddr::is_loopback);
+    if !local || (hosts.is_empty() && addresses.is_empty()) {
+        return Err(
+            "database must name a local socket's directory or a literal loopback address as its \
+             host: the connection is not encrypted"
+                .into(),
+        );
+    }
+    Ok(config)
+}
+
+/// The PostgreSQL store over one connection configuration.
 #[derive(Clone)]
 pub struct PgStore {
-    config: String,
+    config: Arc<tokio_postgres::Config>,
     diag: DiagnosticSink,
 }
 
 impl std::fmt::Debug for PgStore {
-    /// The connection string is not shown: it may hold a password.
+    /// The connection is not shown: it may hold a password.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PgStore").finish_non_exhaustive()
     }
@@ -58,10 +107,10 @@ pub enum Store {
 }
 
 impl Store {
-    /// A PostgreSQL store over `config` (a libpq-style connection string).
-    pub fn postgres(config: impl Into<String>, diag: DiagnosticSink) -> Self {
+    /// A PostgreSQL store over `config` (see [`local_database`]).
+    pub fn postgres(config: tokio_postgres::Config, diag: DiagnosticSink) -> Self {
         Store::Postgres(PgStore {
-            config: config.into(),
+            config: Arc::new(config),
             diag,
         })
     }
@@ -74,16 +123,37 @@ impl Store {
     /// Applies every migration, unless the store's recorded versions hold
     /// one this build does not know: it then refuses, having written
     /// nothing. The check and the migrations are one transaction under one
-    /// lock.
+    /// lock, and take at most [`MIGRATE_TIMEOUT`] once connected.
     pub async fn migrate(&self) -> Result<(), String> {
+        self.migrate_within(MIGRATE_TIMEOUT).await
+    }
+
+    /// [`Store::migrate`], with its own limit.
+    pub async fn migrate_within(&self, limit: Duration) -> Result<(), String> {
         let Store::Postgres(pg) = self else {
             return Ok(());
         };
-        let c = pg.client().await?;
-        c.batch_execute(
+        let c = pg.client().await.map_err(|e| format!("migrate: {e}"))?;
+        tokio::time::timeout(limit, Self::migrate_over(&c, limit))
+            .await
+            .unwrap_or_else(|_| Err(format!("migrate: not finished within {limit:?}")))
+    }
+
+    /// The migrations, over one connection. Dropping it rolls them back.
+    async fn migrate_over(c: &tokio_postgres::Client, limit: Duration) -> Result<(), String> {
+        // The server gives up first, so the error says what it waited for,
+        // and it does not go on waiting for a client that has gone.
+        let wait = (limit / 2).as_millis().max(1);
+        c.batch_execute(&format!(
             "BEGIN; \
-             SELECT pg_advisory_xact_lock(hashtext('mitzo-services')); \
-             CREATE TABLE IF NOT EXISTS services.applied_migrations ( \
+             SET LOCAL lock_timeout = {wait}; \
+             SET LOCAL statement_timeout = {wait}; \
+             SELECT pg_advisory_xact_lock(hashtext('mitzo-services'));"
+        ))
+        .await
+        .map_err(|e| format!("migrate: take the migration lock: {e}"))?;
+        c.batch_execute(
+            "CREATE TABLE IF NOT EXISTS services.applied_migrations ( \
                  version    text        PRIMARY KEY, \
                  applied_at timestamptz NOT NULL DEFAULT now() \
              );",
@@ -186,13 +256,18 @@ impl PgStore {
     /// page) and the store is local, so a held connection buys nothing and
     /// a server restart must not hold the process's threads.
     async fn client(&self) -> Result<Arc<tokio_postgres::Client>, String> {
-        let (client, connection) = tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            tokio_postgres::connect(&self.config, NoTls),
-        )
-        .await
-        .map_err(|_| format!("connect: no answer within {CONNECT_TIMEOUT:?}"))?
-        .map_err(|e| format!("connect: {e}"))?;
+        tokio::time::timeout(CONNECT_TIMEOUT, self.connect())
+            .await
+            .map_err(|_| format!("connect: no answer within {CONNECT_TIMEOUT:?}"))?
+    }
+
+    /// Connects, and checks who the connection is.
+    async fn connect(&self) -> Result<Arc<tokio_postgres::Client>, String> {
+        let (client, connection) = self
+            .config
+            .connect(NoTls)
+            .await
+            .map_err(|e| format!("connect: {e}"))?;
         let diag = self.diag.clone();
         tokio::spawn(async move {
             if let Err(e) = connection.await {
@@ -203,6 +278,22 @@ impl PgStore {
                 });
             }
         });
+        let who = client
+            .query_one(WHO, &[])
+            .await
+            .map_err(|e| format!("check the store's role: {e}"))?;
+        let (session, current): (String, String) = (who.get(0), who.get(1));
+        if session != ROLE || current != ROLE {
+            return Err(format!(
+                "the store's role is {session} acting as {current}, and must be {ROLE}"
+            ));
+        }
+        if who.get(2) || who.get(3) {
+            return Err(format!(
+                "the role {ROLE} is an administrator or a member of another role; it must have no \
+                 right but on its own schema (migrations/provision.sql)"
+            ));
+        }
         Ok(Arc::new(client))
     }
 }

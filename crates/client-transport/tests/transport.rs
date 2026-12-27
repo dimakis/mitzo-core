@@ -857,6 +857,61 @@ fn a_slow_subscriber_is_ended_lagged_and_resumes_with_nothing_lost() {
     assert_eq!(got + rest.events.len(), 50, "nothing lost");
 }
 
+/// A bounded subscription whose consumer takes nothing holds no more than
+/// its bound: the connection ends, the consumer is told why, and what it
+/// had no room for is read again from the last event it took.
+#[test]
+fn a_bounded_subscription_ends_at_its_bound_with_nothing_lost() {
+    const BOUND: usize = 2;
+    let rig = Rig::new();
+    let c = rig.owner();
+    let params = SubscribeParams {
+        after: After::Start,
+        filter: None,
+    };
+    let sub = c.subscribe_bounded(&params, BOUND).unwrap();
+    assert!(!sub.fell_behind());
+    let mut opened = 0;
+    while !c.is_closed() {
+        assert!(opened < 5_000, "the bound was never reached");
+        rig.open_session(&opened.to_string());
+        opened += 1;
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(sub.fell_behind());
+
+    let mut waiting = 0;
+    let mut got = Vec::new();
+    loop {
+        match sub.recv_timeout(WAIT) {
+            Some(SubscriptionMessage::Batch(b)) => {
+                waiting += 1;
+                got.extend(b);
+            }
+            Some(SubscriptionMessage::Disconnected) => break,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(waiting, BOUND, "no more than the bound was held");
+    let again = rig.owner();
+    let mut after = After::Cursor(got.last().unwrap().position);
+    loop {
+        let page = again
+            .read(&ReadParams {
+                after,
+                filter: None,
+                limit: None,
+            })
+            .unwrap();
+        got.extend(page.events);
+        after = page.next.into();
+        if page.next == page.head {
+            break;
+        }
+    }
+    assert_eq!(got, rig.source.all(), "nothing lost and nothing twice");
+}
+
 #[test]
 fn shutdown_ends_subscriptions_with_their_resume_point() {
     let rig = Rig::new();

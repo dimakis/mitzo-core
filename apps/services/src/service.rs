@@ -50,6 +50,8 @@ pub struct Timing {
     pub recv_tick: Duration,
     /// The wait between two connection attempts.
     pub retry_delay: Duration,
+    /// The most live batches that wait for a service that takes them slowly.
+    pub live_queue: usize,
 }
 
 /// The timing tests run with: fast ticks, no long waits.
@@ -60,6 +62,7 @@ impl Timing {
             call_timeout: Duration::from_secs(2),
             recv_tick: Duration::from_millis(10),
             retry_delay: Duration::from_millis(10),
+            live_queue: 64,
         }
     }
 }
@@ -335,10 +338,13 @@ fn supervise(
                 if stop.load(Ordering::Relaxed) {
                     break;
                 }
-                // Health shows the failure as long as it stands.
-                lock(&status).last_error = Some(format!("{}: {e}", e.code()));
+                // Health shows the failure as long as it stands. One that
+                // comes back after the service recovered is reported again.
+                let standing = lock(&status)
+                    .last_error
+                    .replace(format!("{}: {e}", e.code()));
                 let detail = e.to_string();
-                if reported.as_deref() != Some(detail.as_str()) {
+                if standing.is_none() || reported.as_deref() != Some(detail.as_str()) {
                     diag(Diagnostic {
                         stage: "feed",
                         code: e.code(),
