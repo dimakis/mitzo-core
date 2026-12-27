@@ -573,7 +573,10 @@ mod mac {
             &self,
             session: SessionId,
         ) -> Result<(), mitzo_claude_driver::KernelGone> {
-            self.drive(session, "transport ready", move |k, _now| {
+            self.drive(session, "transport ready", move |k, now| {
+                // What is due goes first: nothing queued under a grant or
+                // before a deadline that has passed leaves.
+                k.tick(now)?;
                 k.transport_ready(session, &Dest::Harness)
             })
             .map_err(|()| mitzo_claude_driver::KernelGone)

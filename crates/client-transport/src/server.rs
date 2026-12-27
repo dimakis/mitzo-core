@@ -13,7 +13,10 @@
 //!   is durable. The server writes nothing of its own.
 //! - **Going away changes nothing.** A closed connection ends its
 //!   subscriptions and nothing else: the server never sends the service a
-//!   command on a client's behalf.
+//!   command on a client's behalf. A provider's connection is the exception:
+//!   the service is told it is gone (row 29).
+//! - **A provider that breaks the protocol is not answered.** The service
+//!   hears what it broke, and the connection closes (section 3.7).
 //! - **A subscriber never slows the kernel.** Events come from the
 //!   [`Hub`]'s bounded buffers on the subscription's own thread; a slow
 //!   client is dropped by the hub (`event.end {lagged}`), not waited for.
@@ -32,12 +35,15 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use mitzo_client_events::hub::Delivery;
-use mitzo_client_events::{Filter, Hub, ReadRequest, SubscribeRequest, Subscription};
+use mitzo_client_events::{Filter, Hub, Name, ReadRequest, SubscribeRequest, Subscription};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::frame::{self, Line};
 use crate::ids::GeneralId;
+use crate::provider::{
+    self, NotApplied, ProviderAck, ProviderLink, ProviderMessage, ProviderService, Received,
+};
 use crate::rpc::{self, BadRequest, Request, RequestId};
 use crate::state::{StateRequest, StateResult};
 use crate::wire::{
@@ -88,6 +94,12 @@ pub trait Service: Send + Sync + 'static {
     /// subscription after it misses nothing.
     fn state(&self, caller: &CallerName, request: StateRequest)
     -> Result<StateResult, ReadRefusal>;
+
+    /// The provider side, if this service has one. Without it a connection
+    /// that authenticates as a provider can only send commands.
+    fn providers(&self) -> Option<&dyn ProviderService> {
+        None
+    }
 }
 
 /// An unexpected failure, for the kernel's diagnostics. Carries no content
@@ -518,6 +530,112 @@ struct Session {
     caller: Option<CallerName>,
     /// The connection's revocation gate (see [`Gate`]).
     revoked: Arc<Gate>,
+    /// A provider's connection: its link to the service.
+    linked: Option<Linked>,
+}
+
+/// What to do with a line that was read.
+enum Outcome {
+    /// Write this answer.
+    Answer(Value),
+    /// The answer is already written (a subscription's result).
+    Written,
+    /// Close the connection with no answer.
+    Close,
+}
+
+/// A provider's connection, from the service's `connected` to its `lost`.
+/// Dropped when the connection's thread ends, however it ends.
+struct Linked {
+    inner: Arc<Inner>,
+    name: Name,
+    link: ProviderLink,
+    writer: Option<JoinHandle<()>>,
+}
+
+impl Linked {
+    /// Tells the service. The writer is not running yet, so what the service
+    /// sends meanwhile waits until the authentication is answered.
+    fn connect(
+        inner: &Arc<Inner>,
+        name: &Name,
+        link: ProviderLink,
+        service: &dyn ProviderService,
+    ) -> Result<Self, NotApplied> {
+        service.connected(name, link.clone())?;
+        Ok(Self {
+            inner: Arc::clone(inner),
+            name: name.clone(),
+            link,
+            writer: None,
+        })
+    }
+
+    /// Starts writing what the service sends, once the authentication's
+    /// answer is written.
+    fn start(&mut self, writer: &Arc<Writer>) -> io::Result<()> {
+        if self.writer.is_some() {
+            return Ok(());
+        }
+        let (inner, name) = (Arc::clone(&self.inner), self.name.clone());
+        let (link, writer) = (self.link.clone(), Arc::clone(writer));
+        let t = thread::Builder::new()
+            .name(format!("transport-provider-{}", link.connection()))
+            .spawn(move || run_link(&inner, &name, &link, &writer))?;
+        self.writer = Some(t);
+        Ok(())
+    }
+}
+
+impl Drop for Linked {
+    fn drop(&mut self) {
+        let id = self.link.connection();
+        close_link(&self.inner, &self.link);
+        if let Some(t) = self.writer.take()
+            && t.join().is_err()
+        {
+            self.inner
+                .report("provider", "thread_panicked", id, String::new());
+        }
+        if let Some(p) = self.inner.service.providers() {
+            p.lost(&self.name, id);
+        }
+    }
+}
+
+fn close_link(inner: &Inner, link: &ProviderLink) {
+    if let Err(e) = link.close() {
+        inner.report(
+            "connection_close",
+            "shutdown_failed",
+            link.connection(),
+            e.to_string(),
+        );
+    }
+}
+
+/// Writes the service's requests to a provider until its link closes.
+fn run_link(inner: &Inner, name: &Name, link: &ProviderLink, writer: &Writer) {
+    while let Some(request) = link.next() {
+        if let Err(e) = writer.send(&request.notification()) {
+            // A connection that is already closing is not a failure.
+            if !link.is_closed() {
+                inner.report(
+                    "connection_write",
+                    "write_failed",
+                    link.connection(),
+                    e.to_string(),
+                );
+            }
+            close_link(inner, link);
+            return;
+        }
+        if link.written()
+            && let Some(p) = inner.service.providers()
+        {
+            p.ready(name, link.connection());
+        }
+    }
 }
 
 fn run_conn(
@@ -532,6 +650,7 @@ fn run_conn(
         id,
         caller: None,
         revoked,
+        linked: None,
     };
     loop {
         let line = match frame::read_line(&mut reader, inner.config.max_line) {
@@ -544,6 +663,15 @@ fn run_conn(
                     id,
                     format!("a line passed {} bytes; closing", inner.config.max_line),
                 );
+                if let Some(l) = &session.linked {
+                    let violation = ProviderMessage::Invalid {
+                        op: None,
+                        detail: "a line over the bound",
+                    };
+                    // Never answered: the connection closes either way.
+                    let _closed =
+                        provider_message(inner, l, &session.revoked, &Value::Null, violation);
+                }
                 return;
             }
             Err(e) => {
@@ -553,9 +681,26 @@ fn run_conn(
                 return;
             }
         };
-        let answer = match rpc::parse_request(&line) {
-            Err(BadRequest::Parse) => rpc::parse_error(),
-            Err(BadRequest::Invalid { id: rid, why }) => match session.caller {
+        let request = match &session.linked {
+            None => rpc::parse_request(&line),
+            Some(l) => match provider::receive(&line) {
+                Received::Ordinary(r) => r,
+                Received::Provider(rid, message) => {
+                    match provider_message(inner, l, &session.revoked, &rid, message) {
+                        Some(answer) => {
+                            if send_answer(inner, writer, id, &answer).is_err() {
+                                return;
+                            }
+                            continue;
+                        }
+                        None => return,
+                    }
+                }
+            },
+        };
+        let outcome = match request {
+            Err(BadRequest::Parse) => Outcome::Answer(rpc::parse_error()),
+            Err(BadRequest::Invalid { id: rid, why }) => Outcome::Answer(match session.caller {
                 None => caller_refusal(&rid, CallerRefusalCode::Unauthenticated),
                 Some(_) => command_refusal(
                     &rid,
@@ -564,18 +709,69 @@ fn run_conn(
                         detail: Some(why.into()),
                     },
                 ),
-            },
-            Ok(req) => match dispatch(inner, &mut session, writer, req) {
-                Some(a) => a,
-                // Already written (a subscription's result).
-                None => continue,
-            },
+            }),
+            Ok(req) if req.method == method::AUTHENTICATE => authenticate(inner, &mut session, req),
+            Ok(req) => {
+                dispatch(inner, &session, writer, req).map_or(Outcome::Written, Outcome::Answer)
+            }
         };
-        if let Err(e) = writer.send(&answer) {
-            inner.report("connection_write", "write_failed", id, e.to_string());
+        match outcome {
+            Outcome::Answer(a) => {
+                if send_answer(inner, writer, id, &a).is_err() {
+                    return;
+                }
+            }
+            Outcome::Written => {}
+            Outcome::Close => return,
+        }
+        if let Some(l) = &mut session.linked
+            && let Err(e) = l.start(writer)
+        {
+            inner.report("provider", "thread_failed", id, e.to_string());
             return;
         }
     }
+}
+
+/// Writes an answer. A failure is reported and ends the connection.
+fn send_answer(inner: &Inner, writer: &Writer, conn: u64, answer: &Value) -> io::Result<()> {
+    writer.send(answer).inspect_err(|e| {
+        inner.report("connection_write", "write_failed", conn, e.to_string());
+    })
+}
+
+/// A provider's own message, or its violation. The answer, or `None` to
+/// close the connection with none: after a violation, when the kernel closed
+/// the link over what the message said, and when the kernel did not finish
+/// with it.
+fn provider_message(
+    inner: &Inner,
+    linked: &Linked,
+    gate: &Gate,
+    rid: &RequestId,
+    message: ProviderMessage,
+) -> Option<Value> {
+    // As for any request (see `dispatch`).
+    let _running = gate.running.read().unwrap_or_else(PoisonError::into_inner);
+    if gate.revoked.load(Ordering::SeqCst) {
+        return Some(caller_refusal(rid, CallerRefusalCode::Unauthenticated));
+    }
+    let violation = matches!(message, ProviderMessage::Invalid { .. });
+    let conn = linked.link.connection();
+    let service = inner.service.providers()?;
+    if let Err(NotApplied) = service.message(&linked.name, conn, message) {
+        inner.report(
+            "provider",
+            "message_not_applied",
+            conn,
+            "the kernel did not finish with a provider's message; closing with no answer".into(),
+        );
+        return None;
+    }
+    if violation || linked.link.is_closed() {
+        return None;
+    }
+    Some(rpc::result(rid, to_value(&ProviderAck {})))
 }
 
 fn caller_refusal(id: &RequestId, code: CallerRefusalCode) -> Value {
@@ -600,14 +796,11 @@ fn invalid(detail: impl Into<String>) -> CommandRefusal {
 /// The answer to one request, or `None` if it was already written.
 fn dispatch(
     inner: &Arc<Inner>,
-    session: &mut Session,
+    session: &Session,
     writer: &Arc<Writer>,
     req: Request,
 ) -> Option<Value> {
     let rid = &req.id;
-    if req.method == method::AUTHENTICATE {
-        return Some(authenticate(inner, session, req));
-    }
     let Some(caller) = session.caller.clone() else {
         // Step 1: nothing else is read before authenticating.
         return Some(caller_refusal(rid, CallerRefusalCode::Unauthenticated));
@@ -650,6 +843,10 @@ fn dispatch(
             }
             rpc::result(rid, to_value(&UnsubscribeResult {}))
         }
+        // A provider's own messages, from a caller that is not one.
+        method::PROVIDER_RESULT | method::PROVIDER_QUERY_ANSWER => {
+            command_refusal(rid, CommandRefusal::new(CommandRefusalCode::Forbidden))
+        }
         other => match StateRequest::decode(other, req.params) {
             Some(Ok(request)) => match inner.service.state(&caller, request) {
                 Ok(result) => match result.to_value() {
@@ -670,16 +867,17 @@ fn dispatch(
     })
 }
 
-fn authenticate(inner: &Arc<Inner>, session: &mut Session, req: Request) -> Value {
+fn authenticate(inner: &Arc<Inner>, session: &mut Session, req: Request) -> Outcome {
     let rid = &req.id;
+    let refused = |code| Outcome::Answer(caller_refusal(rid, code));
     if session.caller.is_some() {
-        return caller_refusal(rid, CallerRefusalCode::AlreadyAuthenticated);
+        return refused(CallerRefusalCode::AlreadyAuthenticated);
     }
     let Ok(params) = serde_json::from_value::<AuthenticateParams>(req.params) else {
-        return caller_refusal(rid, CallerRefusalCode::Unauthenticated);
+        return refused(CallerRefusalCode::Unauthenticated);
     };
     if !params.check() {
-        return caller_refusal(rid, CallerRefusalCode::Unauthenticated);
+        return refused(CallerRefusalCode::Unauthenticated);
     }
     // Checked and recorded under one lock, so a revocation either sees this
     // connection or happened before the check (Server::revoke_credential).
@@ -695,23 +893,63 @@ fn authenticate(inner: &Arc<Inner>, session: &mut Session, req: Request) -> Valu
             session.id,
             format!("caller {} was refused", params.caller),
         );
-        return caller_refusal(rid, CallerRefusalCode::Unauthenticated);
+        return refused(CallerRefusalCode::Unauthenticated);
     };
     let Some(c) = conns.get_mut(&session.id) else {
         // Closed meanwhile.
-        return caller_refusal(rid, CallerRefusalCode::Unauthenticated);
+        return refused(CallerRefusalCode::Unauthenticated);
     };
     c.credential = Some(ok.credential);
+    let control = c.control.try_clone();
     drop(conns);
+    if let CallerName::Provider(name) = &params.caller
+        && let Some(service) = inner.service.providers()
+    {
+        let control = match control {
+            Ok(s) => s,
+            Err(e) => {
+                inner.report(
+                    "provider",
+                    "control_clone_failed",
+                    session.id,
+                    e.to_string(),
+                );
+                return Outcome::Close;
+            }
+        };
+        // Held as for a request: a revocation that began before this is
+        // seen here, and a later one waits, then closes the connection.
+        let _running = session
+            .revoked
+            .running
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        if session.revoked.revoked.load(Ordering::SeqCst) {
+            return refused(CallerRefusalCode::Unauthenticated);
+        }
+        let link = ProviderLink::new(session.id, control);
+        match Linked::connect(inner, name, link, service) {
+            Ok(l) => session.linked = Some(l),
+            Err(NotApplied) => {
+                inner.report(
+                    "provider",
+                    "connection_not_applied",
+                    session.id,
+                    "the kernel did not take the connection; closing".into(),
+                );
+                return Outcome::Close;
+            }
+        }
+    }
     session.caller = Some(params.caller.clone());
-    rpc::result(
+    Outcome::Answer(rpc::result(
         rid,
         to_value(&AuthenticateResult {
             caller: params.caller,
             owner: ok.owner,
             generation: ok.generation,
         }),
-    )
+    ))
 }
 
 fn read(inner: &Inner, conn: u64, caller: &CallerName, rid: &RequestId, params: Value) -> Value {
