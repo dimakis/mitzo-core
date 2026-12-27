@@ -811,10 +811,10 @@ Mitzo's own tools, not the harness's shell and file tools.
    a sentence or two. A rule the kernel already enforces (approval, mode,
    scope) is not repeated in it.
 4. **About five tools are loaded up front**, and the agent finds the rest
-   by search. Slice 15 marks each entry of the table with which it is. The
-   mark does nothing alone: the kernel's launch plan has to act on it, which
-   is an ask of the kernel (section 10). Until it does, and on a harness
-   with no tool search, every tool is loaded, so none is out of reach.
+   by search. Slice 15 marks each entry of the table with which it is, and
+   turns loading on demand on, as set out below. Until then, and on a
+   harness with no tool search, every tool is loaded, so none is out of
+   reach.
 5. **Results are short, and long output goes to a file** that the agent
    reads in parts. For something already stored, such as an artifact, that
    is the tool's own ranged read (section 3.6). For output stored nowhere,
@@ -844,10 +844,35 @@ points, not measurements. A pull request may change one if it says why.
 that adds a tool names the task it is for, and says why no existing tool
 covers it.
 
-**What needs a model.** Rule 6's evaluation runs before the owner uses the
-table daily, and again when a change adds an area or changes what is loaded
+**What needs a model.** Rule 6's evaluation runs before loading on demand is
+switched on, and again when a change adds an area or changes what is loaded
 up front. It is not in CI. Each run needs the owner's approval, naming the
 model and the account.
+
+**Turning loading on demand on.** Claude Code 2.1.322 searches for tools only
+if its own `ToolSearch` tool is in the launch plan's tool list. Today's plan
+leaves it out, so every Mitzo tool is loaded. Runs against a local stub, with
+no model call, showed this:
+
+- With today's list, no search is offered, and setting
+  `ENABLE_TOOL_SEARCH=true` does not change that.
+- With `ToolSearch` added, a request lists the other tools by name only, and
+  a search adds the definition of what it found.
+- A Mitzo tool marked `anthropic/alwaysLoad` in its `_meta` is loaded up
+  front.
+- The hook that gates each tool call runs for `ToolSearch` too.
+
+Slice 15 turns it on, and no earlier change does, under these conditions:
+
+- One change covers the launch plan's tool list, the kernel's tool table and
+  gate, and the marks of rule 4. The launch plan is in `crates/admission`,
+  which is protected, so that pull request needs the owner's approval.
+- The relay already lets a search's result through.
+- Rule 6's evaluation has been run on that change before it is switched on.
+  A smaller request is not enough evidence: a search costs one more request,
+  and the agent may miss a tool.
+- The manifest's digest changes, so admission is recorded again on that
+  commit, after line 2.5 of `mvp.md` has been recorded.
 
 ## 4. Surfaces
 
@@ -2040,7 +2065,7 @@ a stub model.**
 
 | # | Slice | Acceptance tests |
 |---|---|---|
-| 15 | **Services as a provider**: the tool table with each tool's class and marks; idempotency by operation ID | A handler killed after its effect and called again has one effect. While services are down, a tool call is denied as the kernel specifies and the turn goes on. A tool missing from the table cannot be called. The table follows the rules of section 3.11, and that section's test over the whole table is in CI and fails on a planted entry for each thing it checks. |
+| 15 | **Services as a provider**: the tool table with each tool's class and marks; idempotency by operation ID | A handler killed after its effect and called again has one effect. While services are down, a tool call is denied as the kernel specifies and the turn goes on. A tool missing from the table cannot be called. The table follows the rules of section 3.11, and that section's test over the whole table is in CI and fails on a planted entry for each thing it checks. Loading on demand is turned on under that section's conditions. |
 | 16 | **Work-item tools** | A change against a stale revision returns a typed conflict. A write made by today's app in between is never overwritten. A result over the bound is cut, and a ranged read returns the rest. Neither process opens the service's store. |
 | 17 | **Knowledge** | The digest in the launch record equals the digest of the compiled instructions. A new publication reaches the next instance and not a running one. With no verified publication, opening says so. The read tool names the revision it answered from. |
 | 18 | **The session inbox** | A hand-over, read, list, cancel or removal from a caller that is not authenticated is refused, and the orchestrator can make those five requests and no other; the orchestrator's credential is refused on the gateway's channel, and the gateway's on the orchestrator's interface. A hand-over repeated with the same key returns the same row, also after a restart of either side. A hand-over the inbox will not take is refused with its reason and stores nothing. A hand-over over its creator's limit for a group and a session is refused with that reason, also when two arrive together. A read by key answers "no such row" for a key never handed over, and the row's state otherwise. A cancel of a key with no row is recorded, and a later hand-over for that key is refused. A cancel answers prevented, already delivered or delivery unknown, and the same again when repeated. Removing a group refuses every later hand-over that names the old generation and lists what became of each row. A cancel and a hand-over for one key, raced, never both succeed. A row with unknown delivery counts against its creator's limit until it settles. A wake for a session whose budget is spent is refused by the kernel and the row shows that reason; the inbox makes no budget test of its own. A row is delivered once, across a crash at every step, including one between the kernel admitting a command and the receipt being recorded: the stored command is repeated exactly and gets its original receipt. After a busy or stale refusal the next attempt has a new ID. A row with a check is asked before every attempt, and the answer and the stored command are one write: a rule that changes while a row waits stops the delivery, and killing services between the answer and the send leaves either both or neither. An attempt killed after it was stored and before it was handed over is cancelled on "drop" with nothing unknown. An attempt paused between being stored and being handed over, while a stop drops its row and restarts a recipient that had no instance, is refused at the hand-over and never sent. One killed after its hand-over was recorded is asked about again: "go" repeats the stored command exactly; "drop" sends nothing and leaves the row "delivery unknown" until its answer arrives, or its fence has passed and the repeat returns the original receipt or a refusal. For a turn the fence is the session revision. For a steer it is its turn: while the named turn runs, a dropped steer stays "delivery unknown" and is not repeated, whatever the session revision; it settles when that turn ends or its instance is gone. A mode change settles neither: it moves the policy revision and not the session revision, and a dropped turn or steer stays "delivery unknown" across it. A row that waits behind a turn the kernel made from a leftover steer is delivered after that turn. A key cancelled with the answer "prevented" is never delivered. A closed recipient refuses and the sender's row says why. A row with a time is delivered at that time with a service origin. A hold sent by the gateway stops delivery until it is lifted. Services restart and the inbox is ready before the gateway has reconnected: nothing is handed over until the exchange with the gateway completes, the stop made meanwhile is applied first, and the stored attempt does not leave. With the channel to the gateway down, nothing is handed over, and running turns go on. No row is steered while an earlier steer in that turn is pending. With nothing changing, services make no call to the kernel for an hour of test time. |
@@ -2095,7 +2120,7 @@ decisions, recorded in that revision.
 | An approval held for its whole policy time, checked on the pinned harness | Section 4.3 recommends a day | Answered: the admission suite holds an approval for a stated time, and a manifest's approval expiry may be set no longer than the hold its admission showed to work. So a day's expiry needs a day's hold at admission, and a first admission on a shorter hold caps the expiry at that. |
 | A statement of whether the owner's own chats may run before the release gate | Section 8.1 | Decided by the owner: yes, for a prototype manifest that has passed every suite but the network one, with no network but the model relay. The release gate does not move. |
 | A way to learn whether a command was admitted without sending it again | Section 5.1: a row left "delivery unknown" | Adopted: every event that a command's step wrote carries the command's ID |
-| The manifest's tool table carries each Mitzo tool's "loaded up front" mark, and the launch plan loads the others on demand where the harness can | Rule 4 of section 3.11 | Not there. Claude Code 2.1.322 loads tools on demand once its own `ToolSearch` tool is in the launch plan's tool list, which today's plan leaves out (seen against a stub). The relay's allowlist also has no entry for the `tool_reference` blocks a search returns. Not yet looked at for Codex. |
+| The manifest's tool table carries each Mitzo tool's "loaded up front" mark, and the launch plan loads the others on demand where the harness can | Rule 4 of section 3.11 | Not there. Slice 15 adds it, under the conditions in section 3.11. The relay's allowlist has no entry yet for the `tool_reference` blocks a search returns; that comes first. Not yet looked at for Codex. |
 | One owner command that stops every session | Sections 3.8 and 4.5 | No single command; one that fenced new work as well would need its own decision. A restart that only stops names the instance it ends in place of the session revision, so a busy session cannot outrun it. "Stop all agents" is a batch of those, one for each session, each with its own answer: best effort, and not a fence (section 4.5). |
 
 **Of the orchestrator.** Its commands and events reachable by the gateway;
@@ -2218,7 +2243,8 @@ says where this document follows it.
   that is stored nowhere into a file the session can read is not designed.
   The numbers its test uses (300 characters, 8,000 bytes, five tools) are
   starting points, not measurements. Whether an agent finds the tools that
-  are not loaded has not been tried with a model.
+  are not loaded has not been tried with a model, and has to be before slice
+  15 switches loading on demand on.
 - **This document follows revision 20 of the kernel design note**, accepted
   by the owner on 2026-12-11, at commit 2e4f6ef0. Its author read revision
   19's sections on what version 1 is, turns and sessions, admitting a
