@@ -321,15 +321,27 @@ pub const CLAUDE_CODE_2_1_322_SUBAGENT: Widening = Widening {
     ..Widening::EMPTY
 };
 
+/// Claude Code 2.1.322, compacting with an Opus or Sonnet main model, by
+/// `/compact` or automatically: the request for the summary carries one more
+/// beta. With Haiku it does not. The beta lets a refused request's response
+/// carry a one-time credit for a retry on another model. It selects neither:
+/// presenting the credit needs the `fallback_credit_token` field, and the
+/// retry another model, and the relay refuses both.
+pub const CLAUDE_CODE_2_1_322_COMPACT: Widening = Widening {
+    name: "claude-code-2.1.322/compact",
+    betas: &["fallback-credit-2026-06-01"],
+    ..Widening::EMPTY
+};
+
 /// Claude Code 2.1.322 as captured by `tests/claude_code_capture.rs` against
 /// a stub; the captured shape is recorded in
 /// `tests/fixtures/claude-code-2.1.322.json` and checked on every test run.
 /// Each part names the scenario that needed it. These scenarios needed
-/// nothing beyond the base part: a Sonnet main model with a `Bash` call (no
-/// side call to another model was seen); reading a local PNG (an `image`
-/// block with a `base64` source, allowed by default). A turn reporting a
-/// nearly full context did not provoke automatic compaction, so that path is
-/// not captured.
+/// nothing beyond the base part: an Opus or Sonnet main model with a `Bash`
+/// call (no side call to another model was seen); reading a local PNG (an
+/// `image` block with a `base64` source, allowed by default). Automatic
+/// compaction needs a launch setting the capture does not use; the admission
+/// suites' `5.compaction` shows it passing this profile.
 pub const CLAUDE_CODE_2_1_322: Profile = Profile {
     name: "claude-code-2.1.322",
     provider: Provider::AnthropicMessages,
@@ -337,6 +349,7 @@ pub const CLAUDE_CODE_2_1_322: Profile = Profile {
         &CLAUDE_CODE_2_1_322_BASE,
         &CLAUDE_CODE_2_1_322_SDK,
         &CLAUDE_CODE_2_1_322_SUBAGENT,
+        &CLAUDE_CODE_2_1_322_COMPACT,
     ],
 };
 
@@ -849,6 +862,20 @@ mod tests {
                 !w.block_types
                     .iter()
                     .any(|b| b.starts_with("input_image") || b.starts_with("input_file")),
+                "{}",
+                w.name
+            );
+        }
+        // No widening lets a request name a fallback model or present the
+        // credit of a refused one.
+        for w in PROFILES.iter().flat_map(|p| p.parts.iter()) {
+            for f in ["fallback", "fallbacks", "fallback_credit_token"] {
+                assert!(!w.fields.contains(&f), "{}: {f}", w.name);
+            }
+            assert!(
+                !w.betas
+                    .iter()
+                    .any(|b| b.starts_with("server-side-fallback")),
                 "{}",
                 w.name
             );

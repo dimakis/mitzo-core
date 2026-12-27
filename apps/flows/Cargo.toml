@@ -1,0 +1,16 @@
+[package]
+name = "mitzo-flows"
+description = "Flow definitions (docs/flows.md): parse and validate a definition, its canonical form and digest, and the change between two versions with widening changes marked"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mitzo-crypto-provider = { path = "../../crates/crypto-provider" }
+serde_json = "1"
+toml = { version = "0.8", default-features = false, features = ["parse"] }

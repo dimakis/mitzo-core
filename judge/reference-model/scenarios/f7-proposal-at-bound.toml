@@ -1,0 +1,58 @@
+format = 1
+id = "f7-proposal-at-bound"
+row = "F7"
+title = "At the store's bound a new proposal is denied capacity, with no effect and no record"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+# A native call that policy allows.
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness deny c1 hook capacity"] }
+
+# A Mitzo tool's in-band call: no invoke reaches the provider.
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["harness deny c2 inband capacity"] }
+
+# A call policy would ask about: no approval is raised.
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Bash" }
+expect = { sent = ["harness deny c3 hook capacity"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "none" }
+
+[[step]]
+action = "observe.op"
+input = { call = "c2" }
+expect = { state = "none" }
+
+[[step]]
+action = "observe.op"
+input = { call = "c3" }
+expect = { state = "none" }
+
+[[step]]
+action = "observe.counter"
+input = { name = "refused_capacity" }
+expect = { count = 3 }

@@ -34,6 +34,16 @@ pub mod method {
     pub const EVENT_END: &str = "event.end";
     /// Notification: `kernel.failing`.
     pub const KERNEL_FAILING: &str = "kernel.failing";
+    /// Notification to a provider: `provider.invoke`.
+    pub const PROVIDER_INVOKE: &str = "provider.invoke";
+    /// Notification to a provider: `provider.cancel`.
+    pub const PROVIDER_CANCEL: &str = "provider.cancel";
+    /// Notification to a provider: `provider.query`.
+    pub const PROVIDER_QUERY: &str = "provider.query";
+    /// A provider's request: `provider.result`.
+    pub const PROVIDER_RESULT: &str = "provider.result";
+    /// A provider's request: `provider.query_answer`.
+    pub const PROVIDER_QUERY_ANSWER: &str = "provider.query_answer";
 }
 
 /// A present optional member must not be `null`: absent and `null` are

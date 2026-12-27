@@ -1,7 +1,7 @@
 format = 1
 id = "turn-cancel-no-effect"
 row = "T8"
-title = "A cancel of a turn that is cancelling or ended has no effect; one naming an older turn is stale"
+title = "A cancel of a turn that is cancelling or ended has no effect; one naming another turn is stale while a turn is current, and has no effect once none is"
 
 [[step]]
 action = "start"
@@ -20,6 +20,12 @@ action = "turn.cancel"
 input = { turn = "t1" }
 expect = { reply = "no_effect" }
 
+# t1 is cancelling, so it is the current turn: naming another is stale.
+[[step]]
+action = "turn.cancel"
+input = { turn = "t0" }
+expect = { reply = "stale" }
+
 [[step]]
 action = "harness.turn_result"
 input = { error = true }
@@ -33,10 +39,11 @@ action = "turn.cancel"
 input = { turn = "t1" }
 expect = { reply = "no_effect" }
 
+# No turn is current any more (section 3.6, step 6).
 [[step]]
 action = "turn.cancel"
 input = { turn = "t0" }
-expect = { reply = "stale" }
+expect = { reply = "no_effect" }
 
 [[step]]
 action = "observe.log"

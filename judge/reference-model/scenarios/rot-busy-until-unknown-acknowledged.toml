@@ -1,0 +1,61 @@
+format = 1
+id = "rot-busy-until-unknown-acknowledged"
+row = "ROT-allowed"
+title = "An unknown outcome blocks a rotation until the owner acknowledges it"
+
+[[step]]
+action = "config"
+input = { provider_deadline = 1000 }
+expect = { ok = true }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+# Row 14: the last request to cancel. It is only a request.
+[[step]]
+action = "session.close"
+input = { session = "s1" }
+expect = { reply = "ok", sent = ["mitzo cancel c1"] }
+
+[[step]]
+action = "containment.report"
+input = { session = "s1", result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 1000 }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "outcome_unknown" }
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "busy" }
+
+[[step]]
+action = "op.acknowledge"
+input = { call = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "ok" }

@@ -103,6 +103,24 @@ jobs:
           MITZO_GATEWAY_TEST_DATABASE: host=localhost port=5432 user=postgres dbname=postgres
         run: cargo test -p mitzo-gateway --locked -- --ignored
 
+      # The services process's store and its checks of each role's rights
+      # (the gateway's role reads its schema and cannot write it, its own
+      # role has no right on the gateway's). The guard keys on the tests
+      # themselves, not on the package name: the step runs whenever any Rust
+      # source under apps/ or crates/ reads MITZO_SERVICES_TEST_DATABASE, so
+      # a renamed, moved or dropped mitzo-services package fails here at -p
+      # instead of passing with nothing run. It skips only while no such
+      # tests exist.
+      - name: Services store (PostgreSQL)
+        env:
+          MITZO_SERVICES_TEST_DATABASE: host=localhost port=5432 user=postgres dbname=postgres
+        run: |
+          if grep -rqsF --include='*.rs' MITZO_SERVICES_TEST_DATABASE apps crates; then
+            cargo test -p mitzo-services --locked -- --ignored
+          else
+            echo "no tests read MITZO_SERVICES_TEST_DATABASE yet; skipping"
+          fi
+
       # The judge's runner is its own workspace under judge/,
       # so the workspace steps above do not cover it.
       - name: Judge runner (format, clippy, tests)
@@ -246,11 +264,11 @@ jobs:
       # Formatting does not depend on the platform; Linux has checked it.
       - name: Clippy
         if: steps.scope.outputs.kernel == 'true'
-        run: cargo clippy --workspace --exclude mitzo-gateway --exclude mitzo-maintenance --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --exclude mitzo-gateway --exclude mitzo-maintenance --exclude mitzo-flows --exclude mitzo-services --all-targets --locked -- -D warnings
 
       - name: Test
         if: steps.scope.outputs.kernel == 'true'
-        run: cargo test --workspace --exclude mitzo-gateway --exclude mitzo-maintenance --locked
+        run: cargo test --workspace --exclude mitzo-gateway --exclude mitzo-maintenance --exclude mitzo-flows --exclude mitzo-services --locked
 
       # The Judge runs on Linux, so its entry point and containment are tested
       # in the Linux job only.
@@ -261,8 +279,10 @@ jobs:
   # in, checks session.open against scripts/smoke/expect.json, reads events
   # by cursor, restarts the daemon, and reads again from the saved cursor.
   # Linux, on every pull-request event: the daemon and the gateway both run
-  # here. The smoke gives the daemon no launcher section, so session.open is
-  # refused self_test, as scripts/smoke/expect.json says.
+  # here. Linux has no containment, so session.open is refused self_test.
+  # The macOS path (a launcher section, so the open is admitted and a real
+  # contained session runs) is not run in CI: the owner runs
+  # scripts/smoke.sh on the Mac.
   e2e-smoke:
     name: e2e smoke
     runs-on: ubuntu-latest

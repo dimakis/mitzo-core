@@ -345,8 +345,8 @@ impl Transport for DriverTransport {
                     Err(TrySendError::Disconnected(_)) => Delivery::Full,
                 }
             }
-            // This build has no provider connections: a provider's actions
-            // stay queued in the kernel's send gate.
+            // The driver has no provider connections: the daemon carries a
+            // provider's actions itself. Any that reach here stay queued.
             (Dest::Provider(_), _) => Delivery::Full,
             (Dest::Harness, Outbound::Provider(_)) => {
                 self.inner.diagnose(

@@ -1,0 +1,92 @@
+format = 1
+id = "rot-busy-while-a-session-lives"
+row = "ROT-allowed"
+title = "A rotation is refused busy until every session is closed or abandoned"
+
+[[step]]
+action = "session.open"
+expect = { reply = "ok" }
+
+# opening
+[[step]]
+action = "store.rotate"
+expect = { reply = "busy" }
+
+[[step]]
+action = "launch.ready"
+expect = {}
+
+# open
+[[step]]
+action = "store.rotate"
+expect = { reply = "busy" }
+
+[[step]]
+action = "session.restart"
+expect = { reply = "ok" }
+
+# stopping
+[[step]]
+action = "store.rotate"
+expect = { reply = "busy" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+# quiesced: it can reopen
+[[step]]
+action = "store.rotate"
+expect = { reply = "busy" }
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }
+
+[[step]]
+action = "session.open"
+input = { session = "s2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "launch.ready"
+input = { session = "s2" }
+expect = {}
+
+[[step]]
+action = "session.restart"
+input = { session = "s2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { session = "s2", result = "unavailable" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+# unavailable
+[[step]]
+action = "store.rotate"
+expect = { reply = "busy" }
+
+# A refused rotation writes nothing.
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "session.abandon"
+input = { session = "s2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "ok" }

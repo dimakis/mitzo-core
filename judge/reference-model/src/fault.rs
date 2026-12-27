@@ -87,8 +87,6 @@ faults! {
     /// Rule 4 of opening from inside another: a provider other than the
     /// one serving the operation repeats the open of its child.
     RepeatOpenByOtherProvider,
-    /// INPUT-ID: a steer may reuse an earlier turn's ID.
-    SteerReusesTurnId,
     /// Row 27: a late native result reconciles an unknown outcome.
     NativeUnknownReconciled,
     /// Row 28: query answers are recorded without limit.
@@ -135,4 +133,216 @@ faults! {
     /// Rule 1: the open's configuration is not compared with the approved
     /// operation's arguments.
     OpenConfigUnchecked,
+    /// Section 3.10: recovery follows what the caller was told, treating a
+    /// failed write that reached the disk as absent.
+    RecoveryFollowsReply,
+    /// Section 3.10: a failed write does not latch fail-stop; other work
+    /// goes on.
+    NoFailStopLatch,
+    /// Section 3.10 and trace F1: actions still leave after a failed write.
+    FailedWriteStillSends,
+    /// Step R0: every start takes epoch 2, reusing an epoch already used.
+    EpochReused,
+    /// Step R0: a log found untrusted is trusted again at the next start,
+    /// although the unreadable record is still on the device.
+    UntrustedForgottenAtRestart,
+    /// Step R3: a native operation that was dispatching is denied after a
+    /// restart, though it may have run.
+    RecoveryDeniesDispatched,
+    /// Step R4: a Mitzo tool's invoke is sent again after a restart instead
+    /// of a query.
+    RecoveryReinvokes,
+    /// Step R5: an open turn is left running across a restart.
+    RecoveryLeavesTurnRunning,
+    /// Step R5 and "every written steer ends with exactly one outcome
+    /// record": a steer written and with no outcome is left without one
+    /// after a restart.
+    RecoveryLeavesWrittenSteer,
+    /// Row T9b: the harness's refusal of a steer is ignored, so the steer is
+    /// left over and the instance is ended.
+    SteerRefusalIgnored,
+    /// Row T9b: a refusal for a steer that already has an outcome writes a
+    /// second outcome record instead of being dropped and counted.
+    RefusalAfterOutcomeRecorded,
+    /// "One steer at a time": a second steer is admitted while the first is
+    /// still pending.
+    SecondSteerWhilePending,
+    /// The refusal codes' order (section 3.5): the steer limit, decided at
+    /// step 9, is given before `steer_pending`, decided at step 7.
+    LimitBeforeSteerPending,
+    /// Row T4 and `interrupt_stops_tools`: a cancel sends the interrupt with
+    /// a native tool in flight on a harness whose interrupt cannot stop it.
+    InterruptSentWhenToolsCannotStop,
+    /// The code table's `stale`: a steer or a restart that names an
+    /// instance other than the newest is admitted.
+    StaleInstanceAccepted,
+    /// Rule 3: a repeat of a provider's open is answered from the
+    /// operation's state rather than like a duplicate, so it is refused once
+    /// the operation has finished.
+    RepeatOpenCheckedAfterState,
+    /// Rule 5: a provider's open is admitted though the opening operation's
+    /// session no longer holds its grant.
+    OpenIgnoresRevokedGrant,
+    /// The role table: a provider's submit that names no operation it is
+    /// serving is admitted with the origin `service:<name>` (revision 20's
+    /// rule) instead of refused `forbidden`.
+    ProviderSubmitWithoutOperation,
+    /// The role table: a submit from a service is admitted to a session
+    /// where its name does not hold `deliver`.
+    DeliverWithoutGrant,
+    /// The role table: a service may cancel a turn.
+    ServiceCancelsTurn,
+    /// Trace F4: a failed write of `session.quiesced` tells clients the
+    /// session is `unavailable {storage}` (revision 19) instead of
+    /// `kernel.failing {storage}`.
+    FailingNoticeAsUnavailable,
+    /// The start kind: the pending launch configuration is not emptied by
+    /// the launch, so a later launch starts fresh again.
+    PendingStartNotEmptied,
+    /// Section 3.6, step 6: a turn that has ended still counts as current,
+    /// so a cancel or a steer that names another turn is `stale`.
+    EndedTurnStillCurrent,
+    /// The code table: a submit that causes no launch and names a start
+    /// kind gets `outcome_unknown`, which is lower in the table than
+    /// `invalid`.
+    OutcomeUnknownBeforeInvalid,
+    /// The code table: a patch that puts a seed onto a pending `resume` is
+    /// checked after step 6, so a stale command is not `invalid`.
+    StaleBeforeInvalidPatch,
+    /// Row 1a and trace F7: a proposal is admitted though the store has no
+    /// room for its operation.
+    ProposalIgnoresCapacity,
+    /// Row 1a: `capacity` is given before `limit`.
+    CapacityBeforeLimit,
+    /// Section 3.10, the reserve: an operation is asked for more than the
+    /// formula, so the kernel answers `capacity` when there is room.
+    OperationOvercharged,
+    /// Section 3.10, the reserve: the configured number of query answers is
+    /// left out of an operation's allowance.
+    ReserveForgetsQueryAnswers,
+    /// Section 3.10, the reserve: a turn that waits for no launch is charged
+    /// a waiting record.
+    TurnAlwaysPaysWaiting,
+    /// Section 3.10, the reserve: a turn's content is not paid for when the
+    /// turn is admitted.
+    TurnContentUnpaid,
+    /// Section 3.10, the reserve: a launch is not paid for when the session
+    /// opens or reopens.
+    LaunchUnpaid,
+    /// Row T10: a left-over steer becomes a turn that cannot be paid for.
+    SteerTurnUnpaid,
+    /// Section 3.10, the reserve: a steer is admitted at the bound.
+    SteerUnpaid,
+    /// Section 3.6, step 9: a mode change, an override change, a restart or
+    /// a budget change is admitted at the bound, using space set aside for
+    /// admitted work.
+    CommandUsesReserve,
+    /// Trace F6: a cancel, a close, a revocation and the other commands that
+    /// create no work need free space.
+    ControlNeedsFreeSpace,
+    /// Row S7: retries of containment have no limit.
+    RetriesUnbounded,
+    /// Section 3.6: `capacity` (step 9) is decided before the session's
+    /// state (step 7).
+    CapacityBeforeState,
+    /// Section 3.6: `capacity` (step 9) is decided before the duplicate
+    /// check (step 4).
+    CapacityBeforeDuplicate,
+    /// Section 3.10: further starts are not paid for in advance.
+    StartsNotPaidFor,
+    /// Section 3.10: a start that cannot pay for its recovery pass goes on.
+    UnpaidStartGoesOn,
+    /// Section 3.10: a finished operation keeps its unused reservation.
+    OperationKeepsReserve,
+    /// Section 3.10: an ended turn keeps its unused reservation.
+    TurnKeepsReserve,
+    /// Section 3.10: a closed or abandoned session, and its launches, keep
+    /// their unused reservations.
+    SessionKeepsReserve,
+    /// Section 3.10: an abandoned session is still counted in every further
+    /// start's recovery pass.
+    AbandonedCountsInStarts,
+    /// Section 3.10: an operation's reservation is given back when its
+    /// outcome becomes unknown, which is not a terminal state.
+    UnknownReleasesReserve,
+    /// Section 3.10: the reserve does not count receipts (revision 19).
+    ReceiptsNotCounted,
+    /// Section 3.6, step 10: a command's receipt is written in a step of its
+    /// own.
+    ReceiptInOwnStep,
+    /// Section 3.6: a refused command stores a receipt.
+    RefusalStoresReceipt,
+    /// Section 3.10, bounded records: a result over the bound is stored
+    /// whole.
+    ResultNotCut,
+    /// Section 3.10, bounded records: the harness gets a cut result with no
+    /// truncation notice.
+    TruncationNotTold,
+    /// Section 3.10, bounded records: a turn's content has no limit.
+    ContentUnbounded,
+    /// Section 3.10, bounded records: a turn cancelled at its content limit
+    /// ends `cancelled` instead of `limit`.
+    LimitEndsCancelled,
+    /// Section 3.10, what can be written about a finished thing: a result
+    /// for an acknowledged operation is recorded.
+    AcknowledgedReconciled,
+    /// Step R1: the outstanding markers of a closed session's launch are not
+    /// removed.
+    ClosedMarkersForgotten,
+    /// ROT-allowed: the log is rotated while a session is not `closed` or
+    /// `abandoned`.
+    RotationWithLiveSession,
+    /// ROT-allowed: the log is rotated while a provider still has an
+    /// operation.
+    RotationStrandsOperation,
+    /// ROT-allowed: the log is rotated while an unknown outcome is not
+    /// acknowledged.
+    RotationStrandsUnknown,
+    /// ROT-allowed: the log is rotated while a closed session's markers are
+    /// not recorded removed. Revision 21 (R40) added the condition.
+    RotationForgetsOwedMarkers,
+    /// Section 3.10: a rotation is refused when the store is at its bound.
+    RotationNeedsFreeSpace,
+    /// ROT-command: a rotation that names an older generation rotates again.
+    RotationIgnoresGeneration,
+    /// ROT-command: `busy` (step 7) is decided before `stale` (step 6).
+    RotationBusyBeforeStale,
+    /// ROT-command: a rotation stores a receipt.
+    RotationStoresReceipt,
+    /// ROT-carried: the new generation's first record names the digest of
+    /// another record than the old generation's last.
+    RotatedDigestWrong,
+    /// ROT-carried: the carried records are a durable step of their own, so
+    /// a crash can leave a generation without them.
+    CarriedInOwnStep,
+    /// ROT-carried: abandoned sessions are not carried.
+    AbandonedNotCarried,
+    /// ROT-carried: an abandoned session is carried without its relay port,
+    /// so the port's quarantine ends.
+    CarriedWithoutPort,
+    /// ROT-carried: what one rotation carried, the next does not.
+    CarriedOnlyOnce,
+    /// ROT-carried: the next session ID is not carried, so a new session gets
+    /// an old one's. Revision 21 (R41) added it to the list.
+    SessionIdNotCarried,
+    /// ROT-epoch-history: the epoch in force is not carried.
+    EpochNotCarried,
+    /// ROT-cap-history: the daily cap is not carried.
+    CapNotCarried,
+    /// ROT-cap-history: the day's count is not carried.
+    DayCountNotCarried,
+    /// ROT-cap-history: the count is carried to the day of the rotation, not
+    /// the day it was charged to.
+    CarriedDayIsToday,
+    /// ROT-cap-history: a start does not add its allowance to a carried
+    /// count.
+    CarriedCountNoAllowance,
+    /// ROT-cap-history: a rotation adds a start's allowance to the count,
+    /// though the kernel did not restart.
+    RotationAddsAllowance,
+    /// ROT-not-carried: a command naming an older generation is admitted.
+    CommandIgnoresGeneration,
+    /// ROT-not-carried: a message about an operation of an older generation
+    /// is a violation.
+    EarlierGenerationIsViolation,
 }

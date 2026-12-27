@@ -1,0 +1,75 @@
+format = 1
+id = "sto-reserve-retries-limited-not-capacity"
+row = "S7"
+title = "Containment retries are paid for when the session opens: at the bound each is admitted up to the limit, and past it the refusal is limit"
+
+[[step]]
+action = "config"
+input = { containment_retries = 2 }
+expect = { ok = true }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "containment.report"
+input = { result = "unavailable", reason = "not_quiesced" }
+expect = {}
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "session.retry"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "unavailable", reason = "not_quiesced" }
+expect = {}
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "session.retry"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "unavailable", reason = "not_quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "session.retry"
+expect = { reply = "limit" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "unavailable" }
