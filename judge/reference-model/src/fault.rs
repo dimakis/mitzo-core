@@ -413,6 +413,9 @@ faults! {
     /// UNK-provider: a message that cannot be read makes operations
     /// dispatched on an earlier connection unknown too.
     ViolationReachesEarlierConnection,
+    /// UNK-provider and row 29: a provider's result for an invoke still at
+    /// the gate gets a violation record, and its connection is kept.
+    EarlyResultKeepsConnection,
     /// UNK-client: an invalid command closes its sender's connection.
     InvalidClosesConnection,
     /// LIM-approvals and LIM-in-flight: the limits are counted across

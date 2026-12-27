@@ -3802,7 +3802,9 @@ impl Model {
                     let pos = m.commit(step);
                     m.set_state(op, OpState::Cancelled, pos);
                     m.answer_refused(op, "cancelled");
-                    m.disconnect_inner(provider);
+                    if !m.has(Fault::EarlyResultKeepsConnection) {
+                        m.disconnect_inner(provider);
+                    }
                 }
                 OpState::Dispatching => {
                     let state = if ok {

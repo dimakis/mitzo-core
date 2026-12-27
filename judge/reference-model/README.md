@@ -1,7 +1,7 @@
 # judge/reference-model
 
 Part of the judge, which is not code-owned: a change goes in its own pull request and merges after the normal gate (see `judge/README.md`). The executable reference model of the operation transition
-table (kernel design note, revision 21, section 3; the public copy is
+table (kernel design note, section 3; the public copy is
 [`docs/kernel.md`](../../docs/kernel.md)), the scenarios built from
 it, and the planted bugs they must catch.
 
@@ -299,7 +299,10 @@ store's bound.
 
 Revisions 20 and 21 settled the questions this model had left open against
 revision 19. The model follows revision 21 (with its amendment of
-2026-12-17) for every part it has:
+2026-12-17) for every part it has. Revision 22, which the public copy now
+holds, changes only the relay: its writes (kind R) and the renewal of its
+credentials. The model has neither yet; the new identifiers join
+`table-rows.txt` with them. What revisions 20 and 21 settled:
 
 - **Row 26 and row T7.** Row 26 ends the turn by row T7: `{failed}`, or the
   reason of its cancel if the turn was already `cancelling`.
