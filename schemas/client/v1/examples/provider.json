@@ -1,0 +1,30 @@
+{
+  "about": "Samples of provider-methods.schema.json, by definition: every params in valid is accepted by the definition it names, every one in invalid is refused, for the reason given.",
+  "valid": [
+    {"def": "provider.invoke", "params": {"op": "g1.42", "session": "7", "tool": "work_item_read", "args": {"item": "a1"}, "deadline": 1796950060000}},
+    {"def": "provider.invoke", "params": {"op": "g1.43", "session": "7", "tool": "work_item_list", "args": {}, "deadline": 1796950060000}},
+    {"def": "provider.cancel", "params": {"op": "g1.42"}},
+    {"def": "provider.query", "params": {"op": "g1.42"}},
+    {"def": "provider.result.params", "params": {"op": "g1.42", "ok": true, "content": "done"}},
+    {"def": "provider.result.params", "params": {"op": "g1.42", "ok": true, "content": ""}},
+    {"def": "provider.result.params", "params": {"op": "g1.42", "ok": false, "content": "stale revision"}},
+    {"def": "provider.result.params", "params": {"op": "g1.42", "ok": false, "content": "never run", "not_applied": true}},
+    {"def": "provider.query_answer.params", "params": {"op": "g1.42", "answer": "not_found"}},
+    {"def": "provider.query_answer.params", "params": {"op": "g1.42", "answer": "still_running"}},
+    {"def": "result", "params": {}}
+  ],
+  "invalid": [
+    {"def": "provider.invoke", "why": "an invoke names the calling session", "params": {"op": "g1.42", "tool": "work_item_read", "args": {}, "deadline": 1}},
+    {"def": "provider.invoke", "why": "an invoke carries its deadline", "params": {"op": "g1.42", "session": "7", "tool": "work_item_read", "args": {}}},
+    {"def": "provider.invoke", "why": "a tool has a name", "params": {"op": "g1.42", "session": "7", "tool": "", "args": {}, "deadline": 1}},
+    {"def": "provider.cancel", "why": "an operation ID has its generation", "params": {"op": "42"}},
+    {"def": "provider.query", "why": "no other members", "params": {"op": "g1.42", "session": "7"}},
+    {"def": "provider.result.params", "why": "a result says whether the tool succeeded", "params": {"op": "g1.42", "content": "done"}},
+    {"def": "provider.result.params", "why": "a result has content, which may be empty", "params": {"op": "g1.42", "ok": true}},
+    {"def": "provider.result.params", "why": "content is text", "params": {"op": "g1.42", "ok": true, "content": {"a": 1}}},
+    {"def": "provider.result.params", "why": "not_applied only with a failure", "params": {"op": "g1.42", "ok": true, "content": "done", "not_applied": true}},
+    {"def": "provider.result.params", "why": "not_applied is true or absent", "params": {"op": "g1.42", "ok": false, "content": "no", "not_applied": false}},
+    {"def": "provider.query_answer.params", "why": "the list of answers is closed: a finished operation is a provider.result", "params": {"op": "g1.42", "answer": "completed"}},
+    {"def": "result", "why": "a result says nothing more", "params": {"recorded": true}}
+  ]
+}
