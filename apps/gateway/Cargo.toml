@@ -43,4 +43,6 @@ mitzo-journal = { path = "../../crates/journal" }
 mitzo-kernel = { path = "../../crates/kernel" }
 mitzo-kerneld = { path = "../../crates/kerneld" }
 tempfile = "3"
+# The paused clock, for tests of a deadline.
+tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
