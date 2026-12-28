@@ -591,6 +591,67 @@ fn the_schema_samples_decode_as_the_schema_says() {
     }
 }
 
+/// The provider's side (`provider-methods.schema.json`): the methods are the
+/// ones the schema defines, and each definition's samples decode as the
+/// schema says, unchanged.
+#[test]
+fn the_provider_methods_and_samples_agree() {
+    use mitzo_client_transport::provider::{ProviderAck, ProviderMessage, ProviderRequest};
+    use mitzo_client_transport::wire::method;
+
+    let s = schema("provider-methods.schema.json");
+    let defined: BTreeSet<&str> = defs(&s).keys().map(String::as_str).collect();
+    let result = format!("{}.params", method::PROVIDER_RESULT);
+    let query_answer = format!("{}.params", method::PROVIDER_QUERY_ANSWER);
+    assert_eq!(
+        defined,
+        BTreeSet::from([
+            method::PROVIDER_INVOKE,
+            method::PROVIDER_CANCEL,
+            method::PROVIDER_QUERY,
+            result.as_str(),
+            query_answer.as_str(),
+            "result",
+        ])
+    );
+
+    // The params as the wire reads them and writes them again, or why they
+    // are refused.
+    let read = |def: &str, params: Value| -> Result<Value, String> {
+        if def == "result" {
+            let ack: ProviderAck = serde_json::from_value(params).map_err(|e| e.to_string())?;
+            return Ok(json!(ack));
+        }
+        if let Some(m) = def.strip_suffix(".params") {
+            return match ProviderMessage::decode(m, params).expect("a provider's request") {
+                ProviderMessage::Result(r) => Ok(json!(r)),
+                ProviderMessage::QueryAnswer(a) => Ok(json!(a)),
+                ProviderMessage::Invalid { detail, .. } => Err(detail.to_owned()),
+            };
+        }
+        let r = ProviderRequest::decode(def, params).expect("a kernel's notification")?;
+        let line = r.notification();
+        assert_eq!(line["method"], json!(def));
+        Ok(line["params"].clone())
+    };
+    let samples = schema("examples/provider.json");
+    let mut seen = BTreeSet::new();
+    for x in samples["valid"].as_array().unwrap() {
+        let def = x["def"].as_str().unwrap();
+        let got = read(def, x["params"].clone())
+            .unwrap_or_else(|e| panic!("accepted sample refused: {e}: {x}"));
+        assert_eq!(got, x["params"], "round trip");
+        seen.insert(def);
+    }
+    assert_eq!(seen, defined, "a sample of every definition");
+    let invalid = samples["invalid"].as_array().unwrap();
+    assert!(!invalid.is_empty());
+    for x in invalid {
+        let r = read(x["def"].as_str().unwrap(), x["params"].clone());
+        assert!(r.is_err(), "refused sample accepted: {x}");
+    }
+}
+
 /// The current-state reads (`state-methods.schema.json`, revision 21
 /// section 3.12): the methods, every view's members and every closed list
 /// agree with the wire's types.

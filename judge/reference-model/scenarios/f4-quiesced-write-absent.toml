@@ -1,0 +1,52 @@
+format = 1
+id = "f4-quiesced-write-absent"
+row = "F4"
+title = "Quiescence that cannot be recorded: clients are told kernel.failing {storage}, and the next start scans again"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "stopping" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "absent" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = { reply = "storage_failed" }
+
+# Point 5: connected clients are told kernel.failing {storage}, a notice on
+# the connection from memory; unavailable {storage} is never a state.
+[[step]]
+action = "observe.notices"
+expect = { notices = ["kernel.failing reason=storage"] }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "session.cleaned_up s1", "session.quiesced s1"] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "quiesced" }

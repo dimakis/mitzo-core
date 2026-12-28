@@ -1,0 +1,48 @@
+format = 1
+id = "unk-harness-stops-session"
+row = "UNK-harness"
+title = "Any other unknown message from the harness is a violation: what is in flight is unknown, what was not sent is cancelled, and the session stops"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c3"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.unknown"
+expect = { sent = ["mitzo cancel c3"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["adapter.protocol_violation s1 instance=1", "op.cancelled c2 reason=session_stopped", "op.outcome_unknown c1 reason=protocol_violation scope=local", "session.stopping s1 cause=protocol_violation", "turn.ended t1 reason=failed"]] }
+
+# One violation record for the instance.
+[[step]]
+action = "harness.unknown"
+expect = { reply = "detached" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c3" }
+expect = { state = "dispatching" }

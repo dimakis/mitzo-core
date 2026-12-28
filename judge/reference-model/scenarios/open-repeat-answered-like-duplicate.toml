@@ -1,0 +1,66 @@
+format = 1
+id = "open-repeat-answered-like-duplicate"
+row = "OPEN-one-child"
+title = "A repeat of a provider's open with the same configuration gets the first open's receipt and writes nothing, after the operation finished and after a revocation; a different configuration is not_approved"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.open_session", via = "inband", args = { child = "s2", purpose = "review" } }
+expect = {}
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "session.open"
+input = { session = "s2", caller = "provider:mitzo", args = { child = "s2", purpose = "review" }, opened_for = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "provider.result"
+input = { call = "c1" }
+expect = { sent = ["harness result c1"] }
+
+[[step]]
+action = "observe.log"
+
+# Rule 3: answered like a duplicate (section 3.6, step 4), before the
+# operation's state is checked, so it holds once the operation has finished.
+[[step]]
+action = "session.open"
+input = { session = "s2", caller = "provider:mitzo", args = { child = "s2", purpose = "review" }, opened_for = "c1" }
+expect = { reply = "ok" }
+
+# And before the grant is checked, so it holds after a revocation.
+[[step]]
+action = "grant.revoke"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.open"
+input = { session = "s2", caller = "provider:mitzo", args = { child = "s2", purpose = "review" }, opened_for = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+# A repeat that differs in the configuration is not the same open.
+[[step]]
+action = "session.open"
+input = { session = "s3", caller = "provider:mitzo", args = { child = "s3", purpose = "review" }, opened_for = "c1" }
+expect = { reply = "not_approved" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s3" }
+expect = { state = "none" }

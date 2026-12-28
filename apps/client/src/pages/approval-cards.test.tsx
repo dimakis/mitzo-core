@@ -362,6 +362,9 @@ describe('the approval card', () => {
     // operation was asked about before is not known yet, so an early tap
     // after a reload or on another device cannot submit a second turn.
     const ask = within(row).getByRole('button', { name: 'Ask again' });
+    await vi.waitFor(() =>
+      expect(FakeSource.opened.map((o) => o.url)).toContain('/api/events?after=start&session=1'),
+    );
     expect(ask).toBeDisabled();
     await stream(...waitingSession(s), s.ev('op.denied', { op: 'g1.1', reason: 'expired' }));
     await vi.waitFor(() => expect(ask).toBeEnabled());

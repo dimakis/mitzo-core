@@ -1,0 +1,65 @@
+format = 1
+id = "lim-query-answers"
+row = "LIM-queries"
+title = "Each operation records its own limited number of query answers, and is not asked about past it"
+
+[[step]]
+action = "config"
+input = { query_answers = 1, provider_deadline = 1000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c2"] }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 1000 }
+expect = { sent = ["harness unknown c1", "harness unknown c2"] }
+
+[[step]]
+action = "provider.disconnect"
+expect = {}
+
+[[step]]
+action = "provider.connect"
+expect = { sent = ["mitzo query c1", "mitzo query c2"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "provider.query_answer"
+input = { call = "c1", answer = "not_found" }
+expect = {}
+
+[[step]]
+action = "provider.query_answer"
+input = { call = "c2", answer = "still_running" }
+expect = {}
+
+[[step]]
+action = "provider.query_answer"
+input = { call = "c1", answer = "still_running" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.query_answer c1 answer=not_found"], ["op.query_answer c2 answer=still_running"]] }
+
+[[step]]
+action = "provider.disconnect"
+expect = {}
+
+[[step]]
+action = "provider.connect"
+expect = {}

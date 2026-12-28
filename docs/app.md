@@ -30,10 +30,10 @@ of the design as section 4.
 2e4f6ef0, which this document was written against; and revision 21,
 accepted on 2026-12-14 and amended on 2026-12-17, which replaces it. The
 note is kept in the owner's private workspace, and its public copy is
-`docs/kernel.md`, now of revision 21 (pull requests 58 and 126). A
-citation here by section number is to that copy: the two revisions
-number their sections alike, and where revision 21 changed a rule the
-copy marks it "revision 21" and governs (section 13). Where this document
+`docs/kernel.md`, now of revision 22, which adds the network writes. A
+citation here by section number is to that copy: the revisions
+number their sections alike, and where revision 21 or 22 changed a rule the
+copy marks it with that revision and governs (section 13). Where this document
 says what the kernel does, the note governs. The orchestration
 proposal (`docs/orchestration.md`, pull request 28). Three studies of the
 existing application: a capability audit, a survival map of its server, and
@@ -790,6 +790,92 @@ documents always kept as Markdown. This section takes that shape: the
 interface is the contract, and the folder of files is one backend that
 honours it.
 
+### 3.11 The tools agents get
+
+A tool's definition takes up context on every turn it is loaded, and a
+model with many similar tools more often
+[picks the wrong one](https://www.anthropic.com/engineering/advanced-tool-use).
+The owner decided
+these rules on 2026-12-26. They are a requirement on slice 15, which builds
+the tool table, and on every slice that adds a tool to it. They cover
+Mitzo's own tools, not the harness's shell and file tools.
+
+1. **A name is an area and an action**, such as `work_search` or
+   `work_update`, with no ID or hash in it. The name is all an agent sees of
+   a tool that is not loaded, so it has to say what the tool is for. A name in
+   another design takes this form in the table: the rooms design's
+   `room.post` (`docs/rooms.md`, section 3.4) is `room_post`.
+2. **Few tools, each built around a whole task**, not one for each call of
+   the service behind it.
+3. **A description starts with what the tool does and when to use it**, in
+   a sentence or two. A rule the kernel already enforces (approval, mode,
+   scope) is not repeated in it.
+4. **About five tools are loaded up front**, and the agent finds the rest
+   by search. Slice 15 marks each entry of the table with which it is, and
+   turns loading on demand on, as set out below. Until then, and on a
+   harness with no tool search, every tool is loaded, so none is out of
+   reach.
+5. **Results are short, and long output goes to a file** that the agent
+   reads in parts. For something already stored, such as an artifact, that
+   is the tool's own ranged read (section 3.6). For output stored nowhere,
+   how a provider puts a file where the session can read it is not designed;
+   the slice that first needs it settles it. Claude Code 2.1.322 saves a
+   very long tool result to a file by itself and shows the model the start
+   (seen against a stub). That is a safety net, not the design.
+6. **The table is evaluated on real tasks**, by total tokens, tasks that
+   succeed, and missed searches: a task that needed a tool the agent did not
+   find.
+
+**What CI checks.** Slice 15 adds one test over the whole table. It needs
+no model, and fails if:
+
+| Rule | The test fails when |
+|---|---|
+| 1 | A name is not `<area>_<action>` in lower-case letters and `_`, with its area and its action each on a short list kept beside the table |
+| 3 | A description is empty or over 300 characters |
+| 4 | An entry does not say whether it is loaded up front, or more than five in the whole table are. It counts the table, not a session's tools, which depend on the session's grant |
+| 5 | An entry has no result limit in bytes, or one over 8,000 or over the kernel's configured result bound (kernel section 3.10); or its handler, given more than that to return, exceeds its limit with the line that says how to read the rest counted in, or leaves that line out |
+
+The test also prints the table's size, loaded up front and in full, so that
+a change to it shows in review. The numbers are this document's starting
+points, not measurements. A pull request may change one if it says why.
+
+**What a reviewer checks.** Rules 2 and 3 need judgement. A pull request
+that adds a tool names the task it is for, and says why no existing tool
+covers it.
+
+**What needs a model.** Rule 6's evaluation runs before loading on demand is
+switched on, and again when a change adds an area or changes what is loaded
+up front. It is not in CI. Each run needs the owner's approval, naming the
+model and the account.
+
+**Turning loading on demand on.** Claude Code 2.1.322 searches for tools only
+if its own `ToolSearch` tool is in the launch plan's tool list. Today's plan
+leaves it out, so every Mitzo tool is loaded. Runs against a local stub, with
+no model call, showed this:
+
+- With today's list, no search is offered, and setting
+  `ENABLE_TOOL_SEARCH=true` does not change that.
+- With `ToolSearch` added, a request lists the other tools by name only, and
+  a search adds the definition of what it found.
+- A Mitzo tool marked `anthropic/alwaysLoad` in its `_meta` is loaded up
+  front.
+- The hook that gates each tool call runs for `ToolSearch` too.
+
+Slice 15 turns it on, and no earlier change does, under these conditions:
+
+- The relay lets a search's result through first.
+- The marks of rule 4 and the kernel's tool table and gate land next. They
+  switch nothing on, because the launch plan does not offer `ToolSearch` yet.
+- The launch plan's tool list changes last, and that is the switch. It is in
+  `crates/admission`, a protected path, so it goes in its own pull request,
+  with nothing else in it, and waits for the owner's approval.
+- Before that pull request merges, rule 6's evaluation has been run on its
+  branch, which has all the parts. A smaller request is not enough evidence:
+  a search costs one more request, and the agent may miss a tool.
+- The manifest's digest changes, so admission is recorded again on the
+  commit that switches it on, after line 2.5 of `mvp.md` has been recorded.
+
 ## 4. Surfaces
 
 ### 4.1 Navigation
@@ -857,6 +943,15 @@ application adds no timer and holds no pending card in memory.
 | Fifteen minutes | Covers a short absence | A card raised in the evening is dead by morning |
 | **Twenty-four hours, set as the kernel's policy value (recommended)** | A card raised at night is live in the morning; a forgotten session still ends its wait | A turn can sit waiting for a day, and says so in the chat list. The kernel's admission would have to hold an approval for as long, so admitting a manifest takes a day (section 10). |
 | No limit while the session is open | Never expires | A forgotten approval holds a turn for ever |
+
+**What the kernel allows of this** (kernel 3.8 and 4.7.5, revision 22). The
+configured value is for the tools of the manifest's table, native and
+Mitzo, and is capped at the hold the manifest's admission showed to work:
+150 seconds until a longer run is reviewed. **A network write is
+different**: a push or a pull-request write waits only as long as the
+manifest says, whatever is configured. That is at most nine minutes, because
+the client waits inside a shell command that ends at ten, and is under the
+same cap. The card shows the expiry the kernel recorded for its operation.
 
 **A question** is a tool call that does not wait. The agent calls it, gets
 "asked" at once and goes on or ends its turn. The question is an owned row:
@@ -1225,7 +1320,7 @@ exists only on the web.
 
 | Problem in today's app | What removes it here | Rests on |
 |---|---|---|
-| Approvals expire after two minutes and vanish; the worker stalls unseen | An approval is the kernel's, lasts a day, and when it expires stays listed with "Ask again" (4.3) | Durable approvals; expiry as a policy value; expired ones still listable |
+| Approvals expire after two minutes and vanish; the worker stalls unseen | An approval is the kernel's and lasts as long as policy and the manifest's admitted hold allow: a day is the aim for a tool's approval, and a network write's is at most nine minutes. When it expires it stays listed with "Ask again" (4.3) | Durable approvals; expiry as a policy value; expired ones still listable |
 | A stuck delivery shows no cause and no way out | Every message is in one named state, a waiting one shows the operation it waits behind, and it can be taken back or the turn stopped (4.5) | The steer outcomes; operation events; one order of inputs for each session |
 | Needs you is incomplete | One list from four sources, each of which says when it could not be read; questions are a tool, not prose (4.2, 4.3) | The kernel's table of what needs the owner |
 | A worker's status is hidden, and "waiting for you" looks busy | The seat card counts workers by the kernel's state; nothing is folded (4.6) | Session, turn and usage events |
@@ -1664,6 +1759,10 @@ app does.
 
 ### 8.2 The prototype
 
+[The milestones document](mvp.md) turns this prototype into MVP 1's exit
+list, with each line's status and owner, and defines MVP 2, switching for
+daily coding, with its slices.
+
 The smallest application the owner can use every day beside today's app:
 
 1. **Needs you**, complete for what the new application runs, with
@@ -1906,7 +2005,8 @@ correct (section 13).
 ## 9. Build slices
 
 Each slice fits one working session and ends with tests that pass in CI with
-no model call. The waves are set by what the kernel build delivers. The
+no model call. The last part of slice 15 also needs an evaluation with a real
+model (section 3.11). The waves are set by what the kernel build delivers. The
 first wave needs nothing from it. The second needs its schemas and its
 fixtures, and no running kernel.
 
@@ -1947,7 +2047,7 @@ wave waits only for the first.
 3. **Later, if interactive tests need it: a scripted kernel.** A server that
    speaks the kernel's client interface, built on the Judge's reference
    model at a pinned judging revision. It lives under `apps/`, never under
-   the judge's protected path, and no kernel crate depends on it, because
+   the judge's path, and no kernel crate depends on it, because
    the candidate must never build or link its judge. How it takes the
    reference model at a pinned revision, now that the application shares
    this repository, is for that step to settle (section 13).
@@ -1959,7 +2059,7 @@ No application slice asks for a change to the judge.
 | 5 | **Kernel client and fixture player**: typed commands and events from the kernel's schemas; read and subscribe from a cursor | Cut the connection at every event of a recorded session: the client resumes with no gap and no duplicate. An event of an unknown type is shown as unknown and reported, and nothing crashes. Every refusal code and reason in the schemas has display text. |
 | 6 | **The gateway's relay of kernel commands and events** | The same command ID sent twice has one effect at the player. When a login expires, the sessions and the pending approval in the fixture are unchanged, and after a new sign-in the approval can be answered. Rule 5's test: with the services' store filled with forged rows (an owner's message, an answer, a device), the gateway sends nothing, and every owner command the player receives is one that a signed-in device made. Each of the four feeds resumes from its own cursor. The gateway forwards every session's state events to services, with no content in them. Cut the forwarding at every event, and restart services and the gateway in turn: services resume from the cursor they stored, with no gap and no duplicate; with that cursor no longer readable, they get each session's current state and continue; nothing is handed over until they have caught up; and no row is left undelivered, or "delivery unknown" after its fence has passed. |
 | 7 | **Needs you, kernel rows** | One fixture for each row of the kernel's table of what needs the owner gives exactly one item, with the command that resolves it. The count equals the list. A source that fails shows "couldn't check" with its name. Dropping the derived index and rebuilding gives the same list. With the sources at different cursors, each item shows each source as of its own cursor, and two devices that have caught up on every feed show the same list. |
-| 8 | **Approval cards** | An approval answered after thirty minutes works. Answered on one device, it leaves a second on the next event. An expired approval stays listed; "Ask again" submits one standard turn. A late answer shows the kernel's receipt. "Switch to Auto" sends a mode change and the waiting approval resolves by the kernel's rule. The gateway restarting with an approval pending changes nothing. |
+| 8 | **Approval cards** | A tool's approval answered after thirty minutes works, under a manifest whose admitted hold is at least that long. A network write's card shows its own, shorter expiry, and an answer after it gets the kernel's receipt. Answered on one device, it leaves a second on the next event. An expired approval stays listed; "Ask again" submits one standard turn. A late answer shows the kernel's receipt. "Switch to Auto" sends a mode change and the waiting approval resolves by the kernel's rule. The gateway restarting with an approval pending changes nothing. |
 | 9 | **Chat transcript** | A recorded session renders to a stable result. A long chat opens at its end and pages backwards. Content is rendered and never interpreted: a fixture whose content imitates an approval card produces no card. |
 | 10 | **Writing, steering and stopping** | Each steer outcome shows its sentence and its action. A message sent offline is delivered once on return. A second message sent while a steer is pending is held, and is sent when that steer has an outcome (read, discarded or not delivered) or the turn ends; at no point are two of the owner's steers pending in one turn. A held message can be taken back. A steer the kernel records as not delivered goes as the next turn with the same text; one recorded as discarded or unknown is not sent again without the owner. A cancel naming a turn that has ended says so and cancels nothing. A waiting message names the operation in flight. A stopped chat says that processes may still be running; "Stop everything" restarts the instance and shows "stopping" until containment reports. With services down, Stop still cancels the turn, "Stop everything" and "Stop all agents" still restart after the configured wait, and the stop shows "stop incomplete" with that reason until services confirm the hold. With services up, no cancel or restart reaches the kernel before services have confirmed the hold. A plain Stop is shown complete when the turn has ended and the hold is confirmed, with the instance still open. A seat edit or a row's cancelling made while services are down is shown as pending, and takes effect when they return; it is never shown as failed. A session quiesced with a handed-over, unanswered command at its current revision shows "quiesced, stop unconfirmed". A stop whose restart is refused as stale, or whose gateway stops part-way, shows "stop incomplete" for that session, keeps its hold, and sends nothing more until a device completes it. A session whose restart was admitted shows "stopping" until the kernel records it quiesced, including while its turn is still cancelling, and "could not be shown stopped" if the kernel records that. A restart that has no effect, because the session already had no instance, shows "stopped" from the session's state and not from a receipt. A command handed over before a stop and admitted after it makes the stop incomplete again. "Stop all agents" with one session opening, one that cannot be shown stopped and one refused for capacity lists those three as not stopped, each with its reason. |
 | 11 | **Chat list and names** | No row in any fixture is untitled. Chats that need the owner sort first. Each kernel session state has its own wording, and "waiting for you" is never shown as working. A chat opened by another is nested under it. |
@@ -1977,7 +2077,7 @@ a stub model.**
 
 | # | Slice | Acceptance tests |
 |---|---|---|
-| 15 | **Services as a provider**: the tool table with each tool's class and marks; idempotency by operation ID | A handler killed after its effect and called again has one effect. While services are down, a tool call is denied as the kernel specifies and the turn goes on. A tool missing from the table cannot be called. |
+| 15 | **Services as a provider**: the tool table with each tool's class and marks; idempotency by operation ID | A handler killed after its effect and called again has one effect. While services are down, a tool call is denied as the kernel specifies and the turn goes on. A tool missing from the table cannot be called. The table follows the rules of section 3.11, and that section's test over the whole table is in CI and fails on a planted entry for each thing it checks. Loading on demand is turned on under that section's conditions. |
 | 16 | **Work-item tools** | A change against a stale revision returns a typed conflict. A write made by today's app in between is never overwritten. A result over the bound is cut, and a ranged read returns the rest. Neither process opens the service's store. |
 | 17 | **Knowledge** | The digest in the launch record equals the digest of the compiled instructions. A new publication reaches the next instance and not a running one. With no verified publication, opening says so. The read tool names the revision it answered from. |
 | 18 | **The session inbox** | A hand-over, read, list, cancel or removal from a caller that is not authenticated is refused, and the orchestrator can make those five requests and no other; the orchestrator's credential is refused on the gateway's channel, and the gateway's on the orchestrator's interface. A hand-over repeated with the same key returns the same row, also after a restart of either side. A hand-over the inbox will not take is refused with its reason and stores nothing. A hand-over over its creator's limit for a group and a session is refused with that reason, also when two arrive together. A read by key answers "no such row" for a key never handed over, and the row's state otherwise. A cancel of a key with no row is recorded, and a later hand-over for that key is refused. A cancel answers prevented, already delivered or delivery unknown, and the same again when repeated. Removing a group refuses every later hand-over that names the old generation and lists what became of each row. A cancel and a hand-over for one key, raced, never both succeed. A row with unknown delivery counts against its creator's limit until it settles. A wake for a session whose budget is spent is refused by the kernel and the row shows that reason; the inbox makes no budget test of its own. A row is delivered once, across a crash at every step, including one between the kernel admitting a command and the receipt being recorded: the stored command is repeated exactly and gets its original receipt. After a busy or stale refusal the next attempt has a new ID. A row with a check is asked before every attempt, and the answer and the stored command are one write: a rule that changes while a row waits stops the delivery, and killing services between the answer and the send leaves either both or neither. An attempt killed after it was stored and before it was handed over is cancelled on "drop" with nothing unknown. An attempt paused between being stored and being handed over, while a stop drops its row and restarts a recipient that had no instance, is refused at the hand-over and never sent. One killed after its hand-over was recorded is asked about again: "go" repeats the stored command exactly; "drop" sends nothing and leaves the row "delivery unknown" until its answer arrives, or its fence has passed and the repeat returns the original receipt or a refusal. For a turn the fence is the session revision. For a steer it is its turn: while the named turn runs, a dropped steer stays "delivery unknown" and is not repeated, whatever the session revision; it settles when that turn ends or its instance is gone. A mode change settles neither: it moves the policy revision and not the session revision, and a dropped turn or steer stays "delivery unknown" across it. A row that waits behind a turn the kernel made from a leftover steer is delivered after that turn. A key cancelled with the answer "prevented" is never delivered. A closed recipient refuses and the sender's row says why. A row with a time is delivered at that time with a service origin. A hold sent by the gateway stops delivery until it is lifted. Services restart and the inbox is ready before the gateway has reconnected: nothing is handed over until the exchange with the gateway completes, the stop made meanwhile is applied first, and the stored attempt does not leave. With the channel to the gateway down, nothing is handed over, and running turns go on. No row is steered while an earlier steer in that turn is pending. With nothing changing, services make no call to the kernel for an hour of test time. |
@@ -2032,6 +2132,7 @@ decisions, recorded in that revision.
 | An approval held for its whole policy time, checked on the pinned harness | Section 4.3 recommends a day | Answered: the admission suite holds an approval for a stated time, and a manifest's approval expiry may be set no longer than the hold its admission showed to work. So a day's expiry needs a day's hold at admission, and a first admission on a shorter hold caps the expiry at that. |
 | A statement of whether the owner's own chats may run before the release gate | Section 8.1 | Decided by the owner: yes, for a prototype manifest that has passed every suite but the network one, with no network but the model relay. The release gate does not move. |
 | A way to learn whether a command was admitted without sending it again | Section 5.1: a row left "delivery unknown" | Adopted: every event that a command's step wrote carries the command's ID |
+| The manifest's tool table carries each Mitzo tool's "loaded up front" mark, and the launch plan loads the others on demand where the harness can | Rule 4 of section 3.11 | Not there. Slice 15 adds it, under the conditions in section 3.11. The first of them is met: under its Claude Code 2.1.322 profile, the relay lets through the `tool_reference` blocks a search returns. Not yet looked at for Codex. |
 | One owner command that stops every session | Sections 3.8 and 4.5 | No single command; one that fenced new work as well would need its own decision. A restart that only stops names the instance it ends in place of the session revision, so a busy session cannot outrun it. "Stop all agents" is a batch of those, one for each session, each with its own answer: best effort, and not a fence (section 4.5). |
 
 **Of the orchestrator.** Its commands and events reachable by the gateway;
@@ -2141,12 +2242,21 @@ says where this document follows it.
 | Work items and ledgers before the switch | 2026-12-11 | Before the switch, the work items and the seats with their ledgers work in the new application, and the work items are cleaned up and migrated. | Sections 3.6, 5.3 and 8.4; slices 28 to 31 |
 | The application in this repository, in Rust | 2026-12-14 | The gateway, in Rust, and the client live in this repository, under `apps/`. The kernel never depends on `apps/`, and pull requests that change only `apps/` skip the macOS containment jobs. The client is a port of today's frontend with a new data layer, following the frontend audit's rules. The rooms design waits for the public copy of the kernel design note. | Decision 1; sections 3.9 and 7.2 |
 | Engines and accounts at parity | 2026-12-14 | Parity includes the hosted sandbox backend and agent loops on other providers' interfaces, OpenAI's especially, with every kind of account; an adapter for Google's Gemini interactive interface comes later. The knowledge store's upkeep is an agent turn on an inexpensive model in version 1, with a further option in version 2. That is option E2(b) of revision 21 of the kernel design note, which the owner accepted that day on condition of a clean final review, and which then landed in his private workspace at commit 9c485aec. | Sections 3.10, 4.9 and 8.4 |
+| Rules for the tools agents get | 2026-12-26 | Names by area and action; few tools, each for a whole task; short descriptions; about five tools loaded up front and the rest found by search; short results, with long output in a file; the table evaluated on real tasks. | Section 3.11; slice 15 |
 
 ## 13. Not decided here, and not verified
 
-- **Nothing in this document has been run.** It was written from the kernel
-  design note, the orchestration proposal, the three studies and this
-  repository.
+- **Nothing this document designs has been run.** It was written from the
+  kernel design note, the orchestration proposal, the three studies and this
+  repository. The two statements about what Claude Code 2.1.322 does with
+  tools (section 3.11 and its row in section 10) are from runs against a
+  local stub, with no model call.
+- **Open in the rules for tools (section 3.11).** How a provider puts output
+  that is stored nowhere into a file the session can read is not designed.
+  The numbers its test uses (300 characters, 8,000 bytes, five tools) are
+  starting points, not measurements. Whether an agent finds the tools that
+  are not loaded has not been tried with a model, and has to be before slice
+  15 switches loading on demand on.
 - **This document follows revision 20 of the kernel design note**, accepted
   by the owner on 2026-12-11, at commit 2e4f6ef0. Its author read revision
   19's sections on what version 1 is, turns and sessions, admitting a
@@ -2174,8 +2284,8 @@ says where this document follows it.
      by the owner on 2026-12-11: a public document cites the note as text,
      by revision and commit, and by section where it needs one, until the
      public copy of the note exists. That copy has landed (pull request
-     58, `docs/kernel.md`), and since pull request 126 it is the copy
-     of revision 21, which this document cites by section.
+     58, `docs/kernel.md`), and it is now the copy
+     of revision 22, which this document cites by section.
 
   Three more were decided in revision 20 of the kernel design note:
 
@@ -2215,8 +2325,9 @@ says where this document follows it.
   each step takes is not measured.
 - **Revision 21 of the kernel design note has landed, and so has its
   public copy.** It merged in the owner's private workspace at commit
-  9c485aec, was amended on 2026-12-17, and supersedes revision 20;
-  `docs/kernel.md` is its reviewed copy (pull request 126). The decision
+  9c485aec, was amended on 2026-12-17, and supersedes revision 20.
+  Revision 22, accepted on 2026-12-26, adds the network writes, and
+  `docs/kernel.md` is now its reviewed copy. The decision
   on the knowledge store's upkeep (section 12.2) is one of its options.
   This document was written against revision 20. Its citations by
   section number still find the same sections, and where revision 21
@@ -2224,7 +2335,7 @@ says where this document follows it.
   a service's sessions are now named by the owner's recorded grants
   (kernel section 3.5), not by configuration, and approval expiry is set
   per tool (kernel section 3.8). A pass over this document against
-  revision 21 has not been made.
+  revisions 21 and 22 has not been made.
 - **That a seat's decisions and incidents become updates on its work item**
   is this document's reading of "the ledgers must work". The owner asked
   that they work, not how they are stored.
@@ -2267,7 +2378,8 @@ says where this document follows it.
   counters for them.
 - **The phone study's mockups were not opened**, and the study itself says
   they were not checked visually. Its descriptions of them were used.
-- **The rooms design was not read.** Section 5.4 restates the boundary its
+- **The rooms design was not read**, but for its tool names (its section
+  3.4), which section 3.11 cites. Section 5.4 restates the boundary its
   author sent.
 - **An approval held for hours has not been tested on the pinned harness.**
   Section 4.3's recommendation depends on it, and a manifest's expiry can

@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dimakis/mitzo-core/schemas/flows/v1/report.schema.json",
+  "title": "Flows, version 1: the reports a role makes through flow_report",
+  "description": "The argument of the Mitzo tool flow_report (docs/flows.md section 6.3), one schema per report kind. A report names its execution, and code reports name a head. Free text is never parsed for a decision: the runner reads only the fields below. Binding a report to its calling session, turn and active execution is the runner's, not this schema's.",
+  "oneOf": [
+    {"$ref": "#/$defs/plan"},
+    {"$ref": "#/$defs/review_verdict"},
+    {"$ref": "#/$defs/done"}
+  ],
+  "$defs": {
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["report", "execution", "base", "plan"],
+      "properties": {
+        "report": {"const": "plan"},
+        "execution": {"$ref": "common.schema.json#/$defs/execution_id"},
+        "base": {
+          "$ref": "common.schema.json#/$defs/commit",
+          "description": "The commit the plan was made against."
+        },
+        "plan": {"type": "string", "minLength": 1, "maxLength": 128000},
+        "options": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 10,
+          "description": "Options for an owner_choice step that names this step in options_from. Option IDs are unique within a report, which JSON Schema cannot say: the runner refuses a repeated ID (README, 'Report rules').",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label"],
+            "properties": {
+              "id": {"$ref": "common.schema.json#/$defs/local_name"},
+              "label": {"type": "string", "minLength": 1, "maxLength": 240}
+            }
+          }
+        }
+      }
+    },
+    "review_verdict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["report", "execution", "head", "verdict", "findings"],
+      "properties": {
+        "report": {"const": "review_verdict"},
+        "execution": {"$ref": "common.schema.json#/$defs/execution_id"},
+        "head": {
+          "$ref": "common.schema.json#/$defs/commit",
+          "description": "The head the review read. With head_must_match it must be the head the step started for."
+        },
+        "verdict": {"$ref": "common.schema.json#/$defs/verdict"},
+        "findings": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {"$ref": "#/$defs/finding"}
+        }
+      },
+      "if": {"properties": {"verdict": {"const": "changes"}}},
+      "then": {"properties": {"findings": {"minItems": 1}}}
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["severity", "text"],
+      "properties": {
+        "severity": {"enum": ["blocking", "other"]},
+        "path": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "line": {"type": "integer", "minimum": 1},
+        "text": {"type": "string", "minLength": 1, "maxLength": 4000}
+      },
+      "dependentRequired": {"line": ["path"]}
+    },
+    "done": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["report", "execution", "pull_request", "head"],
+      "properties": {
+        "report": {"const": "done"},
+        "execution": {"$ref": "common.schema.json#/$defs/execution_id"},
+        "pull_request": {"$ref": "common.schema.json#/$defs/pull_request"},
+        "head": {
+          "$ref": "common.schema.json#/$defs/commit",
+          "description": "The head the turn left. An address step is no_change only when this and pull-request watch both show the head it was delivered for (section 4.2)."
+        },
+        "summary": {"type": "string", "maxLength": 4000}
+      }
+    }
+  }
+}

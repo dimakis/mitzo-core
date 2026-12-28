@@ -5,6 +5,9 @@ name: Admission
 # as the model, behind the session's relay). Suites 4 (the mediation matrix),
 # 5 (a full session) and 6 (hostile surroundings) run here, the binary's
 # default plan; every instance runs under the generated version 1 profile.
+# Then the one test of suite 2 (the relay's rows) that needs the binary: what
+# this build sends still fits the relay's named policy profile for it. Suites
+# 1, 7 and 8 and the rest of suite 2 are ordinary tests, which CI runs.
 #
 # Not a required check yet: its verdict is the manifest's admission evidence,
 # reported per check in the job log and the step summary. It runs on pull
@@ -144,6 +147,19 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+
+      # CI's own test runs ignore this test: they have no Claude Code binary.
+      # It calls no model and holds no credential; a local stub answers. It
+      # runs even when the plan above failed, so one run shows both results.
+      # Its report (names and fixed values, no content) stays in the log, to
+      # refresh the recorded shape from.
+      - name: "Suite 2: the relay's Claude Code profile covers what the binary sends"
+        if: ${{ !cancelled() && env.CLAUDE_BIN != '' }}
+        run: |
+          export MITZO_RELAY_CLAUDE_BIN="$CLAUDE_BIN"
+          export MITZO_RELAY_CAPTURE_OUT="$RUNNER_TEMP/relay-capture"
+          cargo test --locked -p mitzo-relay --test claude_code_capture -- \
+            --ignored --nocapture --exact capture_and_prove_the_claude_code_profile
 
   t1-codex:
     name: T1a Codex under the profile (macos-latest)

@@ -1,0 +1,69 @@
+format = 1
+id = "adm-id-scope"
+row = "ADM-scope"
+title = "A command ID is unique in its session for a call about a session, and in the installation for an open"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2", mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto", id = "k1" }
+expect = { reply = "ok" }
+
+# Another session's command, not a second use of the ID.
+[[step]]
+action = "session.mode"
+input = { mode = "ask", id = "k1", session = "s2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.mode_changed s1 mode=auto"], ["session.mode_changed s2 mode=ask"]] }
+
+# The installation is a third scope.
+[[step]]
+action = "session.open"
+input = { session = "s3", id = "k1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.open"
+input = { session = "s4", mode = "auto", id = "k1" }
+expect = { reply = "mismatch" }
+
+[[step]]
+action = "session.close"
+input = { session = "s3" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { session = "s3", result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+# The ID is not forgotten with the session.
+[[step]]
+action = "session.open"
+input = { session = "s3", id = "k1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s3" }
+expect = { state = "closed" }

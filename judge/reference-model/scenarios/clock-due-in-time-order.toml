@@ -1,0 +1,45 @@
+format = 1
+id = "clock-due-in-time-order"
+row = "CLOCK-first"
+title = "Everything already due is applied before a step, in time order"
+
+[[step]]
+action = "config"
+input = { approval_expiry = 1000, provider_deadline = 2000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent", grant_expires = 3000 }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "clock.advance"
+input = { ms = 5000, timers_late = true }
+expect = {}
+
+# The grant has expired as well, so the session has stopped before this report is read.
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Read" }
+expect = { reply = "detached", sent = ["harness deny c2 hook expired", "harness unknown c1"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.denied c2 reason=expired"], ["op.outcome_unknown c1 reason=timeout scope=external"], ["grant.revoked s1 cause=expiry", "session.stopping s1 cause=grant_expired", "turn.ended t1 reason=cancelled"]] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c3" }
+expect = { state = "none" }

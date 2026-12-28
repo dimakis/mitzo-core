@@ -1,11 +1,20 @@
-//! # mitzo-claude-driver: Claude Code sessions, driven for the kernel
+//! # mitzo-claude-driver: harness sessions, driven for the kernel
 //!
 //! The kernel speaks to a session's harness instance in its own terms: it
 //! sends [`HarnessAction`]s through its [`Transport`] port and takes
 //! [`HarnessEvent`]s through `Kernel::harness`. This crate connects those to
-//! one running Claude Code process, through the seam the admission suites
-//! admit ([`mitzo_admission::claude::ClaudeSeam`]), so the code that runs a
-//! session is the code that was admitted.
+//! one running harness process, through the seam the admission suites
+//! admit, so the code that runs a session is the code that was admitted.
+//!
+//! The driver is shared between harnesses (harness design section 3.4: a
+//! driver is never copied between them). Only the seam it opens differs:
+//! [`DriverConfig::new`] opens Claude Code's
+//! ([`mitzo_admission::claude::ClaudeSeam`]); [`DriverConfig::with_launcher`]
+//! opens the one a [`HarnessLauncher`] admits, Codex's included. It writes
+//! the kernel's inputs already rendered, through
+//! [`HarnessAdapter::prompt_rendered`] and
+//! [`HarnessAdapter::steer_rendered`]. The crate keeps its first name for
+//! now.
 //!
 //! The driver decides nothing. It writes what the kernel sends, reports
 //! what the harness says, and names every failure.
@@ -66,7 +75,8 @@ use std::time::Duration;
 
 use mitzo_admission::claude::ClaudeSeam;
 use mitzo_harness::{
-    Containment, HarnessAdapter, LaunchPlan, Limits, Process, ProcessExit, SendError, Stopped,
+    Containment, HarnessAdapter, HarnessLauncher, LaunchPlan, Limits, Process, ProcessExit,
+    SendError, Stopped,
 };
 use mitzo_kernel::ids::{InstanceNo, ProviderName, SessionId};
 use mitzo_kernel::op::ConnectionId;
@@ -116,12 +126,20 @@ pub trait KernelSink: Send + Sync {
     fn diagnostic(&self, d: Diagnostic);
 }
 
+/// Opens the seam over one launched instance: the admitted adapter of the
+/// session's harness ([`HarnessLauncher::open`]).
+pub type Opener = Arc<
+    dyn Fn(&LaunchPlan, mitzo_harness::Transport, Limits) -> Box<dyn HarnessAdapter> + Send + Sync,
+>;
+
 /// How the driver runs.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DriverConfig {
     /// The launch plan the instances run under. The seam answers the
     /// in-band server's handshake from its in-band tools.
     pub plan: LaunchPlan,
+    /// Opens each instance's seam.
+    pub open: Opener,
     /// Bounds on each instance's seam.
     pub limits: Limits,
     /// Actions queued for one instance before [`Delivery::Full`].
@@ -130,12 +148,47 @@ pub struct DriverConfig {
     pub poll: Duration,
 }
 
+impl std::fmt::Debug for DriverConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DriverConfig")
+            .field("plan", &self.plan)
+            .field("limits", &self.limits)
+            .field("queue", &self.queue)
+            .field("poll", &self.poll)
+            .finish_non_exhaustive()
+    }
+}
+
 impl DriverConfig {
-    /// `plan` with the seam's default limits, a queue of 64 and a 10 ms
-    /// poll.
+    /// `plan` run by Claude Code's admitted seam
+    /// ([`mitzo_admission::claude::ClaudeSeam`]), with the seam's default
+    /// limits, a queue of 64 and a 10 ms poll.
     pub fn new(plan: LaunchPlan) -> Self {
+        Self::with_opener(
+            plan,
+            Arc::new(|plan, transport, limits| {
+                Box::new(ClaudeSeam::open(plan, transport, limits)) as Box<dyn HarnessAdapter>
+            }),
+        )
+    }
+
+    /// `plan` run by `launcher`'s seam ([`HarnessLauncher::open`]), with the
+    /// same defaults. The launcher made `plan`.
+    pub fn with_launcher(
+        plan: LaunchPlan,
+        launcher: Arc<dyn HarnessLauncher + Send + Sync>,
+    ) -> Self {
+        Self::with_opener(
+            plan,
+            Arc::new(move |plan, transport, limits| launcher.open(plan, transport, limits)),
+        )
+    }
+
+    /// `plan` run by the seam `open` makes, with the same defaults.
+    pub fn with_opener(plan: LaunchPlan, open: Opener) -> Self {
         Self {
             plan,
+            open,
             limits: Limits::default(),
             queue: 64,
             poll: Duration::from_millis(10),
@@ -345,8 +398,8 @@ impl Transport for DriverTransport {
                     Err(TrySendError::Disconnected(_)) => Delivery::Full,
                 }
             }
-            // This build has no provider connections: a provider's actions
-            // stay queued in the kernel's send gate.
+            // The driver has no provider connections: the daemon carries a
+            // provider's actions itself. Any that reach here stay queued.
             (Dest::Provider(_), _) => Delivery::Full,
             (Dest::Harness, Outbound::Provider(_)) => {
                 self.inner.diagnose(
@@ -429,7 +482,7 @@ impl Worker {
             output: io.stdout,
             process: Box::new(Launched { pid: io.pid }),
         };
-        let mut seam = ClaudeSeam::open(&cfg.plan, transport, cfg.limits);
+        let mut seam = (cfg.open)(&cfg.plan, transport, cfg.limits);
         let mut handshake = Handshake::Pending;
         let end = loop {
             match handshake {
@@ -442,7 +495,7 @@ impl Worker {
                     }
                 }
                 Handshake::Done => {
-                    if let Some(end) = self.write_actions(&mut seam) {
+                    if let Some(end) = self.write_actions(seam.as_mut()) {
                         break end;
                     }
                     // The queue has just been drained: if the kernel was
@@ -504,7 +557,7 @@ impl Worker {
     }
 
     /// Write every queued action. `Some` when the worker must end.
-    fn write_actions(&self, seam: &mut ClaudeSeam) -> Option<End> {
+    fn write_actions(&self, seam: &mut dyn HarnessAdapter) -> Option<End> {
         loop {
             let action = match self.rx.try_recv() {
                 Ok(a) => a,
@@ -532,7 +585,7 @@ impl Worker {
 
     /// Write one action. Returns what the kernel must be told if the seam
     /// could not take it.
-    fn write(&self, seam: &mut ClaudeSeam, action: HarnessAction) -> Option<HarnessEvent> {
+    fn write(&self, seam: &mut dyn HarnessAdapter, action: HarnessAction) -> Option<HarnessEvent> {
         let what = action_kind(&action);
         let step = match map::step(action) {
             Ok(s) => s,
@@ -618,7 +671,8 @@ impl Worker {
             }
             return Some(End::HandshakeFailed);
         }
-        let event = map::event(e).unwrap_or_else(|detail| HarnessEvent::Invalid { detail });
+        let event = map::event(e, &self.inner.cfg.plan)
+            .unwrap_or_else(|detail| HarnessEvent::Invalid { detail });
         if self.emit(event).is_err() {
             return Some(End::KernelGone);
         }

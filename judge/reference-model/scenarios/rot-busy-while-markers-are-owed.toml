@@ -1,0 +1,46 @@
+format = 1
+id = "rot-busy-while-markers-are-owed"
+row = "ROT-allowed"
+title = "A closed session whose markers are not recorded removed blocks a rotation, which would lose the clean-up it is owed"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced", cleanup_fails = 1 }
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "busy" }
+
+[[step]]
+action = "observe.log"
+
+# Step R1 removes them.
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "session.cleaned_up s1"] }
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "ok" }

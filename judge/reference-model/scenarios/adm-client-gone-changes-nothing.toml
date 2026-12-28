@@ -1,0 +1,92 @@
+format = 1
+id = "adm-client-gone-changes-nothing"
+row = "ADM-grant-not-login"
+title = "A client's going away, and the end of its credential, change no session, turn or operation"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "client.connect"
+input = { connection = "a", credential = "owner" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c3"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "client.disconnect"
+input = { connection = "a" }
+expect = {}
+
+# Nothing arrives on it any more.
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1", connection = "a" }
+expect = { reply = "disconnected" }
+
+[[step]]
+action = "credential.remove"
+input = { credential = "owner", connection = "a" }
+expect = { reply = "disconnected" }
+
+[[step]]
+action = "credential.add"
+input = { credential = "owner-2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "credential.remove"
+input = { credential = "owner" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "open" }
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "running" }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "provider.result"
+input = { call = "c3" }
+expect = { sent = ["harness result c3"] }
+
+[[step]]
+action = "client.connect"
+input = { connection = "b", credential = "owner-2" }
+expect = { reply = "ok" }
+
+# The approval waited for the owner, not for a login.
+[[step]]
+action = "approval.approve"
+input = { call = "c2", connection = "b" }
+expect = { reply = "ok", sent = ["harness allow c2 hook"] }

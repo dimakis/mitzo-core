@@ -1,0 +1,57 @@
+format = 1
+id = "adm-expired-grant"
+row = "ADM-8-authority"
+title = "A submit to a session whose grant has expired is refused revoked"
+
+[[step]]
+action = "start"
+input = { mode = "agent", grant_expires = 5000 }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "clock.advance"
+input = { ms = 4999 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 1 }
+expect = {}
+
+# The session has stopped already, so there is nothing to stop.
+[[step]]
+action = "observe.log"
+expect = { steps = [["grant.revoked s1 cause=expiry"]] }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "revoked" }
+
+# It has ended.
+[[step]]
+action = "grant.revoke"
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }

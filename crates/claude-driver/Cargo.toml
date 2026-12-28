@@ -1,6 +1,6 @@
 [package]
 name = "mitzo-claude-driver"
-description = "The kernel's Claude Code driver: one worker per harness instance, mapping the kernel's harness actions and adapter events to and from the admitted Claude Code seam"
+description = "The kernel's harness driver: one worker per harness instance, mapping the kernel's harness actions and adapter events to and from the admitted seam of the session's harness (Claude Code or Codex)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,3 +16,7 @@ mitzo-admission = { path = "../admission" }
 mitzo-harness = { path = "../harness" }
 mitzo-kernel = { path = "../kernel" }
 serde_json = "1"
+
+[dev-dependencies]
+# The driver is shared between harnesses: its tests drive Codex's seam too.
+mitzo-codex-adapter = { path = "../codex-adapter" }

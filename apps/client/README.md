@@ -97,9 +97,27 @@ stream connection, an event newer than the listing winning.
   everything"). The hold and its commands' answers are shown in words, with
   "Complete the stop", "Stop again" and "Lift the hold" as they apply, and it
   lifts when the owner next writes.
+- The header's mode (Ask, Agent, Auto) is a control: choosing one sends one
+  `session.set_mode` with the session's revision, and the header shows the
+  kernel's mode, changing on its `session.mode_changed` event, not on the
+  tap. A closed or abandoned chat shows its mode as text.
+- "Close" in the header asks first, because closing discards work; "Close
+  the chat" then sends one `session.close` with the session's revision. The
+  chat shows "Closed" from the kernel's `session.closed` event, not from the
+  answer.
+- What the chat needs from the owner is shown in the chat, above the
+  composer: the Needs-you list's own items for that session (an unknown
+  outcome with Acknowledge, a recovery hold, a chat that could not be shown
+  stopped with Retry and Abandon, and the rest), drawn by the same component
+  from the same store. A waiting approval stays the approval card's.
 
-Not here yet: changing
-the mode, paging a long chat backwards, and a desktop shell.
+Devices (from the chat list's options, `/devices`) lists every device's
+login, live or expired, with this device marked. Another device is removed
+after the owner confirms (its login and notifications end; its agents keep
+running), and this device's login is renewed with the passphrase
+(`GET /api/devices`, `POST /api/devices/remove`, `POST /api/devices/renew`).
+
+Not here yet: a desktop shell.
 
 ## Rules for porting a screen
 

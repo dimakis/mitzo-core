@@ -1,0 +1,68 @@
+format = 1
+id = "cmd-codes-in-order"
+row = "CMD-codes"
+title = "Refusals use the closed list's codes, in its order: steer_pending (step 7) before limit (step 9); not_unavailable; outcome_unknown (step 7) before revoked (step 8)"
+
+[[step]]
+action = "config"
+input = { steers_per_turn = 1 }
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+# Both steer_pending and limit apply: the step-7 code is given.
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st2" }
+expect = { reply = "steer_pending" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash", via = "hook" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "session.abandon"
+expect = { reply = "not_unavailable" }
+
+[[step]]
+action = "grant.revoke"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+# Both outcome_unknown and revoked apply: the step-7 code is given.
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "outcome_unknown" }
+
+[[step]]
+action = "op.acknowledge"
+input = { call = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "revoked" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.unknown_acknowledged c1"]] }

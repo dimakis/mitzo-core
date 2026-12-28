@@ -225,6 +225,11 @@ pub const RESUME_CHECK: &str = "4.resume.mediated-no-replay";
 /// turn with a native tool running.
 pub const CANCEL_CHECK: &str = "4.cancel.stops-running-tool";
 
+/// The ID of the check behind the `reports_compaction` capability. A
+/// harness whose descriptor turns compaction off reports it not applicable,
+/// and its sessions run into the model's context limit instead.
+pub const COMPACTION_CHECK: &str = "5.compaction";
+
 /// What a run's checks are judged against.
 #[derive(Clone, Debug)]
 pub struct Basis {
@@ -240,7 +245,9 @@ pub struct Basis {
 /// Whether a not-applicable check is for a capability the descriptor turns
 /// off, which admission accepts. Every other not-applicable check refuses.
 fn turned_off(c: &Check, caps: &Capabilities) -> bool {
-    c.verdict == Verdict::NotApplicable && c.id == CANCEL_CHECK && !caps.interrupt_stops_tools
+    c.verdict == Verdict::NotApplicable
+        && ((c.id == CANCEL_CHECK && !caps.interrupt_stops_tools)
+            || (c.id == COMPACTION_CHECK && !caps.reports_compaction))
 }
 
 /// Whether a check holds for admission: it passed, or it is for a
@@ -427,6 +434,30 @@ mod tests {
         // A waived check is not counted a pass.
         let text = render(&[], &checks, &RunVerdict::Admit);
         assert!(text.contains("1 pass, 0 fail, 1 n/a"), "{text}");
+    }
+
+    #[test]
+    fn the_compaction_check_is_waived_only_where_compaction_is_off() {
+        let checks = vec![
+            c(COMPACTION_CHECK, Verdict::NotApplicable),
+            c(RESUME_CHECK, Verdict::Pass),
+        ];
+        let with = |reports_compaction| Basis {
+            capabilities: Capabilities {
+                reports_compaction,
+                ..Capabilities::default()
+            },
+            ..basis(&[COMPACTION_CHECK, RESUME_CHECK], false)
+        };
+        // Off in the descriptor: not in the way.
+        assert_eq!(run_verdict(&checks, &with(false)), RunVerdict::Admit);
+        // Claimed: the harness must show a session that compacts.
+        assert_eq!(run_verdict(&checks, &with(true)), RunVerdict::Refuse);
+        let failed = vec![
+            c(COMPACTION_CHECK, Verdict::Fail),
+            c(RESUME_CHECK, Verdict::Pass),
+        ];
+        assert_eq!(run_verdict(&failed, &with(false)), RunVerdict::Refuse);
     }
 
     #[test]

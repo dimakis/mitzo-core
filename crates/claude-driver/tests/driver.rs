@@ -4,11 +4,11 @@
 
 use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use mitzo_claude_driver::{Diagnostic, Driver, DriverConfig, InstanceIo, KernelGone, KernelSink};
-use mitzo_harness::LaunchPlan;
-use mitzo_kernel::ids::{InstanceNo, SessionId, ToolName, TurnId};
+use mitzo_claude_driver::{Driver, DriverConfig, InstanceIo};
+use mitzo_harness::{InBandTool, LaunchPlan, ToolEntry, ToolFunction};
+use mitzo_kernel::ids::{InstanceNo, ToolName, TurnId};
 use mitzo_kernel::op::ReportKind;
 use mitzo_kernel::ports::{
     Delivery, Dest, HarnessAction, HarnessEvent, Outbound, ProviderAction, Transport,
@@ -16,138 +16,12 @@ use mitzo_kernel::ports::{
 use mitzo_kernel::record::ContentKind;
 use serde_json::{Value, json};
 
-const WAIT: Duration = Duration::from_secs(10);
-const S: SessionId = SessionId(7);
-const I: InstanceNo = InstanceNo(1);
 const T: TurnId = TurnId(0x00112233_44556677_8899aabb_ccddeeff);
 const T2: TurnId = TurnId(0xffeeddcc_bbaa9988_77665544_33221100);
 
-#[derive(Default)]
-struct Recorded {
-    events: Vec<(SessionId, InstanceNo, HarnessEvent)>,
-    ready: Vec<SessionId>,
-    diagnostics: Vec<Diagnostic>,
-    /// Everything the kernel was told, in order: `event`, `ready` or
-    /// `diag:<code>`.
-    order: Vec<String>,
-}
+mod common;
 
-/// A kernel that records what it is told.
-#[derive(Default)]
-struct Kernel {
-    rec: Mutex<Recorded>,
-    changed: Condvar,
-    gone: std::sync::atomic::AtomicBool,
-}
-
-impl KernelSink for Kernel {
-    fn harness(
-        &self,
-        session: SessionId,
-        instance: InstanceNo,
-        event: HarnessEvent,
-    ) -> Result<(), KernelGone> {
-        if self.gone.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(KernelGone);
-        }
-        let mut rec = self.rec.lock().unwrap();
-        rec.events.push((session, instance, event));
-        rec.order.push("event".into());
-        self.changed.notify_all();
-        Ok(())
-    }
-
-    fn transport_ready(&self, session: SessionId) -> Result<(), KernelGone> {
-        let mut rec = self.rec.lock().unwrap();
-        rec.ready.push(session);
-        rec.order.push("ready".into());
-        self.changed.notify_all();
-        Ok(())
-    }
-
-    fn diagnostic(&self, d: Diagnostic) {
-        let mut rec = self.rec.lock().unwrap();
-        rec.order.push(format!("diag:{}", d.code));
-        rec.diagnostics.push(d);
-        self.changed.notify_all();
-    }
-}
-
-impl Kernel {
-    /// Wait until `f` holds of what was recorded.
-    fn until<R>(&self, what: &str, f: impl Fn(&Recorded) -> Option<R>) -> R {
-        let end = Instant::now() + WAIT;
-        let mut rec = self.rec.lock().unwrap();
-        loop {
-            if let Some(r) = f(&rec) {
-                return r;
-            }
-            let left = end.saturating_duration_since(Instant::now());
-            assert!(
-                !left.is_zero(),
-                "timed out waiting for {what}; events {:?}, diagnostics {:?}",
-                rec.events,
-                rec.diagnostics
-            );
-            rec = self.changed.wait_timeout(rec, left).unwrap().0;
-        }
-    }
-
-    fn events(&self) -> Vec<HarnessEvent> {
-        let rec = self.rec.lock().unwrap();
-        rec.events.iter().map(|(_, _, e)| e.clone()).collect()
-    }
-
-    /// Wait for the `n`th event (from 1).
-    fn event(&self, n: usize) -> HarnessEvent {
-        self.until(&format!("event {n}"), |r| {
-            r.events.get(n - 1).map(|(s, i, e)| {
-                assert_eq!((*s, *i), (S, I));
-                e.clone()
-            })
-        })
-    }
-}
-
-/// What the driver wrote to Claude Code's standard input.
-#[derive(Clone, Default)]
-struct Written(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Written {
-    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(b);
-        Ok(b.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Written {
-    fn lines(&self) -> Vec<Value> {
-        String::from_utf8(self.0.lock().unwrap().clone())
-            .unwrap()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect()
-    }
-
-    fn wrote(&self, f: impl Fn(&Value) -> bool) -> Value {
-        let end = Instant::now() + WAIT;
-        loop {
-            if let Some(l) = self.lines().into_iter().find(|l| f(l)) {
-                return l;
-            }
-            assert!(
-                Instant::now() < end,
-                "not written; wrote {:?}",
-                self.lines()
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-}
+use common::{I, Kernel, S, WAIT, Written};
 
 struct Claude {
     driver: Driver,
@@ -164,14 +38,20 @@ fn plan() -> LaunchPlan {
         files: vec![],
         tools: vec![],
         in_band: vec![],
+        instructions: None,
+        resume: None,
     }
 }
 
 impl Claude {
     /// An instance attached, its `initialize` written and not yet answered.
     fn attached(queue: usize) -> Self {
+        Self::attached_with(plan(), queue)
+    }
+
+    fn attached_with(plan: LaunchPlan, queue: usize) -> Self {
         let kernel = Arc::new(Kernel::default());
-        let mut cfg = DriverConfig::new(plan());
+        let mut cfg = DriverConfig::new(plan);
         cfg.queue = queue;
         let driver = Driver::new(cfg, kernel.clone());
         let (read, out) = std::io::pipe().unwrap();
@@ -197,7 +77,11 @@ impl Claude {
 
     /// An instance whose handshake is complete.
     fn ready() -> Self {
-        let mut c = Self::attached(64);
+        Self::ready_with(plan())
+    }
+
+    fn ready_with(plan: LaunchPlan) -> Self {
+        let mut c = Self::attached_with(plan, 64);
         c.say(
             json!({"type": "control_response", "response": {"subtype": "success",
             "request_id": "mitzo-initialize",
@@ -332,8 +216,19 @@ fn a_turn_runs_end_to_end_by_the_kernels_identifier() {
             ..
         }
     ));
+    // A compaction reaches the kernel as compaction content, in the turn.
+    c.say(json!({"type": "system", "subtype": "compact_boundary",
+        "session_id": "fake-session", "uuid": "u-c",
+        "compact_metadata": {"trigger": "auto", "pre_tokens": 9}}));
+    assert!(matches!(
+        c.kernel.event(7),
+        HarnessEvent::Content {
+            kind: ContentKind::Compaction,
+            ..
+        }
+    ));
     c.say(lifecycle(&uuid, "completed"));
-    assert_eq!(c.kernel.event(7), HarnessEvent::InputCompleted { input: T });
+    assert_eq!(c.kernel.event(8), HarnessEvent::InputCompleted { input: T });
     c.say(
         json!({"type": "result", "subtype": "success", "is_error": true,
         "duration_ms": 1, "duration_api_ms": 1, "num_turns": 1, "stop_reason": null,
@@ -342,7 +237,7 @@ fn a_turn_runs_end_to_end_by_the_kernels_identifier() {
     );
     // The error flag, never the subtype.
     assert_eq!(
-        c.kernel.event(8),
+        c.kernel.event(9),
         HarnessEvent::TurnResult {
             input: T,
             is_error: true
@@ -351,8 +246,93 @@ fn a_turn_runs_end_to_end_by_the_kernels_identifier() {
 
     // The output closing is the instance's exit, and the worker ends.
     c.out = None;
-    assert_eq!(c.kernel.event(9), HarnessEvent::Exited);
+    assert_eq!(c.kernel.event(10), HarnessEvent::Exited);
     c.until_detached();
+}
+
+/// The kernel hears a Mitzo tool by the one name its manifest has, on every
+/// route. Only a tool of the launch's plan loses the harness's prefix: any
+/// other keeps it, so it is never taken for a native tool or another's.
+#[test]
+fn a_mitzo_tool_has_one_name_on_every_route() {
+    let mut c = Claude::ready_with(LaunchPlan {
+        tools: vec![ToolEntry {
+            function: ToolFunction::MitzoInBand,
+            name: "mcp__mitzo__work_update".into(),
+        }],
+        in_band: vec![InBandTool {
+            function: ToolFunction::MitzoInBand,
+            name: "work_update".into(),
+            description: "Updates a work item.".into(),
+            input_schema: json!({"type": "object"}),
+        }],
+        ..plan()
+    });
+    let args = json!({"note": "n"});
+    let mut n = 1;
+    for (said, heard) in [
+        ("mcp__mitzo__work_update", "work_update"),
+        ("mcp__mitzo__Bash", "mcp__mitzo__Bash"),
+        ("mcp__mitzo__work_update_all", "mcp__mitzo__work_update_all"),
+        (
+            "mcp__mitzo__mcp__mitzo__work_update",
+            "mcp__mitzo__mcp__mitzo__work_update",
+        ),
+        ("mcp__other__work_update", "mcp__other__work_update"),
+        ("Bash", "Bash"),
+    ] {
+        let (call, tool) = (format!("toolu_{n}"), ToolName::new(heard));
+        c.say(
+            json!({"type": "control_request", "request_id": format!("h-{n}"), "request": {
+            "subtype": "hook_callback", "callback_id": "mitzo-gate", "tool_use_id": call,
+            "input": {"hook_event_name": "PreToolUse", "tool_name": said,
+                "tool_input": args, "tool_use_id": call}}}),
+        );
+        let hook = HarnessEvent::Hook {
+            tool_call: call.clone(),
+            tool: tool.clone(),
+            args: args.clone(),
+        };
+        n += 1;
+        assert_eq!(c.kernel.event(n), hook, "{said}");
+        c.say(
+            json!({"type": "control_request", "request_id": format!("p-{n}"), "request": {
+            "subtype": "can_use_tool", "tool_name": said, "input": args,
+            "tool_use_id": call}}),
+        );
+        let permission = HarnessEvent::Permission {
+            tool_call: call,
+            tool,
+            args: args.clone(),
+        };
+        n += 1;
+        assert_eq!(c.kernel.event(n), permission, "{said}");
+    }
+    // The in-band server is Mitzo's own, so a call to it names no server.
+    for (said, heard) in [
+        ("work_update", "work_update"),
+        ("Bash", "mcp__mitzo__Bash"),
+        (
+            "mcp__mitzo__work_update",
+            "mcp__mitzo__mcp__mitzo__work_update",
+        ),
+    ] {
+        let call = format!("toolu_{n}");
+        c.say(
+            json!({"type": "control_request", "request_id": format!("m-{n}"), "request": {
+            "subtype": "mcp_message", "server_name": "mitzo", "message": {
+                "jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {
+                    "name": said, "arguments": args,
+                    "_meta": {"claudecode/toolUseId": call}}}}}),
+        );
+        let in_band = HarnessEvent::InBand {
+            call,
+            tool: ToolName::new(heard),
+            args: args.clone(),
+        };
+        n += 1;
+        assert_eq!(c.kernel.event(n), in_band, "{said}");
+    }
 }
 
 #[test]

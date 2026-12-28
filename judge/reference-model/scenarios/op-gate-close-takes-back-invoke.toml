@@ -26,7 +26,7 @@ expect = { reply = "ok" }
 
 [[step]]
 action = "observe.log"
-expect = { steps = [["grant.revoked s1", "op.cancelled c1 reason=not_sent cause=gate_closed", "session.stopping s1 cause=revoked", "turn.ended t1 reason=cancelled"]] }
+expect = { steps = [["grant.revoked s1 cause=owner", "op.cancelled c1 reason=not_sent cause=gate_closed", "session.stopping s1 cause=revoked", "turn.ended t1 reason=cancelled"]] }
 
 [[step]]
 action = "provider.reading"

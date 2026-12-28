@@ -8,7 +8,12 @@
 //! kernel; a command passes through unchanged and a retry gets the original
 //! receipt; events arrive by cursor, with no gap or duplicate; and a login's
 //! expiry ends only that device's requests and stream (brief test 6, against
-//! the fake service; the daemon version follows when `mitzo-kerneld` lands).
+//! the fake service; `src/tests/real_kernel.rs` runs it, with the kernel
+//! note's mid-turn disconnect, against `mitzo-kerneld`'s daemon).
+//!
+//! Tests declared with `both!` run on the fake and on the real kernel (slice
+//! 12): see `src/tests/backends.rs`, which lists the tests that stay on the
+//! fake and why.
 
 use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
@@ -146,6 +151,7 @@ struct Rig {
     app: Arc<App>,
     pump: Option<Pump>,
     diags: Arc<Mutex<Vec<Diagnostic>>>,
+    counters: Counters,
 }
 
 impl Rig {
@@ -222,6 +228,7 @@ impl Rig {
             app: Arc::new(app),
             pump: Some(pump),
             diags,
+            counters: Counters::default(),
         }
     }
 
@@ -229,69 +236,6 @@ impl Rig {
         match &self.app.logins {
             Logins::Memory(m) => m,
             Logins::Postgres(_) => unreachable!(),
-        }
-    }
-
-    async fn call(&self, req: Request<Body>) -> (StatusCode, axum::http::HeaderMap, Value) {
-        let r = router(self.app.clone()).oneshot(req).await.unwrap();
-        let status = r.status();
-        let headers = r.headers().clone();
-        let bytes = r.into_body().collect().await.unwrap().to_bytes();
-        let body = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes).unwrap()
-        };
-        (status, headers, body)
-    }
-
-    async fn sign_in(&self) -> String {
-        let (status, headers, _) = self
-            .call(post(
-                "/api/sign-in",
-                None,
-                json!({"passphrase": PASSPHRASE, "device": "phone"}),
-            ))
-            .await;
-        assert_eq!(status, StatusCode::OK);
-        let cookie = headers
-            .get(header::SET_COOKIE)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_owned();
-        assert!(cookie.contains("HttpOnly") && cookie.contains("Secure"));
-        assert!(cookie.contains("SameSite=Strict"));
-        cookie.split(';').next().unwrap().to_owned()
-    }
-
-    async fn command(&self, cookie: Option<&str>, cmd: &CommandParams) -> (StatusCode, Value) {
-        let (s, _, b) = self
-            .call(post(
-                "/api/command",
-                cookie,
-                serde_json::to_value(cmd).unwrap(),
-            ))
-            .await;
-        (s, b)
-    }
-
-    async fn events(&self, cookie: Option<&str>, after: &str, last: Option<&str>) -> Stream {
-        let mut req = Request::get(format!("/api/events?after={after}"));
-        if let Some(c) = cookie {
-            req = req.header(header::COOKIE, c);
-        }
-        if let Some(l) = last {
-            req = req.header("last-event-id", l);
-        }
-        let r = router(self.app.clone())
-            .oneshot(req.body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        Stream {
-            status: r.status(),
-            body: r.into_body(),
-            buf: String::new(),
         }
     }
 
@@ -660,53 +604,44 @@ async fn an_unreachable_kernel_is_said_so() {
     assert_eq!(gateway_code(&b), "kernel_unreachable");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn events_arrive_by_cursor_with_no_gap_or_duplicate() {
-    let rig = Rig::new();
+both!(events_arrive_by_cursor_with_no_gap_or_duplicate);
+async fn events_arrive_by_cursor_with_no_gap_or_duplicate<R: TestRig>() {
+    let rig = R::start(Setup::default());
     let cookie = rig.sign_in().await;
-    rig.open_session("1");
+    let one = rig.open_session().await;
+    let before = rig.log();
     let mut stream = rig.events(Some(&cookie), "start", None).await;
     assert_eq!(stream.status, StatusCode::OK);
-    let a = stream.next_kernel().await;
-    let b = stream.next_kernel().await;
-    assert_eq!(event_type(&a), "session.opening");
-    assert_eq!(event_type(&b), "session.open");
+    let read = stream.next_kernels(before.len()).await;
+    assert_eq!(ids_of(&read), cursors(&before));
+    assert_eq!(states_of(&read, &one), ["session.opening", "session.open"]);
     // The kernel's own shape: the logged event, as the kernel's wire has it.
-    let logged: Value = serde_json::from_str(&a.data).unwrap();
-    assert_eq!(logged["cursor"].as_str(), a.id.as_deref());
+    let logged: Value = serde_json::from_str(&read[0].data).unwrap();
+    assert_eq!(logged["cursor"].as_str(), read[0].id.as_deref());
     // Live, from the one subscription.
-    rig.open_session("2");
-    let c = stream.next_kernel().await;
-    let d = stream.next_kernel().await;
-    assert_eq!(
-        [event_type(&c), event_type(&d)],
-        ["session.opening", "session.open"]
-    );
-    let all: Vec<_> = rig
-        .source
-        .all()
-        .iter()
-        .map(|e| e.position.to_string())
-        .collect();
-    assert_eq!(
-        vec![a.id.clone(), b.id.clone(), c.id.clone(), d.id.clone()],
-        all.iter().cloned().map(Some).collect::<Vec<_>>()
-    );
+    let two = rig.open_session().await;
+    let log = rig.log();
+    let live = stream.next_kernels(log.len() - before.len()).await;
+    assert_eq!(ids_of(&live), cursors(&log[before.len()..]));
+    assert_eq!(states_of(&live, &two), ["session.opening", "session.open"]);
     // A reconnecting device sends its last cursor and gets what follows.
     drop(stream);
-    let mut again = rig.events(Some(&cookie), "start", b.id.as_deref()).await;
-    assert_eq!(again.next_kernel().await.id, c.id);
-    assert_eq!(again.next_kernel().await.id, d.id);
+    let last = read.last().unwrap().id.clone();
+    let mut again = rig.events(Some(&cookie), "start", last.as_deref()).await;
+    assert_eq!(ids_of(&again.next_kernels(live.len()).await), ids_of(&live));
     // From an explicit cursor, too.
     let mut from = rig
-        .events(Some(&cookie), c.id.as_deref().unwrap(), None)
+        .events(Some(&cookie), live[0].id.as_deref().unwrap(), None)
         .await;
-    assert_eq!(from.next_kernel().await.id, d.id);
+    assert_eq!(
+        ids_of(&from.next_kernels(live.len() - 1).await),
+        ids_of(&live[1..])
+    );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_cursor_ahead_of_the_log_gets_the_kernels_refusal() {
-    let rig = Rig::new();
+both!(a_cursor_ahead_of_the_log_gets_the_kernels_refusal);
+async fn a_cursor_ahead_of_the_log_gets_the_kernels_refusal<R: TestRig>() {
+    let rig = R::start(Setup::default());
     let cookie = rig.sign_in().await;
     let mut stream = rig.events(Some(&cookie), "c1.99.0", None).await;
     let end = stream.end().await;
@@ -1160,3 +1095,230 @@ mod working_copies;
 // ----- Needs you -----
 
 mod needs_you;
+
+// ----- The real kernel (docs/app.md section 9, slice 12) -----
+
+mod backends;
+mod real_kernel;
+
+use backends::{
+    Counters, Front, RealRig, Setup, TestRig, Waiting, both, cursors, ids_of, in_session,
+    session_of, states_of,
+};
+
+// ----- Devices (docs/app.md section 3.8, slice 2) -----
+
+fn get_devices(cookie: Option<&str>) -> Request<Body> {
+    let mut r = Request::get("/api/devices");
+    if let Some(c) = cookie {
+        r = r.header(header::COOKIE, c);
+    }
+    r.body(Body::empty()).unwrap()
+}
+
+impl Rig {
+    /// The live login a cookie carries.
+    fn login_of(&self, cookie: &str) -> crate::logins::Login {
+        match self.memory().check(cookie.split_once('=').unwrap().1) {
+            crate::logins::Check::Live(l) => l,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn devices_are_listed_and_removing_one_ends_only_its_login() {
+    let rig = Rig::new();
+    let (s, _, b) = rig.call(get_devices(None)).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::UNAUTHORIZED, "not_signed_in")
+    );
+    let phone = rig.sign_in().await;
+    let laptop = rig.sign_in().await;
+    let (phone_id, laptop_id) = (rig.login_of(&phone).id, rig.login_of(&laptop).id);
+    assert!(rig.memory().register_push(laptop_id, &"e5".repeat(32)));
+
+    let (s, _, b) = rig.call(get_devices(Some(&phone))).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let listed: Vec<(i64, &str, bool, bool)> = b["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            (
+                d["id"].as_i64().unwrap(),
+                d["state"].as_str().unwrap(),
+                d["push"].as_bool().unwrap(),
+                d["this"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (phone_id, "live", false, true),
+            (laptop_id, "live", true, false)
+        ]
+    );
+
+    for bad in [
+        json!({}),
+        json!({"id": "x"}),
+        json!({"id": laptop_id, "x": 1}),
+    ] {
+        let (s, _, b) = rig
+            .call(post("/api/devices/remove", Some(&phone), bad))
+            .await;
+        assert_eq!(
+            (s, gateway_code(&b)),
+            (StatusCode::BAD_REQUEST, "bad_request")
+        );
+    }
+    let remove = json!({"id": laptop_id});
+    let mut foreign = post("/api/devices/remove", Some(&phone), remove.clone());
+    foreign
+        .headers_mut()
+        .insert(header::ORIGIN, "https://elsewhere.example".parse().unwrap());
+    let (s, _, b) = rig.call(foreign).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::FORBIDDEN, "forbidden_origin")
+    );
+
+    // Removing the laptop ends its login and its push, and nothing else.
+    // The same request again has no further effect.
+    for _ in 0..2 {
+        let (s, h, _) = rig
+            .call(post("/api/devices/remove", Some(&phone), remove.clone()))
+            .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(
+            h.get(header::SET_COOKIE).is_none(),
+            "the phone stays signed in"
+        );
+    }
+    let (s, _, b) = rig.call(get_devices(Some(&laptop))).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::UNAUTHORIZED, "not_signed_in")
+    );
+    assert!(rig.memory().push_devices().is_empty());
+    let (s, _, b) = rig.call(get_devices(Some(&phone))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(b["devices"].as_array().unwrap().len(), 1);
+
+    // Removing the asking device signs it out.
+    let (s, h, _) = rig
+        .call(post(
+            "/api/devices/remove",
+            Some(&phone),
+            json!({"id": phone_id}),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(
+        h[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=0")
+    );
+    let (s, _, _) = rig.call(get_devices(Some(&phone))).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert!(
+        rig.service.received().is_empty(),
+        "nothing reaches the kernel"
+    );
+}
+
+/// A stream open when its login is renewed outlives the expiry it started
+/// with (Centaur CEN-092D08764141).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renewed_login_keeps_its_open_stream_past_the_old_expiry() {
+    let rig = Rig::new();
+    let wall_ms = || {
+        i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap()
+    };
+    // A login that expires 1.5 seconds from now on the wall clock: the
+    // store's clock is set back by the login's hours, less that.
+    rig.memory()
+        .now_ms
+        .store(wall_ms() - 24 * 3_600_000 + 1_500, Ordering::SeqCst);
+    let phone = rig.sign_in().await;
+    let mut stream = rig.events(Some(&phone), "start", None).await;
+    assert_eq!(stream.next().await.unwrap().event, "status");
+
+    // Renewed now: it lasts the login's hours from now.
+    rig.memory().now_ms.store(wall_ms(), Ordering::SeqCst);
+    let (s, _, b) = rig
+        .call(post(
+            "/api/devices/renew",
+            Some(&phone),
+            json!({"passphrase": PASSPHRASE}),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+
+    // Past the old expiry, the stream is still open and still relays.
+    tokio::time::sleep(Duration::from_millis(2_000)).await;
+    rig.open_session("7");
+    assert_eq!(event_type(&stream.next_kernel().await), "session.opening");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_login_is_renewed_with_the_passphrase_and_an_expired_one_is_not() {
+    let rig = Rig::new();
+    let phone = rig.sign_in().await;
+    let before = rig.login_of(&phone);
+    let renew = |passphrase: &str, ip: [u8; 4]| {
+        from_peer(
+            post(
+                "/api/devices/renew",
+                Some(&phone),
+                json!({"passphrase": passphrase}),
+            ),
+            ip,
+        )
+    };
+
+    // A wrong passphrase renews nothing, and that peer then waits.
+    let (s, _, b) = rig.call(renew("not the passphrase", [100, 64, 0, 9])).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::UNAUTHORIZED, "sign_in_refused")
+    );
+    let (s, _, b) = rig.call(renew(PASSPHRASE, [100, 64, 0, 9])).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::TOO_MANY_REQUESTS, "sign_in_throttled")
+    );
+    assert_eq!(rig.login_of(&phone), before);
+
+    // An hour on, the right passphrase moves the expiry an hour later, with
+    // the same token.
+    rig.memory().now_ms.fetch_add(3_600_000, Ordering::SeqCst);
+    let (s, h, b) = rig.call(renew(PASSPHRASE, [100, 64, 0, 2])).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let after = rig.login_of(&phone);
+    assert_eq!(after.id, before.id);
+    assert_eq!(after.expires_at_ms, before.expires_at_ms + 3_600_000);
+    assert_eq!(b["expires_at"].as_i64(), Some(after.expires_at_ms));
+    let cookie = h[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie.starts_with(&format!("{phone};")), "the same token");
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+
+    // An expired login is refused as expired: it is renewed by signing in.
+    rig.memory().expire(after.id);
+    let (s, _, b) = rig.call(renew(PASSPHRASE, [100, 64, 0, 3])).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::UNAUTHORIZED, "login_expired")
+    );
+    assert!(rig.service.received().is_empty());
+}
