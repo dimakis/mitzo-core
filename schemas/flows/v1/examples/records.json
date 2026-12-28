@@ -913,6 +913,95 @@
           "value": "unobservable"
         }
       }
+    },
+    {
+      "name": "a step intent without its execution",
+      "why": "A step intent names the execution it authorises",
+      "record": {
+        "seq": 4,
+        "at": 1797000000004,
+        "run": "run-7",
+        "record": "step_intent",
+        "data": {
+          "step": "review",
+          "kind": "role_turn",
+          "round": 1,
+          "head": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e",
+          "recipe_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "source_bytes": {
+            "brief": 1200,
+            "diff": 40000
+          }
+        }
+      }
+    },
+    {
+      "name": "a hand-over without its session",
+      "why": "A hand-over names the session it goes to",
+      "record": {
+        "seq": 5,
+        "at": 1797000000005,
+        "run": "run-7",
+        "record": "handover_intent",
+        "data": {
+          "execution": "run-7/review/e1/r1/g0/a1"
+        }
+      }
+    },
+    {
+      "name": "an accepted report without its digest",
+      "why": "An accepted report is recorded by its digest",
+      "record": {
+        "seq": 7,
+        "at": 1797000000007,
+        "run": "run-7",
+        "record": "report_accepted",
+        "data": {
+          "execution": "run-7/review/e1/r1/g0/a1",
+          "report": "review_verdict",
+          "head": "3f1c0a7e9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e"
+        }
+      }
+    },
+    {
+      "name": "a restart without its ID",
+      "why": "A restart is settled by its stable ID",
+      "record": {
+        "seq": 12,
+        "at": 1797000000012,
+        "run": "run-7",
+        "record": "restart_intent",
+        "data": {
+          "role": "reviewer",
+          "session": "41"
+        }
+      }
+    },
+    {
+      "name": "an override without its command",
+      "why": "An override names the owner's command",
+      "record": {
+        "seq": 16,
+        "at": 1797000000016,
+        "run": "run-7",
+        "record": "override",
+        "data": {
+          "field": "steps.merge_gate.max_returns",
+          "from": 3,
+          "to": 4
+        }
+      }
+    },
+    {
+      "name": "a scorecard record without its scorecard",
+      "why": "The record holds the scorecard itself",
+      "record": {
+        "seq": 18,
+        "at": 1797000000018,
+        "run": "run-7",
+        "record": "scorecard",
+        "data": {}
+      }
     }
   ]
 }
