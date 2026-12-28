@@ -17,7 +17,7 @@ expect = { reply = "ok" }
 
 [[step]]
 action = "observe.records"
-expect = { records = ["kernel.started epoch=2", "session.unavailable s1 reason=scan_failed", "turn.ended t1 reason=kernel_restart"] }
+expect = { records = ["kernel.started epoch=2", "session.unavailable s1 reason=not_quiesced", "turn.ended t1 reason=kernel_restart"] }
 
 [[step]]
 action = "observe.session"

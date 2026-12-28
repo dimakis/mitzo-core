@@ -1,0 +1,85 @@
+format = 1
+id = "ev-lists-a-hard-day"
+row = "EV-closed-lists"
+title = "Every type and value written through refusals, cancels, unknown outcomes and a restart is on a closed list"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.note", via = "inband" }
+expect = { sent = ["mitzo invoke c2"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "mitzo.post", via = "inband" }
+expect = {}
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 60000 }
+
+[[step]]
+action = "approval.reject"
+input = { call = "c3" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "ask" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 10000 }
+
+[[step]]
+action = "containment.report"
+input = { result = "unavailable" }
+expect = {}
+
+[[step]]
+action = "session.retry"
+expect = { reply = "ok" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "op.acknowledge"
+input = { call = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "op.acknowledge"
+input = { call = "c2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", start = "fresh", seed = "sd1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "grant.revoke"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.outside_lists"
+expect = { events = [] }

@@ -25,18 +25,7 @@ const PENDING: &[&str] = &[
     "GRANT-ALL",
     // 3.8 Limits, revision 21 with its 2026-12-17 amendment: per-tool approval expiry.
     "LIM-approval-expiry",
-    // 3.12 Events, and the current-state reads (revision 21).
-    "EV-read",
-    "EV-subscribe",
-    "EV-slow-subscriber",
-    "EV-durable-first",
-    "EV-closed-lists",
-    "EV-who-reads",
-    "EV-server-restart",
-    "EV-login-expiry",
-    "EV-needs-owner",
-    "EV-content",
-    "EV-command-id",
+    // 3.12 The current-state reads (revision 21).
     "READ-state",
     // 4.3 Budget, and the enrolment interface (revision 21).
     "B1",

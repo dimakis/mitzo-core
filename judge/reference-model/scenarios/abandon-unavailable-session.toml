@@ -17,7 +17,7 @@ expect = { reply = "ok" }
 
 [[step]]
 action = "containment.report"
-input = { result = "unavailable", reason = "scan_failed" }
+input = { result = "unavailable", reason = "not_quiesced" }
 expect = {}
 
 [[step]]

@@ -474,4 +474,114 @@ faults! {
     /// GATE-query: a provider is asked only about sessions whose gate is
     /// open.
     QueryNeedsOpenGate,
+    /// EV-read: a read after a cursor returns the event at the cursor again.
+    ReadRepeatsLast,
+    /// EV-read: a session filter lets installation events through.
+    FilterKeepsInstallation,
+    /// EV-read: a list of groups is ignored.
+    GroupsIgnored,
+    /// EV-read: `adapter.protocol_violation` is an installation event, so
+    /// its session's readers miss it.
+    ViolationNamesNoSession,
+    /// EV-read: a cursor past the head reads as "nothing more".
+    CursorAheadReadsEmpty,
+    /// EV-read: a cursor from before a rotation silently starts over at the
+    /// new generation.
+    RotatedCursorStartsOver,
+    /// EV-read: a client that was caught up when the rotation happened is
+    /// refused `history_rotated`.
+    RotationRefusesCaughtUp,
+    /// EV-read: a read from `start` serves the old generation.
+    OldGenerationServed,
+    /// EV-read: a read the kernel cannot make reads as "nothing more".
+    ReadFailureReadsEmpty,
+    /// EV-read: the owner's read of a session that does not exist is empty.
+    UnknownSessionReadsEmpty,
+    /// EV-read: an event carries the epoch of the kernel that serves it, not
+    /// of the one that wrote it.
+    EpochIsTheReaders,
+    /// EV-read: an event's `at` is when it was read.
+    AtIsWhenRead,
+    /// EV-read: an event carries the session revision from before its step.
+    RevisionBeforeStep,
+    /// EV-read: a session keeps its revision through recovery, so a command
+    /// written before the restart is not stale.
+    RecoveryKeepsRevision,
+    /// EV-subscribe: a subscription starts at the head, whatever its cursor.
+    SubscribeSkipsCatchUp,
+    /// EV-subscribe: the last event of the catch-up is delivered again when
+    /// the next is appended.
+    CatchUpRepeats,
+    /// EV-subscribe: a caller may hold any number of subscriptions.
+    SubscriptionsUnbounded,
+    /// EV-subscribe: a stop in good order ends subscriptions without a
+    /// reason.
+    ShutdownIsSilent,
+    /// EV-slow-subscriber: nothing leaves the send gate while a subscriber
+    /// does not read.
+    SlowSubscriberHoldsKernel,
+    /// EV-slow-subscriber: events that do not fit the buffer are skipped,
+    /// and the subscription goes on.
+    FullBufferSkips,
+    /// EV-slow-subscriber: a dropped subscriber is told to resume at the
+    /// head, past what it never got.
+    LaggedResumesAtHead,
+    /// EV-durable-first: an event is delivered before its record is durable.
+    DeliveredBeforeDurable,
+    /// EV-closed-lists: the containment scan's own diagnostic is recorded as
+    /// a session's reason.
+    DiagnosticAsReason,
+    /// EV-closed-lists: a command's receipt is shown to clients.
+    ReceiptIsAnEvent,
+    /// EV-closed-lists: the installation's day count is shown to clients.
+    DayCountIsAnEvent,
+    /// EV-closed-lists: a rotation's carried records are shown to clients.
+    CarriedRecordsAreEvents,
+    /// EV-who-reads: a service reads every session.
+    ServiceReadsEverySession,
+    /// EV-who-reads: the owner's grant of `deliver` also gives a read.
+    DeliverGivesRead,
+    /// EV-who-reads: a service reads installation events that configuration
+    /// does not allow it.
+    ServiceReadsInstallation,
+    /// EV-who-reads: a service is told whether a session it does not serve
+    /// exists.
+    ServiceLearnsSessionExists,
+    /// EV-who-reads: a provider reads the sessions its name serves.
+    ProviderReads,
+    /// EV-who-reads: a change of the read rules leaves subscriptions going.
+    RulesChangeKeepsSubscriptions,
+    /// EV-who-reads: a change of the read rules ends the owner's
+    /// subscriptions too.
+    RulesChangeEndsOwners,
+    /// EV-content: a service is shown `content` members.
+    ServiceReadsContent,
+    /// EV-content: a service is delivered `turn.content`.
+    ServiceReadsTurnContent,
+    /// EV-content: a service is shown the backend's launch parameters.
+    ServiceReadsLaunchParameters,
+    /// EV-command-id: only one record of a command's step carries its ID.
+    CommandIdOnOneRecord,
+    /// EV-command-id: a step that a command did not write carries the ID of
+    /// the command being decided.
+    CommandIdOnLaterSteps,
+    /// EV-server-restart: the kernel cancels running turns when its last
+    /// client goes away.
+    LastClientGoneCancelsTurn,
+    /// EV-server-restart: a provider's going away cancels the turn that
+    /// waits for it.
+    ProviderGoneCancelsTurn,
+    /// EV-login-expiry: a closed connection's subscriptions go on being
+    /// delivered.
+    ClosedConnectionIsDelivered,
+    /// EV-login-expiry: the approvals that wait are dropped when a caller's
+    /// credential ends.
+    LoginEndDropsApprovals,
+    /// EV-needs-owner: an approval's event does not say when it expires.
+    ApprovalWithoutExpiry,
+    /// EV-needs-owner: an approval's event does not name the at-risk
+    /// operations it shows.
+    ApprovalWithoutAtRisk,
+    /// EV-needs-owner: a failed self-test is not in the log.
+    SelfTestNotAnEvent,
 }
