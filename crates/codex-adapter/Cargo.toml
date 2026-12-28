@@ -21,6 +21,9 @@ serde_json = "1"
 mitzo-protocol-support = { path = "../protocol-support", features = ["fixtures"] }
 # Scratch Codex homes for the preparation tests.
 tempfile = "3"
+# The relay and the scripted stub model, for the real-binary tests.
+mitzo-relay = { path = "../relay" }
+mitzo-session-harness = { path = "../session-harness" }
 
 # A scripted stand-in for `codex app-server`, for deterministic tests of the
 # adapter over real pipes. See its documentation.
