@@ -1185,7 +1185,7 @@ fn every_record_and_scorecard_sample_is_judged_as_its_file_says() {
         }
     }
     for c in invalid {
-        if schema.check(&c["record"]).is_empty() {
+        if schema.check(sample(c, "record")).is_empty() {
             wrong.push(format!("listed invalid, but accepted: {}", c["name"]));
         }
     }
@@ -1193,12 +1193,12 @@ fn every_record_and_scorecard_sample_is_judged_as_its_file_says() {
     let file = common::json("examples/scorecards.json");
     let (valid, invalid) = samples(&file);
     for c in valid {
-        for e in schema.check_scorecard(&c["scorecard"]) {
+        for e in schema.check_scorecard(sample(c, "scorecard")) {
             wrong.push(format!("listed valid, but refused: {}: {e}", c["name"]));
         }
     }
     for c in invalid {
-        if schema.check_scorecard(&c["scorecard"]).is_empty() {
+        if schema.check_scorecard(sample(c, "scorecard")).is_empty() {
             wrong.push(format!("listed invalid, but accepted: {}", c["name"]));
         }
     }
@@ -1212,6 +1212,14 @@ fn samples(file: &Value) -> (&[Value], &[Value]) {
     let (valid, invalid) = (list("valid"), list("invalid"));
     assert!(!valid.is_empty() && !invalid.is_empty());
     (valid, invalid)
+}
+
+/// The object an entry holds under `key`. A missing or misspelt key would
+/// read as null, which every schema refuses, so it fails here instead.
+fn sample<'a>(entry: &'a Value, key: &str) -> &'a Value {
+    let v = &entry[key];
+    assert!(v.is_object(), "no {key} object in {entry}");
+    v
 }
 
 // ---- A small checker for the record and scorecard schemas -----------------
