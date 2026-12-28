@@ -10,7 +10,8 @@
 //! | Codex home | `CODEX_HOME` is the session's configuration directory ([`mitzo_harness::SessionDirs::config`]), never the account's. |
 //! | Configuration | One generated [`CONFIG_TOML`] ([`config_toml`]): the custom provider [`PROVIDER`] at the relay, its key read from the stand-in variable ([`RelayDelivery::codex`]), wire API `responses`; the gate settings; every feature in [`FEATURES_OFF`] off, the update check and analytics off; `skills.include_instructions = false`; memories left off (the default). |
 //! | Hooks | An empty [`HOOKS_JSON`] ([`EMPTY_HOOKS`]). |
-//! | Gate settings | [`APPROVAL_POLICY`] and [`SANDBOX`] in the configuration, and sent and checked on every `thread/start` and `thread/resume` by the adapter. |
+//! | Gate settings | [`crate::APPROVAL_POLICY`] and [`SANDBOX`], sent and checked on every `thread/start` and `thread/resume` by the adapter. The sandbox is in the configuration as well; the policy cannot be: 0.171.0 does not start with `approval_policy = "untrusted"` in it (observed on the pinned binary). |
+//! | Instruction files | `project_doc_max_bytes = 0`, so no `AGENTS.md` of the workspace, or above it, reaches the prompt. It does not cover the Codex home's own, which [`crate::home`] removes. |
 //! | Session instructions | [`LaunchPlan::instructions`], sent as `developerInstructions` on the thread request. |
 //! | Resume | [`LaunchPlan::resume`]: `thread/resume` of the saved thread, with the gate settings. |
 //! | Environment | Built from nothing: `PATH`, `HOME`, `TMPDIR`, `CODEX_HOME` and the stand-in variable. |
@@ -18,7 +19,8 @@
 //!
 //! Before **every** launch, [`HarnessLauncher::prepare`] makes the Codex
 //! home what the plan says ([`crate::home`]): the plan's files written
-//! afresh, `rules/` and `skills/` empty, the goal and queue databases gone,
+//! afresh, `rules/` and `skills/` empty, the home's own instruction files and
+//! the goal and queue databases gone,
 //! no link followed, and what was written checked. Write-protecting the
 //! decision-bearing paths under the profile is slice C4a.
 
@@ -32,7 +34,7 @@ use mitzo_harness::{
 };
 
 use crate::CodexAdapter;
-use crate::protocol::{APPROVAL_POLICY, SANDBOX, TOOL_COMMAND, TOOL_FILE_CHANGE};
+use crate::protocol::{SANDBOX, TOOL_COMMAND, TOOL_FILE_CHANGE};
 use mitzo_codex_protocol::CODEX_CLI_VERSION;
 
 /// The custom model provider's ID in the generated configuration.
@@ -90,9 +92,10 @@ pub static DESCRIPTOR: HarnessDescriptor = HarnessDescriptor {
         gate_permission: true,
         // `thread/tokenUsage/updated` [capture].
         reports_usage: true,
-        // Not claimed until it is settled: the relay's `openai-responses`
-        // provider (R2) refuses the compaction route Codex uses, so a
-        // compaction could not complete through the relay.
+        // Off for the first Codex manifest, by the owner's decision of
+        // 2026-12-26: the relay's `openai-responses` provider refuses the
+        // compaction route Codex uses, so a compaction could not complete
+        // through the relay. It is to be captured later.
         reports_compaction: false,
     },
 };
@@ -255,14 +258,18 @@ impl Codex {
 /// `relay` (`http://127.0.0.1:PORT`; Codex appends `/responses` to the
 /// provider's base URL, so the base URL is the relay's `/v1`) and its key in
 /// `stand_in_var`.
+///
+/// It has no `approval_policy`: 0.171.0 refuses to start with `untrusted`
+/// there ("no longer supported"), and takes it on the thread request, where
+/// the adapter sends it and checks the reply.
 pub fn config_toml(model: &str, relay: &str, stand_in_var: &str) -> String {
     let s = toml_string;
     let mut lines = vec![
         format!("model = {}", s(model)),
         format!("model_provider = {}", s(PROVIDER)),
-        format!("approval_policy = {}", s(APPROVAL_POLICY)),
         format!("sandbox_mode = {}", s(SANDBOX)),
         "check_for_update_on_startup = false".to_string(),
+        "project_doc_max_bytes = 0".to_string(),
         String::new(),
         format!("[model_providers.{PROVIDER}]"),
         format!("name = {}", s(PROVIDER)),
@@ -464,9 +471,9 @@ mod tests {
             "\
 model = \"gpt-5.2-codex\"
 model_provider = \"mitzo-relay\"
-approval_policy = \"untrusted\"
 sandbox_mode = \"danger-full-access\"
 check_for_update_on_startup = false
+project_doc_max_bytes = 0
 
 [model_providers.mitzo-relay]
 name = \"mitzo-relay\"
@@ -554,11 +561,12 @@ include_instructions = false
     }
 
     #[test]
-    fn the_gate_settings_in_the_configuration_are_the_adapters() {
+    fn the_configuration_has_the_sandbox_setting_and_no_approval_policy() {
         let config = config_toml("m", "http://127.0.0.1:1", "K");
-        assert!(config.contains(&format!("approval_policy = \"{APPROVAL_POLICY}\"\n")));
+        // Codex 0.171.0 does not start with `untrusted` in its configuration.
+        assert!(!config.contains("approval_policy"));
         assert!(config.contains(&format!("sandbox_mode = \"{SANDBOX}\"\n")));
-        assert_eq!(APPROVAL_POLICY, "untrusted");
+        assert_eq!(crate::APPROVAL_POLICY, "untrusted");
     }
 
     #[test]
