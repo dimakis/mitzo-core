@@ -153,6 +153,7 @@ impl Model {
                 "store.carried_abandoned {s} markers=same boot=same port={port}"
             ));
         }
+        let start = self.events.len();
         if self.has(Fault::CarriedInOwnStep) {
             self.commit(first);
             self.commit(carried);
@@ -170,6 +171,7 @@ impl Model {
             self.receipts.push("store.rotate with nothing".to_owned());
         }
         self.generation += 1;
+        self.events_of.rotated(start);
         self.next_session_id = next;
         self.day_budget = budget;
         if self.has(Fault::EpochNotCarried) {

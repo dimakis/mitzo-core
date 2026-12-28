@@ -14,9 +14,11 @@
 //! the same vocabulary.
 
 mod admission;
+mod events;
 mod rotation;
 
 pub use admission::{Envelope, Sender};
+pub use events::{After, Event, GROUPS, Page, Query, Standing};
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -562,6 +564,10 @@ pub struct Model {
     providers: BTreeMap<String, Provider>,
     log: Vec<Vec<String>>,
     log_read: usize,
+    /// The log's records as the event interface sees them, and that
+    /// interface's own state (section 3.12).
+    events: Vec<Event>,
+    events_of: events::Interface,
     /// Each admitted command's receipt, with the records of the durable step
     /// that holds it (section 3.6, step 10). They are records of the log,
     /// kept apart from it so that a scenario about something else need not
@@ -636,6 +642,8 @@ struct Storage {
     /// This start could not pay for its own recovery pass (section 3.10,
     /// "When even that is used up"): the kernel admits nothing.
     full: bool,
+    /// It was stopped in good order: it answers nothing until it starts.
+    stopped: bool,
 }
 
 /// Records written in one durable step.
@@ -675,7 +683,8 @@ impl Model {
             start.retain_only("provider violations");
         }
         let access = admission::Access::new(&cfg.providers);
-        Self {
+        let events_of = events::Interface::new(&cfg.installation_events);
+        let mut model = Self {
             cfg,
             faults,
             now: 0,
@@ -697,6 +706,8 @@ impl Model {
             providers,
             log: vec![vec!["kernel.started epoch=1".to_owned()]],
             log_read: 1,
+            events: Vec::new(),
+            events_of,
             receipts: Vec::new(),
             receipts_read: 0,
             receipt: None,
@@ -708,7 +719,10 @@ impl Model {
             next_approval: 1,
             storage: Storage::default(),
             durable: None,
-        }
+        };
+        model.record_events(&vec!["kernel.started epoch=1".to_owned()], None);
+        model.record_unlogged("kernel.self_test passed=true");
+        model
     }
 
     fn has(&self, fault: Fault) -> bool {
@@ -749,6 +763,7 @@ impl Model {
             let (payers, size, count) = self.payers(record);
             self.ledger.charge(record, &payers, size, count, &self.cfg);
         }
+        self.record_events(&step, receipt.as_ref().map(|(command, _, _)| *command));
         if let Some((command, owner, slot)) = receipt {
             self.remember("ok");
             self.ledger
@@ -830,7 +845,7 @@ impl Model {
                 };
                 (vec![(launch, "outcome"), again], Size::Record, 1)
             }
-            "session.cleanup" => (
+            "session.cleaned_up" => (
                 vec![(launch, "marker removal"), (Owner::Start, "pass removals")],
                 Size::Record,
                 1,
@@ -1025,6 +1040,7 @@ impl Model {
         if fault == WriteFault::Torn {
             self.count("torn_tail");
         }
+        self.deliver_undurable(&step);
         if fault.reached_disk() {
             self.write(step, receipt);
             self.storage.capture_pending = !self.has(Fault::RecoveryFollowsReply);
@@ -1077,7 +1093,7 @@ impl Model {
             "log_untrusted"
         } else if self.storage.full {
             "store_full"
-        } else if self.storage.latched {
+        } else if self.storage.latched || self.storage.stopped {
             "kernel_down"
         } else {
             return None;
@@ -1128,6 +1144,7 @@ impl Model {
         self.settle();
         self.flush();
         self.settle();
+        self.deliver();
         if self.storage.latched {
             reply = Some("storage_failed".to_owned());
         }
@@ -1172,6 +1189,9 @@ impl Model {
 
     /// Hand over everything that can leave: each destination that is reading.
     fn flush(&mut self) {
+        if self.held_by_subscriber() {
+            return;
+        }
         for prov in self.providers.values_mut() {
             if prov.connected && !prov.stalled {
                 self.sent.extend(prov.queries.drain(..));
@@ -1925,7 +1945,7 @@ impl Model {
                     return "markers".to_owned();
                 }
                 self.sess(s).markers_removed = true;
-                self.commit(vec![format!("session.cleanup {s}")]);
+                self.commit(vec![format!("session.cleaned_up {s}")]);
                 self.settle();
                 if self.storage.latched {
                     return "storage_failed".to_owned();
@@ -2536,7 +2556,10 @@ impl Model {
             if m.has(Fault::ModeChangeMovesRevision) {
                 m.bump(s);
             }
-            m.commit(vec![format!("session.mode {s} mode={}", mode.name())]);
+            m.commit(vec![format!(
+                "session.mode_changed {s} mode={}",
+                mode.name()
+            )]);
             if m.has(Fault::ModeChangeAnswersPending) {
                 for op in m.session_ops(s) {
                     if m.ops[op].state == OpState::Awaiting && m.policy(op) == Policy::Allow {
@@ -2578,7 +2601,7 @@ impl Model {
             let list = tools.join(",");
             m.sess(s).overrides = wanted;
             m.sess(s).policy_revision += 1;
-            m.commit(vec![format!("session.overrides {s} tools={list}")]);
+            m.commit(vec![format!("session.overrides_changed {s} tools={list}")]);
             Some("ok".to_owned())
         })
     }
@@ -2747,7 +2770,7 @@ impl Model {
                 }
                 if cleanup_fails == 0 {
                     m.sess(s).markers_removed = true;
-                    m.commit(vec![format!("session.cleanup {s}")]);
+                    m.commit(vec![format!("session.cleaned_up {s}")]);
                     m.settle();
                 } else {
                     m.sess(s).cleanup_fails = cleanup_fails - 1;
@@ -2760,6 +2783,11 @@ impl Model {
             } else {
                 m.sess(s).state = SessionState::Unavailable;
                 m.bump(s);
+                let reason = if m.has(Fault::DiagnosticAsReason) {
+                    "scan_failed"
+                } else {
+                    reason
+                };
                 m.commit(vec![format!("session.unavailable {s} reason={reason}")]);
             }
             None
@@ -3067,11 +3095,11 @@ impl Model {
                         .collect();
                     record.push_str(&format!(" shown={}", shown.join(",")));
                 }
+                self.ops[op].expiry = expiry;
                 let pos = self.commit(vec![record]);
                 let o = &mut self.ops[op];
                 o.approval = approval;
                 o.approval_pos = pos;
-                o.expiry = expiry;
                 self.set_state(op, OpState::Awaiting, pos);
             }
             Decision::Allow => match self.revalidate(op) {
@@ -3982,6 +4010,15 @@ impl Model {
     }
 
     fn disconnect_inner(&mut self, provider: &str) {
+        if self.has(Fault::ProviderGoneCancelsTurn) {
+            let sent: BTreeSet<String> = self
+                .ops
+                .iter()
+                .filter(|o| o.provider == provider && o.state == OpState::Dispatching)
+                .map(|o| o.session.clone())
+                .collect();
+            self.cancel_running(sent);
+        }
         if let Some(p) = self.providers.get_mut(provider) {
             p.connected = false;
             p.stalled = false;
@@ -4007,6 +4044,15 @@ impl Model {
         // connection.
         for sess in self.sessions.values_mut() {
             sess.queues.remove(&Dest::Provider(provider.to_owned()));
+        }
+    }
+
+    /// Cancel the running turn of each session: for planted bugs.
+    fn cancel_running(&mut self, sessions: impl IntoIterator<Item = String>) {
+        for s in sessions {
+            if let Some(t) = self.running_turn(&s) {
+                self.begin_cancel(&s, &t, "owner", Vec::new());
+            }
         }
     }
 
@@ -4127,6 +4173,7 @@ impl Model {
         corrupt: bool,
         raise: Space,
     ) -> Effect {
+        let keeps_revision = self.has(Fault::RecoveryKeepsRevision);
         let armed = self.storage.armed;
         // An unreadable record stays on the device, so a log found
         // untrusted is still untrusted at every later start (step R0).
@@ -4134,6 +4181,7 @@ impl Model {
         let now = self.now + self.late;
         // The credentials are the owner's files, not records of the log.
         let access = self.access.clone();
+        let events_of = self.events_of.clone();
         let log_read = self.log_read;
         let receipts_read = self.receipts_read;
         // What clients were told is the judge's observation, not the
@@ -4153,6 +4201,7 @@ impl Model {
         self.envelope = None;
         self.access = access;
         self.access.drop_connections();
+        self.events_of = events_of.restarted(&self.events_of);
         if self.has(Fault::DuplicatesForgottenAtRestart) {
             self.admitted.clear();
         }
@@ -4210,6 +4259,9 @@ impl Model {
         };
         self.epoch_in_log = self.epoch;
         self.commit(vec![format!("kernel.started epoch={}", self.epoch)]);
+        if !self.storage.latched && !self.has(Fault::SelfTestNotAnEvent) {
+            self.record_unlogged(&format!("kernel.self_test passed={self_test}"));
+        }
         self.settle();
         if self.storage.latched {
             // Section 3.10: if the epoch write fails, nothing is admitted.
@@ -4233,15 +4285,25 @@ impl Model {
                 | SessionState::Open
                 | SessionState::Stopping
                 | SessionState::Unavailable => {
-                    if !self_test {
-                        step.push(format!("session.unavailable {s} reason=self_test"));
+                    if !self_test || unavailable.contains(s) {
+                        let reason = if !self_test {
+                            "self_test"
+                        } else if self.has(Fault::DiagnosticAsReason) {
+                            "scan_failed"
+                        } else {
+                            "not_quiesced"
+                        };
+                        step.push(format!("session.unavailable {s} reason={reason}"));
                         self.sess(s).state = SessionState::Unavailable;
-                    } else if unavailable.contains(s) {
-                        step.push(format!("session.unavailable {s} reason=scan_failed"));
-                        self.sess(s).state = SessionState::Unavailable;
+                        if state != SessionState::Unavailable && !keeps_revision {
+                            self.bump(s);
+                        }
                     } else {
+                        if !keeps_revision {
+                            self.bump(s);
+                        }
                         step.push(format!("session.quiesced {s}"));
-                        step.push(format!("session.cleanup {s}"));
+                        step.push(format!("session.cleaned_up {s}"));
                         let sess = self.sess(s);
                         sess.markers_removed = true;
                         shown_quiesced.push(s.clone());
@@ -4253,7 +4315,7 @@ impl Model {
                 SessionState::Quiesced | SessionState::Closed
                     if !self.sessions[s].markers_removed =>
                 {
-                    step.push(format!("session.cleanup {s}"));
+                    step.push(format!("session.cleaned_up {s}"));
                     self.sess(s).markers_removed = true;
                 }
                 _ => {}
@@ -4311,6 +4373,11 @@ impl Model {
         if !self.has(Fault::RecoveryLeavesTurnRunning) {
             for (t, turn) in &mut self.turns {
                 if turn.state != TurnState::Ended {
+                    if let Some(sess) = self.sessions.get_mut(&turn.session)
+                        && !keeps_revision
+                    {
+                        sess.revision += 1;
+                    }
                     step.push(format!("turn.ended {t} reason=kernel_restart"));
                     turn.state = TurnState::Ended;
                     turn.reason = "kernel_restart".to_owned();
@@ -4342,9 +4409,9 @@ impl Model {
             let sess = self.sess(&s);
             sess.state = SessionState::Quiesced;
             sess.restart_requested = false;
-            sess.revision += 1;
             if sess.close_requested {
                 sess.state = SessionState::Closed;
+                sess.revision += 1;
                 step.push(format!("session.closed {s}"));
             }
         }

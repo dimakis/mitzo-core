@@ -17,7 +17,7 @@ expect = { reply = "ok" }
 
 [[step]]
 action = "containment.report"
-input = { result = "unavailable", reason = "scan_failed" }
+input = { result = "unavailable", reason = "not_quiesced" }
 expect = {}
 
 [[step]]
@@ -45,5 +45,5 @@ expect = {}
 action = "observe.log"
 expect = { steps = [
   ["session.quiesced s1"],
-  ["session.cleanup s1"],
+  ["session.cleaned_up s1"],
 ] }

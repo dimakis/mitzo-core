@@ -68,4 +68,4 @@ expect = { reply = "ok" }
 
 [[step]]
 action = "observe.receipts"
-expect = { receipts = ["session.mode with session.mode s1 mode=auto", "session.budget with budget.session s1 value=5 unit=requests", "session.restart with session.restart_requested s1, session.stopping s1 cause=restart"] }
+expect = { receipts = ["session.mode with session.mode_changed s1 mode=auto", "session.budget with budget.session s1 value=5 unit=requests", "session.restart with session.restart_requested s1, session.stopping s1 cause=restart"] }

@@ -54,6 +54,6 @@ expect = { reply = "ok" }
 [[step]]
 action = "observe.log"
 expect = { steps = [
-  ["session.cleanup s1"],
+  ["session.cleaned_up s1"],
   ["session.opening s1 instance=2", "turn.waiting t3 origin=owner"],
 ] }

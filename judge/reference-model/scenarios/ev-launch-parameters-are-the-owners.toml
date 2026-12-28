@@ -1,0 +1,28 @@
+format = 1
+id = "ev-launch-parameters-are-the-owners"
+row = "EV-content"
+title = "A service sees the backend's launch parameters only as their digest"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.open_session", via = "inband", args = { child = "s2" } }
+expect = {}
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "session.open"
+input = { session = "s2", caller = "provider:mitzo", args = { child = "s2" }, opened_for = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "event.read"
+input = { caller = "service:mitzo", session = "s2", after = "start", show = ["launch"] }
+expect = { events = ["session.opening s2 instance=1 mode=agent opened_for=c1 launch=digest"] }

@@ -1,0 +1,83 @@
+format = 1
+id = "ev-content-is-the-owners"
+row = "EV-content"
+title = "A service that reads a session is given its state and none of its content"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.open_session", via = "inband", args = { child = "s2" } }
+expect = {}
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "session.open"
+input = { session = "s2", caller = "provider:mitzo", args = { child = "s2" }, opened_for = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "launch.ready"
+input = { session = "s2" }
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { session = "s2", turn = "t2" }
+expect = { reply = "ok", sent = ["harness prompt t2"] }
+
+[[step]]
+action = "harness.report"
+input = { session = "s2", call = "c5", tool = "Read", args = { path = "notes" } }
+expect = { sent = ["harness allow c5 hook"] }
+
+[[step]]
+action = "harness.content"
+input = { session = "s2", size = 5 }
+expect = {}
+
+[[step]]
+action = "harness.result"
+input = { session = "s2", call = "c5", size = 3 }
+expect = {}
+
+[[step]]
+action = "turn.steer"
+input = { session = "s2", turn = "t2", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+[[step]]
+action = "event.read"
+input = { session = "s2", after = "start", show = ["content"] }
+expect = { events = [
+  "session.opening s2 instance=1 mode=agent opened_for=c1",
+  "session.open s2 instance=1",
+  "turn.started t2 origin=owner content=prompt",
+  "op.proposed c5 tool=Read content=arguments",
+  "op.dispatching c5",
+  "turn.content t2 size=5",
+  "op.completed c5 content=result",
+  "turn.steer st1 turn=t2 origin=owner content=steer",
+  "steer.written st1",
+] }
+
+# The same events, without the members, and no turn.content at all.
+[[step]]
+action = "event.read"
+input = { caller = "service:mitzo", session = "s2", after = "start", show = ["content"] }
+expect = { events = [
+  "session.opening s2 instance=1 mode=agent opened_for=c1",
+  "session.open s2 instance=1",
+  "turn.started t2 origin=owner",
+  "op.proposed c5 tool=Read",
+  "op.dispatching c5",
+  "op.completed c5",
+  "turn.steer st1 turn=t2 origin=owner",
+  "steer.written st1",
+] }

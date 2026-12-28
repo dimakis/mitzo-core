@@ -1,0 +1,60 @@
+format = 1
+id = "ev-needs-owner-sessions-and-the-start"
+row = "EV-needs-owner"
+title = "The log alone shows an approval that expired unseen, a session that could not be shown quiesced and a failed self-test"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "clock.advance"
+input = { ms = 120000 }
+expect = { sent = ["harness deny c1 hook expired"] }
+
+[[step]]
+action = "observe.needs_owner"
+expect = { needs = ["expired c1"] }
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "containment.report"
+input = { result = "unavailable", reason = "membership_unknown" }
+expect = {}
+
+[[step]]
+action = "observe.needs_owner"
+expect = { needs = ["expired c1", "unavailable s1 reason=membership_unknown"] }
+
+[[step]]
+action = "session.retry"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.needs_owner"
+expect = { needs = ["expired c1"] }
+
+[[step]]
+action = "kernel.restart"
+input = { self_test = false }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.needs_owner"
+expect = { needs = ["expired c1", "self_test failed", "unavailable s1 reason=self_test"] }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.needs_owner"
+expect = { needs = ["expired c1"] }

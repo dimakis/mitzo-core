@@ -25,12 +25,12 @@ action = "observe.log"
 
 [[step]]
 action = "containment.report"
-input = { result = "unavailable", reason = "scan_failed" }
+input = { result = "unavailable", reason = "not_quiesced" }
 expect = {}
 
 [[step]]
 action = "observe.log"
-expect = { steps = [["session.unavailable s1 reason=scan_failed"]] }
+expect = { steps = [["session.unavailable s1 reason=not_quiesced"]] }
 
 [[step]]
 action = "turn.submit"

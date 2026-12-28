@@ -1,0 +1,53 @@
+format = 1
+id = "ev-read-after-a-cursor"
+row = "EV-read"
+title = "A read returns the session's events after the cursor, in the log's order, and uses nothing up"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "event.read"
+input = { session = "s1", after = "start", keep = "a" }
+expect = { events = [
+  "session.opening s1 instance=1 mode=agent",
+  "session.open s1 instance=1",
+  "turn.started t1 origin=owner",
+] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "event.read"
+input = { after = "a", keep = "b" }
+expect = { events = ["op.proposed c1 tool=Read", "op.dispatching c1"] }
+
+[[step]]
+action = "event.read"
+input = { after = "b" }
+expect = { events = [] }
+
+[[step]]
+action = "event.read"
+input = { after = "head" }
+expect = { events = [] }
+
+# The log is the source: the same read gives the same answer again.
+[[step]]
+action = "event.read"
+input = { after = "a" }
+expect = { events = ["op.proposed c1 tool=Read", "op.dispatching c1"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "event.read"
+input = { after = "b" }
+expect = { events = ["op.completed c1"] }
