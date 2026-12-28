@@ -92,6 +92,10 @@ impl Supervised for Box<dyn Process> {
     fn stopped_exit(stopped: &Stopped) -> Option<ProcessExit> {
         stopped.exit
     }
+
+    fn mark_was_running(stopped: &mut Stopped) {
+        stopped.was_running = true;
+    }
 }
 
 /// The pipes and the process of one Claude Code run.
