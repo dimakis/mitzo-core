@@ -1,0 +1,47 @@
+format = 1
+id = "unk-provider-early-result-drops-connection"
+row = "UNK-provider"
+title = "A provider's result for an invoke it was never sent drops its connection, and its other queued calls are cancelled with it"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+# Both invokes wait at the gate: the provider is connected and not reading.
+[[step]]
+action = "provider.reading"
+input = { reading = false }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.search", via = "inband" }
+expect = {}
+
+[[step]]
+action = "observe.records"
+
+[[step]]
+action = "provider.result"
+input = { call = "c1" }
+expect = { sent = ["harness not_run c1", "harness not_run c2"] }
+
+# How the two cancellations are grouped into steps is not specified.
+[[step]]
+action = "observe.records"
+expect = { records = [
+  "op.cancelled c1 reason=not_sent cause=result_before_send",
+  "op.cancelled c2 reason=not_sent cause=provider_disconnected",
+  "provider.protocol_violation mitzo",
+] }
+
+# The connection is gone, so a new call is denied (row 5).
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["harness deny c3 inband provider_unavailable"] }

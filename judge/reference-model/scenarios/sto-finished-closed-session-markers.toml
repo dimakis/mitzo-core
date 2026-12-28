@@ -1,0 +1,50 @@
+format = 1
+id = "sto-finished-closed-session-markers"
+row = "R1"
+title = "The markers of a closed session's launch, still not removed, are removed once at the next start"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced", cleanup_fails = 1 }
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "session.cleaned_up s1"] }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=3"] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }

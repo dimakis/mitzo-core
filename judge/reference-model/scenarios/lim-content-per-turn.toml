@@ -1,0 +1,51 @@
+format = 1
+id = "lim-content-per-turn"
+row = "LIM-content"
+title = "A turn that reaches its content limit is cancelled and ends limit; the next turn has the whole limit again"
+
+[[step]]
+action = "config"
+input = { content_limit = 100 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.content"
+input = { size = 90 }
+expect = {}
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok", sent = ["harness prompt t2"] }
+
+[[step]]
+action = "harness.content"
+input = { size = 90 }
+expect = {}
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t2" }
+expect = { state = "running" }
+
+[[step]]
+action = "harness.content"
+input = { size = 20 }
+expect = { sent = ["harness interrupt t2"] }
+
+[[step]]
+action = "harness.turn_result"
+input = { error = true }
+expect = {}
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t2" }
+expect = { state = "ended", reason = "limit" }

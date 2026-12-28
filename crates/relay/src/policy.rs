@@ -28,6 +28,8 @@ pub enum Route {
     ModelGet,
     /// OpenAI `POST /v1/chat/completions`
     ChatCompletions,
+    /// OpenAI `POST /v1/responses`
+    Responses,
 }
 
 impl Route {
@@ -39,6 +41,7 @@ impl Route {
             Route::ModelsList => "/v1/models",
             Route::ModelGet => "/v1/models/{id}",
             Route::ChatCompletions => "/v1/chat/completions",
+            Route::Responses => "/v1/responses",
         }
     }
 
@@ -46,7 +49,7 @@ impl Route {
     pub fn has_message_body(self) -> bool {
         matches!(
             self,
-            Route::Messages | Route::CountTokens | Route::ChatCompletions
+            Route::Messages | Route::CountTokens | Route::ChatCompletions | Route::Responses
         )
     }
 }
@@ -139,7 +142,8 @@ pub struct RequestPolicy {
     /// default lists apply; the lists below only add to them.
     pub provider: Provider,
     /// Model identifiers the session may use. Must not be empty; for
-    /// [`Provider::OpenAiChat`], exactly one.
+    /// [`Provider::OpenAiChat`] and [`Provider::OpenAiResponses`], exactly
+    /// one.
     pub models: Vec<String>,
     /// `anthropic-beta` values the agent may send. Default: none.
     pub betas: Vec<String>,
@@ -263,6 +267,9 @@ impl Widening {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Profile {
     pub name: &'static str,
+    /// The provider whose requests the profile was recorded from. A relay
+    /// for another provider refuses the profile.
+    pub provider: Provider,
     pub parts: &'static [&'static Widening],
 }
 
@@ -314,26 +321,88 @@ pub const CLAUDE_CODE_2_1_322_SUBAGENT: Widening = Widening {
     ..Widening::EMPTY
 };
 
+/// Claude Code 2.1.322, compacting with an Opus or Sonnet main model, by
+/// `/compact` or automatically: the request for the summary carries one more
+/// beta. With Haiku it does not. The beta lets a refused request's response
+/// carry a one-time credit for a retry on another model. It selects neither:
+/// presenting the credit needs the `fallback_credit_token` field, and the
+/// retry another model, and the relay refuses both.
+pub const CLAUDE_CODE_2_1_322_COMPACT: Widening = Widening {
+    name: "claude-code-2.1.322/compact",
+    betas: &["fallback-credit-2026-06-01"],
+    ..Widening::EMPTY
+};
+
 /// Claude Code 2.1.322 as captured by `tests/claude_code_capture.rs` against
 /// a stub; the captured shape is recorded in
 /// `tests/fixtures/claude-code-2.1.322.json` and checked on every test run.
 /// Each part names the scenario that needed it. These scenarios needed
-/// nothing beyond the base part: a Sonnet main model with a `Bash` call (no
-/// side call to another model was seen); reading a local PNG (an `image`
-/// block with a `base64` source, allowed by default). A turn reporting a
-/// nearly full context did not provoke automatic compaction, so that path is
-/// not captured.
+/// nothing beyond the base part: an Opus or Sonnet main model with a `Bash`
+/// call (no side call to another model was seen); reading a local PNG (an
+/// `image` block with a `base64` source, allowed by default). Automatic
+/// compaction needs a launch setting the capture does not use; the admission
+/// suites' `5.compaction` shows it passing this profile.
 pub const CLAUDE_CODE_2_1_322: Profile = Profile {
     name: "claude-code-2.1.322",
+    provider: Provider::AnthropicMessages,
     parts: &[
         &CLAUDE_CODE_2_1_322_BASE,
         &CLAUDE_CODE_2_1_322_SDK,
         &CLAUDE_CODE_2_1_322_SUBAGENT,
+        &CLAUDE_CODE_2_1_322_COMPACT,
     ],
 };
 
+/// Codex 0.171.0 with an API key on a custom provider (wire API
+/// `responses`) and the launch plan's features off: a plain turn, a
+/// reasoning item carried into the next turn, an approved command, an
+/// approved `apply_patch`, a dynamic tool, and the same with
+/// `features.code_mode` and `features.code_mode_only` on (no difference was
+/// seen: without them 0.171.0 already declares its tools in a developer
+/// item, its code-mode `exec` tool among them).
+///
+/// - `client_metadata` (Codex's session, thread, turn and window
+///   identifiers) and `prompt_cache_key` (the thread's identifier), the two
+///   recorded fields not in [`crate::provider::RESPONSES_FIELDS`];
+/// - `additional_tools`, the input item in which Codex declares its tools
+///   (a developer-role item holding `namespace` tools, so no top-level
+///   `tools` field was sent);
+/// - Codex's own headers: `originator`, `session-id`, `thread-id`,
+///   `x-client-request-id`, `x-codex-beta-features` (sent as
+///   `remote_compaction_v2`), `x-codex-turn-metadata`, `x-codex-window-id`
+///   and `x-openai-internal-codex-responses-lite` (sent as `true`). What the
+///   provider does with these headers is not verified.
+pub const CODEX_0_171_0_BASE: Widening = Widening {
+    name: "codex-0.171.0/base",
+    fields: &["client_metadata", "prompt_cache_key"],
+    block_types: &["additional_tools"],
+    headers: &[
+        "originator",
+        "session-id",
+        "thread-id",
+        "x-client-request-id",
+        "x-codex-beta-features",
+        "x-codex-turn-metadata",
+        "x-codex-window-id",
+        "x-openai-internal-codex-responses-lite",
+    ],
+    ..Widening::EMPTY
+};
+
+/// Codex 0.171.0 as captured by the `relay_*` scenarios of the Codex
+/// capture driver (`crates/codex-protocol/examples/capture.rs`) against a
+/// stub; the captured shape is recorded in `tests/fixtures/codex-0.171.0.json`
+/// and checked on every test run. Codex made no request but `POST
+/// /v1/responses`. Not captured: images in tool output, compaction, and a
+/// resumed thread.
+pub const CODEX_0_171_0: Profile = Profile {
+    name: "codex-0.171.0",
+    provider: Provider::OpenAiResponses,
+    parts: &[&CODEX_0_171_0_BASE],
+};
+
 /// Every profile this crate knows, by name.
-pub const PROFILES: &[&Profile] = &[&CLAUDE_CODE_2_1_322];
+pub const PROFILES: &[&Profile] = &[&CLAUDE_CODE_2_1_322, &CODEX_0_171_0];
 
 /// Look up a profile by its exact name.
 pub fn profile(name: &str) -> Option<&'static Profile> {
@@ -375,10 +444,14 @@ pub enum BodyRefusal {
     ToolNotAllowed,
     BlockNotAllowed,
     SourceNotAllowed,
+    /// An allowed field with a value that is not: `store: true`, or an
+    /// `include` value not on the list (Responses).
+    ValueNotAllowed,
 }
 
 /// A refusal and, when it is a plain identifier, the item that caused it
-/// (the field, model, tool type, block type, source type, header or beta).
+/// (the field, model, tool type, block type, source type, header, beta, or
+/// for a refused value the field or the value).
 /// The item is told to the agent so a failing turn can be diagnosed; it is
 /// never written to the access log.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -567,6 +640,7 @@ pub(crate) fn check_body(policy: &RequestPolicy, body: &[u8]) -> Result<(), Refu
     match policy.provider {
         Provider::AnthropicMessages => check_anthropic_body(policy, body),
         Provider::OpenAiChat => crate::provider::check_openai_body(policy, body),
+        Provider::OpenAiResponses => crate::responses::check_responses_body(policy, body),
     }
 }
 
@@ -765,6 +839,47 @@ mod tests {
         );
         // Widening twice adds nothing.
         assert_eq!(pol.clone().apply(&CLAUDE_CODE_2_1_322), pol);
+        assert_eq!(profile("codex-0.171.0"), Some(&CODEX_0_171_0));
+        assert_eq!(CODEX_0_171_0.provider, Provider::OpenAiResponses);
+        assert_eq!(CLAUDE_CODE_2_1_322.provider, Provider::AnthropicMessages);
+        // No widening enables a billing selector, a stored reference or a
+        // stored item.
+        for w in PROFILES.iter().flat_map(|p| p.parts.iter()) {
+            for h in [
+                "openai-organization",
+                "openai-project",
+                "chatgpt-account-id",
+            ] {
+                assert!(!w.headers.contains(&h), "{}: {h}", w.name);
+            }
+            for f in crate::provider::RESPONSES_NEVER_FIELDS {
+                assert!(!w.fields.contains(f), "{}: {f}", w.name);
+            }
+            for t in crate::provider::RESPONSES_NEVER_ITEM_TYPES {
+                assert!(!w.block_types.contains(t), "{}: {t}", w.name);
+            }
+            assert!(
+                !w.block_types
+                    .iter()
+                    .any(|b| b.starts_with("input_image") || b.starts_with("input_file")),
+                "{}",
+                w.name
+            );
+        }
+        // No widening lets a request name a fallback model or present the
+        // credit of a refused one.
+        for w in PROFILES.iter().flat_map(|p| p.parts.iter()) {
+            for f in ["fallback", "fallbacks", "fallback_credit_token"] {
+                assert!(!w.fields.contains(&f), "{}: {f}", w.name);
+            }
+            assert!(
+                !w.betas
+                    .iter()
+                    .any(|b| b.starts_with("server-side-fallback")),
+                "{}",
+                w.name
+            );
+        }
         // No widening enables a server tool, URL source or MCP field.
         for w in PROFILES.iter().flat_map(|p| p.parts.iter()) {
             assert!(

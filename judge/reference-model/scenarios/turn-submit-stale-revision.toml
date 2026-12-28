@@ -1,0 +1,29 @@
+format = 1
+id = "turn-submit-stale-revision"
+row = "T1"
+title = "A submit naming an older session revision is refused stale"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", stale = true }
+expect = { reply = "stale" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t2" }
+expect = { state = "none" }

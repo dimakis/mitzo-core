@@ -1,19 +1,18 @@
-//! [`Adapter`]: the protocol state driven over real pipes.
+//! [`Adapter`]: the protocol state driven over real pipes, by the shared
+//! stdio driver ([`mitzo_harness::driver::Driver`]).
 
-use std::collections::VecDeque;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use mitzo_claude_protocol::PermissionMode;
 use mitzo_claude_protocol::control::{
     ControlRequestBody, HookOutput, Initialize, PermissionResult,
 };
+use mitzo_harness::driver::{self, Driver};
 use serde_json::{Map, Value};
 
-use crate::events::{Event, RequestId, TurnId, UserContent, Violation};
-use crate::process::{Process, ProcessExit, Stopped, Transport};
+use crate::events::{Event, RequestId, TurnId, UserContent};
+use crate::process::{Process, Stopped, Transport};
 use crate::protocol::{Command, CommandError, Limits, Protocol, Status};
-use crate::wire::{Inbound, Line, WriteError, Writer, spawn_reader};
 
 /// Bounds for one adapter. Every wait and every buffer has one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +48,19 @@ impl Default for Config {
     }
 }
 
+impl Config {
+    /// The driver's part of these bounds.
+    fn driver(&self) -> driver::Config {
+        driver::Config {
+            max_line: self.max_line,
+            queue: self.queue,
+            write_timeout: self.write_timeout,
+            exit_poll: self.exit_poll,
+            exit_grace: self.exit_grace,
+        }
+    }
+}
+
 /// Drives one Claude Code process: writes the caller's commands, and turns
 /// what the process writes into [`Event`]s.
 ///
@@ -66,14 +78,7 @@ impl Default for Config {
 /// [`Adapter::pending_events`] says how many there are.
 #[derive(Debug)]
 pub struct Adapter {
-    protocol: Protocol,
-    writer: Writer,
-    inbound: Receiver<Inbound>,
-    process: Option<Box<dyn Process>>,
-    events: VecDeque<Event>,
-    /// An exit noticed but not yet reported, and when it was noticed.
-    exit_seen: Option<(ProcessExit, Instant)>,
-    config: Config,
+    driver: Driver<Protocol, Box<dyn Process>>,
 }
 
 impl Adapter {
@@ -86,50 +91,34 @@ impl Adapter {
             process,
         } = transport;
         Self {
-            protocol: Protocol::new(config.limits),
-            writer: Writer::spawn(stdin),
-            inbound: spawn_reader(stdout, config.max_line, config.queue),
-            process: Some(process),
-            events: VecDeque::new(),
-            exit_seen: None,
-            config,
+            driver: Driver::new(
+                Protocol::new(config.limits),
+                stdin,
+                stdout,
+                process,
+                config.driver(),
+            ),
         }
     }
 
     /// The current facts.
     pub fn status(&self) -> Status {
-        self.protocol.status()
+        self.driver.protocol().status()
     }
 
     /// The process id, while the adapter supervises the process.
     pub fn pid(&self) -> Option<i32> {
-        self.process.as_ref().and_then(|p| p.pid())
+        self.driver.pid()
     }
 
     /// Checks, writes and records one command. Returns the turn a submit
     /// started or a steer went into.
+    ///
+    /// A write that fails closes the input ([`CommandError::WriteFailed`]);
+    /// one that does not finish within [`Config::write_timeout`] is also a
+    /// [`crate::Violation::WriteUncertain`], which freezes commands.
     pub fn execute(&mut self, cmd: Command) -> Result<Option<TurnId>, CommandError> {
-        let msg = self.protocol.prepare(&cmd)?;
-        let line = Line::encode(&msg).map_err(CommandError::Unencodable)?;
-        match self.writer.write(line, self.config.write_timeout) {
-            Ok(()) => Ok(self.protocol.commit(cmd, &mut self.events)),
-            Err(WriteError::Failed(e)) => {
-                self.writer.close();
-                self.protocol.input_closed();
-                Err(CommandError::WriteFailed(e))
-            }
-            Err(WriteError::TimedOut) => {
-                let detail = format!(
-                    "a write did not finish within {:?}",
-                    self.config.write_timeout
-                );
-                self.protocol
-                    .violate(Violation::WriteUncertain(detail.clone()), &mut self.events);
-                Err(CommandError::WriteUncertain(detail))
-            }
-            // Only after a timed-out write, which already froze commands.
-            Err(WriteError::Busy) => Err(CommandError::WriterBusy),
-        }
+        self.driver.execute(cmd)
     }
 
     /// Sends `initialize` with `body` (hooks, for example) under `id`.
@@ -206,8 +195,7 @@ impl Adapter {
     /// once its turn is done: with 1 when the last turn ended in an error,
     /// otherwise 0.
     pub fn close_input(&mut self) {
-        self.writer.close();
-        self.protocol.input_closed();
+        self.driver.close_input();
     }
 
     /// The next event, waiting at most `limit`. `None` when nothing arrived
@@ -219,83 +207,23 @@ impl Adapter {
     /// file, or for at most [`Config::exit_grace`] if something else (a
     /// process the program started) keeps the output open.
     pub fn next_event(&mut self, limit: Duration) -> Option<Event> {
-        let deadline = Instant::now() + limit;
-        loop {
-            if let Some(e) = self.events.pop_front() {
-                return Some(e);
-            }
-            let status = self.protocol.status();
-            let gone = status.stopped || status.exit.is_some();
-            if !gone
-                && self.exit_seen.is_none()
-                && let Some(p) = &mut self.process
-                && let Some(x) = p.exit(Duration::ZERO)
-            {
-                self.exit_seen = Some((x, Instant::now()));
-            }
-            if let Some((x, at)) = self.exit_seen
-                && (status.output_closed || at.elapsed() >= self.config.exit_grace)
-            {
-                self.exit_seen = None;
-                self.protocol.exited(x, &mut self.events);
-                continue;
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if !status.output_closed {
-                let slice = if gone {
-                    remaining
-                } else {
-                    remaining.min(self.config.exit_poll)
-                };
-                match self.inbound.recv_timeout(slice) {
-                    Ok(Inbound::Message(m)) => self.protocol.on_output(m, &mut self.events),
-                    Ok(Inbound::Violation(v)) => self.protocol.violate(v, &mut self.events),
-                    Ok(Inbound::Closed) | Err(RecvTimeoutError::Disconnected) => {
-                        self.protocol.output_closed(&mut self.events);
-                    }
-                    Err(RecvTimeoutError::Timeout) => {}
-                }
-            } else if gone {
-                return None;
-            } else if self.exit_seen.is_none()
-                && let Some(p) = &mut self.process
-                && let Some(x) = p.exit(remaining.min(self.config.exit_poll))
-            {
-                // The output is closed, so the next pass reports it.
-                self.exit_seen = Some((x, Instant::now()));
-                continue;
-            }
-            if self.events.is_empty() && Instant::now() >= deadline {
-                return None;
-            }
-        }
+        self.driver.next_event(limit)
     }
 
     /// Events already produced and not yet returned by
     /// [`Adapter::next_event`]. The protocol state reflects them.
     pub fn pending_events(&self) -> usize {
-        self.events.len()
+        self.driver.pending_events()
     }
 
     /// Ends the process: closes its input, then ends it through its
     /// [`Process`] (the containment end for a harness session). Bounded by
     /// that process's own bounds. Events already read stay available from
     /// [`Adapter::next_event`]. `None` if it was already stopped.
-    pub fn stop(&mut self) -> Option<Stopped> {
-        let process = self.process.take()?;
-        // Stopped carries the exit; a held one is not reported again.
-        self.exit_seen = None;
-        self.writer.close();
-        let stopped = process.stop();
-        self.protocol.stopped(stopped.exit);
-        Some(stopped)
-    }
-}
-
-impl Drop for Adapter {
+    ///
     /// A dropped adapter still ends its process, so nothing outlives it
     /// unsupervised.
-    fn drop(&mut self) {
-        self.stop();
+    pub fn stop(&mut self) -> Option<Stopped> {
+        self.driver.stop()
     }
 }

@@ -1,0 +1,40 @@
+format = 1
+id = "sto-reserve-steer"
+row = "T9"
+title = "A steer is refused capacity when its records cannot be paid for, and stores nothing"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fill"
+input = { leave = { records = 2, receipts = 1 } }
+expect = {}
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "capacity" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.steer"
+input = { steer = "st1" }
+expect = { state = "none" }
+
+[[step]]
+action = "storage.fill"
+input = { leave = { records = 5, receipts = 1 } }
+expect = {}
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st2" }
+expect = { reply = "ok", sent = ["harness steer st2"] }

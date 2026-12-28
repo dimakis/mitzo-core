@@ -51,6 +51,10 @@ mod mac {
     const WAIT: Duration = Duration::from_secs(60);
     /// The hung program's child writes its PID here, in the working directory.
     const CHILD_PID: &str = "child.pid";
+    /// A file at the top of the working copy, read by a path relative to the
+    /// starting directory. Only a file: no harness loads it as instructions
+    /// here (see the crate documentation).
+    const REPO_FILE: &str = "AGENTS.md";
 
     /// The blocks the kernel passes to a launch: one model credential, the
     /// stub upstream's.
@@ -156,6 +160,25 @@ mod mac {
                 let granted = std::fs::write(Path::new(arg(1)).join("w"), "x").is_ok();
                 let other = std::fs::write(Path::new(arg(2)).join("w"), "x").is_ok();
                 println!("granted={granted} other={other}");
+                let _flush = std::io::stdout().flush();
+                let mut line = String::new();
+                let _rest = std::io::stdin().lock().read_line(&mut line);
+            }
+            // Say where the program started, what a file at the top of the
+            // working copy says (read by a path relative to the starting
+            // directory, as a shell command or tool path would be), and
+            // whether it can write there and in the session's own work
+            // directory.
+            "cwd" => {
+                let cwd = std::env::current_dir()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|e| format!("error:{e}"));
+                let file = std::fs::read_to_string(REPO_FILE)
+                    .map(|s| s.trim().to_owned())
+                    .unwrap_or_else(|_| "none".into());
+                let wrote = std::fs::write("witness", "x").is_ok();
+                let own = std::fs::write(Path::new(arg(1)).join("own-witness"), "x").is_ok();
+                println!("cwd={cwd} file={file} wrote={wrote} own={own}");
                 let _flush = std::io::stdout().flush();
                 let mut line = String::new();
                 let _rest = std::io::stdin().lock().read_line(&mut line);
@@ -533,6 +556,115 @@ mod mac {
         Ok(format!("{g} writable, {o} not, a symlinked root refused"))
     }
 
+    /// One launch of the `cwd` helper with `roots` granted: its line, after
+    /// the launch is stopped quiesced, cleaned up and released.
+    fn cwd_launch(r: &mut Rig, i: InstanceNo, roots: &[&str]) -> Outcome {
+        let params = r.launcher.reserve(S, i, &[]).map_err(|e| e.0)?;
+        let roots: BTreeSet<String> = roots.iter().map(|s| s.to_string()).collect();
+        r.launcher.launch(S, i, &params, &issued(), &roots);
+        let io = match r.next()? {
+            Report::Launched(s, n, io) if (s, n) == (S, i) => io,
+            other => return Err(format!("expected launched, got {other:?}")),
+        };
+        let mut line = String::new();
+        BufReader::new(io.stdout)
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?;
+        r.launcher.stop(S, i);
+        match r.next()? {
+            Report::Contained(_, _, ContainOutcome::Quiesced) => {}
+            other => return Err(format!("expected quiesced, got {other:?}")),
+        }
+        r.launcher.cleanup(S, i).map_err(|e| e.0)?;
+        r.launcher.release(&params);
+        drop(io.stdin);
+        Ok(line.trim().to_owned())
+    }
+
+    /// The harness starts in the session's working copy, the one grant root
+    /// holding `.git`, and reads a file there by a relative path under the
+    /// profile. The roots are unchanged: the session's own work
+    /// directory stays writable. With no working copy among the roots, or
+    /// several, it starts in its own work directory, and several are
+    /// reported.
+    fn working_copy(root: &Path, gate: &Path) -> Outcome {
+        let resolve = |p: &Path| {
+            std::fs::canonicalize(p)
+                .map_err(|e| e.to_string())
+                .map(|p| p.display().to_string())
+        };
+        let mk = |name: &str, copy: bool| -> Result<String, String> {
+            let d = root.join(name);
+            std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+            if copy {
+                std::fs::create_dir_all(d.join(".git")).map_err(|e| e.to_string())?;
+                std::fs::write(d.join(REPO_FILE), format!("file-of-{name}\n"))
+                    .map_err(|e| e.to_string())?;
+            }
+            resolve(&d)
+        };
+        let (copy, exchange, second) = (
+            mk("copy", true)?,
+            mk("exchange", false)?,
+            mk("second", true)?,
+        );
+        // The launcher resolves its root (`root/launcher`), so the session's
+        // own work directory is named in resolved form.
+        let work = Path::new(&resolve(root)?)
+            .join("launcher")
+            .join("sessions")
+            .join(S.0.to_string())
+            .join("work")
+            .display()
+            .to_string();
+        let mut r = rig(root, gate, &["cwd", &work], false)?;
+        r.self_test()?;
+
+        let line = cwd_launch(&mut r, I, &[copy.as_str(), exchange.as_str()])?;
+        let expect = format!("cwd={copy} file=file-of-copy wrote=true own=true");
+        if line != expect {
+            return Err(format!(
+                "working copy: session said {line:?}, expected {expect:?}"
+            ));
+        }
+        if !Path::new(&copy).join("witness").exists() {
+            return Err("the program did not write in the working copy it started in".into());
+        }
+
+        let line = cwd_launch(&mut r, InstanceNo(2), &[exchange.as_str()])?;
+        let expect = format!("cwd={work} file=none wrote=true own=true");
+        if line != expect {
+            return Err(format!(
+                "no working copy: session said {line:?}, expected {expect:?}"
+            ));
+        }
+        if r.diagnostics()
+            .iter()
+            .any(|d| d.code == "workspace_undecided")
+        {
+            return Err(format!("undecided too early: {:?}", r.diagnostics()));
+        }
+
+        let line = cwd_launch(&mut r, InstanceNo(3), &[copy.as_str(), second.as_str()])?;
+        let expect = format!("cwd={work} file=none wrote=true own=true");
+        if line != expect {
+            return Err(format!(
+                "two working copies: session said {line:?}, expected {expect:?}"
+            ));
+        }
+        if !r
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "workspace_undecided" && d.session == Some(S))
+        {
+            return Err(format!(
+                "two working copies not reported: {:?}",
+                r.diagnostics()
+            ));
+        }
+        Ok(format!("started in {copy}; in {work} with none or two"))
+    }
+
     /// A stop for a launch that never ran is answered quiesced; a failed
     /// launch is reported, then answered by its stop.
     fn failures(root: &Path, gate: &Path) -> Outcome {
@@ -661,6 +793,10 @@ mod mac {
         let rows: Vec<Row> = vec![
             ("the real self-test admits launches", self_test),
             ("the grant's write roots, and no others", grant_roots),
+            (
+                "the harness starts in the session's working copy",
+                working_copy,
+            ),
             ("a contained session through its relay", session),
             ("never-launched and failed launches", failures),
             ("recovery ends a crashed launcher's session", recovery),

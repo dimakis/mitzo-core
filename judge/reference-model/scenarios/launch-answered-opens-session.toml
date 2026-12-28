@@ -1,0 +1,24 @@
+format = 1
+id = "launch-answered-opens-session"
+row = "S2"
+title = "When the instance answers initialize, the session opens and the gate with it"
+
+[[step]]
+action = "session.open"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "launch.ready"
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.open s1 instance=1"]] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "open" }

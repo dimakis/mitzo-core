@@ -215,6 +215,15 @@ pub trait HarnessUnderTest: HarnessLauncher + Send + Sync {
     fn announces(&self) -> bool {
         false
     }
+
+    /// Suite 5: the input-token usage a reply reports so that this harness,
+    /// under its plan for `model`, compacts before its next turn. Suite 5
+    /// reports it on the second turn's reply, not the session's first.
+    /// `None` when it does not compact on reported usage; check
+    /// `5.compaction` is then not applicable. By default `None`.
+    fn compaction_usage(&self, _model: &str) -> Option<u64> {
+        None
+    }
 }
 
 /// What `HarnessUnderTest::weaken_saved_state` did and what to plant.

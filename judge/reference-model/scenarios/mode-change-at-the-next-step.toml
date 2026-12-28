@@ -1,0 +1,73 @@
+format = 1
+id = "mode-change-at-the-next-step"
+row = "MODE-change"
+title = "A change of mode applies from the next step: it answers nothing that waits, ends nothing in flight and relaunches nothing"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.mode_changed s1 mode=auto"]] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "awaiting_approval" }
+
+# The same turn, under the new mode.
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Bash" }
+expect = { sent = ["harness allow c2 hook"] }
+
+[[step]]
+action = "session.mode"
+input = { mode = "ask" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.op"
+input = { call = "c2" }
+expect = { state = "dispatching" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "open" }
+
+[[step]]
+action = "harness.result"
+input = { call = "c2" }
+expect = {}
+
+# Decided again under Ask, which does not deny it.
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["harness allow c1 hook"] }
+
+# Ask asks before an edit.
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Edit" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c3" }
+expect = { state = "awaiting_approval" }

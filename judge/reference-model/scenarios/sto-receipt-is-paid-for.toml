@@ -1,0 +1,71 @@
+format = 1
+id = "sto-receipt-is-paid-for"
+row = "STO-receipt"
+title = "A command that pays from free space needs room for its receipt as well as its record"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "storage.fill"
+input = { leave = { records = 1, receipts = 1 }, short = 1 }
+expect = {}
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "capacity" }
+
+[[step]]
+action = "session.budget"
+input = { value = 5 }
+expect = { reply = "capacity" }
+
+[[step]]
+action = "session.restart"
+expect = { reply = "capacity" }
+
+[[step]]
+action = "observe.receipts"
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fill"
+input = { leave = { records = 1, receipts = 1 } }
+expect = {}
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "storage.fill"
+input = { leave = { records = 1, receipts = 1 } }
+expect = {}
+
+[[step]]
+action = "session.budget"
+input = { value = 5 }
+expect = { reply = "ok" }
+
+[[step]]
+action = "storage.fill"
+input = { leave = { records = 1, receipts = 1 } }
+expect = {}
+
+# The stop that follows is paid for by the launch.
+[[step]]
+action = "session.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.receipts"
+expect = { receipts = ["session.mode with session.mode_changed s1 mode=auto", "session.budget with budget.session s1 value=5 unit=requests", "session.restart with session.restart_requested s1, session.stopping s1 cause=restart"] }

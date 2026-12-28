@@ -1,0 +1,50 @@
+format = 1
+id = "ev-subscribe-ends-at-shutdown"
+row = "EV-subscribe"
+title = "A stop in good order ends a subscription with shutdown and the cursor to resume after"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "event.subscribe"
+input = { subscription = "a", session = "s1", groups = ["operation", "turn"], after = "head" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "kernel.stop"
+expect = {}
+
+[[step]]
+action = "observe.subscription"
+input = { subscription = "a" }
+expect = { state = "ended", reason = "shutdown" }
+
+[[step]]
+action = "observe.delivered"
+input = { subscription = "a" }
+expect = { events = ["turn.ended t1 reason=completed"] }
+
+[[step]]
+action = "event.read"
+input = { after = "start" }
+expect = { reply = "kernel_down" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.delivered"
+input = { subscription = "a", read_on = true }
+expect = { events = ["turn.waiting t2 origin=owner"] }

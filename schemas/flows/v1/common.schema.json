@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dimakis/mitzo-core/schemas/flows/v1/common.schema.json",
+  "title": "Flows, version 1: shared definitions and closed lists",
+  "description": "Identifiers and the closed lists a flow definition and its reports use (docs/flows.md sections 3, 4 and 6.3).",
+  "$defs": {
+    "flow_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,62}$",
+      "description": "A flow's stable identifier, for example implement-review (section 3)."
+    },
+    "local_name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,62}$",
+      "description": "The name of a role, step, loop or recipe within one definition."
+    },
+    "route_name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+      "description": "A harness, model account, model or effort name as the admitted manifest names it. An account is named, never a credential (section 4.1)."
+    },
+    "profile_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+      "description": "A saved agent profile's identifier."
+    },
+    "tool_name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_.-]{0,62}$",
+      "description": "A Mitzo tool's name as the admitted manifest's tool table names it."
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      "description": "A run's identifier, assigned by the flow runner."
+    },
+    "execution_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[a-z][a-z0-9_]{0,62}/e(0|[1-9][0-9]{0,8})/r(0|[1-9][0-9]{0,8})/g(0|[1-9][0-9]{0,8})/a[1-9][0-9]{0,8}$",
+      "description": "One execution of a step (section 4.2): <run>/<step>/e<loop entry>/r<round>/g<gate returns>/a<attempt>. A step outside any loop has entry 0 and round 0; inside a loop, entries and rounds count from 1. Gate returns count from 0 and attempts from 1. The execution ID is the inbox key of its hand-over (section 6.3)."
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+      "description": "A full commit ID: 40 hex digits (SHA-1) or 64 (SHA-256)."
+    },
+    "repository": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$",
+      "description": "A repository as owner/name."
+    },
+    "pull_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "number"],
+      "properties": {
+        "repository": {"$ref": "#/$defs/repository"},
+        "number": {"type": "integer", "minimum": 1}
+      }
+    },
+    "duration": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,5}(m|h|d)$",
+      "description": "A whole number of minutes, hours or days, for example 24h."
+    },
+    "step_kind": {
+      "enum": ["role_turn", "gate", "owner_choice", "hand_off"],
+      "description": "The closed list of step kinds (section 4.2). In a definition the kind is given by which one of role, gate, owner_choice or hand_off a step carries."
+    },
+    "role_kind": {
+      "enum": ["session", "consultant", "external"],
+      "description": "Section 4.1: a role with its own session, a consultant asked for one bounded contribution per step, or an existing session outside the run."
+    },
+    "mode": {
+      "enum": ["ask", "agent", "auto"],
+      "description": "The kernel's modes."
+    },
+    "event": {
+      "enum": [
+        "role_reported",
+        "turn_ended",
+        "pull_request_open",
+        "pull_request_head_changed",
+        "ci_result",
+        "centaur_report",
+        "threads_changed",
+        "gate_changed",
+        "owner_answered",
+        "owner_stopped",
+        "deadline"
+      ],
+      "description": "The closed list of events that advance a run (section 4.5). There is no polling and no clock-driven check apart from the run's one deadline."
+    },
+    "skip_predicate": {
+      "enum": ["task_class", "diff_lines_at_most", "paths_only", "last_verdict", "all", "any"],
+      "description": "The closed list of skip predicates and their two combinators (section 4.2)."
+    },
+    "gate": {
+      "enum": ["ci_green", "centaur_clean", "repository_gate", "owner_pick", "review_approved"],
+      "description": "The closed list of gates (section 4.4). repository_gate stands for whatever the chosen repository requires before a merge, apart from base freshness."
+    },
+    "stop_rule": {
+      "enum": ["review_rounds", "review_declined", "gate_returns", "role_budget", "deadline", "owner_stop"],
+      "description": "The closed list of rules that stop a run (section 4.6). context_retire is not a stop and is not in this list."
+    },
+    "task_class": {
+      "enum": ["server", "client", "docs", "spec", "fix", "landing", "other"],
+      "description": "A work item's declared class, set by whoever starts the run (section 4.7). Declared, never inferred."
+    },
+    "verdict": {
+      "enum": ["approve", "changes"],
+      "description": "A review verdict."
+    },
+    "report_schema": {
+      "enum": ["plan", "review_verdict", "done"],
+      "description": "The report schemas of section 6.3, each defined in report.schema.json."
+    },
+    "source_kind": {
+      "enum": ["brief", "plan", "diff", "excerpts", "files", "findings", "gate_report", "handover"],
+      "description": "The closed list of context recipe sources (section 4.3)."
+    },
+    "definition_refusal": {
+      "enum": [
+        "definition_invalid",
+        "duplicate_name",
+        "unknown_role",
+        "unknown_step",
+        "unknown_loop",
+        "unknown_recipe",
+        "hand_off_not_external",
+        "role_turn_external",
+        "loop_steps_not_contiguous",
+        "step_in_two_loops",
+        "on_fail_not_in_loop",
+        "exit_when_invalid",
+        "last_verdict_outside_review_loop",
+        "land_without_repository_gate",
+        "continue_to_gate_without_centaur",
+        "images_on_text_only_route",
+        "grant_names_opening_tool",
+        "step_kind_mismatch"
+      ],
+      "description": "Why a definition is refused. definition_invalid means it does not fit definition.schema.json; every other code is a rule of the validator that the schema cannot express (README.md, 'The validator's rules'). A refusal also names the field it is about."
+    }
+  }
+}

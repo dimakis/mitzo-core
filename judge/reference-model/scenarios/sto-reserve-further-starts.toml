@@ -1,0 +1,110 @@
+format = 1
+id = "sto-reserve-further-starts"
+row = "STO-reserve"
+title = "The configured number of further starts is paid for in advance; a start that cannot be paid for records nothing and admits nothing until the bound is raised"
+
+[[step]]
+action = "config"
+input = { paid_starts = 2 }
+expect = { ok = true }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+# Before each start the provider uses up its one violation record of the
+# epoch, so that a start gives back less than another one costs.
+[[step]]
+action = "provider.violation"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "provider.connect"
+expect = {}
+
+[[step]]
+action = "provider.violation"
+expect = {}
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "provider.connect"
+expect = {}
+
+[[step]]
+action = "provider.violation"
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["kernel.started epoch=2"], ["provider.protocol_violation mitzo"], ["kernel.started epoch=3"], ["provider.protocol_violation mitzo"]] }
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+# Both starts paid for are used up, and there is no free space.
+[[step]]
+action = "kernel.restart"
+expect = { reply = "store_full" }
+
+[[step]]
+action = "session.close"
+expect = { reply = "store_full" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+# Starting again does not help.
+[[step]]
+action = "kernel.restart"
+expect = { reply = "store_full" }
+
+# Raising the bound does. No epoch was written by the starts that failed.
+[[step]]
+action = "kernel.restart"
+input = { raise = { records = 100 } }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["kernel.started epoch=4"]] }
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }

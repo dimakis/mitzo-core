@@ -20,6 +20,8 @@
 //! | `system/init` | `TurnAnnounced` |
 //! | `result` | `TurnResult`, for the prompt that started the turn |
 //! | an interrupt's `still_queued` | `InterruptLeftQueued` |
+//! | an `assistant` message | `Content` of kind `Output` |
+//! | `system/compact_boundary` | `Content` of kind `Compaction`, carrying the boundary message |
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -34,9 +36,9 @@ use mitzo_claude_protocol::control::{
     Allow, Deny, HookOutput, HookPermissionDecision, Initialize, PermissionResult,
 };
 use mitzo_harness::{
-    Announced, Command, Containment, Event, GateRoute, HarnessAdapter, InBandTool, InputId,
-    InputPart, InputState, LaunchPlan, Limits, Process, ProcessExit, SavedState, SendError,
-    Stopped, Transport,
+    Announced, Command, Containment, ContentKind, Event, GateRoute, HarnessAdapter, InBandTool,
+    InputId, InputPart, InputState, LaunchPlan, Limits, Process, ProcessExit, SavedState,
+    SendError, Stopped, Transport,
 };
 use serde_json::{Map, Value, json};
 
@@ -346,7 +348,18 @@ impl ClaudeSeam {
             }
             CEvent::Assistant { message, .. } => {
                 let text = serde_json::to_string(&message.message).unwrap_or_default();
-                self.queue.push_back(Event::Content { text });
+                self.queue.push_back(Event::Content {
+                    kind: ContentKind::Output,
+                    text,
+                });
+            }
+            // Carried as compaction content (suite 5); the session goes on.
+            CEvent::Compacted { boundary, .. } => {
+                let text = serde_json::to_string(&boundary).unwrap_or_default();
+                self.queue.push_back(Event::Content {
+                    kind: ContentKind::Compaction,
+                    text,
+                });
             }
             CEvent::InputState {
                 command_uuid,
@@ -1307,7 +1320,28 @@ mod tests {
             "usage": {"input_tokens": 1, "output_tokens": 1}},
             "parent_tool_use_id": null, "session_id": "fake-session", "uuid": "u-a"}),
         );
-        assert!(matches!(c.next(), Event::Content { .. }));
+        assert!(matches!(
+            c.next(),
+            Event::Content {
+                kind: ContentKind::Output,
+                ..
+            }
+        ));
+        // A compaction is compaction content, carrying the boundary, and the
+        // turn goes on.
+        c.say(json!({"type": "system", "subtype": "compact_boundary",
+            "session_id": "fake-session", "uuid": "u-c",
+            "compact_metadata": {"trigger": "auto", "pre_tokens": 9}}));
+        match c.next() {
+            Event::Content {
+                kind: ContentKind::Compaction,
+                text,
+            } => {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(v["compact_metadata"]["trigger"], "auto", "{text}");
+            }
+            other => panic!("expected compaction content, got {other:?}"),
+        }
         c.say(
             json!({"type": "user", "message": {"role": "user", "content": [{
             "type": "tool_result", "tool_use_id": "toolu_1", "content": "ran",

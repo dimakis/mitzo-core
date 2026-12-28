@@ -34,7 +34,7 @@ fn session(s: w::SessionId) -> SessionId {
     SessionId(s.0)
 }
 
-fn op(o: w::OpId) -> OpId {
+pub(crate) fn op(o: w::OpId) -> OpId {
     OpId {
         generation: o.generation,
         n: o.n,

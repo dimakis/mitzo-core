@@ -1,0 +1,79 @@
+format = 1
+id = "cmd-invalid-start-before-other-codes"
+row = "CMD-codes"
+title = "An invalid start choice is answered before the codes below it: on an open session before outcome_unknown (step 7), and as a seed onto a pending resume before stale (step 2 before step 6)"
+
+[[step]]
+action = "config"
+input = { provider_deadline = 1000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 1000 }
+expect = { sent = ["harness unknown c1"] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "open" }
+
+[[step]]
+action = "observe.log"
+
+# The session is open, so this submit causes no launch (R2), and c1 is
+# outcome_unknown. Both are step 7; invalid is higher in the code table.
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", start = "fresh" }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "outcome_unknown" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "session.restart"
+input = { start = "resume" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+# The owner has resume pending. A seed onto it is invalid (R1), whatever
+# session revision the command names.
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", seed = "sd1", stale = true }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", stale = true }
+expect = { reply = "stale" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }

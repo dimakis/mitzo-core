@@ -1,0 +1,53 @@
+format = 1
+id = "gate-nothing-after-the-receipt"
+row = "GATE-revoke-receipt"
+title = "Once a revocation has its receipt, nothing more of the session leaves"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "provider.reading"
+input = { reading = false }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.search", via = "inband" }
+expect = {}
+
+[[step]]
+action = "grant.revoke"
+expect = { reply = "ok" }
+
+[[step]]
+action = "provider.reading"
+input = { reading = true }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Read" }
+expect = { reply = "detached" }
+
+# A result of what had left is recorded, and goes nowhere.
+[[step]]
+action = "provider.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "completed" }
+
+[[step]]
+action = "observe.op"
+input = { call = "c2" }
+expect = { state = "cancelled" }

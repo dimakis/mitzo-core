@@ -1,0 +1,27 @@
+[package]
+name = "mitzo-codex-adapter"
+description = "Drives one Codex CLI 0.171.0 app-server process over stdio and reports what it did as the harness seam's neutral events; decides nothing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mitzo-codex-protocol = { path = "../codex-protocol" }
+# The seam's neutral types and the shared stdio driver.
+mitzo-harness = { path = "../harness" }
+serde_json = "1"
+
+[dev-dependencies]
+# The fixture loader and placeholder restore, for the replays.
+mitzo-protocol-support = { path = "../protocol-support", features = ["fixtures"] }
+
+# A scripted stand-in for `codex app-server`, for deterministic tests of the
+# adapter over real pipes. See its documentation.
+[[bin]]
+name = "mitzo-fake-codex"
+path = "src/bin/mitzo-fake-codex.rs"

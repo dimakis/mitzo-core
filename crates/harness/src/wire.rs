@@ -160,6 +160,16 @@ pub enum Command {
     InBandNotRun { call: String, reason: String },
 }
 
+/// What one [`Event::Content`] is. Display-only either way; the kernel
+/// records it as content of the matching kind (section 3.12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContentKind {
+    /// The model's output: assistant text, thinking, progress.
+    Output,
+    /// The harness compacted its context. The session goes on.
+    Compaction,
+}
+
 /// A fact the adapter reports.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -211,8 +221,9 @@ pub enum Event {
     },
     /// After an interrupt, these inputs are still queued.
     InterruptLeftQueued { inputs: Vec<InputId> },
-    /// Display-only content: assistant text, thinking, progress.
-    Content { text: String },
+    /// Display-only content: assistant text, thinking, progress, or a
+    /// compaction report. `kind` says which.
+    Content { kind: ContentKind, text: String },
     /// The instance exited, or its channel closed or failed.
     Exited,
     /// A message the adapter could not read, or one outside the protocol.

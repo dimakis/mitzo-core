@@ -1,0 +1,72 @@
+format = 1
+id = "ev-read-across-a-rotation"
+row = "EV-read"
+title = "A client that was caught up at a rotation misses nothing; an earlier cursor is refused history_rotated with the place to read on"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "event.read"
+input = { after = "start", keep = "early" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "event.read"
+input = { after = "start", keep = "caught-up" }
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "ok" }
+
+[[step]]
+action = "event.read"
+input = { after = "caught-up" }
+expect = { events = ["store.rotated generation=2 previous=last"] }
+
+[[step]]
+action = "event.read"
+input = { after = "early", keep = "first" }
+expect = { reply = "history_rotated" }
+
+[[step]]
+action = "event.subscribe"
+input = { subscription = "late", after = "early" }
+expect = { reply = "history_rotated" }
+
+[[step]]
+action = "event.read"
+input = { after = "first" }
+expect = { events = ["store.rotated generation=2 previous=last"] }
+
+# The old generation is on disk, and no client reads it.
+[[step]]
+action = "event.read"
+input = { after = "start" }
+expect = { events = ["store.rotated generation=2 previous=last"] }
+
+[[step]]
+action = "budget.cap"
+input = { value = 5 }
+expect = { reply = "ok" }
+
+[[step]]
+action = "event.read"
+input = { after = "caught-up" }
+expect = { events = [
+  "store.rotated generation=2 previous=last",
+  "budget.cap value=5 unit=requests",
+] }
