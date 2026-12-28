@@ -1,0 +1,59 @@
+format = 1
+id = "adm-refused-steer-after-reopen"
+row = "ADM-6-stale"
+title = "A steer that was refused, sent again after its instance was stopped and the session reopened, is stale"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+# Refused, so it leaves no receipt.
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st2", id = "k1" }
+expect = { reply = "steer_pending" }
+
+[[step]]
+action = "session.restart"
+expect = { reply = "ok", sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "harness.turn_result"
+input = { error = true }
+expect = {}
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "launch.ready"
+expect = { sent = ["harness prompt t2"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st2", id = "k1" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.steer"
+input = { steer = "st2" }
+expect = { state = "none" }

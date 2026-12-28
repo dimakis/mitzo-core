@@ -1,0 +1,47 @@
+format = 1
+id = "adm-role-before-duplicate"
+row = "ADM-3-authorise"
+title = "A caller whose role may not send a command is refused forbidden, even for one already admitted"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto", id = "k1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+# The owner's own command, sent again by a service: it does not learn that the ID is in use.
+[[step]]
+action = "session.mode"
+input = { mode = "auto", id = "k1", caller = "service:mitzo" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto", id = "k1", caller = "provider:mitzo" }
+expect = { reply = "forbidden" }
+
+# A request that names another owner, whoever sends it.
+[[step]]
+action = "session.mode"
+input = { mode = "ask", id = "k2", for_owner = "another" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+# The owner gets the original receipt.
+[[step]]
+action = "session.mode"
+input = { mode = "auto", id = "k1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }

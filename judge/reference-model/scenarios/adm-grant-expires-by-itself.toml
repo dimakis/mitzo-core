@@ -1,0 +1,40 @@
+format = 1
+id = "adm-grant-expires-by-itself"
+row = "ADM-grant-not-login"
+title = "A grant issued with an expiry ends then, as a revocation made by the clock"
+
+[[step]]
+action = "start"
+input = { mode = "agent", grant_expires = 5000 }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c3"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "clock.advance"
+input = { ms = 5000 }
+expect = { sent = ["mitzo cancel c3"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["grant.revoked s1 cause=expiry", "op.cancelled c2 reason=session_stopped", "op.outcome_unknown c1 reason=revoked scope=local", "session.stopping s1 cause=grant_expired", "turn.ended t1 reason=cancelled"]] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "stopping" }
