@@ -879,6 +879,7 @@ dependencies = [
  "mitzo-harness",
  "mitzo-protocol-support",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -62,7 +62,7 @@ const SANDBOX_REPLY: &str = "dangerFullAccess";
 /// fails the handshake (rule 9).
 ///
 /// It is checked, not sent. `thread/start` and `thread/resume` take an
-/// optional `approvalsReviewer` [schema], but no captured host line sent it,
+/// optional `approvalsReviewer` \[schema\], but no captured host line sent it,
 /// and the replays hold the handshake lines byte-equal to the captured ones;
 /// sending it would put a member on the wire that no capture shows Codex
 /// 0.171.0 answering. Every captured reply reports `"user"`.
@@ -203,25 +203,18 @@ impl Handshake {
         }
     }
 
-    /// The handshake for `plan`: its in-band tools as dynamic tools, and a
-    /// resume of `saved` when there is one.
-    ///
-    /// TODO(harness design section 4.2, slice C4): the seam's `LaunchPlan`
-    /// has no field for the session instructions or for what to resume, so
-    /// the caller passes both until the Codex launch plan carries them.
-    pub fn from_plan(
-        plan: &LaunchPlan,
-        instructions: Option<String>,
-        saved: Option<&SavedState>,
-    ) -> Self {
-        let open = match saved {
+    /// The handshake for `plan`: its in-band tools as dynamic tools, its
+    /// instructions as the developer instructions, and a resume of its saved
+    /// thread when it is a resume plan.
+    pub fn from_plan(plan: &LaunchPlan) -> Self {
+        let open = match &plan.resume {
             Some(s) => ThreadOpen::Resume {
                 thread_id: s.harness_session.clone(),
             },
             None => ThreadOpen::Start,
         };
         Handshake {
-            developer_instructions: instructions,
+            developer_instructions: plan.instructions.clone(),
             dynamic_tools: plan.in_band.iter().map(DynamicTool::from).collect(),
             ..Handshake::new(open)
         }

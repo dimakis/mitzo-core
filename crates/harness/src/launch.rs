@@ -50,14 +50,23 @@ impl RelayDelivery {
         }
     }
 
+    /// Codex's: the stand-in in `MITZO_RELAY_KEY`, the variable its
+    /// generated configuration's custom provider names as `env_key`. The
+    /// address is in that provider entry's `base_url`, not the environment
+    /// (harness design section 4.9).
+    pub fn codex() -> RelayDelivery {
+        RelayDelivery {
+            base_url_var: None,
+            stand_in_var: "MITZO_RELAY_KEY".into(),
+        }
+    }
+
     /// The delivery a harness kind's plan uses unless its launcher says
-    /// otherwise ([`HarnessLauncher::relay_delivery`]). `None` for a kind
-    /// whose plan has not fixed its names yet (Codex: its stand-in variable
-    /// is chosen by its launch plan, slice C4), so nothing guesses them.
+    /// otherwise ([`HarnessLauncher::relay_delivery`]).
     pub fn default_for(kind: HarnessKind) -> Option<RelayDelivery> {
         match kind {
             HarnessKind::ClaudeCode => Some(RelayDelivery::claude_code()),
-            HarnessKind::Codex => None,
+            HarnessKind::Codex => Some(RelayDelivery::codex()),
         }
     }
 
@@ -242,6 +251,16 @@ pub struct LaunchPlan {
     pub files: Vec<ConfigFile>,
     pub tools: Vec<ToolEntry>,
     pub in_band: Vec<InBandTool>,
+    /// The session's standing instructions, as the plan gives them. A
+    /// harness that reads them from its argv has them there as well
+    /// (Claude Code); one that receives them in its protocol takes them from
+    /// here when it is opened (Codex: `developerInstructions`).
+    pub instructions: Option<String>,
+    /// What this instance continues: `None` for a fresh instance, the saved
+    /// state for a [`HarnessLauncher::resume_plan`]. As with `instructions`,
+    /// a harness that resumes through its protocol (Codex: `thread/resume`)
+    /// takes it from here when it is opened.
+    pub resume: Option<SavedState>,
 }
 
 impl LaunchPlan {
@@ -295,6 +314,42 @@ impl std::fmt::Display for PlanError {
 
 impl std::error::Error for PlanError {}
 
+/// What [`HarnessLauncher::prepare`] did, for the launch's record.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Preparation {
+    /// Each entry found and removed, relative to the session directory it
+    /// was in, in the order removed. What an earlier instance left behind.
+    pub removed: Vec<PathBuf>,
+    /// Each file written, relative to its root.
+    pub written: Vec<PathBuf>,
+}
+
+/// Why the session's directories could not be made ready. A launch with
+/// any is refused, and the instance never starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepareError {
+    /// The step that failed, for example `remove`, `write` or `verify`.
+    pub step: &'static str,
+    /// The path it failed on.
+    pub path: PathBuf,
+    /// Why.
+    pub cause: String,
+}
+
+impl std::fmt::Display for PrepareError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "preparing {} failed at {}: {}",
+            self.path.display(),
+            self.step,
+            self.cause
+        )
+    }
+}
+
+impl std::error::Error for PrepareError {}
+
 /// One harness kind at one pinned version.
 pub trait HarnessLauncher {
     fn identity(&self) -> &HarnessIdentity;
@@ -318,6 +373,29 @@ pub trait HarnessLauncher {
         inputs: &LaunchInputs,
         saved: &SavedState,
     ) -> Result<LaunchPlan, PlanError>;
+    /// Make the session's directories ready for `plan`, before **every**
+    /// launch, fresh or resumed (harness design section 3.5, rule 9). The
+    /// directories are the session's own and an earlier instance could
+    /// write them, so an implementation treats them as hostile: it follows
+    /// no links, writes the plan's files afresh and checks what it wrote.
+    /// The kernel calls it with no instance of the session running. An
+    /// error refuses the launch.
+    ///
+    /// By default there is nothing to prepare: a plan with files is refused,
+    /// so no launcher's files are silently left unwritten.
+    fn prepare(&self, plan: &LaunchPlan, dirs: &SessionDirs) -> Result<Preparation, PrepareError> {
+        match plan.files.first() {
+            None => Ok(Preparation::default()),
+            Some(f) => Err(PrepareError {
+                step: "plan",
+                path: f.path.clone(),
+                cause: format!(
+                    "this launcher's plan has files but it does not prepare them ({})",
+                    dirs.config.display()
+                ),
+            }),
+        }
+    }
     /// Drive a launched instance. The plan tells the adapter which tools to
     /// declare in-band and which hooks to register.
     fn open(
@@ -369,7 +447,15 @@ mod tests {
         );
         assert!(d.validate().is_ok());
         assert_eq!(RelayDelivery::default_for(HarnessKind::ClaudeCode), Some(d));
-        assert_eq!(RelayDelivery::default_for(HarnessKind::Codex), None);
+    }
+
+    #[test]
+    fn codexs_relay_delivery_is_one_stand_in_variable() {
+        let d = RelayDelivery::codex();
+        assert_eq!(d.base_url_var, None);
+        assert_eq!(d.names(), ["MITZO_RELAY_KEY"]);
+        assert!(d.validate().is_ok());
+        assert_eq!(RelayDelivery::default_for(HarnessKind::Codex), Some(d));
     }
 
     #[test]
@@ -462,7 +548,30 @@ mod tests {
         let claude = Fake(&CLAUDE, id(HarnessKind::ClaudeCode));
         assert_eq!(claude.relay_delivery(), Some(RelayDelivery::claude_code()));
         let codex = Fake(&CODEX, id(HarnessKind::Codex));
-        assert_eq!(codex.relay_delivery(), None);
+        assert_eq!(codex.relay_delivery(), Some(RelayDelivery::codex()));
+
+        // By default there is nothing to prepare, and a plan with files is
+        // refused rather than left unwritten.
+        let dirs = SessionDirs {
+            home: "/h".into(),
+            config: "/h/c".into(),
+            work: "/w".into(),
+            tmp: "/t".into(),
+        };
+        let mut plan = LaunchPlan {
+            argv: vec!["h".into()],
+            env: vec![],
+            cwd: PathBuf::from("w"),
+            files: vec![],
+            tools: vec![],
+            in_band: vec![],
+            instructions: None,
+            resume: None,
+        };
+        assert_eq!(claude.prepare(&plan, &dirs), Ok(Preparation::default()));
+        plan.files
+            .push(ConfigFile::new(FileRoot::Config, "x".into(), vec![]).unwrap());
+        assert_eq!(claude.prepare(&plan, &dirs).unwrap_err().step, "plan");
     }
 
     #[test]
@@ -488,6 +597,8 @@ mod tests {
                 },
             ],
             in_band: vec![],
+            instructions: None,
+            resume: None,
         };
         assert_eq!(plan.function_of("Bash"), Some(ToolFunction::Shell));
         assert_eq!(plan.function_of("Read"), None);
