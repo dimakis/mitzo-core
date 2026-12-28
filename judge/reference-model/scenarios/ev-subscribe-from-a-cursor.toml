@@ -1,0 +1,52 @@
+format = 1
+id = "ev-subscribe-from-a-cursor"
+row = "EV-subscribe"
+title = "A subscription delivers what a read would return after its cursor, and then each event once as it is appended"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "event.read"
+input = { after = "start", keep = "a" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "event.subscribe"
+input = { subscription = "all", after = "a" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "event.subscribe"
+input = { subscription = "new", after = "head" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.delivered"
+input = { subscription = "all" }
+expect = { events = ["op.proposed c1 tool=Read", "op.dispatching c1"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "observe.delivered"
+input = { subscription = "all" }
+expect = { events = ["op.completed c1"] }
+
+[[step]]
+action = "observe.delivered"
+input = { subscription = "new" }
+expect = { events = ["op.completed c1"] }
+
+[[step]]
+action = "event.read"
+input = { after = "a" }
+expect = { events = ["op.proposed c1 tool=Read", "op.dispatching c1", "op.completed c1"] }

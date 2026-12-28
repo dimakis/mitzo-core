@@ -16,7 +16,8 @@ use toml::{Table, Value};
 use crate::config::Config;
 use crate::fault::Fault;
 use crate::model::{
-    Caller, Effect, Envelope, Mode, Model, Sender, StartChoice, StartKind, Via, WriteFault,
+    After, Caller, Effect, Envelope, GROUPS, Mode, Model, Page, Query, Sender, Standing,
+    StartChoice, StartKind, Via, WriteFault,
 };
 use crate::reserve::{Sizes, Space};
 
@@ -37,6 +38,16 @@ pub struct ModelAdapter {
     /// that made what the label names, if anything did. `None` is a message
     /// without a command ID.
     labels: BTreeMap<(Label, String), Option<MessageKey>>,
+    /// The cursors the judge's clients have kept, by the scenario's names.
+    cursors: BTreeMap<String, Kept>,
+}
+
+/// A cursor a client kept from an answer, and the revision each session had
+/// on the last event about it in that answer.
+#[derive(Debug, Clone, Default)]
+struct Kept {
+    cursor: usize,
+    revisions: BTreeMap<String, u64>,
 }
 
 /// A command's scope, its ID and its canonical input.
@@ -81,6 +92,7 @@ impl ModelAdapter {
             configurable: true,
             messages: BTreeMap::new(),
             labels: BTreeMap::new(),
+            cursors: BTreeMap::new(),
         }
     }
 
@@ -311,6 +323,12 @@ fn is_command(action: &str) -> bool {
     OWNER_ONLY.contains(&action) || NAMES_SESSION.contains(&action) || action == "session.open"
 }
 
+/// Whether the action reads events: it comes on a client's connection, and is
+/// no command.
+fn is_read(action: &str) -> bool {
+    matches!(action, "event.read" | "event.subscribe")
+}
+
 /// The owner's local commands on credentials. With a `connection` they are
 /// messages on the wire.
 const CREDENTIALS: &[&str] = &["credential.add", "credential.remove"];
@@ -321,7 +339,15 @@ const TAKES_CONNECTION: &[&str] = &[
     "client.disconnect",
     "credential.add",
     "credential.remove",
+    "event.read",
+    "event.subscribe",
 ];
+
+/// What a read or a subscribe takes from the inputs below.
+const OF_A_READ: &[&str] = &["connection", "malformed"];
+
+/// The members of an event a scenario may ask to see beside its record.
+const MEMBERS: &[&str] = &["epoch", "at", "command", "content", "launch"];
 
 /// Inputs only a command takes.
 const OF_A_MESSAGE: &[&str] = &[
@@ -330,6 +356,7 @@ const OF_A_MESSAGE: &[&str] = &[
     "malformed",
     "for_owner",
     "stale",
+    "seen",
     "policy",
 ];
 
@@ -421,6 +448,22 @@ impl ModelAdapter {
         if old_revision && !names_revision {
             return Err(bad(step, "'stale' is for a command that names a revision"));
         }
+        let seen = match opt_text(step, "seen")? {
+            None => None,
+            Some(_) if !names_revision || old_revision => {
+                return Err(bad(
+                    step,
+                    "'seen' is for a command that names a revision, and says which",
+                ));
+            }
+            Some(name) => Some(
+                self.cursors
+                    .get(name)
+                    .and_then(|kept| kept.revisions.get(s))
+                    .copied()
+                    .ok_or_else(|| bad(step, "'seen' names a read with an event of the session"))?,
+            ),
+        };
         let old_policy = match opt_text(step, "policy")? {
             None => None,
             Some(_) if !matches!(action, "turn.submit" | "turn.steer") => {
@@ -440,7 +483,7 @@ impl ModelAdapter {
             revision: m
                 .session_revision(s)
                 .filter(|_| names_revision)
-                .map(|r| before(old_revision, r)),
+                .map(|r| seen.unwrap_or(before(old_revision, r))),
             policy: old_policy
                 .and_then(|old| m.policy_revision(s).map(|revision| before(old, revision))),
             instance: match opt_number(step, "instance")? {
@@ -449,7 +492,7 @@ impl ModelAdapter {
             },
         };
         let mut input = step.input.clone();
-        for key in ["id", "connection", "caller", "session"] {
+        for key in ["id", "connection", "caller", "session", "seen"] {
             input.remove(key);
         }
         // An open names no session: its label is the judge's handle for the
@@ -515,7 +558,7 @@ impl ModelAdapter {
     /// one it names in `caller`, on a connection the scenario leaves out.
     fn sender(&mut self, step: &Step) -> Result<Sender, AdapterError> {
         let action = step.action.as_str();
-        let on_the_wire = is_command(action) || CREDENTIALS.contains(&action);
+        let on_the_wire = is_command(action) || CREDENTIALS.contains(&action) || is_read(action);
         if !on_the_wire || !step.input.contains_key("connection") {
             return caller(step).map(Sender::Caller);
         }
@@ -604,6 +647,146 @@ impl ModelAdapter {
     }
 }
 
+/// The members the step asks to see.
+fn show(step: &Step) -> Result<Vec<String>, AdapterError> {
+    let show = list(step, "show")?;
+    match show.iter().find(|x| !MEMBERS.contains(&x.as_str())) {
+        Some(other) => Err(bad(step, &format!("an event has no member '{other}'"))),
+        None => Ok(show),
+    }
+}
+
+impl ModelAdapter {
+    /// What a read or a subscribe asks for.
+    fn query(&self, step: &Step) -> Result<Query, AdapterError> {
+        let after = match text(step, "after", None)? {
+            "start" => After::Start,
+            "head" => After::Head,
+            "ahead" => After::Ahead,
+            name => After::At(
+                self.cursors
+                    .get(name)
+                    .ok_or_else(|| bad(step, &format!("no answer was kept as '{name}'")))?
+                    .cursor,
+            ),
+        };
+        let groups = list(step, "groups")?;
+        if let Some(other) = groups.iter().find(|g| !GROUPS.contains(&g.as_str())) {
+            return Err(bad(step, &format!("there is no group '{other}'")));
+        }
+        Ok(Query {
+            after,
+            session: opt_text(step, "session")?.map(str::to_owned),
+            groups,
+        })
+    }
+
+    /// Keep an answer's cursor under the name in `keep`.
+    fn keep(&mut self, step: &Step, page: &Page) -> Result<(), AdapterError> {
+        let Some(name) = opt_text(step, "keep")? else {
+            return Ok(());
+        };
+        if matches!(name, "start" | "head" | "ahead") {
+            return Err(bad(step, &format!("'{name}' is a place, not a name")));
+        }
+        // The schema gives a cursor to these two refusals only.
+        if let Some(code) = page.refused
+            && !matches!(code, "cursor_ahead" | "history_rotated")
+        {
+            return Err(bad(step, &format!("a refusal '{code}' carries no cursor")));
+        }
+        let mut kept = Kept {
+            cursor: page.cursor,
+            ..Kept::default()
+        };
+        for (session, revision) in page.events.iter().filter_map(|e| e.revision()) {
+            kept.revisions.insert(session.to_owned(), revision);
+        }
+        self.cursors.insert(name.to_owned(), kept);
+        Ok(())
+    }
+
+    /// `event.read` and `event.subscribe`.
+    fn read(&mut self, step: &Step, sender: &Sender) -> Result<Observation, AdapterError> {
+        let Sender::Caller(who) = sender else {
+            let told = self.not_authenticated(sender);
+            return Ok(effect(told.unwrap_or_default()));
+        };
+        let query = self.query(step)?;
+        let members = show(step)?;
+        if flag(step, "malformed", false)? {
+            return Ok(effect(self.model().invalid(None)));
+        }
+        if step.action == "event.subscribe" {
+            let label = text(step, "subscription", None)?.to_owned();
+            if self.model().knows_subscription(&label) {
+                return Err(bad(step, "the subscription label is already in use"));
+            }
+            let connection = opt_text(step, "connection")?.map(str::to_owned);
+            let page = self
+                .model()
+                .subscribe(&label, who, connection.as_deref(), query);
+            self.keep(step, &page)?;
+            let reply = page.refused.unwrap_or("ok");
+            return Ok(one("reply", Value::String(reply.to_owned())));
+        }
+        let page = self.model().read_events(who, &query);
+        self.keep(step, &page)?;
+        if let Some(code) = page.refused {
+            return Ok(one("reply", Value::String(code.to_owned())));
+        }
+        let model = self.model();
+        let events = page
+            .events
+            .iter()
+            .map(|event| model.render_event(event, who, &members))
+            .collect();
+        Ok(one("events", strings(events)))
+    }
+
+    /// The label of a subscription the scenario made.
+    fn subscription(&mut self, step: &Step) -> Result<String, AdapterError> {
+        let label = text(step, "subscription", None)?.to_owned();
+        if !self.model().knows_subscription(&label) {
+            return Err(bad(step, &format!("there is no subscription '{label}'")));
+        }
+        Ok(label)
+    }
+
+    /// What a subscription's client was delivered; with `read_on`, followed
+    /// by what it reads from where it resumes.
+    fn delivered(&mut self, step: &Step) -> Result<Observation, AdapterError> {
+        let label = self.subscription(step)?;
+        let members = show(step)?;
+        let mut events = self.model().take_delivered(&label, &members);
+        if flag(step, "read_on", false)? {
+            events.extend(self.model().read_on(&label, &members));
+        }
+        Ok(one("events", strings(events)))
+    }
+
+    /// How a subscription stands, as its client was told.
+    fn standing(&mut self, step: &Step) -> Result<Observation, AdapterError> {
+        let label = self.subscription(step)?;
+        let model = self.model();
+        if !model.subscriber_reads(&label) {
+            return Err(bad(step, "its client is not reading, so it has not heard"));
+        }
+        let (standing, _) = model.subscription(&label).expect("it is known");
+        let mut table = Table::new();
+        let state = match standing {
+            Standing::Live => "live",
+            Standing::Gone => "gone",
+            Standing::Ended(reason) => {
+                table.insert("reason".to_owned(), Value::String(reason.to_owned()));
+                "ended"
+            }
+        };
+        table.insert("state".to_owned(), Value::String(state.to_owned()));
+        Ok(Value::Table(table))
+    }
+}
+
 impl Adapter for ModelAdapter {
     fn name(&self) -> &str {
         &self.name
@@ -618,6 +801,7 @@ impl Adapter for ModelAdapter {
         self.configurable = true;
         self.messages.clear();
         self.labels.clear();
+        self.cursors.clear();
         Ok(())
     }
 
@@ -635,7 +819,7 @@ impl Adapter for ModelAdapter {
                 .map_err(|why| bad(step, &why))?;
             return Ok(one("ok", Value::Boolean(true)));
         }
-        if action.starts_with("observe.") && self.model().timers_late() {
+        if (action.starts_with("observe.") || is_read(action)) && self.model().timers_late() {
             return Err(bad(
                 step,
                 "the timers are late: only the next step shows what fell due",
@@ -665,6 +849,7 @@ impl Adapter for ModelAdapter {
         } else if let Some(key) = OF_A_MESSAGE
             .iter()
             .filter(|key| **key != "connection" || !TAKES_CONNECTION.contains(&action))
+            .filter(|key| !(is_read(action) && OF_A_READ.contains(key)))
             .find(|key| step.input.contains_key(**key))
         {
             return Err(bad(step, &format!("only a command takes '{key}'")));
@@ -679,6 +864,9 @@ impl Adapter for ModelAdapter {
                 None => self.model().invalid(Some(connection)),
             };
             return Ok(effect(refused));
+        }
+        if is_read(action) {
+            return self.read(step, &sender);
         }
         let Sender::Caller(who) = sender else {
             return Err(bad(step, "only a command's caller can be refused"));
@@ -881,7 +1069,10 @@ impl Adapter for ModelAdapter {
                     "unavailable" => false,
                     _ => return Err(bad(step, "result is quiesced or unavailable")),
                 };
-                let reason = text(step, "reason", Some("scan_failed"))?.to_owned();
+                let reason = text(step, "reason", Some("not_quiesced"))?.to_owned();
+                if !matches!(reason.as_str(), "not_quiesced" | "membership_unknown") {
+                    return Err(bad(step, "reason is not_quiesced or membership_unknown"));
+                }
                 let cleanup_fails = match step.input.get("cleanup_fails") {
                     None => 0,
                     Some(_) => number(step, "cleanup_fails")?,
@@ -899,6 +1090,20 @@ impl Adapter for ModelAdapter {
                         .map_err(|_| bad(step, "'after' is too large"))?,
                 };
                 self.model().arm_write_fault(pass, kind)
+            }
+            "storage.fail_read" => self.model().fail_read(),
+            "kernel.stop" => self.model().stop_kernel(),
+            "rules.change" => {
+                let names = list(step, "installation_events")?;
+                if names.iter().any(|n| !self.config.providers.contains(n)) {
+                    return Err(bad(step, "the rules name a configured name"));
+                }
+                self.model().change_rules(&names)
+            }
+            "subscriber.reading" => {
+                let label = self.subscription(step)?;
+                let reading = flag(step, "reading", true)?;
+                self.model().subscriber_reading(&label, reading)
             }
             "storage.fill" => {
                 let leave = space(step, "leave")?;
@@ -1091,6 +1296,18 @@ impl Adapter for ModelAdapter {
                     .map_or("none", |x| x.name());
                 return Ok(one("state", Value::String(state.to_owned())));
             }
+            "observe.delivered" => return self.delivered(step),
+            "observe.subscription" => return self.standing(step),
+            "observe.needs_owner" => {
+                let needs = self
+                    .model()
+                    .needs_owner()
+                    .map_err(|code| bad(step, &format!("the read was refused {code}")))?;
+                return Ok(one("needs", strings(needs)));
+            }
+            "observe.outside_lists" => {
+                return Ok(one("events", strings(self.model().outside_lists())));
+            }
             "observe.notices" => {
                 return Ok(one("notices", strings(self.model().take_notices())));
             }
@@ -1110,7 +1327,8 @@ impl Adapter for ModelAdapter {
 
     /// The correct model writes no record that nothing paid for and never
     /// goes over the store's bound (section 3.10): the formula is checked
-    /// against everything the scenarios make the model write.
+    /// against everything the scenarios make the model write. It also writes
+    /// no event type and no value that is on no closed list (section 3.12).
     fn end(&mut self) -> Result<(), AdapterError> {
         let Some(model) = self.model.take() else {
             return Ok(());
@@ -1119,6 +1337,13 @@ impl Adapter for ModelAdapter {
             return Err(AdapterError::Failed(format!(
                 "nothing paid for: {}",
                 model.unpaid().join("; ")
+            )));
+        }
+        let outside = model.outside_lists();
+        if self.faults.is_empty() && !outside.is_empty() {
+            return Err(AdapterError::Failed(format!(
+                "on no closed list: {}",
+                outside.join("; ")
             )));
         }
         Ok(())

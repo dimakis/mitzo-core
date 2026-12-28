@@ -322,3 +322,131 @@ fn late_timers_are_not_observed() {
     step(&mut adapter, "session.mode", "mode = \"auto\"").expect("the next step");
     step(&mut adapter, "observe.log", "").expect("nothing is late any more");
 }
+
+#[test]
+fn reads_name_what_exists() {
+    let mut adapter = ModelAdapter::new();
+    step(&mut adapter, "start", "").expect("the start");
+    for (input, why) in [
+        ("", "after"),
+        ("after = \"a\"", "no answer was kept as 'a'"),
+        (
+            "after = \"start\"\ngroups = [\"steer\"]",
+            "there is no group 'steer'",
+        ),
+        (
+            "after = \"start\"\nshow = [\"cursor\"]",
+            "an event has no member 'cursor'",
+        ),
+        (
+            "after = \"start\"\nkeep = \"head\"",
+            "is a place, not a name",
+        ),
+        (
+            "after = \"start\"\nsession = \"s9\"\nkeep = \"a\"",
+            "'unknown_session' carries no cursor",
+        ),
+        (
+            "after = \"start\"\nid = \"m1\"",
+            "only a command takes 'id'",
+        ),
+        ("after = \"start\"\nconnection = \"a\"", "no connection"),
+    ] {
+        refused(step(&mut adapter, "event.read", input), why);
+    }
+}
+
+#[test]
+fn subscriptions_are_the_scenarios_own() {
+    let mut adapter = ModelAdapter::new();
+    step(&mut adapter, "start", "").expect("the start");
+    for action in [
+        "observe.delivered",
+        "observe.subscription",
+        "subscriber.reading",
+    ] {
+        refused(
+            step(&mut adapter, action, "subscription = \"a\""),
+            "there is no subscription 'a'",
+        );
+    }
+    let subscribe = "subscription = \"a\"\nafter = \"head\"";
+    step(&mut adapter, "event.subscribe", subscribe).expect("the subscription");
+    refused(
+        step(&mut adapter, "event.subscribe", subscribe),
+        "already in use",
+    );
+    // A client that does not read has not heard how it stands.
+    let stops = "subscription = \"a\"\nreading = false";
+    step(&mut adapter, "subscriber.reading", stops).expect("the client stops reading");
+    refused(
+        step(&mut adapter, "observe.subscription", "subscription = \"a\""),
+        "not reading",
+    );
+}
+
+#[test]
+fn a_revision_seen_comes_from_a_read() {
+    let mut adapter = ModelAdapter::new();
+    step(&mut adapter, "start", "").expect("the start");
+    let read = "after = \"start\"\nkeep = \"a\"";
+    step(&mut adapter, "event.read", read).expect("a read");
+    let read = "after = \"head\"\nkeep = \"empty\"";
+    step(&mut adapter, "event.read", read).expect("a read with nothing in it");
+    for (action, input, why) in [
+        (
+            "session.close",
+            "seen = \"b\"",
+            "names a read with an event of the session",
+        ),
+        (
+            "session.close",
+            "seen = \"empty\"",
+            "names a read with an event of the session",
+        ),
+        (
+            "session.close",
+            "seen = \"a\"\nstale = true",
+            "and says which",
+        ),
+        (
+            "session.mode",
+            "mode = \"auto\"\nseen = \"a\"",
+            "is for a command that names a revision",
+        ),
+        (
+            "harness.exit",
+            "seen = \"a\"",
+            "only a command takes 'seen'",
+        ),
+    ] {
+        refused(step(&mut adapter, action, input), why);
+    }
+}
+
+#[test]
+fn read_rules_name_configured_names() {
+    let mut adapter = ModelAdapter::new();
+    refused(
+        step(&mut adapter, "config", "installation_events = [\"other\"]"),
+        "'other' is not one of the providers",
+    );
+    let mut adapter = ModelAdapter::new();
+    step(&mut adapter, "start", "").expect("the start");
+    refused(
+        step(
+            &mut adapter,
+            "rules.change",
+            "installation_events = [\"other\"]",
+        ),
+        "the rules name a configured name",
+    );
+    refused(
+        step(
+            &mut adapter,
+            "containment.report",
+            "result = \"unavailable\"\nreason = \"relay\"",
+        ),
+        "not_quiesced or membership_unknown",
+    );
+}

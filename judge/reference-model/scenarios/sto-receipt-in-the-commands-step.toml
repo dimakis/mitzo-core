@@ -42,7 +42,7 @@ expect = { reply = "ok" }
 
 [[step]]
 action = "observe.receipts"
-expect = { receipts = ["turn.steer with turn.steer st1 turn=t1 origin=owner", "session.mode with session.mode s1 mode=ask", "session.overrides with session.overrides s1 tools=mitzo.note", "session.budget with budget.session s1 value=5 unit=requests"] }
+expect = { receipts = ["turn.steer with turn.steer st1 turn=t1 origin=owner", "session.mode with session.mode_changed s1 mode=ask", "session.overrides with session.overrides_changed s1 tools=mitzo.note", "session.budget with budget.session s1 value=5 unit=requests"] }
 
 [[step]]
 action = "harness.report"

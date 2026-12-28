@@ -9,6 +9,7 @@ it, and the planted bugs they must catch.
 |---|---|
 | `src/model.rs` | The model: a pure state machine with no I/O, no threads and no clock of its own |
 | `src/model/admission.rs` | Admitting a command (section 3.6): command IDs and receipts, what a message names, callers' credentials and connections |
+| `src/model/events.rs` | Events (section 3.12): reads and subscriptions, who may read, the closed lists, and what a client finds there that needs the owner |
 | `src/model/rotation.rs` | Rotating the log (section 3.10), and the part of the day's budget a rotation carries |
 | `src/adapter.rs` | `ModelAdapter`, which drives the model through the runner's `Adapter` trait |
 | `src/config.rs` | The manifest's tool table and the limits of section 3.8, with defaults |
@@ -75,7 +76,10 @@ milliseconds: `approval_expiry`, `provider_deadline`, `native_deadline`,
 `containment_retries`, `result_bound` and `content_limit` (in units of
 content), `relay_profiles` (how many profiles a session's relay serves),
 `paid_starts` (the further kernel starts kept paid for), `count_every` (N
-of section 4.3: a budget count is written every N requests), `providers` (the configured names, which act as providers and as services),
+of section 4.3: a budget count is written every N requests),
+`subscriber_buffer` (in events), `max_subscriptions` (live at once, for each
+caller), `installation_events` (the services that may read installation
+events), `providers` (the configured names, which act as providers and as services),
 and `interrupt_stops_tools` (the manifest's capability, rows T4 and 30; on
 by default here so that most scenarios see the ordinary row T4, though the
 note's manifests declare it off until an admission shows otherwise).
@@ -120,6 +124,7 @@ before the command itself:
 |---|---|
 | `id` | The command ID. A command without one has an ID no other has. The same command sent again with the same ID **is the same message**: it names the session revision, the policy revision, the instance and the generation it named the first time, and its labels are the ones it had. Any other input under that ID is another payload |
 | `stale = true` | It names the session revision before the current one. For the commands that name one: a submit, a close, a restart that names no instance, a budget change, a retry and an abandon |
+| `seen` | For the same commands, instead of `stale`: it names the session revision on the last event about the session in the read kept under this name |
 | `policy` | For a submit or a steer: it names the `current` policy revision, or the one `before` it |
 | `malformed = true` | It does not fit the schema |
 | `for_owner = "another"` | It names another owner |
@@ -147,6 +152,55 @@ a scenario's names the current one unless it says `old_generation = true`,
 which names the one before. That is how a command first sent before a
 rotation looks when it is sent again, and it is refused `stale` even when
 its session was left behind.
+
+**Reading events** (section 3.12). `event.read {session, groups, after, keep,
+show}` returns `{ events = [...] }`, everything up to the head: an adapter
+whose kernel answers in pages reads them all. `event.subscribe
+{subscription, session, groups, after, keep}` replies `ok`, and
+`subscription` is the judge's label for it. Both take `caller` or
+`connection`, as a command does, and `malformed`; a refusal is the `reply`.
+A subscription made with `caller` is on a connection of its own, which lives
+as long as the kernel does.
+
+| Input | Meaning |
+|---|---|
+| `after` | `start`, `head`, `ahead` (a cursor past the head), or a name an earlier answer was kept under |
+| `keep` | Keeps the answer's cursor under a name: past everything the read examined; for a subscription and for `cursor_ahead`, the head; for `history_rotated`, `first_cursor`. No other refusal carries one |
+| `groups` | The groups of section 3.12's table: `session`, `turn`, `operation`, `budget`, `recovery`, `content`, `installation`. None named is all of them |
+| `show` | Members of the event to render beside its record: `epoch`, `at` and `command` in front of it, as `[epoch=1 at=0 command=m1] `, and `content` (what the `content` member holds: `prompt`, `steer`, `arguments` or `result`) and `launch` (`parameters`, or only their `digest`) after it |
+
+An event is written as its record is in `observe.log`. The order of events
+inside one step is not specified, so an adapter sorts them there too.
+`kernel.self_test passed=<true or false>` is an event, and `observe.log`
+leaves it out because the note does not say in which of recovery's steps it
+is written. The log
+begins with the first kernel's own `kernel.started` and `kernel.self_test`,
+before the scenario's first `start`.
+
+`subscriber.reading {subscription, reading}` makes the judge's client stop
+taking what it is sent, or take it again. `observe.delivered {subscription,
+show, read_on}` returns `{ events = [...] }`, what it was delivered since the
+last call; with `read_on = true`, followed by what a read finds from where the
+client resumes, so that a scenario does not depend on how many events were in
+flight. `observe.subscription {subscription}` returns the `state` its client
+knows: `live`, `ended` with a `reason`, or `gone` when the connection closed
+without one. A client that is not reading has not heard, so there it is a
+malformed scenario. `rules.change {installation_events}` changes the read
+rules. `kernel.stop` stops the kernel in good order: every action replies
+`kernel_down` until a `kernel.restart`. `storage.fail_read` makes the next
+read of the log fail.
+
+`observe.needs_owner` returns `{ needs = [...] }`: what waits on the owner,
+worked out by the judge's client **from an owner's read alone**, as an
+application would. An adapter uses the same fold over the kernel's events.
+An item is `approval c1 expires=<time> shown=<at-risk operations>`,
+`expired c1`, `outcome_unknown c1 reason=<reason> answer=<query answer>`,
+`hold s1 shown=<at-risk operations>`, `unavailable s1 reason=<reason>` or
+`self_test failed`. The rows of the note's table that are the refusal of a
+command have no item, those on budgets come with rows B1 to B5, and the
+store's bound with reading 37. `observe.outside_lists` returns
+`{ events = [...] }`: every event so far whose type, or a value in it, is on
+none of section 3.12's closed lists.
 
 **The scripted harness.** `harness.report {call, tool, via, args, instance}`,
 `harness.result {call, error, digest, size}` (`size` is the result's full
@@ -180,6 +234,8 @@ not fired yet, so what fell due is still pending when the next step arrives,
 and nothing can be observed before that step),
 `launch.ready`, `launch.failed`,
 `containment.report {result, reason, cleanup_fails}`, `relay.fail`.
+`reason` goes with `unavailable`: `not_quiesced` (the default) or
+`membership_unknown`.
 `cleanup_fails` makes that many marker removals fail, starting with this
 one. `storage.fail_write {kind, after}` makes the write after `after` more
 successful ones fail, leaving `absent`, `torn`, `kept` (written, the flush
@@ -293,7 +349,9 @@ and otherwise leaves a margin. `no_scenario_depends_on_the_record_sizes`
 runs every scenario under other maximum sizes. The model also checks itself:
 a scenario fails if the model writes a record that nothing had paid for,
 writes about something that gave its reservation back, or goes over the
-store's bound.
+store's bound, and if it writes an event type or a value that is on none of
+section 3.12's closed lists. The lists have the values for the kinds of
+operation the model has; those for kind R alone come with the relay's writes.
 
 ## Readings
 
@@ -518,3 +576,45 @@ the question is with the Mitzo Core seat for the note's next revision.
     again once something else is pending, is `invalid` and not given its
     receipt. That follows the order of the steps, as reading 30 does. No
     scenario encodes it.
+33. **A cursor from the last event seen, at a rotation.** A cursor is good
+    after a rotation if it is at or after the old generation's last record.
+    A client is not shown every record (receipts, for one), so a client that
+    takes its cursor from the last event it was given can be before that
+    record, and is refused `history_rotated` although it missed nothing. A
+    client that uses the cursor a read returns is not. The scenarios keep
+    only the cursor of a read. One subscription resumes from before a
+    rotation, and it had missed events
+    (`ev-slow-subscriber-and-a-rotation`).
+34. **A step no command triggered, right after one.** A submit that causes a
+    launch removes the last instance's marker, and the removal is recorded in
+    a step of its own. The model takes that step not to be the command's: it
+    does not carry the command's ID. No scenario encodes it.
+35. **How a subscription ends when the kernel fails.** A kernel that goes
+    fail-stop sends `kernel.failing`, and the note does not say whether each
+    subscription is also ended, or with which reason. `read_failed` is on the
+    list for a kernel that cannot read its log. No scenario asks how
+    a subscription stands in either case; `storage.fail_read` is for a read.
+36. **What `limit` counts.** The note says "too many subscriptions" and not
+    whose. The model counts the caller's live ones. The scenario has one
+    caller (`ev-subscribe-refusals`).
+37. **`storage.threshold`.** The note names the event and gives neither the
+    thresholds nor what is measured against them. The model does not write
+    it, so "the store is near its bound" is not in `observe.needs_owner`.
+38. **A stop in good order.** `shutdown` ends a subscription, and the note
+    has no row for the command or signal that stops the kernel, nor for what
+    it does to sessions first. The model writes nothing and recovers at the
+    next start as after a crash. The scenario stops a kernel with no turn
+    running, and looks at the subscription only
+    (`ev-subscribe-ends-at-shutdown`).
+39. **Where an input's text appears.** Prompts, steers and seeds are content,
+    and content is in an event's `content` member. The note does not say
+    which event carries a prompt that waited (`turn.waiting`, `turn.started`
+    or both), nor which carries a seed. The model shows a prompt on both, and
+    no seed. The scenarios show the content of a turn that did not wait.
+40. **The launch parameters for the owner.** Section 3.12 has a service see
+    them "only as `launch_digest`", so the owner sees more. The client
+    schema has `launch_digest` alone, for every reader. The scenario checks
+    the service's side only (`ev-launch-parameters-are-the-owners`).
+41. **A recovery hold in the owner's list.** The judge's client works out
+    cases (a) to (c) of section 5. Case (d), a result that was never
+    delivered, comes with the `HOLD-` rows.

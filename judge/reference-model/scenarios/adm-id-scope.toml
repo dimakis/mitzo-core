@@ -27,7 +27,7 @@ expect = { reply = "ok" }
 
 [[step]]
 action = "observe.log"
-expect = { steps = [["session.mode s1 mode=auto"], ["session.mode s2 mode=ask"]] }
+expect = { steps = [["session.mode_changed s1 mode=auto"], ["session.mode_changed s2 mode=ask"]] }
 
 # The installation is a third scope.
 [[step]]

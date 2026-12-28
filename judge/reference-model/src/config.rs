@@ -94,6 +94,12 @@ pub struct Config {
     /// N of section 4.3: the kernel writes a budget count every N requests.
     /// Never 0.
     pub count_every: u64,
+    /// A subscriber's buffer, in events (sections 3.8 and 3.12).
+    pub subscriber_buffer: usize,
+    /// Live subscriptions a caller may hold (section 3.12, `limit`).
+    pub max_subscriptions: usize,
+    /// The services that may read installation events (section 3.12).
+    pub installation_events: Vec<String>,
     /// The maximum sizes of a record and a receipt. Not a scenario's to
     /// set: no scenario may depend on them.
     pub sizes: Sizes,
@@ -151,6 +157,9 @@ impl Default for Config {
             relay_profiles: 1,
             paid_starts: 2,
             count_every: 10,
+            subscriber_buffer: 1_000,
+            max_subscriptions: 8,
+            installation_events: Vec::new(),
             sizes: Sizes::default(),
             interrupt_stops_tools: true,
         }
@@ -184,27 +193,47 @@ impl Config {
                         return Err("config key 'count_every' must be at least 1".to_owned());
                     }
                 }
+                "subscriber_buffer" => self.subscriber_buffer = size(key, value)?,
+                "max_subscriptions" => self.max_subscriptions = size(key, value)?,
+                "installation_events" => {
+                    self.installation_events = names(key, value)?;
+                }
                 "interrupt_stops_tools" => {
                     self.interrupt_stops_tools = value
                         .as_bool()
                         .ok_or("config key 'interrupt_stops_tools' needs true or false")?;
                 }
                 "providers" => {
-                    let names = value
-                        .as_array()
-                        .map(|items| items.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
-                        .and_then(|names| names)
-                        .ok_or("config key 'providers' needs a list of names")?;
-                    if !names.contains(&"mitzo") {
+                    let names = names(key, value)?;
+                    if !names.iter().any(|name| name == "mitzo") {
                         return Err("the providers must include 'mitzo', which runs the default Mitzo tools".to_owned());
                     }
-                    self.providers = names.into_iter().map(str::to_owned).collect();
+                    self.providers = names;
                 }
                 other => return Err(format!("unknown config key '{other}'")),
             }
         }
-        Ok(())
+        match self
+            .installation_events
+            .iter()
+            .find(|name| !self.providers.contains(name))
+        {
+            Some(name) => Err(format!("'{name}' is not one of the providers")),
+            None => Ok(()),
+        }
     }
+}
+
+fn names(key: &str, value: &Value) -> Result<Vec<String>, String> {
+    value
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .map(|item| item.as_str().map(str::to_owned))
+                .collect()
+        })
+        .ok_or_else(|| format!("config key '{key}' needs a list of names"))
 }
 
 fn int(key: &str, value: &Value) -> Result<u64, String> {
