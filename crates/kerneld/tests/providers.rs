@@ -1,7 +1,9 @@
 //! Provider connections end to end: a stub provider and an owner over the
 //! real transport, the real daemon with its log on disk, and the kernel's
 //! fake backend and harness in place of a launcher (kernel note revision
-//! 21, sections 3.2, 3.7 and 3.9).
+//! 21, sections 3.2, 3.7 and 3.9). The last tests put the configured tool
+//! table and the real harness driver in it, with Claude Code's side of the
+//! channel written by the test.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
@@ -12,8 +14,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use mitzo_claude_driver::{Driver, DriverConfig, InstanceIo, KernelSink};
 use mitzo_client_events::{After, HubConfig, Name};
-use mitzo_client_transport::ids::{Digest, OpId};
+use mitzo_client_transport::ids::{Digest, OpId, SessionId as WireSession};
 use mitzo_client_transport::provider::{
     Invoke, ProviderQueryAnswer, ProviderRequest, ProviderResult, QueryAnswer,
 };
@@ -31,19 +34,23 @@ use mitzo_kernel::ids::{InstanceNo, OwnerId, ProviderName, SessionId, ToolName};
 use mitzo_kernel::op::TurnState;
 use mitzo_kernel::policy::{Mark, ToolSpec};
 use mitzo_kernel::ports::{
-    Account, Capabilities, DenyCode, HarnessAction, HarnessEvent, Manifest, Outbound,
+    Account, Capabilities, DenyCode, Dest, HarnessAction, HarnessEvent, Manifest, Outbound,
+    Transport,
 };
 use mitzo_kernel::record::Digest as KDigest;
 use mitzo_kernel::reserve::ReserveConfig;
+use mitzo_kernel::state::SessionState;
 use mitzo_kernel::{Config, Kernel};
 use mitzo_kerneld::credentials::Store;
-use mitzo_kerneld::daemon::{Daemon, Diagnostic, Effects, Options, system_clock};
+use mitzo_kerneld::daemon::{Daemon, Diagnostic, DiagnosticSink, Effects, Options, system_clock};
+use mitzo_kerneld::session::{self, HarnessSection};
+use mitzo_kerneld::sink::HarnessSink;
 use serde_json::{Value, json};
 
 const OWNER: &str = "owner";
 const HARNESS: &str = "claude-code";
 const ACCOUNT: &str = "acct-a";
-const ACCOUNT_KIND: &str = "anthropic-api";
+const ACCOUNT_KIND: &str = session::ANTHROPIC_KINDS[0];
 const MODEL: &str = "model-a";
 const WAIT: Duration = Duration::from_secs(20);
 /// Far longer than a whole test takes. The client's calls and the daemon's
@@ -179,25 +186,44 @@ impl Time {
 
 struct Run {
     daemon: Daemon,
+    /// Unused with a [`Driver`].
     harness: TransportHandle,
+    /// Where the harness driver's reports go.
+    sink: Arc<HarnessSink>,
     diags: Arc<Mutex<Vec<Diagnostic>>>,
     latch: FailStop,
 }
 
 fn start(dir: &Path, time: &Time) -> Run {
+    let (transport, harness) = FakeTransport::new();
+    start_with(dir, time, config(), harness, |_| Box::new(transport))
+}
+
+/// The daemon on the kernel configuration `kernel`, with the harness's
+/// transport made from where its reports go.
+fn start_with(
+    dir: &Path,
+    time: &Time,
+    kernel: Config,
+    harness: TransportHandle,
+    transport: impl FnOnce(Arc<HarnessSink>) -> Box<dyn Transport + Send>,
+) -> Run {
     let (backend, handle) = FakeBackend::new();
     handle.script(|sc| {
         sc.accounts = BTreeMap::from([(ACCOUNT.to_owned(), Account::usable(ACCOUNT_KIND))]);
     });
     let custodian = handle.custodian();
-    let (transport, harness) = FakeTransport::new();
     let diags = Arc::new(Mutex::new(Vec::new()));
     let d = diags.clone();
+    let diagnostics: DiagnosticSink = Arc::new(move |x| d.lock().unwrap().push(x));
+    let sink = Arc::new(HarnessSink::new(diagnostics.clone()));
+    let transport = transport(sink.clone());
+    let bound = sink.clone();
     let clock = time.clone();
     let latch = FailStop::isolated();
     let opts = Options {
         data_dir: dir.to_owned(),
-        kernel: config(),
+        kernel,
         hub: HubConfig::default(),
         server: ServerConfig {
             poll: Duration::from_millis(20),
@@ -207,21 +233,25 @@ fn start(dir: &Path, time: &Time) -> Run {
         credential_poll: Duration::from_millis(40),
         latch: latch.clone(),
         clock: Arc::new(move || clock.now()),
-        diagnostics: Arc::new(move |x| d.lock().unwrap().push(x)),
+        diagnostics,
     };
     let daemon = Daemon::start_unattached(
         opts,
-        Box::new(move |_kernel| Effects {
-            backend: Box::new(backend),
-            transport: Box::new(transport),
-            random: Box::new(FakeRandom::default()),
-            custodian: Box::new(custodian),
+        Box::new(move |kernel| {
+            bound.bind(kernel);
+            Effects {
+                backend: Box::new(backend),
+                transport,
+                random: Box::new(FakeRandom::default()),
+                custodian: Box::new(custodian),
+            }
         }),
     )
     .expect("starts");
     Run {
         daemon,
         harness,
+        sink,
         diags,
         latch,
     }
@@ -233,6 +263,10 @@ impl Rig {
     }
 
     fn ticking(tick: Duration) -> Self {
+        Self::started(tick, start)
+    }
+
+    fn started(tick: Duration, start: impl FnOnce(&Path, &Time) -> Run) -> Self {
         let time = Time {
             tick,
             ahead: Arc::default(),
@@ -304,23 +338,34 @@ impl Rig {
 
     /// The same, under a grant that expires at `grant_expiry`.
     fn session_until(&self, id: &str, grant_expiry: Option<u64>) -> SessionId {
+        let sid = self.open(id, grant_expiry);
+        self.harness(sid, vec![HarnessEvent::Ready]);
+        self.submit(id, sid);
+        assert!(self.turn_runs(sid));
+        sid
+    }
+
+    /// What the owner's `command` was admitted as.
+    fn command(&self, id: String, command: Command) -> Admitted {
         let c = self.connect();
         let generation = c
             .authenticate(CallerName::Owner, self.owner.as_str())
             .unwrap()
             .generation;
-        let send = |id: String, command| {
-            let params = CommandParams {
-                id: id.parse().unwrap(),
-                owner: OWNER.parse().unwrap(),
-                generation,
-                command,
-            };
-            match c.command(&params).unwrap() {
-                CommandResult::Admitted { receipt } => receipt.admitted,
-                other => panic!("{other:?}"),
-            }
+        let params = CommandParams {
+            id: id.parse().unwrap(),
+            owner: OWNER.parse().unwrap(),
+            generation,
+            command,
         };
+        match c.command(&params).unwrap() {
+            CommandResult::Admitted { receipt } => receipt.admitted,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A session in Auto mode, launched and not yet attached.
+    fn open(&self, id: &str, grant_expiry: Option<u64>) -> SessionId {
         let open = Command::SessionOpen {
             config: SessionConfig {
                 harness: HARNESS.into(),
@@ -336,16 +381,18 @@ impl Rig {
             opened_for: None,
             serves: Vec::new(),
         };
-        let Admitted::Opened { session } = send(format!("open-{id}"), open) else {
-            panic!("not opened")
-        };
-        let sid = SessionId(session.0);
-        self.harness(sid, vec![HarnessEvent::Ready]);
+        match self.command(format!("open-{id}"), open) {
+            Admitted::Opened { session } => SessionId(session.0),
+            other => panic!("not opened: {other:?}"),
+        }
+    }
+
+    fn submit(&self, id: &str, sid: SessionId) {
         let expect = self.drive(move |k, _| k.state().sessions[&sid].revision.0);
-        send(
+        self.command(
             format!("turn-{id}"),
             Command::SubmitTurn {
-                session,
+                session: WireSession(sid.0),
                 expect,
                 prompt: "go".into(),
                 start: None,
@@ -354,8 +401,6 @@ impl Rig {
                 expect_policy: None,
             },
         );
-        assert!(self.turn_runs(sid));
-        sid
     }
 
     fn harness(&self, sid: SessionId, events: Vec<HarnessEvent>) {
@@ -554,6 +599,32 @@ fn a_result_that_cannot_be_recorded_is_not_answered() {
     c.provider_result(&done(op)).unwrap();
     assert_eq!(rig.events_of(op).last().unwrap(), "op.reconciled");
     rig.watchdog.at("the test's end");
+}
+
+/// Section 3.8: a call is recorded whole, so one that does not fit its record
+/// is denied. Nothing of it is recorded or sent, and the turn goes on.
+#[test]
+fn a_call_that_does_not_fit_its_record_is_denied_and_the_turn_goes_on() {
+    let rig = Rig::new();
+    let (c, requests) = rig.provider();
+    let sid = rig.session("a");
+    let post = |call: &str, len: usize| {
+        let args = json!({"text": "x".repeat(len)});
+        rig.harness(sid, vec![in_band(call, "post", args)]);
+    };
+    post("k1", 1_400);
+    c.provider_result(&done(next_invoke(&requests).op)).unwrap();
+    let recorded = rig.op_events().len();
+
+    post("k2", 2_048);
+    let denied = HarnessAction::InBandNotRun {
+        call: "k2".into(),
+        reason: DenyCode::Limit,
+    };
+    assert_eq!(rig.told().last(), Some(&denied));
+    assert_eq!(rig.op_events().len(), recorded);
+    assert_eq!(requests.recv_timeout(QUIET), None);
+    assert!(rig.turn_runs(sid));
 }
 
 /// Row 5: with the provider down the call is denied, the turn goes on, and a
@@ -963,4 +1034,234 @@ fn a_call_under_an_expired_grant_is_not_sent_when_the_provider_reads_again() {
     }
     assert_eq!(late.withdrawn, late.sent);
     assert!(!rig.turn_runs(sid));
+}
+
+/// The harness's side of the same rule. A call is allowed while the harness
+/// takes nothing, and the session's grant expires before it does again: the
+/// answer it is then given is a deny, never the allow.
+#[test]
+fn an_allow_under_an_expired_grant_does_not_reach_a_harness_that_reads_again() {
+    let rig = Rig::ticking(NO_TICK);
+    let lasts = PROVIDER_DEADLINE_MS / 2;
+    let sid = rig.session_until("a", Some(rig.time.now() + lasts));
+    let harness = &rig.run().harness;
+    harness.set_full(Dest::Harness, true);
+    harness.clear();
+    let read = HarnessEvent::Hook {
+        tool_call: "t1".into(),
+        tool: ToolName::new("Read"),
+        args: json!({"file_path": "/workspace/a"}),
+    };
+    rig.harness(sid, vec![read]);
+    let allowed = rig.op_events().into_iter().map(|(k, _)| k);
+    assert_eq!(
+        allowed.collect::<Vec<_>>(),
+        ["op.proposed", "op.dispatching"]
+    );
+
+    rig.time.ahead.fetch_add(lasts, Ordering::SeqCst);
+    harness.set_full(Dest::Harness, false);
+    rig.run().sink.transport_ready(sid).unwrap();
+    let answers: Vec<_> = harness
+        .sent()
+        .into_iter()
+        .filter_map(|s| match s.action {
+            Outbound::Harness(HarnessAction::Answer { allow, .. }) => Some(allow),
+            _ => None,
+        })
+        .collect();
+    assert!(!answers.contains(&true), "allowed too late");
+    let (kind, data) = rig.op_events().pop().unwrap();
+    assert_eq!(kind, "op.cancelled");
+    assert_eq!(data["not_sent"], json!(true));
+    assert!(!rig.turn_runs(sid));
+}
+
+/// `launcher.harness` of a `kerneld.json` with one Mitzo tool.
+fn harness_section() -> HarnessSection {
+    serde_json::from_value(json!({
+        "program": "/opt/claude",
+        "digest": format!("sha256:{}", "0".repeat(64)),
+        "model": MODEL,
+        "tools": ["read", "shell"],
+        "mitzo_tools": [{
+            "name": "work_update",
+            "provider": "mitzo",
+            "class": "effectful",
+            "description": "Updates a work item. Use it when its status changes.",
+            "input_schema": {"type": "object", "properties": {"note": {"type": "string"}}},
+        }],
+    }))
+    .unwrap()
+}
+
+/// Claude Code's side of one session's channel.
+struct Claude {
+    out: std::io::PipeWriter,
+    lines: mpsc::Receiver<Value>,
+}
+
+impl Claude {
+    fn attach(driver: &Driver, sid: SessionId) -> Self {
+        let (stdout, out) = std::io::pipe().unwrap();
+        let (written, stdin) = std::io::pipe().unwrap();
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(written).lines() {
+                let line = line.expect("a line");
+                if tx.send(serde_json::from_str(&line).expect("JSON")).is_err() {
+                    return;
+                }
+            }
+        });
+        let io = InstanceIo {
+            stdin: Box::new(stdin),
+            stdout: Box::new(stdout),
+            pid: None,
+        };
+        driver.attach(sid, InstanceNo(1), io);
+        Self { out, lines }
+    }
+
+    fn say(&mut self, v: Value) {
+        writeln!(self.out, "{v}").unwrap();
+    }
+
+    /// The next line written to it that `f` takes something from.
+    fn hear<T>(&self, f: impl Fn(&Value) -> Option<T>) -> T {
+        loop {
+            let v = self.lines.recv_timeout(WAIT).expect("a line in time");
+            if let Some(t) = f(&v) {
+                return t;
+            }
+        }
+    }
+
+    /// Sends the control request `id` and returns its answer.
+    fn ask(&mut self, id: &str, request: Value) -> Value {
+        self.say(json!({"type": "control_request", "request_id": id, "request": request}));
+        self.answer(id)
+    }
+
+    fn answer(&self, id: &str) -> Value {
+        self.hear(|v| {
+            let r = &v["response"];
+            (r["request_id"] == id).then(|| r["response"].clone())
+        })
+    }
+
+    /// The hook's decision on a call of `tool`, by the name the model calls.
+    fn hook(&mut self, call: &str, tool: &str, args: &Value) -> Value {
+        let request = json!({"subtype": "hook_callback", "callback_id": "mitzo-gate",
+            "tool_use_id": call, "input": {"hook_event_name": "PreToolUse",
+                "tool_name": tool, "tool_input": args, "tool_use_id": call}});
+        let answer = self.ask(&format!("hook-{call}"), request);
+        answer["hookSpecificOutput"]["permissionDecision"].clone()
+    }
+
+    /// A message to the in-band server.
+    fn mcp(id: &str, message: Value) -> Value {
+        json!({"type": "control_request", "request_id": id, "request": {
+            "subtype": "mcp_message", "server_name": "mitzo", "message": message}})
+    }
+
+    /// Calls `tool` of the in-band server. Its result answers `mcp-<call>`.
+    fn call(&mut self, call: &str, tool: &str, args: &Value) {
+        let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": tool, "arguments": args, "_meta": {"claudecode/toolUseId": call}}});
+        self.say(Self::mcp(&format!("mcp-{call}"), message));
+    }
+
+    fn result(&self, call: &str) -> Value {
+        self.answer(&format!("mcp-{call}"))["mcp_response"]["result"].clone()
+    }
+}
+
+/// The whole path of a Mitzo tool, from `kerneld.json`'s table to the
+/// provider and back, over the driver that real sessions have. The kernel,
+/// the log and the provider hear one name, the configured one.
+#[test]
+fn a_configured_tool_is_called_from_a_harness_and_answered_by_its_provider() {
+    let h = harness_section();
+    session::check_mitzo_tools(&h.mitzo_tools, &BTreeSet::from([mitzo()])).unwrap();
+    let plan = session::plan(&h, 60_000).unwrap();
+    let mut kernel = config();
+    let manifest = session::manifest(&plan, &h).unwrap();
+    kernel
+        .manifests
+        .insert(session::HARNESS.to_owned(), manifest);
+    let (made, driver) = mpsc::channel();
+    let rig = Rig::started(TICK, move |dir, time| {
+        let unused = TransportHandle::default();
+        start_with(dir, time, kernel, unused, move |sink| {
+            let driver = Driver::new(DriverConfig::new(plan), sink);
+            let transport = driver.transport();
+            made.send(driver).expect("heard");
+            Box::new(transport)
+        })
+    });
+    let driver = driver.recv().unwrap();
+    let (c, requests) = rig.provider();
+
+    // The launch, its handshake and a turn.
+    let sid = rig.open("a", None);
+    let mut claude = Claude::attach(&driver, sid);
+    claude.hear(|v| (v["request"]["subtype"] == "initialize").then_some(()));
+    claude.say(
+        json!({"type": "control_response", "response": {"subtype": "success",
+        "request_id": "mitzo-initialize",
+        "response": {"commands": [], "pid": 1, "hook_on_failure_supported": true}}}),
+    );
+    let deadline = Instant::now() + WAIT;
+    while !rig.drive(move |k, _| k.state().sessions[&sid].state == SessionState::Open) {
+        assert!(Instant::now() < deadline, "the session did not open");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    rig.submit("a", sid);
+    claude.hear(|v| (v["type"] == "user").then_some(()));
+
+    // What the model is told of the tool is what was configured.
+    claude.say(Claude::mcp(
+        "list",
+        json!({"jsonrpc": "2.0", "id": 0, "method": "tools/list"}),
+    ));
+    let listed = claude.answer("list")["mcp_response"]["result"]["tools"].clone();
+    let tool = &h.mitzo_tools[0];
+    assert_eq!(
+        listed,
+        json!([{"name": "work_update", "description": tool.description,
+                "inputSchema": tool.input_schema}])
+    );
+
+    // The call: gated by the harness's name, dispatched by the configured.
+    let args = json!({"note": "done"});
+    let decision = claude.hook("toolu_1", "mcp__mitzo__work_update", &args);
+    assert_eq!(decision, json!("allow"));
+    claude.call("toolu_1", "work_update", &args);
+    let i = next_invoke(&requests);
+    assert_eq!((i.tool.as_str(), &i.args), ("work_update", &args));
+    let (_, proposed) = rig.op_events().remove(0);
+    assert_eq!(proposed["tool"], json!("work_update"));
+    c.provider_result(&done(i.op)).unwrap();
+    assert_eq!(
+        claude.result("toolu_1"),
+        json!({"content": [{"type": "text", "text": "posted"}], "isError": false})
+    );
+
+    // A native tool's name on the in-band server is no tool: neither the
+    // gate nor the call takes it for `Bash`.
+    let args = json!({"command": "ls"});
+    let decision = claude.hook("toolu_2", "mcp__mitzo__Bash", &args);
+    assert_eq!(decision, json!("deny"));
+    claude.call("toolu_3", "Bash", &args);
+    let refused = claude.result("toolu_3");
+    assert_eq!(refused["isError"], json!(true));
+    assert_eq!(
+        refused["content"][0]["text"],
+        json!("Not run: unknown_tool")
+    );
+    assert_eq!(rig.op_events().len(), 3, "one operation, from its proposal");
+    assert_eq!(requests.recv_timeout(QUIET), None);
+    assert!(rig.turn_runs(sid));
 }

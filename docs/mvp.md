@@ -114,7 +114,7 @@ network but the model relay, and it is marked a prototype.
 |---|---|---|---|
 | 5.1 | The Work tab: tree, search, an item's page, edits with expected revisions (slice 3) | merged (#127), against a stub | **owner's step**: one hand run against the real service, once 5.2 is true (section 5, step 8) |
 | 5.2 | The Work tab reads and writes the real work-item service, inside today's app, through the gateway with a credential of its own. This is a gateway route, the owner's own; it needs neither tool providers nor the service lifted out (slice 29), and it is not slice 16 | partly. The gateway's pass-through merged (#127). It cannot reach the real service yet: today's app serves four of the six operations over HTTP, and those ask for a live session of today's app; list, search and edit are in-process only (#127's description, not re-checked since 2026-12-18). Today's app must serve the six at one path for the gateway's credential, with a ranged artifact read (decision 10) | today's app's seat (`dimakis/mitzo`), a Mitzo chat; decision 10 |
-| 5.3 | Agents read and update work items (slice 16) **(moved to MVP 2, decision 1)** | not merged. Needs Mitzo tools dispatched to a provider. `mitzo-kerneld` refuses them: "this build has no provider connections for Mitzo tools" (`crates/kerneld/src/session.rs`). `kerneld.json` has no `providers` field, and the services process does not exist | **none** |
+| 5.3 | Agents read and update work items (slice 16) **(moved to MVP 2, decision 1)** | not merged. What it needs from the daemon is slice P2: a provider named in `kerneld.json`'s `providers` connects to `mitzo-kerneld` (#182, #188), and a session's harness calls the tools that `launcher.harness.mitzo_tools` lists, tested with a stub provider. The services process exists (#175) and hosts no provider yet. Left: the provider and its tool table (slice 15), the work-item service on its own (slice 29), then the tools (slice 16). One limit to settle first: a tool call is recorded whole in one record of at most 2,048 bytes, so a call with more than about 1.6 KB of arguments is denied `limit`. That holds for native calls too, a file's contents included | **none** |
 
 ### 2.6 Pipelines
 
@@ -262,10 +262,11 @@ lacks is read at the snapshot:
    every other suite pass, a network prototype's writes follow the kernel's
    policy table (decision 4, as he changed it on 2026-12-26).
 4. **Tool providers in the kernel's core** (wave 3 of section 9). The
-   kernel library models provider dispatch; the daemon has no provider
-   connections, and the services process that would be the provider does
-   not exist. Seats, the inbox, questions, work-item tools, knowledge reads,
-   the flow runner and every outside service wait for it.
+   daemon connects providers and dispatches a session's calls to them
+   (slice P2), and the services process exists (slice P1, #175). No provider
+   is hosted in it yet: that is slice 15. Seats, the inbox, questions,
+   work-item tools, knowledge reads, the flow runner and every outside
+   service wait for it.
 
 The chain with the most serial steps is N2, N6a, N6b, N7, N8 and N9: a
 kernel design revision, then its rows in the Judge and the kernel, then the

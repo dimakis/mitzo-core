@@ -246,8 +246,22 @@ pub enum Step {
 pub enum CodexCommand {
     /// The kernel's command.
     Kernel(Command),
+    /// The kernel's input, already rendered into frames.
+    Rendered(Rendered),
     /// The adapter's own write, asked for by a [`Fact::Write`].
     Step(Step),
+}
+
+/// An input the kernel has already rendered into frames (kernel-v1 section
+/// 2, "Turn ID": it renders from its recorded identifier, so a replay writes
+/// the same bytes). Written as [`Command::Prompt`] and [`Command::Steer`]
+/// are, one text item per frame, under the input's own ID.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Rendered {
+    /// `turn/start`.
+    Prompt { input: InputId, frames: Vec<String> },
+    /// `turn/steer` into the running turn.
+    Steer { input: InputId, frames: Vec<String> },
 }
 
 impl From<Command> for CodexCommand {
@@ -333,6 +347,9 @@ pub struct Status {
     /// A turn is running (ours or one Codex started), or a `turn/start` is
     /// unanswered: a prompt now would steer it, so prompts are refused.
     pub turn_running: bool,
+    /// Our `turn/start` is written and unanswered, so the turn has no Codex
+    /// ID yet and nothing can steer or interrupt it.
+    pub turn_starting: bool,
     /// Approvals reported and not yet answered or withdrawn.
     pub open_gates: usize,
     /// Dynamic tool calls reported and not yet answered or cancelled.
@@ -471,6 +488,7 @@ impl CodexProtocol {
             phase: self.phase.clone(),
             violated: self.violated.clone(),
             turn_running: self.turn_running(),
+            turn_starting: self.prompt.is_some() && self.prompt_turn.is_none(),
             open_gates: self.gates.len(),
             open_calls: self.calls.len(),
             refusals: self.refusals,
@@ -614,20 +632,12 @@ impl CodexProtocol {
                     return Err(SendError::TurnRunning);
                 }
                 let input_items = self.frames(input, parts)?;
-                let mut p = TurnStartParams::new(thread, input_items);
-                p.client_user_message_id = Some(Some(input.to_string()));
-                self.request(ClientRequest::TurnStart(p))
+                self.turn_start(thread, input, input_items)
             }
             Command::Steer { input, turn, parts } => {
                 let codex_turn = self.running_turn_of(turn)?;
                 let input_items = self.frames(input, parts)?;
-                self.request(ClientRequest::TurnSteer(TurnSteerParams {
-                    thread_id: thread,
-                    expected_turn_id: codex_turn,
-                    input: input_items,
-                    client_user_message_id: Some(Some(input.to_string())),
-                    extra: Extra::new(),
-                }))
+                self.turn_steer(thread, codex_turn, input, input_items)
             }
             Command::Interrupt { turn } => {
                 let codex_turn = self.running_turn_of(turn)?;
@@ -672,20 +682,82 @@ impl CodexProtocol {
         })
     }
 
+    fn prepare_rendered(&self, r: &Rendered) -> Result<ClientMessage, SendError> {
+        let thread = self.thread_id()?;
+        match r {
+            Rendered::Prompt { input, frames } => {
+                if self.turn_running() {
+                    return Err(SendError::TurnRunning);
+                }
+                let input_items = self.items(input, frames)?;
+                Ok(self.turn_start(thread, input, input_items))
+            }
+            Rendered::Steer { input, frames } => {
+                let running = self.prompt.as_ref().ok_or(SendError::NoTurnRunning)?;
+                let codex_turn = self.running_turn_of(running)?;
+                let input_items = self.items(input, frames)?;
+                Ok(self.turn_steer(thread, codex_turn, input, input_items))
+            }
+        }
+    }
+
+    fn turn_start(
+        &self,
+        thread: String,
+        input: &InputId,
+        input_items: Vec<UserInput>,
+    ) -> ClientMessage {
+        let mut p = TurnStartParams::new(thread, input_items);
+        p.client_user_message_id = Some(Some(input.to_string()));
+        self.request(ClientRequest::TurnStart(p))
+    }
+
+    fn turn_steer(
+        &self,
+        thread: String,
+        codex_turn: String,
+        input: &InputId,
+        input_items: Vec<UserInput>,
+    ) -> ClientMessage {
+        self.request(ClientRequest::TurnSteer(TurnSteerParams {
+            thread_id: thread,
+            expected_turn_id: codex_turn,
+            input: input_items,
+            client_user_message_id: Some(Some(input.to_string())),
+            extra: Extra::new(),
+        }))
+    }
+
     /// The input's frames, one text item each, in order.
     fn frames(
         &self,
         input: &InputId,
         parts: &[mitzo_harness::InputPart],
     ) -> Result<Vec<UserInput>, SendError> {
+        self.unsent(input)?;
+        let frames = frame::render(input, parts)
+            .map_err(|e| SendError::InvalidInput(format!("input {input} cannot be framed: {e}")))?;
+        Ok(frames.into_iter().map(UserInput::text).collect())
+    }
+
+    /// Frames the kernel rendered, one text item each, in order.
+    fn items(&self, input: &InputId, frames: &[String]) -> Result<Vec<UserInput>, SendError> {
+        self.unsent(input)?;
+        if frames.is_empty() {
+            return Err(SendError::InvalidInput(format!(
+                "input {input} has no frames"
+            )));
+        }
+        Ok(frames.iter().cloned().map(UserInput::text).collect())
+    }
+
+    fn unsent(&self, input: &InputId) -> Result<(), SendError> {
         if self.sent.contains(input) {
             return Err(SendError::InvalidInput(format!(
                 "input {input} was already sent"
             )));
         }
-        let frames = frame::render(input, parts)
-            .map_err(|e| SendError::InvalidInput(format!("input {input} cannot be framed: {e}")))?;
-        Ok(frames.into_iter().map(UserInput::text).collect())
+        Ok(())
     }
 
     /// Codex's ID for the running turn that `turn` started, once the answer
@@ -1390,6 +1462,7 @@ impl Protocol for CodexProtocol {
         Ok(match cmd {
             CodexCommand::Step(s) => self.prepare_step(s)?,
             CodexCommand::Kernel(c) => self.prepare_kernel(c)?,
+            CodexCommand::Rendered(r) => self.prepare_rendered(r)?,
         })
     }
 
@@ -1413,13 +1486,15 @@ impl Protocol for CodexProtocol {
                 self.phase = Phase::Opening;
             }
             CodexCommand::Step(Step::Refuse { .. } | Step::DeclineRepeat { .. }) => {}
-            CodexCommand::Kernel(Command::Prompt { input, .. }) => {
+            CodexCommand::Kernel(Command::Prompt { input, .. })
+            | CodexCommand::Rendered(Rendered::Prompt { input, .. }) => {
                 sent(self, Pending::Prompt(input.clone()));
                 self.sent.insert(input.clone());
                 self.prompt = Some(input);
                 self.prompt_turn = None;
             }
-            CodexCommand::Kernel(Command::Steer { input, .. }) => {
+            CodexCommand::Kernel(Command::Steer { input, .. })
+            | CodexCommand::Rendered(Rendered::Steer { input, .. }) => {
                 sent(self, Pending::Steer(input.clone()));
                 self.sent.insert(input);
             }

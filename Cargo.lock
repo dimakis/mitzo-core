@@ -837,6 +837,7 @@ name = "mitzo-claude-driver"
 version = "0.0.0"
 dependencies = [
  "mitzo-admission",
+ "mitzo-codex-adapter",
  "mitzo-harness",
  "mitzo-kernel",
  "serde_json",
@@ -889,6 +890,8 @@ name = "mitzo-codex-protocol"
 version = "0.0.0"
 dependencies = [
  "fastrand",
+ "libc",
+ "mitzo-containment",
  "mitzo-protocol-support",
  "serde",
  "serde_json",
@@ -916,6 +919,7 @@ name = "mitzo-flows"
 version = "0.0.0"
 dependencies = [
  "mitzo-crypto-provider",
+ "mitzo-journal",
  "serde_json",
  "toml",
 ]
