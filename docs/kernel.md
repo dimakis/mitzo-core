@@ -1,19 +1,27 @@
 # Mitzo kernel, version 1: scope and lifecycle
 
-**Public copy of kernel design note revision 22 (accepted). Pinned to
-the private source at commit 732af9bc. Normative where it states rules.**
+**Public copy of kernel design note revision 23, the current contract. Pinned to
+the private source at commit 4cf7846e. Normative where it states rules.**
 
 The kernel design note is written and reviewed in the owner's private
-workspace. The owner accepted revision 22 on 2026-12-26, with answers that
-changed its text (decision V20; section 15.7). Revision 22 is the contract
-the builders code to; it replaces revision 21, accepted on 2026-12-14
-(section 14.18) and amended on 2026-12-17 (section 14.22). This file
-is a reviewed copy of revision 22, for this
+workspace. Revision 23 carries out two decisions the owner made on
+2026-12-28 (decision V21; section 16), and its text was written after he
+decided. Revision 23 is the contract the builders code to. It replaces
+revision 22, which the owner accepted on 2026-12-26 with answers that
+changed its text (decision V20; section 15.7). This file
+is a reviewed copy of revision 23, for this
 public repository, made under the owner's decision D10 (section 13.1), so
 that documents here can link to the contract instead of citing a private
 note by section number.
 
-**What revision 22 adds** is the network writes that revision 21 left to
+**What revision 23 changes** is what three commands name, so that a busy
+session can no longer block the owner from taking authority away. A
+revocation names only the session and the store generation. A change of
+mode, or of the named-tool overrides, names the policy revision in place
+of the session revision (section 3.6, step 6). No row of the transition
+table changes, and no other command.
+
+**What revision 22 added** is the network writes that revision 21 left to
 the relay slice: the class and approval route of every write the push and
 pull-request grammars allow, the approval's binding and its checks at
 dispatch, token renewal, the held client, the npm profile's rules and
@@ -42,7 +50,7 @@ when a later revision of the note is accepted and a new copy is reviewed.
   from the public copy", below.
 - **Section numbers are the source's**, so a citation by section number
   holds for both. A reference to an omitted section (4.3.1, 4.3.2, 4.5, 10
-  to 12, 15.5, 15.6, and most of 13 and 14) points into the private source.
+  to 12, 15.5, 15.6, 16.5, 16.6, and most of 13 and 14) points into the private source.
 - **"Contract"**, as in "contract 7.5" or "contract section 6.4", and
   "revision 4", refer to an earlier and fuller design that this note
   narrows. It is not public. Where the two disagree about version 1, this
@@ -68,7 +76,8 @@ when a later revision of the note is accepted and a new copy is reviewed.
   in a run, `[src]` read in source, `[doc]` read in documentation, `[NV]`
   not verified.
 
-**Nothing in revision 22 has been modelled or run.** Section 9 lists what is
+**Nothing in revisions 22 and 23 had been modelled or run** when each was
+written. Section 9 lists what is
 not verified.
 
 **How to read this note.** The parts that say what version 1 must do are
@@ -80,17 +89,17 @@ gives an identifier to every rule that has no row number. Section 8 records
 the decisions, section 9 what has not been verified, section 13 the
 owner's decisions on revision 20's eleven questions, section 14 his
 decisions on revision 21's three, what was still open, and the per-tool
-approval expiry, and section 15 his decisions on revision 22's three, what
-that revision changes and what is still open. Each change revision 21 or
-22 made in sections 1 to 9 says "revision 21" or "revision 22" where it is
-made.
+approval expiry, section 15 his decisions on revision 22's three, what
+that revision changes and what is still open, and section 16 the same for
+revision 23. Each change revisions 21 to 23 made in sections 1 to 9 names
+its revision where it is made.
 
 ## Omitted from the public copy
 
 | Section | What was cut |
 |---|---|
-| Front matter | The provenance record: the list of sources, who verified what and when, and the change notes of revisions 1 to 22. |
-| Status preamble | The review milestones of revisions 16 to 22 and how each acceptance was relayed. This header replaces it. |
+| Front matter | The provenance record: the list of sources, who verified what and when, and the change notes of revisions 1 to 23. |
+| Status preamble | The review milestones of revisions 16 to 23 and how each acceptance was relayed. This header replaces it. |
 | 3.5 | One sentence on who orders the build work for the `fresh` start kind. |
 | 4.3 | One paragraph comparing the design with the existing application's network access, and a defect found in that application. |
 | 4.3.1, 4.3.2 | The record of experiment 3's terminal runs and of the live relay turn. |
@@ -103,6 +112,7 @@ made.
 | 13 | The list of inputs; sections 13.2 to 13.11 (one disposition for each builder's question); sections 13.13 to 13.15 and 13.17 (the answers to the reviews of revision 20); in 13.1, the reviewer's view of each question and a note on approvals to be asked for later; in 13.18, one review finding. Kept: 13.1, 13.12, 13.16 and 13.18. |
 | 14 | The list of inputs; in 14.2, every row but the Adopted rows that name no text change (the others' changes are in sections 1 to 9); sections 14.2a to 14.7 (one disposition for each builder's question, and what each builder changes); 14.9 (what this copy takes); 14.10 to 14.16, 14.20, 14.21 and 14.23 (the answers to the reviews of revision 21 and of its amendment); in 14.17 to 14.19, the conversations the decisions were made and relayed in. Kept: 14.1, those rows of 14.2, 14.8, 14.17, 14.18, 14.19 and 14.22. |
 | 15 | The list of inputs; in 15.1, one finding's number in a private report; 15.5 (what this copy takes); 15.6 (the answers to the reviews of revision 22); in 15.7, which commits were accepted and reviewed, and where the last checks are recorded. Kept: 15.1 to 15.4 and 15.7. |
+| 16 | The list of inputs; 16.5 (what this copy takes); 16.6 (the answers to the review of revision 23). Kept: the head of the section and 16.1 to 16.4. |
 | Throughout | Identifiers of private conversations, messages, work items and reports, and the names of reviewers. |
 
 ## 1. What version 1 is
@@ -227,7 +237,10 @@ mid-session, and native resume when nothing was in flight.
   record carries it. Epochs only increase; gaps are allowed.
 - **Policy revision.** A number that changes whenever the session's mode,
   its grant or the grant's named-tool overrides change (section 3.11). Every
-  decision record carries the policy revision it was made under.
+  decision record carries the policy revision it was made under. Each
+  session has its own, and it only goes up, so a value is never used
+  twice. Turns do not move it. A command that changes the mode or the
+  overrides names the one it expects (revision 23; section 3.6, step 6).
 - **Session revision.** A number each session has. It goes up when the
   session's state changes, when its instance changes, and when a turn
   starts or ends. Operation records, content, steers and approvals do not
@@ -236,7 +249,9 @@ mid-session, and native resume when nothing was in flight.
   commands name something else, because the thing they act on has its own
   identity: a cancel and a steer name the turn, an approval answer and
   an acknowledgement name the operation, and a restart that only stops
-  may name the instance it ends (section 3.6, step 6).
+  may name the instance it ends. From revision 23, a change of mode or of
+  the named-tool overrides names the policy revision, and a revocation
+  names only the session and the store generation (section 3.6, step 6).
 - **Turn ID.** Each turn has an identifier the kernel chooses. A cancel and
   a steer name the turn's ID, not a revision, so a busy turn never makes
   them stale. It is also the identifier on the turn's input (section 3.5).
@@ -347,6 +362,10 @@ Revision 21 adds the relay write rows W1 to W8, with W1a, W2a, W6a and W6b
 (section 4.7.1). It changes row 18 (no `late`), the command and code
 tables of section 3.5, step 6 of section 3.6, and section 5's hold. It
 renumbers nothing. Section 14 says which question each change answers.
+
+Revision 23 changes no row and adds none. It changes steps 6 and 7 of
+section 3.6 and the meaning of `stale` in section 3.5's code table: what
+a revocation and a change of mode or overrides name (section 16).
 
 **What the judge may build from first.** Rows 1 to 30 for native tools and
 in-band Mitzo tools, the turn rows, the session rows except S10,
@@ -964,7 +983,7 @@ the order in which they are decided.
 | `invalid` | The message does not fit the schema for this caller. An owner's `session.open` that carries `opened_for` is one case. So are, from revision 21: a command ID over 256 bytes (R3); `resume` with a seed, in one command or as a patch onto a pending `resume` (R1); an override list that is not allow-only or names anything but a Mitzo tool (R20); a write root of `/` (R19); a name in `serves` that is not a configured service (section 3.5). | Step 2. Two cases are decided at step 7, because they depend on state or time: a submit that names a start kind or a seed to a session where the submit causes no launch (R2); and an all-sessions grant whose expiry is not in the future (section 3.5). |
 | `forbidden` | The caller's role may not send this, or the request names another owner. A provider's `session.open` with no `opened_for` is one case; a submit from a service or a provider that names a start kind or a seed is another; so is any restart from a service but the one it may send. From revision 21: a submit or steer from a service or a provider to a session where that name does not hold `deliver`; a provider's submit or steer that names no operation, or one not dispatched to it. | Step 3 |
 | `mismatch` | The command ID was used before, with a different payload | Step 5 |
-| `stale` | The session revision or store generation it expects is not current; from revision 21, the policy revision a submit or steer optionally names is not current; the turn it names is not the session's current turn; the instance it names is not the session's newest, for a steer and for a restart that only stops; or, for an approval answer, row 11 | Step 6 |
+| `stale` | The session revision or store generation it expects is not current; from revision 21, the policy revision a submit or steer optionally names is not current; from revision 23, the policy revision a change of mode or of the named-tool overrides names is not current; the turn it names is not the session's current turn; the instance it names is not the session's newest, for a steer and for a restart that only stops; or, for an approval answer, row 11. A revocation can be `stale` only by its store generation (revision 23) | Step 6 |
 | `busy` | The session is `opening` or `stopping`, or already has a turn | Step 7 |
 | `unavailable` | The session is `unavailable` | Step 7 |
 | `closed` | The session is `closed` or `abandoned`, or a close has been requested (row S8) | Step 7 |
@@ -1443,10 +1462,38 @@ provider, in this order:
    - An approval answer names the **operation and the approval ID**, and
      an acknowledgement names the **operation**. Neither names a session
      revision. Row 11 says when an approval answer is stale.
+   - **A revocation of the session's grant (`session.revoke`) names only
+     the session and the store generation** (revision 23). Within its
+     generation it is never `stale`, and it is decided by the session's
+     state alone. A session has one grant, set when it opens, and nothing
+     gives it back (section 1). So an old revocation can only end the
+     grant it was written for, and naming a session revision would
+     protect nothing. It would let a turn that starts or ends while the
+     revocation is on its way get it refused, with the grant still
+     working.
+   - **A change of mode, or of the grant's named-tool overrides, names
+     the policy revision it expects** (section 2), in place of the
+     session revision (revision 23). It must name one, and it is `stale`
+     when that is not the current one. Turns do not move the policy
+     revision, so a busy session cannot outrun the change. A revocation
+     needs no such check, but this command does, because it can loosen
+     permissions as well as tighten them. Take "Auto" sent to a
+     session already in Auto. It is `no_effect` and stores no receipt
+     (step 7). The owner then sets Ask. If a delayed retry of the first
+     command named nothing, it would put the session back in Auto. It
+     names the policy revision from before Ask, so it is refused. **The
+     limit that remains:** another change of the mode, the overrides or
+     the grant in between, from another device for example, still makes
+     the command `stale`. The sender reads the current policy revision
+     and decides again.
+   - **Histories a test must show for these two** (revision 23). A
+     revocation written before a turn starts and one written before a
+     turn ends are both admitted when they arrive after it. The same two
+     hold for a change from Auto to Ask. The delayed "Auto" above is
+     refused `stale`, and the session stays in Ask.
    - Every other command about a session names the **session revision**
      it expects (section 2), except `session.serve` (revision 21), which
-     names none and is decided by the session's state alone, as a mode
-     change is.
+     names none and is decided by the session's state alone.
    - The daemon-local rotation command (section 3.10) and `service.grant_all` and `service.revoke_all` (section 3.5) name only the store generation (revision 21).
    - **A restart that only stops may name the instance it ends**, in
      place of the session revision. It means "end instance n, whatever
@@ -1494,8 +1541,10 @@ provider, in this order:
      the mode in force, an acknowledgement of an operation that is not
      `outcome_unknown`), answer `no_effect`. The answer is computed from
      state and no receipt is stored. A retry gets `no_effect` again,
-     unless the session has moved on since, in which case step 6
-     refuses it as `stale`.
+     unless what the command names has moved on since, in which case
+     step 6 refuses it as `stale`. A revocation names nothing that moves
+     while the session's store generation lasts, and a grant that has
+     ended stays ended, so its retry gets `no_effect` again (revision 23).
    - **A refusal by state**, with the code the command table and the
      code table name: `busy`, `unavailable`, `closed`,
      `no_running_turn`, `steer_pending`, `not_unavailable`,
@@ -1825,7 +1874,9 @@ are per session, and one session filling its queues does not block another's.
   order. A revocation is applied to each session in that session's order.
 
 **Mode changes.** A mode change is a command like any other, and it produces a
-new policy revision.
+new policy revision. It names the policy revision it expects, not the session
+revision (revision 23; section 3.6, step 6), so a turn that starts or ends
+does not make it stale.
 
 | Change | When it is allowed | When it takes effect |
 |---|---|---|
@@ -2197,7 +2248,8 @@ Three decisions by the owner on 2026-12-10 shaped this table (section 12):
     the back door. Revision 18 added this limit on its own; the owner
     confirmed it on 2026-12-10.
   - **Set when the session opens, and changed only by an owner command**,
-    which makes a new policy revision. A change is allowed at any time and
+    which makes a new policy revision and, from revision 23, names the
+    one it expects (section 3.6, step 6). A change is allowed at any time and
     is in force at the next step, like a change between Agent and Auto. An
     approval already pending is revalidated under the new policy (rows 6
     and 7). From revision 22, a pending R approval is
@@ -2264,7 +2316,17 @@ would wire its own wake path, as in Mitzo now.
   it, and `at`, the kernel's clock when the step was written, which is
   information only: order is the cursor's. An event about a session also
   carries the session and its `session_revision` after the step, which is
-  the revision a later command names. Every event of a step that a
+  the session revision a later command names. **The policy revision**,
+  which a change of mode or overrides must name (revision 23; section
+  3.6, step 6), is on the two events that record such a change:
+  `session.mode_changed` and `session.overrides_changed` each carry the
+  new one. A mode change's receipt does not repeat it; the event of its
+  step has it. A revocation or a grant's expiry makes a new policy
+  revision too, and `grant.revoked` does not carry it, so a caller that
+  means to change the mode after one reads the session's state first.
+  So does a caller that has seen neither event for the session: the
+  state read gives the policy revision with the mode it belongs to.
+  Every event of a step that a
   command caused carries that command's ID, as `command_id`: a step has
   one trigger (section 3.9), so when the trigger is a command, all of
   the step's records are that command's. An approval's step, for
@@ -2569,7 +2631,10 @@ section 3.11), `GRAM-push`, `GRAM-pr`, `GRAM-protected-ref`,
 (section 4.7.4), `HELD-client` (section 4.7.5), `NPM` (section 4.7.6),
 and the invariants NI1 to NI12 with suite 3's row names (section
 4.7.7). Revision 21's two R lines of section 3.11 had no identifier of
-their own; they are replaced, not renamed. `S8-fresh` was reserved in revision 19 and is not any more (section
+their own; they are replaced, not renamed. Revision 23 adds no
+identifier: what a revocation and a policy change name is cited as
+`ADM-6-stale`, with `CMD-revoke`, `CMD-policy`, `MODE-change` or
+`POL-override`. `S8-fresh` was reserved in revision 19 and is not any more (section
 3.5); it is cited as `START-kind`.
 
 ## 4. What Agent mode honestly promises
@@ -5297,6 +5362,7 @@ covers sections 3.2 to 3.12.
 | V18 | The other four of revision 20's questions, D8 to D11 of section 13.1 | **Decided** by the owner, 2026-12-11. D8: design the ChatGPT-subscription route at lower priority, by the supported route if it passes a live run and otherwise by the host-login route that OpenAI marks internal, and never with Codex holding the real token; no live ChatGPT turn is planned. D9: no token renewal in version 1, confirmed. D10: a reviewed public-safe copy of the contract, pinned to the accepted revision. D11: the admission suites are protected both ways, their paths first and then by running them at the pinned judging revision against a protected list of required checks. His acceptance of the revision followed (decision V19). |
 | V19 | Revision 20 as a whole | **Accepted** by the owner, 2026-12-11: "I accept r20." It follows his decisions on all eleven questions (V17 and V18). It replaces revision 19 as the contract the builders code to. |
 | V20 | Revision 22's three questions, npm install scripts, and revision 22 as a whole | **Decided and accepted** by the owner, 2026-12-26, in these words: "1.c 2. B 3. A I want npm install scripts. Accept r22". G1 (c): a network prototype follows the policy table in full, which replaces "every write asks" in decision 4 of the MVP plan. G2 (b): tags, as their own class, always asking. G3 (a): 600 seconds and at most 540, capped at the admitted hold. **npm install scripts run**, which replaces the first half of D5 (scripts off, with a named list). The seat that coordinates the builders reads this as every package, with the hosts still a closed list; he has not confirmed that reading in words this author has seen. Section 15.7. |
+| V21 | What a revocation and a policy change name | **Decided** by the owner, 2026-12-28, in these words: "Yes on all your recommendations". (1) A revocation of a session's grant names only the session and the store generation, and is decided by the session's state alone. (2) A change of mode, or of the grant's named-tool overrides, names the policy revision in place of the session revision, and is `stale` only when that has moved. The check is kept because such a change can loosen permissions. Section 16. |
 | K15 | Choosing a model account is shown as authorising disclosure | **Decided** by the owner, 2026-12-10: yes, as narrowed. Choosing an account consents to disclosing what the session can read when it opens; widening that asks again. |
 
 ## 9. Not verified
@@ -6009,3 +6075,79 @@ older bullet could still have classed a tag as `R-push`; the summary of
 what runs unasked in Auto says what its bounds do not reach, workflows
 and disclosure by reads among them; and the ruleset's check record names
 the repository ID and the App.
+
+## 16. Revision 22 to revision 23: what takes authority away
+
+Revision 23 carries out two decisions the owner made on 2026-12-28 (V21).
+
+Nothing in revision 23 has been modelled or run. The Judge builder ran
+the fault it corrects on 2026-12-27, against the kernel at mitzo-core
+main `28694f80`. A revocation written before a turn ended was refused
+`stale`, the session stayed `open`, and the next turn was admitted. One
+written before a turn started was refused the same way.
+
+### 16.1 What was wrong
+
+- **A busy session could block a revocation.** Section 3.6, step 6, had
+  every command about a session name the session revision, and a
+  revocation was not among the exceptions. A turn that starts or ends
+  moves that revision (section 2). Section 3.5's command table says a
+  revocation takes row S4 "at once", and never `stale`.
+- **The text said two things about a mode change.** Step 6 had every
+  other command name the session revision, and said in the same sentence
+  that a mode change is decided by the session's state alone. The built
+  kernel and the client schema required the session revision, for a mode
+  change and for an override change. So a change from Auto to Ask could
+  be refused as a revocation could.
+- **The session revision was the wrong check for a mode change in any
+  case.** A mode change does not move it, so it did not reliably catch
+  an old mode change sent again after a newer one.
+
+### 16.2 What revision 23 changes
+
+| Where | Change |
+|---|---|
+| Section 2 | Policy revision: each session has its own, it only goes up, turns do not move it, and which commands name it. Session revision: a revocation and a policy change join the commands that name something else |
+| Section 3, head | Says that no row changes |
+| Section 3.5, code table | `stale` covers the policy revision a change of mode or overrides names; a revocation is `stale` only by its store generation |
+| Section 3.6, step 6 | A revocation names only the session and the store generation. A change of mode or overrides names the policy revision, and must. The histories a test must show. The sentence that said two things about a mode change is corrected |
+| Section 3.6, step 7 | A retry after `no_effect` is `stale` when what it names has moved; a revocation's retry gets `no_effect` again |
+| Sections 3.9 and 3.11 | A mode change and an override change name the policy revision |
+| Section 3.12 | Where a caller learns the policy revision: the two events that record a policy change carry the new one, as the client schema already has it; after a revocation or an expiry, and before either event, the state read |
+| Section 3.13 | No new identifier; which ones to cite |
+| Section 8 | Decision V21 |
+
+**What it supersedes.** Revision 20 withdrew the option to leave the
+revision out of a revocation, together with the same option for a close
+and a restart (section 13.13, finding 2). The reviewer had asked that
+each be judged by itself, and nothing had asked for it then. Judged by
+itself, a revocation is safe without one, for the reason in step 6. The
+withdrawal stands for a close and for a restart.
+
+**What stays as it was.** Every other command. A close names the session
+revision. A restart that only stops may name its instance. A submit and a
+steer may name the policy revision as well as what they must name.
+`session.serve` names none. The command table, the reserve and trace F6
+do not change: they say what a revocation does and that it is paid for,
+not what it names.
+
+### 16.3 What each builder changes
+
+| Builder | Changes |
+|---|---|
+| Client wire | `session.revoke` names the session and carries no session revision; the store generation stays in the command's envelope, as for every command. `session.set_mode` and `session.set_overrides` carry the policy revision, required, in place of the session revision |
+| Kernel core and the client transport | Step 6 for the three commands, with tests for the histories step 6 names |
+| The Judge | The same histories as scenarios, written independently of the kernel's builder |
+| The application | A mode change names the policy revision of the state it showed the owner. On `stale` it shows the mode in force, and the owner decides again |
+
+### 16.4 Still open after this revision
+
+- **A change that tightens can still be refused**, when another policy
+  change came first. That is the limit the owner accepted. The act that always
+  takes authority away is the revocation, and it stops an open session
+  (row S4).
+- **`session.serve` names nothing**, and it can loosen as well as
+  tighten: it gives `deliver` and `restart` or takes them away. A
+  delayed retry of one that was `no_effect` has the same shape as the
+  mode change in step 6. It was not part of this decision and is not
+  changed here.
