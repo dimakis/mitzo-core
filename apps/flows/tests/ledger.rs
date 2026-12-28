@@ -1169,17 +1169,72 @@ fn every_record_round_trips_and_matches_the_record_schema() {
     assert!(seen.is_subset(&listed));
 }
 
-// ---- A small checker for record.schema.json -------------------------------
+/// `examples/records.json` and `examples/scorecards.json` against their
+/// schemas: every sample in `valid` is accepted and every one in `invalid`
+/// is refused.
+#[test]
+fn every_record_and_scorecard_sample_is_judged_as_its_file_says() {
+    let schema = Schema::load();
+    let mut wrong = Vec::new();
 
-/// The JSON Schema keywords `record.schema.json` and `common.schema.json`
-/// use, enough to check the records written here: `$ref`, `type`, `enum`,
-/// `const`, `required`, `properties`, `additionalProperties`, `items`,
-/// `minItems`, `minimum`, `minLength`, `maxLength`, `allOf`, `oneOf`,
-/// `not` and `if`/`then`/`else`. `pattern` and `propertyNames` are not
-/// checked (no regular-expression engine here); the fixtures of slice 1b
-/// check them.
+    let file = common::json("examples/records.json");
+    let (valid, invalid) = samples(&file);
+    for v in valid {
+        for e in schema.check(v) {
+            wrong.push(format!("listed valid, but refused: {v}: {e}"));
+        }
+    }
+    for c in invalid {
+        if schema.check(sample(c, "record")).is_empty() {
+            wrong.push(format!("listed invalid, but accepted: {}", c["name"]));
+        }
+    }
+
+    let file = common::json("examples/scorecards.json");
+    let (valid, invalid) = samples(&file);
+    for c in valid {
+        for e in schema.check_scorecard(sample(c, "scorecard")) {
+            wrong.push(format!("listed valid, but refused: {}: {e}", c["name"]));
+        }
+    }
+    for c in invalid {
+        if schema.check_scorecard(sample(c, "scorecard")).is_empty() {
+            wrong.push(format!("listed invalid, but accepted: {}", c["name"]));
+        }
+    }
+
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A samples file's `valid` and `invalid` lists, neither empty.
+fn samples(file: &Value) -> (&[Value], &[Value]) {
+    let list = |key: &str| file[key].as_array().unwrap().as_slice();
+    let (valid, invalid) = (list("valid"), list("invalid"));
+    assert!(!valid.is_empty() && !invalid.is_empty());
+    (valid, invalid)
+}
+
+/// The object an entry holds under `key`. A missing or misspelt key would
+/// read as null, which every schema refuses, so it fails here instead.
+fn sample<'a>(entry: &'a Value, key: &str) -> &'a Value {
+    let v = &entry[key];
+    assert!(v.is_object(), "no {key} object in {entry}");
+    v
+}
+
+// ---- A small checker for the record and scorecard schemas -----------------
+
+/// The JSON Schema keywords `record.schema.json`, `scorecard.schema.json`
+/// and `common.schema.json` use, enough to check the records written here
+/// and the samples: `$ref`, `type`, `enum`, `const`, `required`,
+/// `properties`, `additionalProperties`, `items`, `minItems`, `minimum`,
+/// `minLength`, `maxLength`, `allOf`, `oneOf`, `not` and
+/// `if`/`then`/`else`. `pattern` and `propertyNames` are not checked (no
+/// regular-expression engine here), so a sample that only one of them
+/// refuses would be reported as accepted.
 struct Schema {
     record: Value,
+    scorecard: Value,
     common: Value,
 }
 
@@ -1187,6 +1242,7 @@ impl Schema {
     fn load() -> Self {
         Schema {
             record: common::json("record.schema.json"),
+            scorecard: common::json("scorecard.schema.json"),
             common: common::json("common.schema.json"),
         }
     }
@@ -1197,12 +1253,19 @@ impl Schema {
         errs
     }
 
+    fn check_scorecard(&self, v: &Value) -> Vec<String> {
+        let mut errs = Vec::new();
+        self.validate(&self.scorecard, &self.scorecard, v, "", &mut errs);
+        errs
+    }
+
     fn resolve<'a>(&'a self, doc: &'a Value, r: &str) -> (&'a Value, &'a Value) {
         let (file, pointer) = r.split_once('#').unwrap_or((r, ""));
         let doc = match file {
             "" => doc,
             "common.schema.json" => &self.common,
             "record.schema.json" => &self.record,
+            "scorecard.schema.json" => &self.scorecard,
             f => panic!("unknown schema file {f}"),
         };
         let target = doc
