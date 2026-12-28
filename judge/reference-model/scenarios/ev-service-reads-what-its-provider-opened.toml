@@ -1,0 +1,77 @@
+format = 1
+id = "ev-service-reads-what-its-provider-opened"
+row = "EV-who-reads"
+title = "A service reads the sessions its own provider side opened and no other; a provider reads nothing"
+
+[[step]]
+action = "start"
+input = { mode = "agent", serves = ["mitzo"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.open_session", via = "inband", args = { child = "s2" } }
+expect = {}
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "session.open"
+input = { session = "s2", caller = "provider:mitzo", args = { child = "s2" }, opened_for = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "launch.ready"
+input = { session = "s2" }
+expect = {}
+
+[[step]]
+action = "event.read"
+input = { caller = "service:mitzo", session = "s2", after = "start" }
+expect = { events = [
+  "session.opening s2 instance=1 mode=agent opened_for=c1",
+  "session.open s2 instance=1",
+] }
+
+# Without a filter it is given the same, and no installation event.
+[[step]]
+action = "event.read"
+input = { caller = "service:mitzo", after = "start" }
+expect = { events = [
+  "session.opening s2 instance=1 mode=agent opened_for=c1",
+  "session.open s2 instance=1",
+] }
+
+# The owner's grant of deliver in s1 is no read.
+[[step]]
+action = "event.read"
+input = { caller = "service:mitzo", session = "s1", after = "start" }
+expect = { reply = "forbidden" }
+
+# It is not told whether a session exists.
+[[step]]
+action = "event.read"
+input = { caller = "service:mitzo", session = "s9", after = "start" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "event.subscribe"
+input = { subscription = "a", caller = "service:mitzo", session = "s1", after = "head" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "event.read"
+input = { caller = "provider:mitzo", after = "start" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "event.read"
+input = { caller = "provider:mitzo", session = "s2", after = "start" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "event.subscribe"
+input = { subscription = "b", caller = "provider:mitzo", after = "head" }
+expect = { reply = "forbidden" }

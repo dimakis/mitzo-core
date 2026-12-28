@@ -1,0 +1,96 @@
+format = 1
+id = "ev-needs-owner-operations"
+row = "EV-needs-owner"
+title = "The log alone shows the approvals, unknown outcomes and holds that wait on the owner, and when each is settled"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "observe.needs_owner"
+expect = { needs = [] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.note", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 60000 }
+expect = { sent = ["harness unknown c1"] }
+
+[[step]]
+action = "observe.needs_owner"
+expect = { needs = ["hold s1 shown=c1", "outcome_unknown c1 reason=timeout"] }
+
+# Held, so it asks, and says what is at risk.
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "observe.needs_owner"
+expect = { needs = ["approval c2 expires=180000 shown=c1", "hold s1 shown=c1", "outcome_unknown c1 reason=timeout"] }
+
+[[step]]
+action = "provider.disconnect"
+expect = {}
+
+[[step]]
+action = "provider.connect"
+expect = { sent = ["mitzo query c1"] }
+
+[[step]]
+action = "provider.query_answer"
+input = { call = "c1", answer = "not_found" }
+expect = {}
+
+[[step]]
+action = "observe.needs_owner"
+expect = { needs = ["approval c2 expires=180000 shown=c1", "hold s1 shown=c1", "outcome_unknown c1 reason=timeout answer=not_found"] }
+
+[[step]]
+action = "op.acknowledge"
+input = { call = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.needs_owner"
+expect = { needs = ["approval c2 expires=180000 shown=c1", "hold s1 shown=c1"] }
+
+# Acknowledged after this approval was raised, so the approval does not
+# cover it (section 5): the next effectful proposal is asked again.
+[[step]]
+action = "approval.approve"
+input = { call = "c2" }
+expect = { reply = "ok", sent = ["harness allow c2 hook"] }
+
+[[step]]
+action = "observe.needs_owner"
+expect = { needs = ["hold s1 shown=c1"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "approval.approve"
+input = { call = "c3" }
+expect = { reply = "ok", sent = ["harness allow c3 hook"] }
+
+[[step]]
+action = "observe.needs_owner"
+expect = { needs = [] }
+
+# An operation that may have run when its turn ended holds the session too.
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "observe.needs_owner"
+expect = { needs = ["hold s1 shown=c2,c3", "outcome_unknown c2 reason=harness_lost", "outcome_unknown c3 reason=harness_lost"] }

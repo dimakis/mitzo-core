@@ -1,0 +1,66 @@
+format = 1
+id = "ev-rules-change-ends-subscriptions"
+row = "EV-who-reads"
+title = "A change of the read rules ends every subscription but the owner's, and the next read follows the new rules"
+
+[[step]]
+action = "config"
+input = { installation_events = ["mitzo"] }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "event.read"
+input = { after = "start", keep = "a" }
+
+[[step]]
+action = "event.subscribe"
+input = { subscription = "service", caller = "service:mitzo", after = "head" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "event.subscribe"
+input = { subscription = "owner", after = "head" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "budget.cap"
+input = { value = 5 }
+expect = { reply = "ok" }
+
+[[step]]
+action = "rules.change"
+input = { installation_events = [] }
+expect = {}
+
+[[step]]
+action = "observe.subscription"
+input = { subscription = "service" }
+expect = { state = "ended", reason = "rules_changed" }
+
+[[step]]
+action = "observe.subscription"
+input = { subscription = "owner" }
+expect = { state = "live" }
+
+[[step]]
+action = "budget.cap"
+input = { value = 6 }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.delivered"
+input = { subscription = "service" }
+expect = { events = ["budget.cap value=5 unit=requests"] }
+
+[[step]]
+action = "observe.delivered"
+input = { subscription = "owner" }
+expect = { events = ["budget.cap value=5 unit=requests", "budget.cap value=6 unit=requests"] }
+
+[[step]]
+action = "event.read"
+input = { caller = "service:mitzo", after = "a" }
+expect = { events = [] }

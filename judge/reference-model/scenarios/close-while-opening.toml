@@ -27,6 +27,6 @@ expect = {}
 action = "observe.log"
 expect = { steps = [
   ["session.quiesced s1"],
-  ["session.cleanup s1"],
+  ["session.cleaned_up s1"],
   ["session.closed s1"],
 ] }

@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Caller, Effect, Model};
+use super::{Caller, Effect, Model, OpState};
 use crate::fault::Fault;
 
 /// The longest command ID, in bytes (section 3.5, the code table; R3).
@@ -258,9 +258,23 @@ impl Model {
             if m.has(Fault::RemovedCredentialKeepsConnections) {
                 return Some("ok".to_owned());
             }
-            for connection in m.access.connections.values_mut() {
+            let mut closed = Vec::new();
+            for (name, connection) in &mut m.access.connections {
                 if matches!(connection, Connection::Open(_, made_with) if made_with == label) {
                     *connection = Connection::Closed;
+                    closed.push(name.clone());
+                }
+            }
+            for name in closed {
+                m.subscriptions_gone(&name);
+            }
+            if m.has(Fault::LoginEndDropsApprovals) {
+                for op in 0..m.ops.len() {
+                    if m.ops[op].state == OpState::Awaiting {
+                        let call = m.ops[op].call.clone();
+                        let pos = m.commit(vec![format!("op.denied {call} reason=approver")]);
+                        m.set_state(op, OpState::Denied, pos);
+                    }
                 }
             }
             let providers: Vec<String> = m
@@ -296,6 +310,16 @@ impl Model {
             m.access
                 .connections
                 .insert(connection.to_owned(), Connection::Closed);
+            m.subscriptions_gone(connection);
+            let alone = !m
+                .access
+                .connections
+                .values()
+                .any(|c| matches!(c, Connection::Open(_, _)));
+            if alone && m.has(Fault::LastClientGoneCancelsTurn) {
+                let live: Vec<String> = m.sessions.keys().cloned().collect();
+                m.cancel_running(live);
+            }
             if m.has(Fault::ClientGoneRevokes) {
                 let live: Vec<String> = m.sessions.keys().cloned().collect();
                 for s in live {

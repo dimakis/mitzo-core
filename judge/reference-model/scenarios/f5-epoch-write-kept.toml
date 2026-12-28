@@ -24,4 +24,4 @@ expect = { reply = "ok" }
 
 [[step]]
 action = "observe.records"
-expect = { records = ["kernel.started epoch=2", "kernel.started epoch=3", "session.cleanup s1", "session.quiesced s1", "turn.ended t1 reason=kernel_restart"] }
+expect = { records = ["kernel.started epoch=2", "kernel.started epoch=3", "session.cleaned_up s1", "session.quiesced s1", "turn.ended t1 reason=kernel_restart"] }

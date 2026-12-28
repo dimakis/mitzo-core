@@ -47,7 +47,7 @@ expect = { reply = "ok" }
 
 [[step]]
 action = "observe.log"
-expect = { steps = [["session.mode s1 mode=ask"]] }
+expect = { steps = [["session.mode_changed s1 mode=ask"]] }
 
 [[step]]
 action = "observe.session"

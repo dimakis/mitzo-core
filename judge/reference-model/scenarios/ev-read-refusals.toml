@@ -1,0 +1,54 @@
+format = 1
+id = "ev-read-refusals"
+row = "EV-read"
+title = "A read that cannot be answered is refused with a code of the closed list, never answered as if there were nothing more"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "client.connect"
+input = { connection = "x", credential = "nobody" }
+expect = { reply = "unauthenticated" }
+
+[[step]]
+action = "event.read"
+input = { connection = "x", after = "start" }
+expect = { reply = "unauthenticated" }
+
+[[step]]
+action = "event.read"
+input = { after = "start", malformed = true }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "event.read"
+input = { session = "s9", after = "start" }
+expect = { reply = "unknown_session" }
+
+# A cursor past the head is not from this log. The refusal says where the
+# head is.
+[[step]]
+action = "event.read"
+input = { after = "ahead", keep = "head-now" }
+expect = { reply = "cursor_ahead" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "storage.fail_read"
+expect = {}
+
+[[step]]
+action = "event.read"
+input = { after = "head-now" }
+expect = { reply = "read_failed" }
+
+[[step]]
+action = "event.read"
+input = { after = "head-now" }
+expect = { events = ["op.proposed c1 tool=Read", "op.dispatching c1"] }
