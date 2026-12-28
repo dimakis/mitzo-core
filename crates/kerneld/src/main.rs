@@ -102,7 +102,7 @@ struct FileConfig {
     #[serde(default = "default_approval_expiry_ms")]
     approval_expiry_ms: u64,
     /// Section 3.8: an expiry for named tools, by their name in the
-    /// manifest's tool table (`Bash`, `Edit`, `Write`, …), capped at the
+    /// manifest's tool table (`Bash`, `Edit`, `work_update`, …), capped at the
     /// same hold. A name the manifest does not have stops the start.
     #[serde(default)]
     approval_expiry_by_tool: BTreeMap<String, u64>,
@@ -243,7 +243,12 @@ fn serve_effects(
     let Some(section) = launcher else {
         return Ok(no_effects());
     };
-    let prepared = session::prepare(&section, dir, kernel.provider_deadline_ms)?;
+    let prepared = session::prepare(
+        &section,
+        dir,
+        &kernel.providers,
+        kernel.provider_deadline_ms,
+    )?;
     eprintln!(
         "mitzo-kerneld: {}",
         session::manifest_line(&prepared.manifest)

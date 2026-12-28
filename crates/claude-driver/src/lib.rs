@@ -618,7 +618,8 @@ impl Worker {
             }
             return Some(End::HandshakeFailed);
         }
-        let event = map::event(e).unwrap_or_else(|detail| HarnessEvent::Invalid { detail });
+        let event = map::event(e, &self.inner.cfg.plan.in_band)
+            .unwrap_or_else(|detail| HarnessEvent::Invalid { detail });
         if self.emit(event).is_err() {
             return Some(End::KernelGone);
         }
