@@ -12,6 +12,7 @@
 //! - [`source`]: the events as the hub reads them.
 //! - [`convert`]: wire commands to the kernel's, and answers back.
 //! - [`nolauncher`]: the backend of this build, which launches nothing.
+//! - `providers`: the connections that carry provider operations.
 
 pub mod admin;
 pub mod convert;
@@ -20,6 +21,8 @@ pub mod custodian;
 pub mod daemon;
 pub mod events;
 pub mod nolauncher;
+mod providers;
 pub mod session;
+pub mod sink;
 pub mod source;
 pub mod state;

@@ -1,0 +1,143 @@
+format = 1
+id = "sto-receipt-in-the-commands-step"
+row = "STO-receipt"
+title = "Every admitted command writes one receipt in the same durable step as its own records; a refusal and a no-effect store none"
+
+[[step]]
+action = "session.open"
+expect = { reply = "ok" }
+
+[[step]]
+action = "launch.ready"
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness prompt t1"] }
+
+[[step]]
+action = "observe.receipts"
+expect = { receipts = ["session.open with session.opening s1 instance=1 mode=agent", "turn.submit with turn.started t1 origin=owner"] }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+[[step]]
+action = "session.mode"
+input = { mode = "ask" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.overrides"
+input = { tools = ["mitzo.note"] }
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.budget"
+input = { value = 5 }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.receipts"
+expect = { receipts = ["turn.steer with turn.steer st1 turn=t1 origin=owner", "session.mode with session.mode_changed s1 mode=ask", "session.overrides with session.overrides_changed s1 tools=mitzo.note", "session.budget with budget.session s1 value=5 unit=requests"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Bash" }
+expect = {}
+
+# A proposal is not a command.
+[[step]]
+action = "observe.receipts"
+expect = { receipts = [] }
+
+[[step]]
+action = "approval.reject"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["harness deny c1 hook approver"] }
+
+[[step]]
+action = "approval.approve"
+input = { call = "c2" }
+expect = { reply = "ok", sent = ["harness allow c2 hook"] }
+
+[[step]]
+action = "approval.approve"
+input = { call = "c2" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "ask" }
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "busy" }
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "capacity" }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "grant.revoke"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.receipts"
+expect = { receipts = ["approval.reject with op.denied c1 reason=approver", "approval.approve with op.dispatching c2", "turn.cancel with turn.cancelling t1 cause=owner", "session.close with session.close_requested s1", "grant.revoke with grant.revoked s1 cause=owner, op.outcome_unknown c2 reason=revoked scope=local, session.stopping s1 cause=revoked, steer.discarded st1 cause=stopped, turn.ended t1 reason=cancelled"] }
+
+[[step]]
+action = "op.acknowledge"
+input = { call = "c2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "unavailable", reason = "not_quiesced" }
+expect = {}
+
+[[step]]
+action = "session.retry"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "unavailable", reason = "not_quiesced" }
+expect = {}
+
+[[step]]
+action = "session.abandon"
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.abandon"
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "observe.receipts"
+expect = { receipts = ["op.acknowledge with op.unknown_acknowledged c2", "session.retry with session.stopping s1 cause=retry", "session.abandon with session.abandoned s1 processes=may_be_running"] }

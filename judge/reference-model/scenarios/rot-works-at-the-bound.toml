@@ -1,0 +1,48 @@
+format = 1
+id = "rot-works-at-the-bound"
+row = "ROT-allowed"
+title = "A rotation works when the store is at its bound"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.close"
+input = { session = "s1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { session = "s1", result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+# The store really is full.
+[[step]]
+action = "budget.cap"
+input = { value = 5 }
+expect = { reply = "capacity" }
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "ok" }
+
+# The new generation is in force.
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "none" }

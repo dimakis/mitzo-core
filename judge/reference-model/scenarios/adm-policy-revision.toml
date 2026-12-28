@@ -1,0 +1,60 @@
+format = 1
+id = "adm-policy-revision"
+row = "ADM-6-stale"
+title = "A submit or a steer that names the policy revision it was decided under is stale once that has changed"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1", policy = "before" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st2", policy = "current" }
+expect = { reply = "ok", sent = ["harness steer st2"] }
+
+[[step]]
+action = "harness.input"
+input = { input = "st2", event = "queued" }
+expect = {}
+
+[[step]]
+action = "harness.input"
+input = { input = "st2", event = "completed" }
+expect = {}
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+# The grant's overrides are part of the policy.
+[[step]]
+action = "session.overrides"
+input = { tools = ["mitzo.note"] }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", policy = "before" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t3", policy = "current" }
+expect = { reply = "ok", sent = ["harness prompt t3"] }

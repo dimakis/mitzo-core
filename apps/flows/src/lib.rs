@@ -2,12 +2,15 @@
 //! against `schemas/flows/v1`, write its canonical form and digest, and
 //! show the change between two versions with widening changes marked.
 //!
-//! This is slices 2, 4a and 5 of that document's section 11. It also holds
-//! the step machine ([`machine`]), which decides a run's next actions as a
-//! pure function of its definition and recorded events, and recipe
-//! assembly ([`recipe`]), which builds a role step's context at the step's
-//! exact head under the recipe's byte cap. Neither keeps storage or sends
-//! anything: the run ledger and the runner are other slices.
+//! This is slices 2, 4a, 4b and 5 of that document's section 11. It also
+//! holds the step machine ([`machine`]), which decides a run's next actions
+//! as a pure function of its definition and recorded events; the run
+//! ledger ([`ledger`]), a durable record of each run on the `journal`
+//! crate; the runner's outside actions with their intents and recovery
+//! ([`runner`]), against narrow interfaces to the inbox, the kernel and
+//! pull-request watch; and recipe assembly ([`recipe`]), which builds a
+//! role step's context at the step's exact head under the recipe's byte
+//! cap.
 //!
 //! ```text
 //! TOML ─► parse (schema layer) ─► validate (the validator's rules,
@@ -18,12 +21,14 @@
 mod canonical;
 mod definition;
 mod diff;
+pub mod ledger;
 pub mod lists;
 pub mod machine;
 mod parse;
 pub mod recipe;
 mod report;
 mod rules;
+pub mod runner;
 
 pub use canonical::{canonical, digest, digest_of};
 pub use definition::*;

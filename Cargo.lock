@@ -879,6 +879,7 @@ dependencies = [
  "mitzo-harness",
  "mitzo-protocol-support",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -913,6 +914,7 @@ name = "mitzo-flows"
 version = "0.0.0"
 dependencies = [
  "mitzo-crypto-provider",
+ "mitzo-journal",
  "serde_json",
  "toml",
 ]
@@ -1052,6 +1054,22 @@ version = "0.0.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "mitzo-services"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "libc",
+ "mitzo-client-events",
+ "mitzo-client-transport",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-postgres",
+ "tower",
 ]
 
 [[package]]

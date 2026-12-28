@@ -1,0 +1,98 @@
+format = 1
+id = "ev-login-ends-in-a-turn"
+row = "EV-login-expiry"
+title = "The owner's client can no longer authenticate: the turn and its approval go on, and a new login answers it"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "client.connect"
+input = { connection = "phone", credential = "owner" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "event.subscribe"
+input = { subscription = "live", connection = "phone", after = "head" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "observe.delivered"
+input = { subscription = "live" }
+expect = { events = ["op.proposed c1 tool=Bash", "op.awaiting_approval c1"] }
+
+[[step]]
+action = "event.read"
+input = { connection = "phone", after = "start", keep = "a" }
+
+[[step]]
+action = "credential.add"
+input = { credential = "owner-2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "credential.remove"
+input = { credential = "owner" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1", connection = "phone" }
+expect = { reply = "disconnected" }
+
+[[step]]
+action = "event.read"
+input = { connection = "phone", after = "a" }
+expect = { reply = "disconnected" }
+
+[[step]]
+action = "client.connect"
+input = { connection = "phone-2", credential = "owner" }
+expect = { reply = "unauthenticated" }
+
+[[step]]
+action = "event.subscribe"
+input = { subscription = "none", connection = "phone-2", after = "a" }
+expect = { reply = "unauthenticated" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Read" }
+expect = { sent = ["harness allow c2 hook"] }
+
+# Its connection has closed, so nothing more is delivered on it.
+[[step]]
+action = "observe.delivered"
+input = { subscription = "live" }
+expect = { events = [] }
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "running" }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "awaiting_approval" }
+
+[[step]]
+action = "client.connect"
+input = { connection = "phone-3", credential = "owner-2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "event.read"
+input = { connection = "phone-3", after = "a" }
+expect = { events = ["op.proposed c2 tool=Read", "op.dispatching c2"] }
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1", connection = "phone-3" }
+expect = { reply = "ok", sent = ["harness allow c1 hook"] }

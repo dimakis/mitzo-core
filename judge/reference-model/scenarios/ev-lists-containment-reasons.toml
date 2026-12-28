@@ -1,0 +1,66 @@
+format = 1
+id = "ev-lists-containment-reasons"
+row = "EV-closed-lists"
+title = "Whatever the containment scan found, a session's reason is one of the closed list"
+
+[[step]]
+action = "start"
+input = { session = "s1", turn = "t1" }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2" }
+
+[[step]]
+action = "start"
+input = { session = "s3", turn = "t3" }
+
+[[step]]
+action = "harness.exit"
+input = { session = "s1" }
+expect = {}
+
+[[step]]
+action = "harness.exit"
+input = { session = "s2" }
+expect = {}
+
+[[step]]
+action = "event.read"
+input = { after = "start", keep = "a" }
+
+[[step]]
+action = "containment.report"
+input = { session = "s1", result = "unavailable", reason = "not_quiesced" }
+expect = {}
+
+[[step]]
+action = "containment.report"
+input = { session = "s2", result = "unavailable", reason = "membership_unknown" }
+expect = {}
+
+[[step]]
+action = "event.read"
+input = { after = "a", keep = "b" }
+expect = { events = [
+  "session.unavailable s1 reason=not_quiesced",
+  "session.unavailable s2 reason=membership_unknown",
+] }
+
+[[step]]
+action = "kernel.restart"
+input = { unavailable = ["s3"] }
+expect = { reply = "ok" }
+
+[[step]]
+action = "event.read"
+input = { session = "s3", groups = ["session"], after = "b" }
+
+[[step]]
+action = "kernel.restart"
+input = { self_test = false }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.outside_lists"
+expect = { events = [] }

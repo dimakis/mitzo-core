@@ -209,4 +209,379 @@ faults! {
     /// The code table: a patch that puts a seed onto a pending `resume` is
     /// checked after step 6, so a stale command is not `invalid`.
     StaleBeforeInvalidPatch,
+    /// Row 1a and trace F7: a proposal is admitted though the store has no
+    /// room for its operation.
+    ProposalIgnoresCapacity,
+    /// Row 1a: `capacity` is given before `limit`.
+    CapacityBeforeLimit,
+    /// Section 3.10, the reserve: an operation is asked for more than the
+    /// formula, so the kernel answers `capacity` when there is room.
+    OperationOvercharged,
+    /// Section 3.10, the reserve: the configured number of query answers is
+    /// left out of an operation's allowance.
+    ReserveForgetsQueryAnswers,
+    /// Section 3.10, the reserve: a turn that waits for no launch is charged
+    /// a waiting record.
+    TurnAlwaysPaysWaiting,
+    /// Section 3.10, the reserve: a turn's content is not paid for when the
+    /// turn is admitted.
+    TurnContentUnpaid,
+    /// Section 3.10, the reserve: a launch is not paid for when the session
+    /// opens or reopens.
+    LaunchUnpaid,
+    /// Row T10: a left-over steer becomes a turn that cannot be paid for.
+    SteerTurnUnpaid,
+    /// Section 3.10, the reserve: a steer is admitted at the bound.
+    SteerUnpaid,
+    /// Section 3.6, step 9: a mode change, an override change, a restart or
+    /// a budget change is admitted at the bound, using space set aside for
+    /// admitted work.
+    CommandUsesReserve,
+    /// Trace F6: a cancel, a close, a revocation and the other commands that
+    /// create no work need free space.
+    ControlNeedsFreeSpace,
+    /// Row S7: retries of containment have no limit.
+    RetriesUnbounded,
+    /// Section 3.6: `capacity` (step 9) is decided before the session's
+    /// state (step 7).
+    CapacityBeforeState,
+    /// Section 3.6: `capacity` (step 9) is decided before the duplicate
+    /// check (step 4).
+    CapacityBeforeDuplicate,
+    /// Section 3.10: further starts are not paid for in advance.
+    StartsNotPaidFor,
+    /// Section 3.10: a start that cannot pay for its recovery pass goes on.
+    UnpaidStartGoesOn,
+    /// Section 3.10: a finished operation keeps its unused reservation.
+    OperationKeepsReserve,
+    /// Section 3.10: an ended turn keeps its unused reservation.
+    TurnKeepsReserve,
+    /// Section 3.10: a closed or abandoned session, and its launches, keep
+    /// their unused reservations.
+    SessionKeepsReserve,
+    /// Section 3.10: an abandoned session is still counted in every further
+    /// start's recovery pass.
+    AbandonedCountsInStarts,
+    /// Section 3.10: an operation's reservation is given back when its
+    /// outcome becomes unknown, which is not a terminal state.
+    UnknownReleasesReserve,
+    /// Section 3.10: the reserve does not count receipts (revision 19).
+    ReceiptsNotCounted,
+    /// Section 3.6, step 10: a command's receipt is written in a step of its
+    /// own.
+    ReceiptInOwnStep,
+    /// Section 3.6: a refused command stores a receipt.
+    RefusalStoresReceipt,
+    /// Section 3.10, bounded records: a result over the bound is stored
+    /// whole.
+    ResultNotCut,
+    /// Section 3.10, bounded records: the harness gets a cut result with no
+    /// truncation notice.
+    TruncationNotTold,
+    /// Section 3.10, bounded records: a turn's content has no limit.
+    ContentUnbounded,
+    /// Section 3.10, bounded records: a turn cancelled at its content limit
+    /// ends `cancelled` instead of `limit`.
+    LimitEndsCancelled,
+    /// Section 3.10, what can be written about a finished thing: a result
+    /// for an acknowledged operation is recorded.
+    AcknowledgedReconciled,
+    /// Step R1: the outstanding markers of a closed session's launch are not
+    /// removed.
+    ClosedMarkersForgotten,
+    /// ROT-allowed: the log is rotated while a session is not `closed` or
+    /// `abandoned`.
+    RotationWithLiveSession,
+    /// ROT-allowed: the log is rotated while a provider still has an
+    /// operation.
+    RotationStrandsOperation,
+    /// ROT-allowed: the log is rotated while an unknown outcome is not
+    /// acknowledged.
+    RotationStrandsUnknown,
+    /// ROT-allowed: the log is rotated while a closed session's markers are
+    /// not recorded removed. Revision 21 (R40) added the condition.
+    RotationForgetsOwedMarkers,
+    /// Section 3.10: a rotation is refused when the store is at its bound.
+    RotationNeedsFreeSpace,
+    /// ROT-command: a rotation that names an older generation rotates again.
+    RotationIgnoresGeneration,
+    /// ROT-command: `busy` (step 7) is decided before `stale` (step 6).
+    RotationBusyBeforeStale,
+    /// ROT-command: a rotation stores a receipt.
+    RotationStoresReceipt,
+    /// ROT-carried: the new generation's first record names the digest of
+    /// another record than the old generation's last.
+    RotatedDigestWrong,
+    /// ROT-carried: the carried records are a durable step of their own, so
+    /// a crash can leave a generation without them.
+    CarriedInOwnStep,
+    /// ROT-carried: abandoned sessions are not carried.
+    AbandonedNotCarried,
+    /// ROT-carried: an abandoned session is carried without its relay port,
+    /// so the port's quarantine ends.
+    CarriedWithoutPort,
+    /// ROT-carried: what one rotation carried, the next does not.
+    CarriedOnlyOnce,
+    /// ROT-carried: the next session ID is not carried, so a new session gets
+    /// an old one's. Revision 21 (R41) added it to the list.
+    SessionIdNotCarried,
+    /// ROT-epoch-history: the epoch in force is not carried.
+    EpochNotCarried,
+    /// ROT-cap-history: the daily cap is not carried.
+    CapNotCarried,
+    /// ROT-cap-history: the day's count is not carried.
+    DayCountNotCarried,
+    /// ROT-cap-history: the count is carried to the day of the rotation, not
+    /// the day it was charged to.
+    CarriedDayIsToday,
+    /// ROT-cap-history: a start does not add its allowance to a carried
+    /// count.
+    CarriedCountNoAllowance,
+    /// ROT-cap-history: a rotation adds a start's allowance to the count,
+    /// though the kernel did not restart.
+    RotationAddsAllowance,
+    /// ROT-not-carried: a command naming an older generation is admitted.
+    CommandIgnoresGeneration,
+    /// ROT-not-carried: a message about an operation of an older generation
+    /// is a violation.
+    EarlierGenerationIsViolation,
+    /// ADM-1: a caller that did not authenticate is told that a command ID
+    /// exists.
+    UnauthenticatedLearnsId,
+    /// ADM-2 and ADM-3: the caller's role is checked before the schema.
+    RoleBeforeSchema,
+    /// ADM-2: a command ID over 256 bytes is accepted (R3).
+    LongIdAccepted,
+    /// ADM-3: a duplicate gets its receipt before its caller's role is
+    /// checked.
+    DuplicateBeforeRole,
+    /// ADM-4: a command sent again with the same ID is admitted again.
+    DuplicateAdmitted,
+    /// ADM-4: `stale` (step 6) is decided before the duplicate check.
+    StaleBeforeDuplicate,
+    /// ADM-4 and ADM-10: a restart loses the deduplication records.
+    DuplicatesForgottenAtRestart,
+    /// ADM-5: the same ID with another payload gets the original receipt.
+    MismatchGetsReceipt,
+    /// ADM-5: `stale` (step 6) is decided before `mismatch` (step 5).
+    StaleBeforeMismatch,
+    /// ADM-6: a command that names an older session revision is admitted.
+    OldRevisionAccepted,
+    /// ADM-6: a submit or a steer that names an older policy revision is
+    /// admitted.
+    OldPolicyAccepted,
+    /// ADM-6: the session's state (step 7) is decided before `stale`.
+    StateBeforeStale,
+    /// ADM-7: `no_effect` is stored as a receipt, so a retry gets it after
+    /// the session has moved on.
+    NoEffectStoresReceipt,
+    /// ADM-8: `revoked` (step 8) is decided before the session's state (step
+    /// 7).
+    RevokedBeforeState,
+    /// ADM-8: an act of the owner's own is refused on a session whose grant
+    /// is revoked.
+    RevokedRefusesOwnersActs,
+    /// ADM-10: a command whose record could not be written is reported as
+    /// done.
+    ReceiptBeforeDurable,
+    /// ADM-10: a refusal is remembered under the command's ID, so the same
+    /// command sent again is not decided again.
+    RefusalUsesUpId,
+    /// ADM-scope: a command ID is unique in the installation, not in its
+    /// session.
+    OneScopeForEveryId,
+    /// ADM-grant-not-login: a client's going away revokes the grants.
+    ClientGoneRevokes,
+    /// ADM-grant-not-login and row S4: a grant's own expiry does nothing.
+    GrantExpiryIgnored,
+    /// ADM-grant-not-login and row T7: a turn stopped by its grant's expiry
+    /// ends `failed` rather than `cancelled`.
+    ExpiredTurnFails,
+    /// ADM-credentials: a connection made with a removed credential stays.
+    RemovedCredentialKeepsConnections,
+    /// ADM-credentials: a removed credential still authenticates.
+    RemovedCredentialAccepted,
+    /// UNK-display: an unknown message in a display-only envelope is a
+    /// violation.
+    UnknownDisplayIsViolation,
+    /// UNK-harness: an unknown message outside a display-only envelope is
+    /// dropped and counted.
+    UnknownMessageDropped,
+    /// UNK-provider: a message tied to one operation makes every operation
+    /// of the connection unknown.
+    ViolationReachesEveryOperation,
+    /// UNK-provider: a message that cannot be read makes operations
+    /// dispatched on an earlier connection unknown too.
+    ViolationReachesEarlierConnection,
+    /// UNK-provider and row 29: a provider's result for an invoke still at
+    /// the gate gets a violation record, and its connection is kept.
+    EarlyResultKeepsConnection,
+    /// UNK-client: an invalid command closes its sender's connection.
+    InvalidClosesConnection,
+    /// LIM-approvals and LIM-in-flight: the limits are counted across
+    /// sessions.
+    LimitsAcrossSessions,
+    /// LIM-steers: the limit is counted across the session's turns.
+    SteerLimitPerSession,
+    /// LIM-retries: a new launch gives the session its retries again.
+    RetriesPerLaunch,
+    /// LIM-queries: the query answers are counted across the session's
+    /// operations.
+    QueryLimitPerSession,
+    /// LIM-content: the content limit is counted across the session's turns.
+    ContentLimitPerSession,
+    /// LIM-content: a prompt, a seed or a steer has no limit.
+    PromptUnbounded,
+    /// LIM-native-pause: an approval pending in another session stops the
+    /// native deadline's clock.
+    AnyApprovalPausesTheClock,
+    /// GATE-order: a revocation is two steps, its record and then the stop.
+    RevocationInTwoSteps,
+    /// GATE-per-destination: one queue holds every destination's actions, so
+    /// one that does not read holds up the others.
+    OneQueueForEveryDestination,
+    /// GATE-handover and row 29: an in-band call cancelled before its invoke
+    /// left is recorded `withdrawn` rather than `in_band_cancelled`.
+    InBandCancelIsWithdrawal,
+    /// GATE-handover: recovery takes the queue's word that an action had not
+    /// left.
+    RecoveryTrustsTheQueue,
+    /// GATE-close: a close shuts the gate at once, so the interrupt never
+    /// leaves.
+    CloseShutsTheGate,
+    /// GATE-close: the relay goes on forwarding once the gate is closed.
+    RelayForwardsAfterGateCloses,
+    /// GATE-close-no-wait: a request to cancel that could not be handed over
+    /// at once is kept, and leaves after the gate was reported closed.
+    LastCancelLeavesLater,
+    /// GATE-revoke-receipt: a revocation is answered while its session's
+    /// gate is still open.
+    RevokedGateStaysOpen,
+    /// MODE-change: a change of mode applies from the next turn.
+    ModeWaitsForNextTurn,
+    /// MODE-change: a change of mode answers the approvals that wait.
+    ModeChangeAnswersPending,
+    /// MODE-change: a change to or from Ask ends the instance (revision 18's
+    /// rule).
+    ModeChangeRelaunches,
+    /// MODE-change and section 2: a change of mode moves the session
+    /// revision.
+    ModeChangeMovesRevision,
+    /// CLOCK-first: a message is applied before what was already due.
+    DueAfterStep,
+    /// CLOCK-first: what is due is not applied in time order.
+    DueOutOfOrder,
+    /// GATE-query: a provider is asked only about sessions whose gate is
+    /// open.
+    QueryNeedsOpenGate,
+    /// EV-read: a read after a cursor returns the event at the cursor again.
+    ReadRepeatsLast,
+    /// EV-read: a session filter lets installation events through.
+    FilterKeepsInstallation,
+    /// EV-read: a list of groups is ignored.
+    GroupsIgnored,
+    /// EV-read: `adapter.protocol_violation` is an installation event, so
+    /// its session's readers miss it.
+    ViolationNamesNoSession,
+    /// EV-read: a cursor past the head reads as "nothing more".
+    CursorAheadReadsEmpty,
+    /// EV-read: a cursor from before a rotation silently starts over at the
+    /// new generation.
+    RotatedCursorStartsOver,
+    /// EV-read: a client that was caught up when the rotation happened is
+    /// refused `history_rotated`.
+    RotationRefusesCaughtUp,
+    /// EV-read: a read from `start` serves the old generation.
+    OldGenerationServed,
+    /// EV-read: a read the kernel cannot make reads as "nothing more".
+    ReadFailureReadsEmpty,
+    /// EV-read: the owner's read of a session that does not exist is empty.
+    UnknownSessionReadsEmpty,
+    /// EV-read: an event carries the epoch of the kernel that serves it, not
+    /// of the one that wrote it.
+    EpochIsTheReaders,
+    /// EV-read: an event's `at` is when it was read.
+    AtIsWhenRead,
+    /// EV-read: an event carries the session revision from before its step.
+    RevisionBeforeStep,
+    /// EV-read: a session keeps its revision through recovery, so a command
+    /// written before the restart is not stale.
+    RecoveryKeepsRevision,
+    /// EV-subscribe: a subscription starts at the head, whatever its cursor.
+    SubscribeSkipsCatchUp,
+    /// EV-subscribe: the last event of the catch-up is delivered again when
+    /// the next is appended.
+    CatchUpRepeats,
+    /// EV-subscribe: a caller may hold any number of subscriptions.
+    SubscriptionsUnbounded,
+    /// EV-subscribe: a stop in good order ends subscriptions without a
+    /// reason.
+    ShutdownIsSilent,
+    /// EV-slow-subscriber: nothing leaves the send gate while a subscriber
+    /// does not read.
+    SlowSubscriberHoldsKernel,
+    /// EV-slow-subscriber: events that do not fit the buffer are skipped,
+    /// and the subscription goes on.
+    FullBufferSkips,
+    /// EV-slow-subscriber: a dropped subscriber is told to resume at the
+    /// head, past what it never got.
+    LaggedResumesAtHead,
+    /// EV-durable-first: an event is delivered before its record is durable.
+    DeliveredBeforeDurable,
+    /// EV-closed-lists: the containment scan's own diagnostic is recorded as
+    /// a session's reason.
+    DiagnosticAsReason,
+    /// EV-closed-lists: a command's receipt is shown to clients.
+    ReceiptIsAnEvent,
+    /// EV-closed-lists: the installation's day count is shown to clients.
+    DayCountIsAnEvent,
+    /// EV-closed-lists: a rotation's carried records are shown to clients.
+    CarriedRecordsAreEvents,
+    /// EV-who-reads: a service reads every session.
+    ServiceReadsEverySession,
+    /// EV-who-reads: the owner's grant of `deliver` also gives a read.
+    DeliverGivesRead,
+    /// EV-who-reads: a service reads installation events that configuration
+    /// does not allow it.
+    ServiceReadsInstallation,
+    /// EV-who-reads: a service is told whether a session it does not serve
+    /// exists.
+    ServiceLearnsSessionExists,
+    /// EV-who-reads: a provider reads the sessions its name serves.
+    ProviderReads,
+    /// EV-who-reads: a change of the read rules leaves subscriptions going.
+    RulesChangeKeepsSubscriptions,
+    /// EV-who-reads: a change of the read rules ends the owner's
+    /// subscriptions too.
+    RulesChangeEndsOwners,
+    /// EV-content: a service is shown `content` members.
+    ServiceReadsContent,
+    /// EV-content: a service is delivered `turn.content`.
+    ServiceReadsTurnContent,
+    /// EV-content: a service is shown the backend's launch parameters.
+    ServiceReadsLaunchParameters,
+    /// EV-command-id: only one record of a command's step carries its ID.
+    CommandIdOnOneRecord,
+    /// EV-command-id: a step that a command did not write carries the ID of
+    /// the command being decided.
+    CommandIdOnLaterSteps,
+    /// EV-server-restart: the kernel cancels running turns when its last
+    /// client goes away.
+    LastClientGoneCancelsTurn,
+    /// EV-server-restart: a provider's going away cancels the turn that
+    /// waits for it.
+    ProviderGoneCancelsTurn,
+    /// EV-login-expiry: a closed connection's subscriptions go on being
+    /// delivered.
+    ClosedConnectionIsDelivered,
+    /// EV-login-expiry: the approvals that wait are dropped when a caller's
+    /// credential ends.
+    LoginEndDropsApprovals,
+    /// EV-needs-owner: an approval's event does not say when it expires.
+    ApprovalWithoutExpiry,
+    /// EV-needs-owner: an approval's event does not name the at-risk
+    /// operations it shows.
+    ApprovalWithoutAtRisk,
+    /// EV-needs-owner: a failed self-test is not in the log.
+    SelfTestNotAnEvent,
 }

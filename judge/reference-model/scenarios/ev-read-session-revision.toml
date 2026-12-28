@@ -1,0 +1,56 @@
+format = 1
+id = "ev-read-session-revision"
+row = "EV-read"
+title = "An event carries its session's revision after the step, which is the revision a later command names"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "event.read"
+input = { session = "s1", after = "start", keep = "a" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", seen = "a" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "event.read"
+input = { session = "s1", after = "a", keep = "b" }
+expect = { events = ["turn.ended t1 reason=completed"] }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", seen = "b" }
+expect = { reply = "ok", sent = ["harness prompt t2"] }
+
+[[step]]
+action = "event.read"
+input = { session = "s1", after = "b", keep = "c" }
+expect = { events = ["turn.started t2 origin=owner"] }
+
+# Recovery ends the turn, so what the client saw before the crash is old, and
+# recovery's own events carry the new revision.
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t3", seen = "c" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "event.read"
+input = { session = "s1", after = "c", keep = "d" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t3", seen = "d" }
+expect = { reply = "ok" }

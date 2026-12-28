@@ -1,0 +1,94 @@
+format = 1
+id = "f6-control-commands-paid-in-advance"
+row = "F6"
+title = "Approval answers, acknowledgements, retries and an abandonment also succeed at the bound: each was paid for by the thing it acts on"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "approval.reject"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["harness deny c1 hook approver"] }
+
+# Whatever an ended operation gave back is taken away again.
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "approval.approve"
+input = { call = "c2" }
+expect = { reply = "ok", sent = ["harness allow c2 hook"] }
+
+# The harness is lost with c2 in flight, so its outcome is unknown.
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "containment.report"
+input = { result = "unavailable", reason = "not_quiesced" }
+expect = {}
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "op.acknowledge"
+input = { call = "c2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "session.retry"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "unavailable", reason = "not_quiesced" }
+expect = {}
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "session.abandon"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.denied c1 reason=approver"], ["op.dispatching c2"], ["op.cancelled c3 reason=session_stopped", "op.outcome_unknown c2 reason=harness_lost scope=local", "session.stopping s1 cause=harness_lost", "turn.ended t1 reason=failed"], ["session.unavailable s1 reason=not_quiesced"], ["op.unknown_acknowledged c2"], ["session.stopping s1 cause=retry"], ["session.unavailable s1 reason=not_quiesced"], ["session.abandoned s1 processes=may_be_running"]] }

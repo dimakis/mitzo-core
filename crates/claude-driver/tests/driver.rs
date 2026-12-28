@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use mitzo_claude_driver::{Diagnostic, Driver, DriverConfig, InstanceIo, KernelGone, KernelSink};
-use mitzo_harness::LaunchPlan;
+use mitzo_harness::{InBandTool, LaunchPlan, ToolFunction};
 use mitzo_kernel::ids::{InstanceNo, SessionId, ToolName, TurnId};
 use mitzo_kernel::op::ReportKind;
 use mitzo_kernel::ports::{
@@ -164,14 +164,20 @@ fn plan() -> LaunchPlan {
         files: vec![],
         tools: vec![],
         in_band: vec![],
+        instructions: None,
+        resume: None,
     }
 }
 
 impl Claude {
     /// An instance attached, its `initialize` written and not yet answered.
     fn attached(queue: usize) -> Self {
+        Self::attached_with(plan(), queue)
+    }
+
+    fn attached_with(plan: LaunchPlan, queue: usize) -> Self {
         let kernel = Arc::new(Kernel::default());
-        let mut cfg = DriverConfig::new(plan());
+        let mut cfg = DriverConfig::new(plan);
         cfg.queue = queue;
         let driver = Driver::new(cfg, kernel.clone());
         let (read, out) = std::io::pipe().unwrap();
@@ -197,7 +203,11 @@ impl Claude {
 
     /// An instance whose handshake is complete.
     fn ready() -> Self {
-        let mut c = Self::attached(64);
+        Self::ready_with(plan())
+    }
+
+    fn ready_with(plan: LaunchPlan) -> Self {
+        let mut c = Self::attached_with(plan, 64);
         c.say(
             json!({"type": "control_response", "response": {"subtype": "success",
             "request_id": "mitzo-initialize",
@@ -364,6 +374,87 @@ fn a_turn_runs_end_to_end_by_the_kernels_identifier() {
     c.out = None;
     assert_eq!(c.kernel.event(10), HarnessEvent::Exited);
     c.until_detached();
+}
+
+/// The kernel hears a Mitzo tool by the one name its manifest has, on every
+/// route. Only a tool of the launch's plan loses the harness's prefix: any
+/// other keeps it, so it is never taken for a native tool or another's.
+#[test]
+fn a_mitzo_tool_has_one_name_on_every_route() {
+    let mut c = Claude::ready_with(LaunchPlan {
+        in_band: vec![InBandTool {
+            function: ToolFunction::MitzoInBand,
+            name: "work_update".into(),
+            description: "Updates a work item.".into(),
+            input_schema: json!({"type": "object"}),
+        }],
+        ..plan()
+    });
+    let args = json!({"note": "n"});
+    let mut n = 1;
+    for (said, heard) in [
+        ("mcp__mitzo__work_update", "work_update"),
+        ("mcp__mitzo__Bash", "mcp__mitzo__Bash"),
+        ("mcp__mitzo__work_update_all", "mcp__mitzo__work_update_all"),
+        (
+            "mcp__mitzo__mcp__mitzo__work_update",
+            "mcp__mitzo__mcp__mitzo__work_update",
+        ),
+        ("mcp__other__work_update", "mcp__other__work_update"),
+        ("Bash", "Bash"),
+    ] {
+        let (call, tool) = (format!("toolu_{n}"), ToolName::new(heard));
+        c.say(
+            json!({"type": "control_request", "request_id": format!("h-{n}"), "request": {
+            "subtype": "hook_callback", "callback_id": "mitzo-gate", "tool_use_id": call,
+            "input": {"hook_event_name": "PreToolUse", "tool_name": said,
+                "tool_input": args, "tool_use_id": call}}}),
+        );
+        let hook = HarnessEvent::Hook {
+            tool_call: call.clone(),
+            tool: tool.clone(),
+            args: args.clone(),
+        };
+        n += 1;
+        assert_eq!(c.kernel.event(n), hook, "{said}");
+        c.say(
+            json!({"type": "control_request", "request_id": format!("p-{n}"), "request": {
+            "subtype": "can_use_tool", "tool_name": said, "input": args,
+            "tool_use_id": call}}),
+        );
+        let permission = HarnessEvent::Permission {
+            tool_call: call,
+            tool,
+            args: args.clone(),
+        };
+        n += 1;
+        assert_eq!(c.kernel.event(n), permission, "{said}");
+    }
+    // The in-band server is Mitzo's own, so a call to it names no server.
+    for (said, heard) in [
+        ("work_update", "work_update"),
+        ("Bash", "mcp__mitzo__Bash"),
+        (
+            "mcp__mitzo__work_update",
+            "mcp__mitzo__mcp__mitzo__work_update",
+        ),
+    ] {
+        let call = format!("toolu_{n}");
+        c.say(
+            json!({"type": "control_request", "request_id": format!("m-{n}"), "request": {
+            "subtype": "mcp_message", "server_name": "mitzo", "message": {
+                "jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {
+                    "name": said, "arguments": args,
+                    "_meta": {"claudecode/toolUseId": call}}}}}),
+        );
+        let in_band = HarnessEvent::InBand {
+            call,
+            tool: ToolName::new(heard),
+            args: args.clone(),
+        };
+        n += 1;
+        assert_eq!(c.kernel.event(n), in_band, "{said}");
+    }
 }
 
 #[test]

@@ -1,0 +1,65 @@
+format = 1
+id = "rot-carries-again-what-was-carried"
+row = "ROT-carried"
+title = "A second rotation carries what the first one carried"
+
+[[step]]
+action = "budget.cap"
+input = { value = 50 }
+expect = { reply = "ok" }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "relay.ask"
+input = { session = "s1" }
+expect = { reply = "yes" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.restart"
+input = { session = "s1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { session = "s1", result = "unavailable" }
+expect = {}
+
+[[step]]
+action = "session.abandon"
+input = { session = "s1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["store.carried_abandoned s1 markers=same boot=same port=same", "store.carried_budget cap=50 day=0 count=1", "store.carried_epoch epoch=1 next_session_id=unused", "store.rotated generation=3 previous=last"]] }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "abandoned" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2"] }

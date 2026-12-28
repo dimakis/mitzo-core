@@ -345,8 +345,8 @@ impl Transport for DriverTransport {
                     Err(TrySendError::Disconnected(_)) => Delivery::Full,
                 }
             }
-            // This build has no provider connections: a provider's actions
-            // stay queued in the kernel's send gate.
+            // The driver has no provider connections: the daemon carries a
+            // provider's actions itself. Any that reach here stay queued.
             (Dest::Provider(_), _) => Delivery::Full,
             (Dest::Harness, Outbound::Provider(_)) => {
                 self.inner.diagnose(
@@ -618,7 +618,8 @@ impl Worker {
             }
             return Some(End::HandshakeFailed);
         }
-        let event = map::event(e).unwrap_or_else(|detail| HarnessEvent::Invalid { detail });
+        let event = map::event(e, &self.inner.cfg.plan.in_band)
+            .unwrap_or_else(|detail| HarnessEvent::Invalid { detail });
         if self.emit(event).is_err() {
             return Some(End::KernelGone);
         }

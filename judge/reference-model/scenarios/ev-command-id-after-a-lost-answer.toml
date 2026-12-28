@@ -1,0 +1,63 @@
+format = 1
+id = "ev-command-id-after-a-lost-answer"
+row = "EV-command-id"
+title = "A caller that lost the answer learns from the events whether its command was admitted"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "event.read"
+input = { session = "s1", after = "start", keep = "a" }
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "absent" }
+expect = {}
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto", id = "x1" }
+expect = { reply = "storage_failed" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "event.read"
+input = { session = "s1", after = "a", show = ["command"] }
+expect = { events = [] }
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "ack_lost" }
+expect = {}
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto", id = "x2" }
+expect = { reply = "storage_failed" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "event.read"
+input = { session = "s1", after = "a", show = ["command"] }
+expect = { events = ["[command=x2] session.mode_changed s1 mode=auto"] }

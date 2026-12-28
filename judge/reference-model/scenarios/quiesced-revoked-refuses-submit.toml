@@ -34,7 +34,7 @@ expect = { reply = "ok" }
 
 [[step]]
 action = "observe.log"
-expect = { steps = [["grant.revoked s1"]] }
+expect = { steps = [["grant.revoked s1 cause=owner"]] }
 
 [[step]]
 action = "turn.submit"
