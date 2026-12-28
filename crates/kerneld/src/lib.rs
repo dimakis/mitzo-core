@@ -23,5 +23,6 @@ pub mod events;
 pub mod nolauncher;
 mod providers;
 pub mod session;
+pub mod sink;
 pub mod source;
 pub mod state;

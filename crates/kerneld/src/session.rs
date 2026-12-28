@@ -21,7 +21,8 @@
 //!   binary that is not the configured build is refused at start.
 //! - **The launch manifest** `claude-code`: its accounts map, its
 //!   capabilities from the harness descriptor, and its tool table from the
-//!   plan's tools. Its digest covers all of it, with the two marks below.
+//!   plan's tools and the configured Mitzo tools ([`MitzoTool`]). Its digest
+//!   covers all of it, with the two marks below.
 //! - **A prototype, admitted on suite 4's hold.** Section 4.6 (decision D3)
 //!   lets a prototype carry the owner's own sessions before the release
 //!   gate: every suite but suite 3 passed, no network but the model relay,
@@ -54,17 +55,18 @@ use mitzo_admission::Timing;
 use mitzo_admission::claude::{ClaudeCode, DESCRIPTOR};
 use mitzo_crypto_provider::digest::sha256;
 use mitzo_harness::{
-    HarnessLauncher, LaunchInputs, LaunchPlan, LoginMode, RelayEndpoint, SessionDirs, ToolFunction,
+    HarnessLauncher, InBandTool, LaunchInputs, LaunchPlan, LoginMode, RelayEndpoint, SessionDirs,
+    ToolFunction,
 };
-use mitzo_kernel::ids::ToolName;
-use mitzo_kernel::policy::{ToolSpec, ToolTable};
+use mitzo_kernel::ids::{ProviderName, ToolName};
+use mitzo_kernel::policy::{Mark, ToolSpec, ToolTable};
 use mitzo_kernel::ports::{Capabilities, CredentialBlock, CredentialProfile, Manifest};
 use mitzo_kernel::record::Digest;
 use mitzo_launcher::{Program, RESERVED_ENV, RelaySetup};
 use mitzo_relay::{
     BaseUrl, Credential, CredentialKind, EnrolError, RelayConfig, RequestPolicy, Upstream,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The harness kind an open names for Claude Code (section 4.6).
 pub const HARNESS: &str = "claude-code";
@@ -126,9 +128,143 @@ pub struct HarnessSection {
     /// `shell`, `sub_agent`).
     #[serde(default)]
     pub tools: Vec<ToolFunction>,
+    /// Mitzo's own tools, each run by a provider (sections 3.2 and 3.11).
+    #[serde(default)]
+    pub mitzo_tools: Vec<MitzoTool>,
     /// Standing instructions, appended to the system prompt.
     #[serde(default)]
     pub instructions: Option<String>,
+}
+
+/// One of Mitzo's own tools: a row of the manifest's tool table, and what
+/// the harness tells the model of it. `docs/app.md`, section 3.11, has the
+/// rules for its name and description; [`check_mitzo_tools`] refuses what
+/// breaks one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MitzoTool {
+    /// The one name it has, for the kernel, its provider, an override and an
+    /// approval's expiry: an area and an action, such as `work_update`.
+    pub name: String,
+    /// The provider that runs it: one of `kerneld.json`'s `providers`.
+    pub provider: String,
+    /// Whether it changes anything.
+    pub class: ToolClass,
+    /// It asks the owner in every mode, and no override can name it
+    /// (decision V13).
+    #[serde(default)]
+    pub always_asks: bool,
+    /// Its provider may open a session for it (section 3.5). Such a tool
+    /// always asks, and has to say so.
+    #[serde(default)]
+    pub opens_session: bool,
+    /// What it does and when to use it, for the model.
+    pub description: String,
+    /// The JSON Schema of its arguments.
+    pub input_schema: serde_json::Value,
+}
+
+/// A Mitzo tool's class (section 3.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolClass {
+    /// It changes nothing, and is allowed in every mode.
+    ReadOnly,
+    /// It changes something.
+    Effectful,
+}
+
+impl MitzoTool {
+    fn spec(&self) -> ToolSpec {
+        let provider = ProviderName::new(self.provider.clone());
+        match self.class {
+            ToolClass::ReadOnly => ToolSpec::MitzoReadOnly { provider },
+            ToolClass::Effectful => ToolSpec::MitzoEffectful {
+                provider,
+                mark: match (self.opens_session, self.always_asks) {
+                    (true, _) => Mark::OpensSession,
+                    (false, true) => Mark::AlwaysAsks,
+                    (false, false) => Mark::None,
+                },
+            },
+        }
+    }
+
+    fn in_band(&self) -> InBandTool {
+        InBandTool {
+            function: ToolFunction::MitzoInBand,
+            name: self.name.clone(),
+            description: self.description.clone(),
+            input_schema: self.input_schema.clone(),
+        }
+    }
+
+    /// What breaks a rule of its own, if anything does.
+    fn fault(&self) -> Option<String> {
+        if !named_area_and_action(&self.name) {
+            return Some("the name is not <area>_<action> in lower-case letters and _".into());
+        }
+        if self.name.len() > TOOL_NAME_MAX {
+            return Some(format!("the name is over {TOOL_NAME_MAX} characters"));
+        }
+        let long = self.description.chars().count() > TOOL_DESCRIPTION_MAX;
+        if long || self.description.trim().is_empty() {
+            return Some(format!(
+                "the description is empty or over {TOOL_DESCRIPTION_MAX} characters"
+            ));
+        }
+        if self.input_schema["type"] != "object" {
+            return Some("input_schema is not the schema of an object".into());
+        }
+        if self.opens_session && !self.always_asks {
+            return Some("a tool that opens a session must always ask".into());
+        }
+        if self.class == ToolClass::ReadOnly && self.always_asks {
+            return Some("a read-only tool carries no mark".into());
+        }
+        None
+    }
+}
+
+/// The longest name of a Mitzo tool. The model API takes 64 characters, and
+/// Claude Code puts `mcp__mitzo__` before the name.
+const TOOL_NAME_MAX: usize = 52;
+
+/// The longest description of a Mitzo tool (`docs/app.md`, section 3.11).
+const TOOL_DESCRIPTION_MAX: usize = 300;
+
+/// Rule 1 of `docs/app.md`, section 3.11: words of lower-case letters with
+/// one `_` between them, and at least two of them.
+fn named_area_and_action(name: &str) -> bool {
+    let mut words = name.split('_');
+    let well_formed = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase());
+    words.clone().count() > 1 && words.all(well_formed)
+}
+
+/// Checks the configured Mitzo tools before anything is built from them:
+/// each one's own rules, that no name comes twice, and that each provider is
+/// one of `providers`, without which no call of the tool could ever run.
+///
+/// A name in this form is never a native tool's: those start with a capital
+/// ([`tool_table`] refuses a name that is there already all the same).
+pub fn check_mitzo_tools(
+    tools: &[MitzoTool],
+    providers: &BTreeSet<ProviderName>,
+) -> Result<(), String> {
+    let mut names = BTreeSet::new();
+    for t in tools {
+        let fault = t.fault().or_else(|| {
+            if !names.insert(&t.name) {
+                return Some("the name is listed twice".into());
+            }
+            let known = providers.contains(&ProviderName::new(t.provider.clone()));
+            (!known).then(|| format!("provider {:?} is not one of `providers`", t.provider))
+        });
+        if let Some(why) = fault {
+            return Err(format!("launcher.harness.mitzo_tools: {:?}: {why}", t.name));
+        }
+    }
+    Ok(())
 }
 
 /// Each session's relay.
@@ -207,7 +343,7 @@ pub fn plan(h: &HarnessSection, provider_deadline_ms: u64) -> Result<LaunchPlan,
         },
         model: h.model.clone(),
         tools: h.tools.clone(),
-        in_band: Vec::new(),
+        in_band: h.mitzo_tools.iter().map(MitzoTool::in_band).collect(),
         in_band_timeout: in_band_timeout(provider_deadline_ms),
         instructions: h.instructions.clone(),
         login_mode: LoginMode::Key,
@@ -240,8 +376,10 @@ pub fn program(plan: &LaunchPlan, h: &HarnessSection) -> Result<Program, String>
     })
 }
 
-/// The tool table from the plan's tools, by the names the harness calls.
-pub fn tool_table(plan: &LaunchPlan) -> Result<ToolTable, String> {
+/// The tool table: the plan's native tools by the names the harness calls,
+/// and `mitzo_tools` by their configured names, which the driver gives the
+/// kernel in place of the harness's.
+pub fn tool_table(plan: &LaunchPlan, mitzo_tools: &[MitzoTool]) -> Result<ToolTable, String> {
     let mut table = ToolTable::new();
     for t in &plan.tools {
         let spec = match t.function {
@@ -251,26 +389,37 @@ pub fn tool_table(plan: &LaunchPlan) -> Result<ToolTable, String> {
             },
             ToolFunction::Shell => ToolSpec::NativeShell,
             ToolFunction::SubAgent => ToolSpec::NativeSubagentStart,
-            f @ (ToolFunction::MitzoInBand | ToolFunction::MitzoSearch) => {
-                return Err(format!(
-                    "{f:?}: this build has no provider connections for Mitzo tools"
-                ));
+            // From `mitzo_tools`, below.
+            ToolFunction::MitzoInBand => continue,
+            f @ ToolFunction::MitzoSearch => {
+                return Err(format!("{f:?}: tools are not loaded on demand yet"));
             }
         };
         table.insert(ToolName::new(t.name.clone()), spec);
+    }
+    for t in mitzo_tools {
+        if let Some(there) = table.insert(ToolName::new(t.name.clone()), t.spec()) {
+            return Err(format!("two tools are named {:?}: {there:?}", t.name));
+        }
     }
     Ok(table)
 }
 
 /// The `claude-code` manifest.
 pub fn manifest(plan: &LaunchPlan, h: &HarnessSection) -> Result<Manifest, String> {
-    let document = serde_json::json!({
+    let mut document = serde_json::json!({
         "harness": HARNESS,
         "version": DESCRIPTOR.version,
         "digest": h.digest,
         "argv": plan.argv,
         "env": plan.env,
     });
+    // What the model is told of each is in neither the arguments nor the
+    // tool table. Absent when there are none, so that an installation with
+    // no Mitzo tools keeps the digest it was admitted under.
+    if !h.mitzo_tools.is_empty() {
+        document["mitzo_tools"] = serde_json::json!(h.mitzo_tools);
+    }
     let document = Digest::of(
         &serde_json::to_vec(&document)
             .unwrap_or_else(|e| unreachable!("a manifest document encodes: {e}")),
@@ -289,7 +438,7 @@ pub fn manifest(plan: &LaunchPlan, h: &HarnessSection) -> Result<Manifest, Strin
         document,
         accounts,
         capabilities,
-        tool_table(plan)?,
+        tool_table(plan, &h.mitzo_tools)?,
         admitted_hold_ms(),
     )
     .prototype())
@@ -443,12 +592,15 @@ fn resolve_existing(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
-/// Builds everything the section names, checking the harness's digest.
+/// Builds everything the section names, checking the harness's digest and
+/// the Mitzo tools against the configured `providers`.
 pub fn prepare(
     s: &LauncherSection,
     data_dir: &Path,
+    providers: &BTreeSet<ProviderName>,
     provider_deadline_ms: u64,
 ) -> Result<Prepared, String> {
+    check_mitzo_tools(&s.harness.mitzo_tools, providers)?;
     if !s.harness.program.is_absolute() {
         return Err("launcher.harness.program must be absolute".into());
     }
@@ -488,118 +640,23 @@ pub use mac::effects;
 #[cfg(target_os = "macos")]
 mod mac {
     use std::path::{Path, PathBuf};
-    use std::sync::{Arc, OnceLock};
+    use std::sync::Arc;
     use std::time::Duration;
 
     use mitzo_claude_driver::{Driver, DriverConfig, InstanceIo, KernelSink};
-    use mitzo_kernel::admission::Refusal;
     use mitzo_kernel::ids::{InstanceNo, SessionId};
-    use mitzo_kernel::ports::{ContainOutcome, Dest, HarnessEvent, OsRandom};
+    use mitzo_kernel::ports::{ContainOutcome, OsRandom};
     use mitzo_launcher::{Launcher, LauncherConfig, Reporter, SessionIo};
 
     use super::{LauncherSection, Prepared};
     use crate::custodian::FileCustodian;
-    use crate::daemon::{Diagnostic, DiagnosticSink, Drive, Effects, EffectsFactory, KernelHandle};
-
-    /// Where reports go: the kernel's thread, once the daemon has made it.
-    struct Sink {
-        kernel: OnceLock<KernelHandle>,
-        diag: DiagnosticSink,
-    }
-
-    impl Sink {
-        fn diagnose(&self, code: &'static str, session: SessionId, detail: String) {
-            (self.diag)(Diagnostic {
-                stage: "session",
-                code,
-                session: Some(session.0.to_string()),
-                step: None,
-                detail,
-            });
-        }
-
-        /// Runs `f` on the kernel's thread; a refusal is reported.
-        fn drive(
-            &self,
-            session: SessionId,
-            what: &'static str,
-            f: impl FnOnce(
-                &mut mitzo_kernel::Kernel<mitzo_journal::FileStorage>,
-                u64,
-            ) -> Result<(), Refusal>
-            + Send
-            + 'static,
-        ) -> Result<(), ()> {
-            let Some(kernel) = self.kernel.get() else {
-                self.diagnose(
-                    "kernel_not_started",
-                    session,
-                    format!("{what} before the kernel started"),
-                );
-                return Err(());
-            };
-            let diag = Arc::clone(&self.diag);
-            let drive: Drive = Box::new(move |k, now| {
-                if let Err(r) = f(k, now) {
-                    diag(Diagnostic {
-                        stage: "session",
-                        code: "report_refused",
-                        session: Some(session.0.to_string()),
-                        step: None,
-                        detail: format!("{what}: {r:?}"),
-                    });
-                }
-            });
-            kernel.drive(drive).map_err(|_| {
-                self.diagnose("kernel_gone", session, format!("{what} not reported"));
-            })
-        }
-    }
-
-    impl KernelSink for Sink {
-        fn harness(
-            &self,
-            session: SessionId,
-            instance: InstanceNo,
-            event: HarnessEvent,
-        ) -> Result<(), mitzo_claude_driver::KernelGone> {
-            self.drive(session, "harness event", move |k, now| {
-                k.harness(session, instance, event, now)
-            })
-            .map_err(|()| mitzo_claude_driver::KernelGone)
-        }
-
-        fn transport_ready(
-            &self,
-            session: SessionId,
-        ) -> Result<(), mitzo_claude_driver::KernelGone> {
-            self.drive(session, "transport ready", move |k, now| {
-                // What is due goes first: nothing queued under a grant or
-                // before a deadline that has passed leaves.
-                k.tick(now)?;
-                k.transport_ready(session, &Dest::Harness)
-            })
-            .map_err(|()| mitzo_claude_driver::KernelGone)
-        }
-
-        fn diagnostic(&self, d: mitzo_claude_driver::Diagnostic) {
-            (self.diag)(Diagnostic {
-                stage: d.stage,
-                code: d.code,
-                session: d.session.map(|s| s.0.to_string()),
-                step: None,
-                detail: match d.instance {
-                    Some(i) => format!("instance {i}: {}", d.detail),
-                    None => d.detail,
-                },
-            });
-        }
-    }
+    use crate::daemon::{Diagnostic, DiagnosticSink, Effects, EffectsFactory, KernelHandle};
+    use crate::sink::HarnessSink;
 
     /// The launcher's reporter: the program's pipes go to the driver; the
     /// launch's outcome goes to the kernel.
     struct Reports {
-        sink: Arc<Sink>,
+        sink: Arc<HarnessSink>,
         driver: Driver,
     }
 
@@ -652,10 +709,7 @@ mod mac {
         data_dir: &Path,
         diag: DiagnosticSink,
     ) -> Result<EffectsFactory, String> {
-        let sink = Arc::new(Sink {
-            kernel: OnceLock::new(),
-            diag,
-        });
+        let sink = Arc::new(HarnessSink::new(diag));
         let driver = Driver::new(
             DriverConfig::new(prepared.plan),
             Arc::clone(&sink) as Arc<dyn KernelSink>,
@@ -681,15 +735,7 @@ mod mac {
         .map_err(|e| e.to_string())?;
         let data_dir = data_dir.to_owned();
         Ok(Box::new(move |kernel: KernelHandle| {
-            if sink.kernel.set(kernel).is_err() {
-                (sink.diag)(Diagnostic {
-                    stage: "session",
-                    code: "kernel_bound_twice",
-                    session: None,
-                    step: None,
-                    detail: String::new(),
-                });
-            }
+            sink.bind(kernel);
             Effects {
                 backend: Box::new(launcher),
                 transport: Box::new(driver.transport()),
@@ -715,6 +761,7 @@ mod tests {
             exec_roots: Vec::new(),
             read_roots: Vec::new(),
             tools: vec![ToolFunction::Read, ToolFunction::Edit, ToolFunction::Shell],
+            mitzo_tools: Vec::new(),
             instructions: None,
         }
     }
@@ -817,6 +864,228 @@ mod tests {
         );
     }
 
+    fn mitzo_tool() -> MitzoTool {
+        MitzoTool {
+            name: "work_update".into(),
+            provider: "services".into(),
+            class: ToolClass::Effectful,
+            always_asks: false,
+            opens_session: false,
+            description: "Updates a work item.".into(),
+            input_schema: serde_json::json!({"type": "object"}),
+        }
+    }
+
+    fn services() -> ProviderName {
+        ProviderName::new("services")
+    }
+
+    fn check(tools: &[MitzoTool]) -> Result<(), String> {
+        check_mitzo_tools(tools, &BTreeSet::from([services()]))
+    }
+
+    /// Section 3.11: each class and mark is the kernel's, under the
+    /// configured name, beside the native tools.
+    #[test]
+    fn the_tool_table_has_each_mitzo_tool_by_its_configured_name() {
+        let (_dir, p, d) = fake_program();
+        let mut h = harness(&p, &d);
+        let tool = |name: &str, class, always_asks, opens_session| MitzoTool {
+            name: name.into(),
+            class,
+            always_asks,
+            opens_session,
+            ..mitzo_tool()
+        };
+        h.mitzo_tools = vec![
+            tool("work_search", ToolClass::ReadOnly, false, false),
+            tool("work_update", ToolClass::Effectful, false, false),
+            tool("work_close", ToolClass::Effectful, true, false),
+            tool("seat_open", ToolClass::Effectful, true, true),
+        ];
+        check(&h.mitzo_tools).unwrap();
+        let m = manifest(&plan(&h, PROVIDER_DEADLINE_MS).unwrap(), &h).unwrap();
+        let effectful = |mark| ToolSpec::MitzoEffectful {
+            provider: services(),
+            mark,
+        };
+        for (name, spec) in [
+            (
+                "work_search",
+                ToolSpec::MitzoReadOnly {
+                    provider: services(),
+                },
+            ),
+            ("work_update", effectful(Mark::None)),
+            ("work_close", effectful(Mark::AlwaysAsks)),
+            ("seat_open", effectful(Mark::OpensSession)),
+            ("Bash", ToolSpec::NativeShell),
+        ] {
+            assert_eq!(m.tools().get(&ToolName::new(name)), Some(&spec), "{name}");
+        }
+        assert_eq!(m.tools().len(), 7, "{:?}", m.tools());
+    }
+
+    /// The digest covers all that is configured of a Mitzo tool, and is what
+    /// it was before there were any when none is configured.
+    #[test]
+    fn the_digest_covers_the_mitzo_tools_and_does_not_change_without_any() {
+        let (_dir, p, d) = fake_program();
+        let mut h = harness(&p, &d);
+        let made = |h: &HarnessSection| {
+            let plan = plan(h, PROVIDER_DEADLINE_MS).unwrap();
+            (manifest(&plan, h).unwrap(), plan)
+        };
+        let (none, plan) = made(&h);
+        let document = serde_json::json!({
+            "harness": HARNESS,
+            "version": DESCRIPTOR.version,
+            "digest": h.digest,
+            "argv": plan.argv,
+            "env": plan.env,
+        });
+        let before = Manifest::new(
+            Digest::of(&serde_json::to_vec(&document).unwrap()),
+            none.accounts().clone(),
+            none.capabilities(),
+            none.tools().clone(),
+            none.approval_hold_ms(),
+        )
+        .prototype();
+        assert_eq!(none.digest(), before.digest());
+
+        let mut digests = BTreeSet::from([none.digest().0]);
+        let one = mitzo_tool();
+        for t in [
+            one.clone(),
+            MitzoTool {
+                name: "work_close".into(),
+                ..one.clone()
+            },
+            MitzoTool {
+                provider: "other".into(),
+                ..one.clone()
+            },
+            MitzoTool {
+                class: ToolClass::ReadOnly,
+                ..one.clone()
+            },
+            MitzoTool {
+                always_asks: true,
+                ..one.clone()
+            },
+            MitzoTool {
+                always_asks: true,
+                opens_session: true,
+                ..one.clone()
+            },
+            MitzoTool {
+                description: "Another.".into(),
+                ..one.clone()
+            },
+            MitzoTool {
+                input_schema: serde_json::json!({"type": "object", "properties": {}}),
+                ..one
+            },
+        ] {
+            h.mitzo_tools = vec![t.clone()];
+            assert!(digests.insert(made(&h).0.digest().0), "not covered: {t:?}");
+        }
+    }
+
+    /// Rules 1 and 3 of `docs/app.md`, section 3.11, the seat's rule for a
+    /// tool that opens a session, and what the wire and the model API take.
+    #[test]
+    fn a_mitzo_tool_that_breaks_a_rule_is_refused_at_the_start() {
+        let refused = |why: &str, change: &dyn Fn(&mut MitzoTool)| {
+            let mut t = mitzo_tool();
+            change(&mut t);
+            let e = check(&[t]).unwrap_err();
+            assert!(e.contains(why), "{e}, not {why}");
+        };
+        for name in [
+            "",
+            "work",
+            "Bash",
+            "Work_update",
+            "work-update",
+            "work_update2",
+            "work__update",
+            "_work",
+            "work_",
+            "mcp__mitzo__work_update",
+            "work update",
+        ] {
+            refused("the name is not", &|t| t.name = name.into());
+        }
+        let longest = format!("work_{}", "a".repeat(47));
+        refused("over 52", &|t| t.name = format!("{longest}a"));
+        for description in [String::new(), " ".into(), "\u{e9}".repeat(301)] {
+            refused("description", &|t| t.description.clone_from(&description));
+        }
+        for schema in [serde_json::json!({}), serde_json::json!({"type": "string"})] {
+            refused("input_schema", &|t| t.input_schema = schema.clone());
+        }
+        refused("must always ask", &|t| t.opens_session = true);
+        refused("no mark", &|t| {
+            t.class = ToolClass::ReadOnly;
+            t.always_asks = true;
+        });
+        refused("not one of `providers`", &|t| t.provider = "other".into());
+        let twice = check(&[mitzo_tool(), mitzo_tool()]).unwrap_err();
+        assert!(twice.contains("listed twice"), "{twice}");
+
+        // At each bound it is taken, and with the prefix the name fits the
+        // model API's 64 characters.
+        let at_the_bounds = MitzoTool {
+            name: longest,
+            description: "\u{e9}".repeat(300),
+            ..mitzo_tool()
+        };
+        let full = mitzo_admission::claude::in_band_name(&at_the_bounds.name);
+        assert_eq!(full.len(), 64);
+        check(&[at_the_bounds]).unwrap();
+    }
+
+    /// A native tool's name is refused by its form. Were it not, the table
+    /// would still not take it.
+    #[test]
+    fn a_mitzo_tool_never_replaces_a_native_one() {
+        let (_dir, p, d) = fake_program();
+        let plan = plan(&harness(&p, &d), PROVIDER_DEADLINE_MS).unwrap();
+        let bash = MitzoTool {
+            name: "Bash".into(),
+            ..mitzo_tool()
+        };
+        let refused = tool_table(&plan, &[bash]).unwrap_err();
+        assert!(refused.contains("two tools are named"), "{refused}");
+    }
+
+    /// The marks have defaults; the class has none, so a tool that changes
+    /// something is never taken for read-only by omission.
+    #[test]
+    fn a_mitzo_tools_class_is_always_stated() {
+        let json = |class: &str| {
+            format!(
+                r#"{{"name": "work_update", "provider": "services", {class}
+                    "description": "Updates a work item.",
+                    "input_schema": {{"type": "object"}}}}"#
+            )
+        };
+        let t: MitzoTool = serde_json::from_str(&json(r#""class": "effectful","#)).unwrap();
+        assert_eq!(t, mitzo_tool());
+        for bad in [
+            "",
+            r#""class": "native","#,
+            r#""class": "effectful", "mark": 1,"#,
+        ] {
+            assert!(
+                serde_json::from_str::<MitzoTool>(&json(bad)).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
     #[test]
     fn a_binary_replaced_after_the_start_fails_each_later_launch() {
         let (_dir, p, d) = fake_program();
@@ -904,10 +1173,27 @@ mod tests {
             stderr_limit: 1,
         };
         assert!(
-            prepare(&section, data.path(), PROVIDER_DEADLINE_MS)
-                .unwrap_err()
-                .contains("outside")
+            prepare(
+                &section,
+                data.path(),
+                &BTreeSet::new(),
+                PROVIDER_DEADLINE_MS
+            )
+            .unwrap_err()
+            .contains("outside")
         );
+
+        // A Mitzo tool whose provider is not configured stops the start.
+        let mut unprovided = section.clone();
+        unprovided.harness.mitzo_tools = vec![mitzo_tool()];
+        let refused = prepare(
+            &unprovided,
+            data.path(),
+            &BTreeSet::new(),
+            PROVIDER_DEADLINE_MS,
+        )
+        .unwrap_err();
+        assert!(refused.contains("providers"), "{refused}");
 
         // Named through a symlink (macOS's /var is one), with the root not
         // made yet: still inside.
@@ -916,16 +1202,23 @@ mod tests {
         std::os::unix::fs::symlink(data.path(), &link).unwrap();
         let mut through_link = section.clone();
         through_link.root = link.join("launcher").join("not-yet");
-        let refused = prepare(&through_link, data.path(), PROVIDER_DEADLINE_MS).unwrap_err();
+        let refused = prepare(
+            &through_link,
+            data.path(),
+            &BTreeSet::new(),
+            PROVIDER_DEADLINE_MS,
+        )
+        .unwrap_err();
         assert!(refused.contains("outside"), "{refused}");
-        let refused = prepare(&section, &link, PROVIDER_DEADLINE_MS).unwrap_err();
+        let refused = prepare(&section, &link, &BTreeSet::new(), PROVIDER_DEADLINE_MS).unwrap_err();
         assert!(refused.contains("outside"), "{refused}");
 
         // In a shared temporary directory, where containment lets no
         // session write.
         let mut in_tmp = section.clone();
         in_tmp.root = PathBuf::from(mitzo_containment::profile::SHARED_TMP[0]).join("x-launcher");
-        let refused = prepare(&in_tmp, data.path(), PROVIDER_DEADLINE_MS).unwrap_err();
+        let refused =
+            prepare(&in_tmp, data.path(), &BTreeSet::new(), PROVIDER_DEADLINE_MS).unwrap_err();
         assert!(refused.contains("shared temporary"), "{refused}");
     }
 
