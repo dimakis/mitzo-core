@@ -878,6 +878,8 @@ dependencies = [
  "mitzo-codex-protocol",
  "mitzo-harness",
  "mitzo-protocol-support",
+ "mitzo-relay",
+ "mitzo-session-harness",
  "serde_json",
  "tempfile",
 ]

@@ -62,7 +62,7 @@ use mitzo_containment::profile::AgentProfile;
 use mitzo_containment::terminate::EndPolicy;
 pub use mitzo_harness::{RelayDelivery, RelayEndpoint};
 use mitzo_relay::{
-    AccessLog, AccessRecord, Credential, CredentialKind, MemoryLog, Relay, RelayConfig,
+    AccessLog, AccessRecord, Credential, CredentialKind, MemoryLog, Provider, Relay, RelayConfig,
     RelayHandle, RequestPolicy, StandIn,
 };
 
@@ -405,8 +405,14 @@ impl Plumbing {
             .map_err(|e| HarnessError::Setup("stub upstream", e.to_string()))?;
         let stand_in = StandIn::generate()
             .map_err(|_| HarnessError::Setup("stand-in", "random generation failed".into()))?;
+        // The provider's own kind of key: a relay refuses one its provider
+        // does not take.
+        let kind = match policy.provider {
+            Provider::AnthropicMessages => CredentialKind::AnthropicApiKey,
+            Provider::OpenAiChat | Provider::OpenAiResponses => CredentialKind::OpenAiApiKey,
+        };
         let credential = Credential::enrol(
-            CredentialKind::AnthropicApiKey,
+            kind,
             STUB_CREDENTIAL.as_bytes(),
             None,
             std::time::SystemTime::now(),
