@@ -302,10 +302,10 @@ closed list of seventeen, each with its own members:
 |---|---|---|
 | `session.open` | `config`; `opened_for` (a provider's only); `serves` (the owner's only) | S1 |
 | `session.serve` | `session`, `name`, `deliver`, `restart` (the owner's only; no revision) | 3.5 |
-| `session.set_mode` | `session`, `expect`, `mode` | 3.9 |
-| `session.set_overrides` | `session`, `expect`, `tools` | 3.11 |
+| `session.set_mode` | `session`, `expect_policy`, `mode` | 3.6 step 6, 3.9 |
+| `session.set_overrides` | `session`, `expect_policy`, `tools` | 3.6 step 6, 3.11 |
 | `session.close` | `session`, `expect` | S3, S4, S9 |
-| `session.revoke` | `session`, `expect` | S3, S4 |
+| `session.revoke` | `session` (no revision) | 3.6 step 6, S3, S4 |
 | `session.restart` | `session`, and `expect` or `instance`; `start`, `seed`, `account` | 3.6 step 6, S8 |
 | `session.retry_containment` | `session`, `expect` | S7 |
 | `session.abandon` | `session`, `expect` | S11 |
@@ -321,8 +321,18 @@ closed list of seventeen, each with its own members:
 - **Identifiers are the events' own.** `session`, `turn`, `op` and
   `approval` are the values the kernel's events carry, in the same form,
   `instance` is an event's `instance`, and `expect` is the
-  `session_revision` of the session's latest event. A client never makes
-  one up.
+  `session_revision` of the session's latest event. `expect_policy` is the
+  `policy_revision` of the `session.state` read or of the latest
+  `session.mode_changed` or `session.overrides_changed`. A revocation or a
+  grant's expiry moves it too, and `grant.revoked` does not carry the new
+  one, so a client reads the session again after that event. A client never
+  makes one up.
+- **A busy session cannot refuse the owner's change** (revision 23, section
+  3.6, step 6). A turn that starts or ends moves the session revision. So a
+  revocation names no revision, and a change of mode or of the overrides
+  names the policy revision, which turns do not move. The change keeps a
+  check because it can loosen permissions: an old "Auto" sent again after the
+  owner set Ask is refused `stale`.
 - **Which role may send what** is section 3.5's role table. Anything else
   from a role is refused `forbidden`.
 - **The command ID** is the caller's, unique for that caller in its scope:
@@ -335,7 +345,7 @@ closed list of seventeen, each with its own members:
   change nothing. A receipt is returned only once the step that holds it is
   durable; `receipt.step` is that step's sequence number, so the events the
   command's step wrote have cursors `c1.<step>.<index>`. `no_effect` stores
-  nothing, so a retry is decided again, and is `stale` if the session has
+  nothing, so a retry is decided again, and is `stale` if what it names has
   moved on.
 - **Refusals** are a closed list of twenty-seven codes, section 3.5's code
   table; section 3.6 gives the order they are decided in. A refusal writes
@@ -508,3 +518,14 @@ had these messages, but this directory did not give their form. They travel
 only on a provider's connection, and no build has yet run a tool call over
 one, so no reader of version 1 meets a member or method it did not know. From
 here on the rule above covers them.
+
+**Revision 23 replaces a member in version 1.** This is not an addition.
+`session.set_mode` and `session.set_overrides` lose `expect` and must carry
+`expect_policy`, and `session.revoke` loses `expect` with nothing in its
+place. The accepted contract changed what these three of version 1's own
+commands name, and every sender and reader of them is in this repository and
+changes with the schema: the kernel, the transport, the daemon, the gateway's
+tests and the web client. A caller that still sends the old form is refused
+`invalid`, and its session revision is never read as a policy revision. The
+cost: a page loaded before the update cannot change the mode until it is
+reloaded.
