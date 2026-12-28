@@ -21,8 +21,17 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 [dev-dependencies]
 fastrand = "2"
 mitzo-protocol-support = { path = "../protocol-support", features = ["fixtures"] }
+# For the T1a driver (examples/t1.rs): the kernel's profile builder, and the
+# descriptor calls that hand the gate its status and go pipes.
+libc = "0.2"
+mitzo-containment = { path = "../containment" }
 
 # `cargo test` builds the capture driver, so it cannot rot unnoticed.
 [[example]]
 name = "capture"
+test = true
+
+# Experiment T1a: Codex under the kernel's profile (scripts/t1-contained.sh).
+[[example]]
+name = "t1"
 test = true
