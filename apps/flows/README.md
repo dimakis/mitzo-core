@@ -47,7 +47,9 @@ changes. Changing them is a deliberate act: it changes version 1's tag.
   the review bound, report binding, `no_report` and `head_mismatch`.
 - `tests/ledger.rs`: slice 4b's acceptance tests against a simulated disk,
   a fake kernel, a fake inbox and a fake pull-request watch, and every
-  record written checked against `record.schema.json`.
+  record written checked against `record.schema.json`. The samples in
+  `examples/records.json` and `examples/scorecards.json` are each judged as
+  their file says.
 - `tests/recipe.rs`: slice 5's acceptance tests against a fake
   pull-request watch: a missing required diff, a report naming another
   head, the cap over 400 generated recipes, a stated cut, images to a

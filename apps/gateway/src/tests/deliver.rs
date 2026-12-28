@@ -892,17 +892,19 @@ async fn a_stop_sent_again_after_its_hold_lifted_is_answered_from_its_record() {
     assert_eq!(r.engine.holds[&S].stop, "s2");
 }
 
-#[tokio::test]
+/// The clock is paused, so it moves only when everything waits on a timer:
+/// the limit counts the store's deadlines, not the machine's speed. A stop
+/// that waits on the store past its deadline fails here and does not hang.
+#[tokio::test(start_paused = true)]
 async fn a_stalled_database_does_not_hold_up_a_stop() {
     let mut r = running().await;
     r.store.set_hung(true);
-    let started = std::time::Instant::now();
-    let hold = r.stop("s1", vec![r.cancel("s1")]).await.unwrap();
-    assert!(
-        started.elapsed() < crate::outbox::STORE_DEADLINE * 5,
-        "bounded by the store's deadline: {:?}",
-        started.elapsed()
-    );
+    let cancel = r.cancel("s1");
+    let limit = crate::outbox::STORE_DEADLINE * 5;
+    let hold = tokio::time::timeout(limit, r.stop("s1", vec![cancel]))
+        .await
+        .expect("the stop is bounded by the store's deadline")
+        .unwrap();
     assert!(matches!(hold.commands[0].answer, StopAnswer::Result { .. }));
     assert!(!hold.recorded);
     assert_eq!(r.engine.file.read().unwrap().len(), 1, "in the local file");
