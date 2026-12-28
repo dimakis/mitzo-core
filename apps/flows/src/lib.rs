@@ -2,11 +2,13 @@
 //! against `schemas/flows/v1`, write its canonical form and digest, and
 //! show the change between two versions with widening changes marked.
 //!
-//! This is slices 2 and 4a of that document's section 11. It also holds
-//! the step machine ([`machine`]), which decides a run's next actions as a
-//! pure function of its definition and recorded events. It keeps no
-//! storage and sends nothing: the run ledger and the runner are later
-//! slices.
+//! This is slices 2, 4a and 4b of that document's section 11. It also
+//! holds the step machine ([`machine`]), which decides a run's next actions
+//! as a pure function of its definition and recorded events; the run
+//! ledger ([`ledger`]), a durable record of each run on the `journal`
+//! crate; and the runner's outside actions with their intents and recovery
+//! ([`runner`]), against narrow interfaces to the inbox, the kernel and
+//! pull-request watch.
 //!
 //! ```text
 //! TOML ─► parse (schema layer) ─► validate (the validator's rules,
@@ -17,11 +19,13 @@
 mod canonical;
 mod definition;
 mod diff;
+pub mod ledger;
 pub mod lists;
 pub mod machine;
 mod parse;
 mod report;
 mod rules;
+pub mod runner;
 
 pub use canonical::{canonical, digest, digest_of};
 pub use definition::*;
