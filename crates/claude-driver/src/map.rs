@@ -2,8 +2,7 @@
 //! seam's commands, and the seam's neutral events to the kernel's adapter
 //! events.
 
-use mitzo_admission::claude::in_band_name;
-use mitzo_harness::{Command, Event, GateRoute, InBandTool, InputId, InputState};
+use mitzo_harness::{Command, Event, GateRoute, InputId, InputState, LaunchPlan};
 use mitzo_kernel::ids::{ToolName, TurnId};
 use mitzo_kernel::op::ReportKind;
 use mitzo_kernel::ports::{DenyCode, HarnessAction, HarnessEvent};
@@ -102,20 +101,19 @@ pub(crate) fn step(action: HarnessAction) -> Result<Step, String> {
 }
 
 /// The kernel's name for the tool the harness calls `said`: the one in the
-/// manifest's tool table. Claude Code puts a prefix before the name of an
-/// in-band tool, which only a tool of the launch's own plan loses here. Any
-/// other name stays as it is, prefix and all, so the kernel refuses it as
-/// unknown and never takes it for a native tool.
-fn tool_name(said: String, in_band: &[InBandTool]) -> ToolName {
-    let ours = in_band.iter().find(|t| in_band_name(&t.name) == said);
-    ToolName::new(ours.map_or(said, |t| t.name.clone()))
+/// manifest's tool table. A harness may put a prefix before the name of an
+/// in-band tool, as Claude Code does, which only a tool of the launch's own
+/// plan loses here. Any other name stays as it is, prefix and all, so the
+/// kernel refuses it as unknown and never takes it for a native tool.
+fn tool_name(said: String, plan: &LaunchPlan) -> ToolName {
+    let ours = plan.in_band_called(&said).map(|t| t.name.clone());
+    ToolName::new(ours.unwrap_or(said))
 }
 
 /// The kernel's adapter event for a neutral event reported after the
-/// handshake, from a launch whose plan has the tools `in_band`. `Err` holds
-/// what made it unreadable, reported as [`HarnessEvent::Invalid`] (section
-/// 3.7).
-pub(crate) fn event(e: Event, in_band: &[InBandTool]) -> Result<HarnessEvent, String> {
+/// handshake, from a launch of `plan`. `Err` holds what made it unreadable,
+/// reported as [`HarnessEvent::Invalid`] (section 3.7).
+pub(crate) fn event(e: Event, plan: &LaunchPlan) -> Result<HarnessEvent, String> {
     let turn = |input: InputId| {
         turn_id(&input).ok_or_else(|| format!("input {input} is not one of the kernel's"))
     };
@@ -127,7 +125,7 @@ pub(crate) fn event(e: Event, in_band: &[InBandTool]) -> Result<HarnessEvent, St
             tool,
             args,
         } => {
-            let tool = tool_name(tool, in_band);
+            let tool = tool_name(tool, plan);
             match route {
                 GateRoute::Hook => HarnessEvent::Hook {
                     tool_call,
@@ -143,7 +141,7 @@ pub(crate) fn event(e: Event, in_band: &[InBandTool]) -> Result<HarnessEvent, St
         }
         Event::InBand { call, tool, args } => HarnessEvent::InBand {
             call,
-            tool: tool_name(tool, in_band),
+            tool: tool_name(tool, plan),
             args,
         },
         // A result that "may have run in part or in full" is an error
@@ -202,7 +200,17 @@ mod tests {
 
     /// From a launch with no in-band tool.
     fn event(e: Event) -> Result<HarnessEvent, String> {
-        super::event(e, &[])
+        let plan = LaunchPlan {
+            argv: vec![],
+            env: vec![],
+            cwd: "/".into(),
+            files: vec![],
+            tools: vec![],
+            in_band: vec![],
+            instructions: None,
+            resume: None,
+        };
+        super::event(e, &plan)
     }
 
     const T: TurnId = TurnId(0x0123_4567_89ab_cdef_0011_2233_4455_6677);

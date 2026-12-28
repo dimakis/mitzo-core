@@ -249,6 +249,8 @@ pub struct LaunchPlan {
     pub env: Vec<(String, String)>,
     pub cwd: PathBuf,
     pub files: Vec<ConfigFile>,
+    /// Every tool of the launch under the harness's name for it. The
+    /// in-band ones are in the order of `in_band`.
     pub tools: Vec<ToolEntry>,
     pub in_band: Vec<InBandTool>,
     /// The session's standing instructions, as the plan gives them. A
@@ -278,6 +280,17 @@ impl LaunchPlan {
             .iter()
             .find(|t| t.function == function)
             .map(|t| t.name.as_str())
+    }
+
+    /// The in-band tool of this launch the harness calls `name`, whatever
+    /// it puts before the tool's own name.
+    pub fn in_band_called(&self, name: &str) -> Option<&InBandTool> {
+        self.tools
+            .iter()
+            .filter(|t| t.function.is_in_band())
+            .zip(&self.in_band)
+            .find(|(entry, _)| entry.name == name)
+            .map(|(_, tool)| tool)
     }
 }
 
@@ -607,5 +620,42 @@ mod tests {
             Some("mcp__mitzo__probe")
         );
         assert_eq!(plan.name_of(ToolFunction::Edit), None);
+    }
+
+    #[test]
+    fn an_in_band_tool_is_found_by_the_harnesss_name_for_it() {
+        let entry = |function, name: &str| ToolEntry {
+            function,
+            name: name.into(),
+        };
+        let tool = |function, name: &str| InBandTool {
+            function,
+            name: name.into(),
+            description: "d".into(),
+            input_schema: serde_json::json!({"type": "object"}),
+        };
+        let plan = LaunchPlan {
+            argv: vec!["h".into()],
+            env: vec![],
+            cwd: PathBuf::from("w"),
+            files: vec![],
+            tools: vec![
+                entry(ToolFunction::Shell, "Bash"),
+                entry(ToolFunction::MitzoInBand, "p__probe"),
+                entry(ToolFunction::MitzoSearch, "p__p__probe"),
+            ],
+            in_band: vec![
+                tool(ToolFunction::MitzoInBand, "probe"),
+                tool(ToolFunction::MitzoSearch, "p__probe"),
+            ],
+            instructions: None,
+            resume: None,
+        };
+        let found = |name| plan.in_band_called(name).map(|t| t.name.as_str());
+        assert_eq!(found("p__probe"), Some("probe"));
+        assert_eq!(found("p__p__probe"), Some("p__probe"));
+        for other in ["probe", "Bash", ""] {
+            assert_eq!(found(other), None, "{other}");
+        }
     }
 }
