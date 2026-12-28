@@ -17,6 +17,8 @@ use crate::protocol::{
 
 /// How long [`HarnessAdapter::send`] waits for the handshake before a prompt.
 const READY_WAIT: Duration = Duration::from_secs(60);
+/// The default of [`Config::turn_start_wait`].
+const TURN_START_WAIT: Duration = Duration::from_secs(10);
 
 /// Bounds for one adapter. Every wait and every buffer has one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,10 +38,14 @@ pub struct Config {
     /// Server requests (approvals and tool calls) open at once, at most.
     /// More is a violation.
     pub max_open: usize,
+    /// How long a steer or an interrupt waits for Codex to answer the
+    /// `turn/start` before it. Until then the turn has no Codex ID to name.
+    pub turn_start_wait: Duration,
 }
 
 impl Default for Config {
-    /// The driver's defaults, and 256 open server requests.
+    /// The driver's defaults, 256 open server requests, and 10 seconds for
+    /// the answer to a `turn/start`.
     fn default() -> Self {
         let d = driver::Config::default();
         Config {
@@ -49,6 +55,7 @@ impl Default for Config {
             exit_poll: d.exit_poll,
             exit_grace: d.exit_grace,
             max_open: 256,
+            turn_start_wait: TURN_START_WAIT,
         }
     }
 }
@@ -88,8 +95,9 @@ impl Config {
 #[derive(Debug)]
 pub struct CodexAdapter {
     driver: Driver<CodexProtocol, Box<dyn Process>>,
-    /// Events read while waiting for the handshake, or made here.
+    /// Events read while waiting inside a write, or made here.
     queue: VecDeque<Event>,
+    turn_start_wait: Duration,
 }
 
 impl CodexAdapter {
@@ -101,6 +109,7 @@ impl CodexAdapter {
         let mut adapter = CodexAdapter {
             driver: Driver::open(protocol, transport, config.driver()),
             queue: VecDeque::new(),
+            turn_start_wait: config.turn_start_wait,
         };
         adapter.write_step(Step::Initialize);
         adapter
@@ -198,10 +207,26 @@ impl CodexAdapter {
 
     /// Reads until the handshake completes or fails, keeping the events.
     fn wait_ready(&mut self) -> Result<(), SendError> {
-        let end = Instant::now() + READY_WAIT;
+        self.wait_until(READY_WAIT, |st| st.phase == Phase::Ready)
+    }
+
+    /// Reads until no `turn/start` is unanswered, keeping the events. In
+    /// between, the turn is starting but has no Codex ID, so a steer or an
+    /// interrupt cannot be written yet; refusing it as "no turn running"
+    /// would drop an input the kernel sent into a running turn. Afterwards
+    /// the turn runs, or Codex refused or already ended it, and the
+    /// protocol's own check decides.
+    fn wait_turn_started(&mut self) -> Result<(), SendError> {
+        self.wait_until(self.turn_start_wait, |st| !st.turn_starting)
+    }
+
+    /// Reads until `done`, for at most `limit`, keeping the events for
+    /// [`CodexAdapter::next_event`].
+    fn wait_until(&mut self, limit: Duration, done: fn(&Status) -> bool) -> Result<(), SendError> {
+        let end = Instant::now() + limit;
         loop {
             let st = self.driver.protocol().status();
-            if st.phase == Phase::Ready {
+            if done(&st) {
                 return Ok(());
             }
             if let Some(v) = st.violated {
@@ -228,11 +253,15 @@ impl HarnessAdapter for CodexAdapter {
     // like Claude Code's init message; the thread reply's `instructionSources`
     // and the hooks it lists could feed it once suite 6 reads them.
 
-    /// A prompt waits for the handshake, as the Claude seam's does; every
-    /// other command is checked against the state as it is.
+    /// A prompt waits for the handshake, as the Claude seam's does. A steer
+    /// and an interrupt wait for Codex's answer to an unanswered
+    /// `turn/start`. Every other command is checked against the state as it
+    /// is.
     fn send(&mut self, command: Command) -> Result<(), SendError> {
-        if matches!(command, Command::Prompt { .. }) {
-            self.wait_ready()?;
+        match command {
+            Command::Prompt { .. } => self.wait_ready()?,
+            Command::Steer { .. } | Command::Interrupt { .. } => self.wait_turn_started()?,
+            _ => {}
         }
         self.execute(command)
     }
@@ -243,6 +272,7 @@ impl HarnessAdapter for CodexAdapter {
     }
 
     fn steer_rendered(&mut self, input: InputId, frames: Vec<String>) -> Result<(), SendError> {
+        self.wait_turn_started()?;
         self.execute_rendered(Rendered::Steer { input, frames })
     }
 

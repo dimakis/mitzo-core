@@ -347,6 +347,9 @@ pub struct Status {
     /// A turn is running (ours or one Codex started), or a `turn/start` is
     /// unanswered: a prompt now would steer it, so prompts are refused.
     pub turn_running: bool,
+    /// Our `turn/start` is written and unanswered, so the turn has no Codex
+    /// ID yet and nothing can steer or interrupt it.
+    pub turn_starting: bool,
     /// Approvals reported and not yet answered or withdrawn.
     pub open_gates: usize,
     /// Dynamic tool calls reported and not yet answered or cancelled.
@@ -485,6 +488,7 @@ impl CodexProtocol {
             phase: self.phase.clone(),
             violated: self.violated.clone(),
             turn_running: self.turn_running(),
+            turn_starting: self.prompt.is_some() && self.prompt_turn.is_none(),
             open_gates: self.gates.len(),
             open_calls: self.calls.len(),
             refusals: self.refusals,
