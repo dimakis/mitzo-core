@@ -263,12 +263,14 @@ impl Model {
         let turn_session = |t: &str| self.turns.get(t).map(|x| x.session.clone());
         let op = self.find_op(subject).filter(|_| kind.starts_with("op."));
         let session = match kind {
-            "budget.session" | "grant.revoked" => Some(subject.to_owned()),
+            // The installation's budget, and the rest is one session's.
+            "budget.day" | "budget.day_count" | "budget.cap" => None,
+            "grant.revoked" => Some(subject.to_owned()),
             "adapter.protocol_violation" => {
                 (!self.has(Fault::ViolationNamesNoSession)).then(|| subject.to_owned())
             }
             _ => match kind.split('.').next().unwrap_or_default() {
-                "session" => Some(subject.to_owned()),
+                "session" | "budget" | "relay" => Some(subject.to_owned()),
                 "turn" if kind != "turn.steer" => turn_session(subject),
                 "turn" | "steer" => self.steers.get(subject).and_then(|x| turn_session(&x.turn)),
                 "op" => op.map(|i| self.ops[i].session.clone()),
@@ -1145,8 +1147,93 @@ fn on_the_lists(text: &str) -> bool {
     if not_applied && kind != "op.failed" && field(text, "outcome") != Some("failed") {
         return false;
     }
+    // A cancelled operation has a reason, or it was dispatched and not sent
+    // and has a cause: never both, and never neither.
+    if kind == "op.cancelled" {
+        let not_sent = field(text, "reason") == Some("not_sent");
+        if not_sent != field(text, "cause").is_some() {
+            return false;
+        }
+    }
+    // In the judge's words a relaunch leaves out the mode it takes over.
+    let first_launch = kind == "session.opening" && field(text, "instance") == Some("1");
+    if first_launch && field(text, "mode").is_none() {
+        return false;
+    }
     LISTS
         .iter()
         .filter(|(of, _, _)| *of == kind)
-        .all(|(_, key, values)| field(text, key).is_none_or(|value| values.contains(&value)))
+        .all(|(_, key, values)| match field(text, key) {
+            Some(value) => values.contains(&value),
+            None => MAY_LACK.contains(&(kind, *key)),
+        })
+}
+
+/// The fields of [`LISTS`] a record may be without: a start with nothing
+/// pending, and two that [`on_the_lists`] checks for itself.
+const MAY_LACK: &[(&str, &str)] = &[
+    ("op.cancelled", "cause"),
+    ("session.opening", "mode"),
+    ("session.opening", "start"),
+    ("session.restart_requested", "start"),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    /// Section 3.12's table gives each type of the budget group a scope. The
+    /// session's are state a service that serves it reads.
+    #[test]
+    fn budget_events_have_the_tables_scope() {
+        let model = Model::new(Config::default(), BTreeSet::new());
+        for kind in [
+            "budget.count",
+            "budget.refused",
+            "budget.session",
+            "relay.upstream_refused",
+            "relay.credential_issued",
+        ] {
+            let event = model.event(&format!("{kind} s1 value=1"));
+            assert_eq!(event.session.as_deref(), Some("s1"), "{kind}");
+            assert_eq!(group(kind), "budget");
+        }
+        for record in ["budget.day day=1", "budget.cap value=5 unit=requests"] {
+            let event = model.event(record);
+            assert_eq!(event.session, None, "{record}");
+            assert_eq!(group(event.kind()), "budget");
+        }
+    }
+
+    #[test]
+    fn values_that_go_together_are_checked_together() {
+        for good in [
+            "op.cancelled c1 reason=turn_cancelled",
+            "op.cancelled c1 reason=not_sent cause=deadline",
+            "op.outcome_unknown c1 reason=timeout scope=external",
+            "op.failed c1 not_applied=true",
+            "op.reconciled c1 outcome=failed not_applied=true",
+            "session.opening s1 instance=1 mode=agent",
+            "session.opening s1 instance=2",
+        ] {
+            assert!(on_the_lists(good), "{good}");
+        }
+        for wrong in [
+            "op.cancelled c1 reason=turn_cancelled cause=deadline",
+            "op.cancelled c1 reason=not_sent",
+            "op.cancelled c1 cause=deadline",
+            "op.cancelled c1",
+            "op.outcome_unknown c1 reason=timeout scope=local",
+            "op.outcome_unknown c1 reason=timeout",
+            "op.completed c1 not_applied=true",
+            "op.reconciled c1 outcome=completed not_applied=true",
+            "turn.ended t1",
+            "session.opening s1 instance=1",
+            "session.unavailable s1 reason=storage",
+            "session.vanished s1",
+        ] {
+            assert!(!on_the_lists(wrong), "{wrong}");
+        }
+    }
 }

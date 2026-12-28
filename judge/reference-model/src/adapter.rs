@@ -708,20 +708,30 @@ impl ModelAdapter {
 
     /// `event.read` and `event.subscribe`.
     fn read(&mut self, step: &Step, sender: &Sender) -> Result<Observation, AdapterError> {
+        // The scenario's own mistakes come first, whatever the answer.
+        let query = self.query(step)?;
+        let members = show(step)?;
+        let malformed = flag(step, "malformed", false)?;
+        let subscribes = step.action == "event.subscribe";
+        let label = if subscribes {
+            text(step, "subscription", None)?.to_owned()
+        } else {
+            String::new()
+        };
+        if subscribes && self.model().knows_subscription(&label) {
+            return Err(bad(step, "the subscription label is already in use"));
+        }
+        if (malformed || !matches!(sender, Sender::Caller(_))) && step.input.contains_key("keep") {
+            return Err(bad(step, "the answer carries no cursor to keep"));
+        }
         let Sender::Caller(who) = sender else {
             let told = self.not_authenticated(sender);
             return Ok(effect(told.unwrap_or_default()));
         };
-        let query = self.query(step)?;
-        let members = show(step)?;
-        if flag(step, "malformed", false)? {
+        if malformed {
             return Ok(effect(self.model().invalid(None)));
         }
-        if step.action == "event.subscribe" {
-            let label = text(step, "subscription", None)?.to_owned();
-            if self.model().knows_subscription(&label) {
-                return Err(bad(step, "the subscription label is already in use"));
-            }
+        if subscribes {
             let connection = opt_text(step, "connection")?.map(str::to_owned);
             let page = self
                 .model()

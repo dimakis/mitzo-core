@@ -356,6 +356,43 @@ fn reads_name_what_exists() {
     }
 }
 
+/// A mistake in a read is found where it is made, though the read itself
+/// would be refused.
+#[test]
+fn refused_reads_are_checked_too() {
+    let mut adapter = ModelAdapter::new();
+    step(&mut adapter, "start", "").expect("the start");
+    let connect = "connection = \"x\"\ncredential = \"stolen\"";
+    let told = step(&mut adapter, "client.connect", connect).expect("an answer");
+    assert_eq!(reply(&told), "unauthenticated");
+    let connect = "connection = \"y\"\ncredential = \"owner\"";
+    step(&mut adapter, "client.connect", connect).expect("the connection");
+    step(&mut adapter, "client.disconnect", "connection = \"y\"").expect("it closes");
+    for from in [
+        "connection = \"x\"",
+        "connection = \"y\"",
+        "malformed = true",
+    ] {
+        for (input, why) in [
+            ("after = \"a\"", "no answer was kept as 'a'"),
+            ("after = \"head\"\ngroups = [\"steer\"]", "no group"),
+            ("after = \"head\"\nshow = [\"cursor\"]", "no member"),
+            ("after = \"head\"\nkeep = \"a\"", "no cursor to keep"),
+        ] {
+            let input = format!("{from}\n{input}");
+            refused(step(&mut adapter, "event.read", &input), why);
+            let input = format!("{input}\nsubscription = \"s\"");
+            refused(step(&mut adapter, "event.subscribe", &input), why);
+        }
+        let input = format!("{from}\nafter = \"head\"");
+        refused(
+            step(&mut adapter, "event.subscribe", &input),
+            "subscription",
+        );
+        step(&mut adapter, "event.read", &input).expect("a refusal");
+    }
+}
+
 #[test]
 fn subscriptions_are_the_scenarios_own() {
     let mut adapter = ModelAdapter::new();

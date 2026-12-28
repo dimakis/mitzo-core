@@ -325,7 +325,8 @@ causes `left_over`, `stopped`, `kernel_restart` and `refused`, and on
 carries `serves=` when the owner's open grants `deliver`, and, for a
 relaunch, the pending launch configuration it launched with (`start=`,
 `seed=` and `seed_origin=`); `resume` with nothing pending is the default
-and is left unwritten. `session.restart_requested` carries the whole
+and is left unwritten, and so is the mode on a relaunch, which is the
+session's. `session.restart_requested` carries the whole
 pending configuration after its patch. A result over the bound is recorded
 with `truncated=true length=<full length> digest=<digest>`, and a turn's
 content as `turn.content t1 size=<units recorded>`.
@@ -350,8 +351,10 @@ runs every scenario under other maximum sizes. The model also checks itself:
 a scenario fails if the model writes a record that nothing had paid for,
 writes about something that gave its reservation back, or goes over the
 store's bound, and if it writes an event type or a value that is on none of
-section 3.12's closed lists. The lists have the values for the kinds of
-operation the model has; those for kind R alone come with the relay's writes.
+section 3.12's closed lists, lacks one the record needs, or has two that do
+not go together (a cancel's reason and cause, an unknown outcome's reason and
+where its effect may be, `not_applied` without a failure). The lists have the
+values for the kinds of operation the model has; those for kind R alone come with the relay's writes.
 
 ## Readings
 
