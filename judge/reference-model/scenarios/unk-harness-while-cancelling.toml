@@ -1,0 +1,27 @@
+format = 1
+id = "unk-harness-while-cancelling"
+row = "UNK-harness"
+title = "A violation while the turn is cancelling ends it with the reason of its cancel"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "harness.unknown"
+expect = {}
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "ended", reason = "cancelled" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "stopping" }

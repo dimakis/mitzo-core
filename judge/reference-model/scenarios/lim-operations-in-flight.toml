@@ -1,0 +1,46 @@
+format = 1
+id = "lim-operations-in-flight"
+row = "LIM-in-flight"
+title = "A session at its limit of operations in flight gets no other until one ends; other sessions go on"
+
+[[step]]
+action = "config"
+input = { max_in_flight = 2 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2", mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Read" }
+expect = { sent = ["harness deny c3 hook limit"] }
+
+[[step]]
+action = "harness.report"
+input = { session = "s2", call = "c4", tool = "Read" }
+expect = { sent = ["harness allow c4 hook"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c5", tool = "Read" }
+expect = { sent = ["harness allow c5 hook"] }

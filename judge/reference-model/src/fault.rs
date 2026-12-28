@@ -345,4 +345,133 @@ faults! {
     /// ROT-not-carried: a message about an operation of an older generation
     /// is a violation.
     EarlierGenerationIsViolation,
+    /// ADM-1: a caller that did not authenticate is told that a command ID
+    /// exists.
+    UnauthenticatedLearnsId,
+    /// ADM-2 and ADM-3: the caller's role is checked before the schema.
+    RoleBeforeSchema,
+    /// ADM-2: a command ID over 256 bytes is accepted (R3).
+    LongIdAccepted,
+    /// ADM-3: a duplicate gets its receipt before its caller's role is
+    /// checked.
+    DuplicateBeforeRole,
+    /// ADM-4: a command sent again with the same ID is admitted again.
+    DuplicateAdmitted,
+    /// ADM-4: `stale` (step 6) is decided before the duplicate check.
+    StaleBeforeDuplicate,
+    /// ADM-4 and ADM-10: a restart loses the deduplication records.
+    DuplicatesForgottenAtRestart,
+    /// ADM-5: the same ID with another payload gets the original receipt.
+    MismatchGetsReceipt,
+    /// ADM-5: `stale` (step 6) is decided before `mismatch` (step 5).
+    StaleBeforeMismatch,
+    /// ADM-6: a command that names an older session revision is admitted.
+    OldRevisionAccepted,
+    /// ADM-6: a submit or a steer that names an older policy revision is
+    /// admitted.
+    OldPolicyAccepted,
+    /// ADM-6: the session's state (step 7) is decided before `stale`.
+    StateBeforeStale,
+    /// ADM-7: `no_effect` is stored as a receipt, so a retry gets it after
+    /// the session has moved on.
+    NoEffectStoresReceipt,
+    /// ADM-8: `revoked` (step 8) is decided before the session's state (step
+    /// 7).
+    RevokedBeforeState,
+    /// ADM-8: an act of the owner's own is refused on a session whose grant
+    /// is revoked.
+    RevokedRefusesOwnersActs,
+    /// ADM-10: a command whose record could not be written is reported as
+    /// done.
+    ReceiptBeforeDurable,
+    /// ADM-10: a refusal is remembered under the command's ID, so the same
+    /// command sent again is not decided again.
+    RefusalUsesUpId,
+    /// ADM-scope: a command ID is unique in the installation, not in its
+    /// session.
+    OneScopeForEveryId,
+    /// ADM-grant-not-login: a client's going away revokes the grants.
+    ClientGoneRevokes,
+    /// ADM-grant-not-login and row S4: a grant's own expiry does nothing.
+    GrantExpiryIgnored,
+    /// ADM-grant-not-login and row T7: a turn stopped by its grant's expiry
+    /// ends `failed` rather than `cancelled`.
+    ExpiredTurnFails,
+    /// ADM-credentials: a connection made with a removed credential stays.
+    RemovedCredentialKeepsConnections,
+    /// ADM-credentials: a removed credential still authenticates.
+    RemovedCredentialAccepted,
+    /// UNK-display: an unknown message in a display-only envelope is a
+    /// violation.
+    UnknownDisplayIsViolation,
+    /// UNK-harness: an unknown message outside a display-only envelope is
+    /// dropped and counted.
+    UnknownMessageDropped,
+    /// UNK-provider: a message tied to one operation makes every operation
+    /// of the connection unknown.
+    ViolationReachesEveryOperation,
+    /// UNK-provider: a message that cannot be read makes operations
+    /// dispatched on an earlier connection unknown too.
+    ViolationReachesEarlierConnection,
+    /// UNK-provider and row 29: a provider's result for an invoke still at
+    /// the gate gets a violation record, and its connection is kept.
+    EarlyResultKeepsConnection,
+    /// UNK-client: an invalid command closes its sender's connection.
+    InvalidClosesConnection,
+    /// LIM-approvals and LIM-in-flight: the limits are counted across
+    /// sessions.
+    LimitsAcrossSessions,
+    /// LIM-steers: the limit is counted across the session's turns.
+    SteerLimitPerSession,
+    /// LIM-retries: a new launch gives the session its retries again.
+    RetriesPerLaunch,
+    /// LIM-queries: the query answers are counted across the session's
+    /// operations.
+    QueryLimitPerSession,
+    /// LIM-content: the content limit is counted across the session's turns.
+    ContentLimitPerSession,
+    /// LIM-content: a prompt, a seed or a steer has no limit.
+    PromptUnbounded,
+    /// LIM-native-pause: an approval pending in another session stops the
+    /// native deadline's clock.
+    AnyApprovalPausesTheClock,
+    /// GATE-order: a revocation is two steps, its record and then the stop.
+    RevocationInTwoSteps,
+    /// GATE-per-destination: one queue holds every destination's actions, so
+    /// one that does not read holds up the others.
+    OneQueueForEveryDestination,
+    /// GATE-handover and row 29: an in-band call cancelled before its invoke
+    /// left is recorded `withdrawn` rather than `in_band_cancelled`.
+    InBandCancelIsWithdrawal,
+    /// GATE-handover: recovery takes the queue's word that an action had not
+    /// left.
+    RecoveryTrustsTheQueue,
+    /// GATE-close: a close shuts the gate at once, so the interrupt never
+    /// leaves.
+    CloseShutsTheGate,
+    /// GATE-close: the relay goes on forwarding once the gate is closed.
+    RelayForwardsAfterGateCloses,
+    /// GATE-close-no-wait: a request to cancel that could not be handed over
+    /// at once is kept, and leaves after the gate was reported closed.
+    LastCancelLeavesLater,
+    /// GATE-revoke-receipt: a revocation is answered while its session's
+    /// gate is still open.
+    RevokedGateStaysOpen,
+    /// MODE-change: a change of mode applies from the next turn.
+    ModeWaitsForNextTurn,
+    /// MODE-change: a change of mode answers the approvals that wait.
+    ModeChangeAnswersPending,
+    /// MODE-change: a change to or from Ask ends the instance (revision 18's
+    /// rule).
+    ModeChangeRelaunches,
+    /// MODE-change and section 2: a change of mode moves the session
+    /// revision.
+    ModeChangeMovesRevision,
+    /// CLOCK-first: a message is applied before what was already due.
+    DueAfterStep,
+    /// CLOCK-first: what is due is not applied in time order.
+    DueOutOfOrder,
+    /// GATE-query: a provider is asked only about sessions whose gate is
+    /// open.
+    QueryNeedsOpenGate,
 }

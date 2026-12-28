@@ -1,0 +1,37 @@
+format = 1
+id = "adm-receipt-lost-with-its-record"
+row = "ADM-10-admit"
+title = "A command whose record was not written is never reported as done, and is admitted when it is sent again"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "absent" }
+expect = {}
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto", id = "k1" }
+expect = { reply = "storage_failed" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto", id = "k1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.mode s1 mode=auto"]] }

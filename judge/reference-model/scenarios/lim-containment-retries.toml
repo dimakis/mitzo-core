@@ -1,0 +1,68 @@
+format = 1
+id = "lim-containment-retries"
+row = "LIM-retries"
+title = "The retries of containment are limited for the session: a new launch does not give them back"
+
+[[step]]
+action = "config"
+input = { containment_retries = 1 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "containment.report"
+input = { result = "unavailable", reason = "not_quiesced" }
+expect = {}
+
+[[step]]
+action = "session.retry"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "launch.ready"
+expect = { sent = ["harness prompt t2"] }
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "containment.report"
+input = { result = "unavailable", reason = "not_quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.retry"
+expect = { reply = "limit" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "unavailable" }
+
+[[step]]
+action = "session.abandon"
+expect = { reply = "ok" }

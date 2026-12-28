@@ -1,0 +1,78 @@
+format = 1
+id = "adm-revoked-after-state"
+row = "ADM-8-authority"
+title = "A submit relies on the grant and is refused revoked, after the session's state is looked at; the owner's own acts do not rely on it"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 60000 }
+expect = { sent = ["harness unknown c1"] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "grant.revoke"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+# Step 7 before step 8.
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "outcome_unknown" }
+
+[[step]]
+action = "op.acknowledge"
+input = { call = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "revoked" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.overrides"
+input = { tools = ["mitzo.note"] }
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.budget"
+input = { value = 5 }
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.restart"
+input = { start = "fresh" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.mode s1 mode=auto"], ["session.overrides s1 tools=mitzo.note"], ["budget.session s1 value=5 unit=requests"], ["session.restart_requested s1 start=fresh"], ["session.close_requested s1", "session.closed s1"]] }

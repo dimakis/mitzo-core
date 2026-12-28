@@ -1,0 +1,43 @@
+format = 1
+id = "adm-mismatch-before-stale"
+row = "ADM-5-mismatch"
+title = "Mismatch is decided before stale, and the ID of an open is held to its payload too"
+
+[[step]]
+action = "session.open"
+input = { mode = "agent", id = "o1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.open"
+input = { session = "s2", mode = "auto", id = "o1" }
+expect = { reply = "mismatch" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s2" }
+expect = { state = "none" }
+
+[[step]]
+action = "launch.ready"
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t1", id = "k1" }
+expect = { reply = "ok", sent = ["harness prompt t1"] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+# It names an old session revision as well.
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", id = "k1", stale = true }
+expect = { reply = "mismatch" }
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t2" }
+expect = { state = "none" }

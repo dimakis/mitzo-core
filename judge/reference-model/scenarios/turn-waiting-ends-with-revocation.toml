@@ -42,4 +42,4 @@ expect = { reply = "ok" }
 
 [[step]]
 action = "observe.log"
-expect = { steps = [["grant.revoked s1", "session.stopping s1 cause=revoked", "turn.ended t2 reason=cancelled"]] }
+expect = { steps = [["grant.revoked s1 cause=owner", "session.stopping s1 cause=revoked", "turn.ended t2 reason=cancelled"]] }

@@ -175,6 +175,9 @@ impl Model {
         if self.has(Fault::EpochNotCarried) {
             self.epoch_in_log = 0;
         }
+        // Not carried: a command from before names the old generation, which
+        // refuses it by itself.
+        self.admitted.clear();
         for op in std::mem::take(&mut self.ops) {
             self.earlier.calls.insert(op.call);
         }
@@ -193,6 +196,11 @@ impl Model {
                 self.earlier.sessions.insert(s);
             }
         }
+    }
+
+    /// The store generation in force.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Whether a call label names an operation of an earlier generation.
@@ -249,6 +257,9 @@ impl Model {
     /// The owner sets, changes or removes the daily cap (row B5).
     pub fn set_cap(&mut self, cap: Option<u64>) -> Effect {
         self.call(|m| {
+            if let Some(answer) = m.received() {
+                return Some(answer);
+            }
             if m.day_budget.cap == cap {
                 return Some("no_effect".to_owned());
             }
@@ -271,6 +282,7 @@ impl Model {
             if !m
                 .session(s)
                 .is_some_and(|x| x.state == SessionState::Open && x.gate_open)
+                && !m.has(Fault::RelayForwardsAfterGateCloses)
             {
                 return Some("no gate_closed".to_owned());
             }

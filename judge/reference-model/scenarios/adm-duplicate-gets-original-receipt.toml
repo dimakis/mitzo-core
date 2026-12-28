@@ -1,0 +1,87 @@
+format = 1
+id = "adm-duplicate-gets-original-receipt"
+row = "ADM-4-duplicate"
+title = "An admitted command sent again gets its original receipt, whatever has happened to the session since"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "observe.receipts"
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", id = "k1" }
+expect = { reply = "ok", sent = ["harness prompt t2"] }
+
+[[step]]
+action = "observe.receipts"
+expect = { receipts = ["turn.submit with turn.started t2 origin=owner"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["turn.started t2 origin=owner"]] }
+
+# Its turn is running: not busy, and no second prompt.
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", id = "k1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+# The session revision it names is old by now: not stale.
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", id = "k1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "grant.revoke"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+# Not revoked.
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", id = "k1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "observe.receipts"
+
+# Not closed.
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", id = "k1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+# A duplicate stores nothing.
+[[step]]
+action = "observe.receipts"
+expect = { receipts = [] }

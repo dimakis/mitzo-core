@@ -1,0 +1,50 @@
+format = 1
+id = "unk-display-only-dropped"
+row = "UNK-display"
+title = "An unknown message in a display-only envelope is dropped and counted"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.unknown"
+input = { display_only = true }
+expect = {}
+
+[[step]]
+action = "harness.unknown"
+input = { display_only = true }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.counter"
+input = { name = "unknown_display" }
+expect = { count = 2 }
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "running" }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "completed" }

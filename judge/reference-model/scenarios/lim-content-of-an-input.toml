@@ -1,0 +1,62 @@
+format = 1
+id = "lim-content-of-an-input"
+row = "LIM-content"
+title = "A prompt, a seed or a steer larger than a turn's content limit is refused limit"
+
+[[step]]
+action = "config"
+input = { content_limit = 100 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1", size = 101 }
+expect = { reply = "limit" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", size = 101 }
+expect = { reply = "limit" }
+
+[[step]]
+action = "session.restart"
+input = { start = "fresh", seed = "sd1", seed_size = 101 }
+expect = { reply = "limit" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["turn.ended t1 reason=completed"]] }
+
+[[step]]
+action = "session.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t3", start = "fresh", seed = "sd2", seed_size = 101 }
+expect = { reply = "limit" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "quiesced" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t4", size = 5, start = "fresh", seed = "sd3", seed_size = 5 }
+expect = { reply = "ok" }
