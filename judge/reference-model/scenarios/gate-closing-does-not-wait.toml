@@ -1,0 +1,42 @@
+format = 1
+id = "gate-closing-does-not-wait"
+row = "GATE-close-no-wait"
+title = "A provider that is not reading does not hold up a revocation: the request to cancel is dropped and counted, and never leaves"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "provider.reading"
+input = { reading = false }
+expect = {}
+
+[[step]]
+action = "grant.revoke"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "stopping" }
+
+[[step]]
+action = "observe.counter"
+input = { name = "cancel_dropped" }
+expect = { count = 1 }
+
+[[step]]
+action = "provider.reading"
+input = { reading = true }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "dispatching" }

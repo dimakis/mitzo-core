@@ -1,0 +1,64 @@
+format = 1
+id = "gate-one-queue-per-destination"
+row = "GATE-per-destination"
+title = "A provider that does not read holds up nothing for the harness, and the other way round"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "provider.reading"
+input = { reading = false }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Read" }
+expect = { sent = ["harness allow c2 hook"] }
+
+[[step]]
+action = "provider.reading"
+input = { reading = true }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "harness.reading"
+input = { reading = false }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Read" }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c4", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c4"] }
+
+[[step]]
+action = "harness.reading"
+input = { reading = true }
+expect = { sent = ["harness allow c3 hook"] }
+
+[[step]]
+action = "provider.reading"
+input = { reading = false }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c5", tool = "mitzo.search", via = "inband" }
+expect = {}
+
+# Nor does it hold up the owner's interrupt.
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness not_run c5", "harness interrupt t1"] }

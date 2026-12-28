@@ -1,0 +1,55 @@
+format = 1
+id = "cmd-submit-by-state"
+row = "CMD-submit"
+title = "Submit is refused busy while opening, stopping or with a turn, unavailable when unavailable, closed when closed"
+
+[[step]]
+action = "session.open"
+expect = { reply = "ok" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t1" }
+expect = { reply = "busy" }
+
+[[step]]
+action = "launch.ready"
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness prompt t1"] }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "busy" }
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "busy" }
+
+[[step]]
+action = "containment.report"
+input = { result = "unavailable" }
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "unavailable" }
+
+[[step]]
+action = "session.abandon"
+expect = { reply = "ok" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "closed" }

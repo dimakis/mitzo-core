@@ -1,0 +1,58 @@
+format = 1
+id = "ev-slow-subscriber-and-a-rotation"
+row = "EV-slow-subscriber"
+title = "A dropped subscriber that comes back after a rotation is refused history_rotated, not given a gap"
+
+[[step]]
+action = "config"
+input = { subscriber_buffer = 1 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "event.subscribe"
+input = { subscription = "slow", after = "head" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "subscriber.reading"
+input = { subscription = "slow", reading = false }
+expect = {}
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "ok" }
+
+[[step]]
+action = "subscriber.reading"
+input = { subscription = "slow" }
+expect = {}
+
+[[step]]
+action = "observe.subscription"
+input = { subscription = "slow" }
+expect = { state = "ended", reason = "lagged" }
+
+[[step]]
+action = "observe.delivered"
+input = { subscription = "slow" }
+
+[[step]]
+action = "observe.delivered"
+input = { subscription = "slow", read_on = true }
+expect = { events = ["refused history_rotated"] }

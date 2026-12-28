@@ -1,11 +1,11 @@
 //! Capture what a Claude Code version sends, and prove its widening profile.
 //!
-//! Ignored by default: it needs a Claude Code binary, which CI does not have
-//! (installing one is a workflow change, a protected path, plus a download on
-//! every run). `tests/claude_code_profile.rs` is the equivalent that runs on
-//! every test run: it checks the profile against this test's phase 1 output,
-//! recorded in `tests/fixtures/claude-code-2.1.322.json`. This test fails if
-//! the binary sends anything that file does not record. Run it with
+//! Ignored by default: it needs a Claude Code binary. The Admission workflow,
+//! which installs the pinned one, runs it. `tests/claude_code_profile.rs` is
+//! the equivalent that runs on every test run: it checks the profile against
+//! this test's phase 1 output, recorded in
+//! `tests/fixtures/claude-code-2.1.322.json`. This test fails if the binary
+//! sends anything that file does not record. Run it with
 //!
 //! ```text
 //! MITZO_RELAY_CLAUDE_BIN=/path/to/claude MITZO_RELAY_CAPTURE_OUT=/some/dir \
@@ -32,10 +32,18 @@
 //! - `sdk`: the stream-json control protocol the Agent SDK uses, with a tool
 //!   call approved through `can_use_tool`, under both logins;
 //! - `subagent`: a turn that starts a subagent;
-//! - `model`: a non-Haiku main model with a `Bash` call, to show side calls;
+//! - `model`: each non-Haiku main model with a `Bash` call, to show side
+//!   calls;
+//! - `compact`: `/compact` in that session, because what a compaction sends
+//!   depends on the model;
 //! - `image`: reading a local PNG, which returns an inline image block;
 //! - `autocompact`: a turn that reports a nearly full context, then a resumed
-//!   turn, to provoke automatic compaction.
+//!   turn. It does not compact, because that needs
+//!   `CLAUDE_CODE_AUTO_COMPACT_WINDOW`; the admission suites' `5.compaction`
+//!   sets it;
+//! - `tool-search`: a turn that loads a deferred tool with Claude Code's own
+//!   `ToolSearch`, then a resumed turn and `/compact` with the result in the
+//!   conversation.
 
 mod common;
 
@@ -52,7 +60,8 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 const MODEL: &str = "claude-haiku-5-5";
-const BIG_MODEL: &str = "claude-sonnet-5-5";
+/// The other main models. The first is the installer's default.
+const BIG_MODELS: [&str; 2] = ["claude-opus-5-5", "claude-sonnet-5-5"];
 
 /// A 1x1 PNG.
 const PNG: &[u8] = &[
@@ -310,15 +319,24 @@ fn scenarios(
             ],
         )]
     });
-    record("model".into(), "model", &mut || {
-        vec![env.print(
-            BIG_MODEL,
-            &[
-                "--allowedTools=Bash",
-                &format!("{TOOL_MARKER}: run the probe command."),
-            ],
-        )]
-    });
+    for model in BIG_MODELS {
+        let mut sid = String::new();
+        record(format!("{model}/tool"), "model", &mut || {
+            let r = env.print(
+                model,
+                &[
+                    "--allowedTools=Bash",
+                    &format!("{TOOL_MARKER}: run the probe command."),
+                ],
+            );
+            sid = session_id(&r);
+            vec![r]
+        });
+        // Without a session to resume, this fails the test by its exit code.
+        record(format!("{model}/compact"), "compact", &mut || {
+            vec![env.print(model, &["--resume", &sid, "/compact"])]
+        });
+    }
     let png = env.dir.join("work").join("probe.png");
     std::fs::create_dir_all(png.parent().unwrap()).unwrap();
     std::fs::write(&png, PNG).unwrap();
@@ -331,6 +349,14 @@ fn scenarios(
         let sid = session_id(&first);
         let second = env.print(MODEL, &["--resume", &sid, "Say done."]);
         vec![first, second]
+    });
+    record("tool-search".into(), "tool-search", &mut || {
+        let prompt = format!("{TOOL_SEARCH_MARKER}: load the tool.");
+        let first = env.print(MODEL, &[&prompt]);
+        let sid = session_id(&first);
+        let second = env.print(MODEL, &["--resume", &sid, "Say done."]);
+        let third = env.print(MODEL, &["--resume", &sid, "/compact"]);
+        vec![first, second, third]
     });
     out
 }
@@ -532,7 +558,15 @@ fn capture_and_prove_the_claude_code_profile() {
     };
     let all = analyse(&seen);
     let base = of(&|s| s.group == "base");
-    let groups = ["sdk", "subagent", "model", "image", "autocompact"];
+    let groups = [
+        "sdk",
+        "subagent",
+        "model",
+        "compact",
+        "image",
+        "autocompact",
+        "tool-search",
+    ];
     let report = serde_json::json!({
         "runs": runs_json(&captured),
         "all": shape_json(&all),
@@ -543,6 +577,14 @@ fn capture_and_prove_the_claude_code_profile() {
     let text = serde_json::to_string_pretty(&report).unwrap();
     std::fs::write(out_dir.join("claude-code-capture.json"), &text).unwrap();
     println!("{text}");
+    // Otherwise the scenario did not load a tool, and phase 2 shows nothing
+    // about it.
+    assert!(
+        of(&|s| s.group == "tool-search")
+            .block_types
+            .contains("tool_reference"),
+        "the tool-search scenario sent no tool_reference"
+    );
     // The recorded shape that `tests/claude_code_profile.rs` checks on every
     // run must still cover what this binary sends.
     let fixture: Value =

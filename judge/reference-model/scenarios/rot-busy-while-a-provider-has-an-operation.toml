@@ -1,0 +1,57 @@
+format = 1
+id = "rot-busy-while-a-provider-has-an-operation"
+row = "ROT-allowed"
+title = "A closed session's operation still at its provider blocks a rotation until it is terminal"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+# The turn ends; the operation stays with the provider.
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+# Row 14: the last request to cancel. It is only a request.
+[[step]]
+action = "session.close"
+input = { session = "s1" }
+expect = { reply = "ok", sent = ["mitzo cancel c1"] }
+
+[[step]]
+action = "containment.report"
+input = { session = "s1", result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "dispatching" }
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "busy" }
+
+[[step]]
+action = "provider.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "completed" }
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "ok" }

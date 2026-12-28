@@ -1,0 +1,53 @@
+format = 1
+id = "ev-subscribe-resumes-after-a-crash"
+row = "EV-subscribe"
+title = "A client whose subscription went with a crash reads on from the last event it got, and misses nothing"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "event.subscribe"
+input = { subscription = "a", session = "s1", groups = ["operation", "turn"], after = "head" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "subscriber.reading"
+input = { subscription = "a", reading = false }
+expect = {}
+
+# Sent, and never taken.
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "subscriber.reading"
+input = { subscription = "a" }
+expect = {}
+
+[[step]]
+action = "observe.subscription"
+input = { subscription = "a" }
+expect = { state = "gone" }
+
+[[step]]
+action = "observe.delivered"
+input = { subscription = "a", read_on = true }
+expect = { events = [
+  "op.proposed c1 tool=Read",
+  "op.dispatching c1",
+  "op.completed c1",
+  "turn.ended t1 reason=kernel_restart",
+] }

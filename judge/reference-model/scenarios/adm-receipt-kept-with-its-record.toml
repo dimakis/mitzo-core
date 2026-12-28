@@ -1,0 +1,38 @@
+format = 1
+id = "adm-receipt-kept-with-its-record"
+row = "ADM-10-admit"
+title = "The receipt is in the command's own durable step: if the step reached the disk, the command sent again gets it"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "ack_lost" }
+expect = {}
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto", id = "k1" }
+expect = { reply = "storage_failed" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto", id = "k1" }
+expect = { reply = "ok" }
+
+# It was admitted before the restart, and is not applied twice.
+[[step]]
+action = "observe.log"
+expect = { steps = [] }

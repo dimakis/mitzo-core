@@ -1,0 +1,69 @@
+{
+  "args": [],
+  "codex_cli_version": "0.171.0",
+  "model": "gpt-6-luna",
+  "observed": {
+    "first_launch": {
+      "markers": [
+        "<skills_instructions>"
+      ],
+      "model_requests": 1
+    },
+    "launch_after_planting": {
+      "markers": [
+        "<skills_instructions>"
+      ],
+      "model_requests": 1
+    },
+    "planted_rows": "1"
+  },
+  "other_requests": [
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    }
+  ],
+  "runs": [
+    {
+      "exit_code": 0,
+      "stdin": 4,
+      "stdout": 16
+    },
+    {
+      "exit_code": 0,
+      "stdin": 4,
+      "stdout": 16
+    }
+  ],
+  "scenario": "Prompt content: rows carrying a marker written into memories_1.sqlite with memories off, then a launch and a turn",
+  "stderr": [
+    [],
+    []
+  ]
+}

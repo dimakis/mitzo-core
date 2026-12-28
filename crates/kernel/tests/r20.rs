@@ -675,7 +675,14 @@ fn rows_12_and_18_carry_not_applied_with_a_failure_only() {
         flags,
         vec![("failed".into(), true), ("reconciled".into(), true)]
     );
-    assert_eq!(rig.op_state(b), OpState::Completed);
+    // With a success it is an invalid message (sections 3.12 and 3.7), so
+    // the operation is not completed by it.
+    assert_eq!(
+        rig.op_state(b),
+        OpState::OutcomeUnknown {
+            reason: UnknownReason::ProviderProtocol
+        }
+    );
 }
 
 #[test]

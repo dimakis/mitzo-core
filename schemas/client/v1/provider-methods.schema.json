@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dimakis/mitzo-core/schemas/client/v1/provider-methods.schema.json",
+  "title": "Mitzo kernel provider methods, version 1",
+  "description": "What a connection that authenticated as provider:<name> carries besides its commands (kernel note revision 21, sections 3.2, 3.7 and 3.9). The kernel sends the notifications provider.invoke, provider.cancel and provider.query. The provider sends the requests provider.result and provider.query_answer. The JSON-RPC 2.0 envelope is the transport's.",
+  "$defs": {
+    "provider.invoke": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Rows 4 and 6: run a tool. Sent after op.dispatching is durable, at most once for one operation, and never again after a kernel restart.",
+      "properties": {
+        "op": {
+          "$ref": "common.schema.json#/$defs/op_id",
+          "description": "The operation. It is the provider's idempotency key."
+        },
+        "session": {
+          "$ref": "common.schema.json#/$defs/session_id",
+          "description": "The session that made the call, set by the kernel and never taken from the call's arguments."
+        },
+        "tool": {
+          "$ref": "command.schema.json#/$defs/tool_name",
+          "description": "The tool, by the name overrides use (section 3.11). It does not depend on the harness."
+        },
+        "args": {
+          "description": "The call's arguments, as op.proposed recorded them. The kernel does not check them against the tool's input schema; the provider does."
+        },
+        "deadline": {
+          "$ref": "common.schema.json#/$defs/millis",
+          "description": "When the kernel stops waiting (row 13): an absolute time on the kernel's clock, in milliseconds since the Unix epoch. It is op.dispatching's deadline."
+        }
+      },
+      "required": [
+        "args",
+        "deadline",
+        "op",
+        "session",
+        "tool"
+      ]
+    },
+    "provider.cancel": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Row 14: stop the operation, best effort. It always follows the invoke it is about. The operation still ends by its result or its deadline.",
+      "properties": {
+        "op": {
+          "$ref": "common.schema.json#/$defs/op_id"
+        }
+      },
+      "required": [
+        "op"
+      ]
+    },
+    "provider.query": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Section 3.2, 'When the kernel asks': what became of an operation this provider was sent? Sent when the connection has authenticated, for each such operation still without a result, and never on a timer. Answer with provider.result if it has ended, else with provider.query_answer.",
+      "properties": {
+        "op": {
+          "$ref": "common.schema.json#/$defs/op_id"
+        }
+      },
+      "required": [
+        "op"
+      ]
+    },
+    "provider.result.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Rows 12 and 18: how an operation ended. Sent on any connection of the provider, in any epoch, asked for or not.",
+      "properties": {
+        "op": {
+          "$ref": "common.schema.json#/$defs/op_id"
+        },
+        "ok": {
+          "type": "boolean",
+          "description": "Whether the tool succeeded."
+        },
+        "content": {
+          "type": "string",
+          "description": "What the tool returned. Over the result bound it is cut and marked truncated (section 3.10), so a tool whose result can be larger offers a ranged read (section 4.6)."
+        },
+        "not_applied": {
+          "const": true,
+          "description": "The provider never applied the operation, on the strength of a durable no-apply record written before this answer, which makes it refuse the invoke if it ever arrives. Finding no trace of the operation is not that: it is provider.query_answer's not_found. Only with a failure."
+        }
+      },
+      "required": [
+        "content",
+        "ok",
+        "op"
+      ],
+      "if": {
+        "properties": {
+          "ok": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "not_applied": false
+        }
+      }
+    },
+    "provider.query_answer.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Row 28: the answer to provider.query for an operation with no result to give.",
+      "properties": {
+        "op": {
+          "$ref": "common.schema.json#/$defs/op_id"
+        },
+        "answer": {
+          "$ref": "common.schema.json#/$defs/query_answer"
+        }
+      },
+      "required": [
+        "answer",
+        "op"
+      ]
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The result of provider.result and of provider.query_answer: the kernel has finished with the message, and any record it calls for is durable. The provider may forget its copy of a result only after this."
+    }
+  }
+}

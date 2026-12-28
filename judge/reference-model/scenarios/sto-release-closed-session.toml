@@ -1,0 +1,51 @@
+format = 1
+id = "sto-release-closed-session"
+row = "STO-release"
+title = "A closed session and its launch give back what they did not use"
+
+[[step]]
+action = "config"
+input = { result_bound = 1 }
+expect = { ok = true }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "u1" }
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { session = "s2", call = "d1", tool = "Read" }
+expect = { sent = ["harness deny d1 hook capacity"] }
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }
+
+# More than the closed session's share of the further starts pays for.
+[[step]]
+action = "harness.report"
+input = { session = "s2", call = "d2", tool = "Read" }
+expect = { sent = ["harness allow d2 hook"] }

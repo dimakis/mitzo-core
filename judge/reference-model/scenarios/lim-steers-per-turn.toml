@@ -1,0 +1,53 @@
+format = 1
+id = "lim-steers-per-turn"
+row = "LIM-steers"
+title = "A turn over its limit of steers refuses another with limit; the next turn has its own"
+
+[[step]]
+action = "config"
+input = { steers_per_turn = 1 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "queued" }
+expect = {}
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "completed" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st2" }
+expect = { reply = "limit" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok", sent = ["harness prompt t2"] }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t2", steer = "st3" }
+expect = { reply = "ok", sent = ["harness steer st3"] }

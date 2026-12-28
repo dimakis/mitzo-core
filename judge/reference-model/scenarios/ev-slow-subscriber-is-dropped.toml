@@ -1,0 +1,83 @@
+format = 1
+id = "ev-slow-subscriber-is-dropped"
+row = "EV-slow-subscriber"
+title = "A subscriber that does not read holds nothing up: it is dropped, told where to resume, and loses nothing"
+
+[[step]]
+action = "config"
+input = { subscriber_buffer = 2 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "event.subscribe"
+input = { subscription = "slow", after = "head" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "event.subscribe"
+input = { subscription = "quick", after = "head" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "subscriber.reading"
+input = { subscription = "slow", reading = false }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Read" }
+expect = { sent = ["harness allow c2 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Read" }
+expect = { sent = ["harness allow c3 hook"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "observe.subscription"
+input = { subscription = "quick" }
+expect = { state = "live" }
+
+[[step]]
+action = "subscriber.reading"
+input = { subscription = "slow" }
+expect = {}
+
+[[step]]
+action = "observe.subscription"
+input = { subscription = "slow" }
+expect = { state = "ended", reason = "lagged" }
+
+# What was in its buffer, and then a read from where it was told to resume:
+# everything, once.
+[[step]]
+action = "observe.delivered"
+input = { subscription = "slow", read_on = true }
+expect = { events = [
+  "op.proposed c1 tool=Read",
+  "op.dispatching c1",
+  "op.proposed c2 tool=Read",
+  "op.dispatching c2",
+  "op.proposed c3 tool=Read",
+  "op.dispatching c3",
+  "op.completed c1",
+  "turn.cancelling t1 cause=owner",
+] }

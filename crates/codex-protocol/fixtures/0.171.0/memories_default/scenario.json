@@ -1,0 +1,41 @@
+{
+  "args": [],
+  "codex_cli_version": "0.171.0",
+  "model": "gpt-6-luna",
+  "observed": {
+    "planted_memory": {
+      "markers": [
+        "<skills_instructions>"
+      ],
+      "model_requests": 1
+    }
+  },
+  "other_requests": [
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    }
+  ],
+  "runs": [
+    {
+      "exit_code": 0,
+      "stdin": 4,
+      "stdout": 16
+    }
+  ],
+  "scenario": "Prompt content: a planted memory with the memories feature at its default (off)",
+  "stderr": [
+    []
+  ]
+}

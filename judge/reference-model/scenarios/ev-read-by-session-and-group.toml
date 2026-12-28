@@ -1,0 +1,70 @@
+format = 1
+id = "ev-read-by-session-and-group"
+row = "EV-read"
+title = "A filter names one session, a list of groups, or both; one cursor serves for all of them"
+
+[[step]]
+action = "start"
+input = { session = "s1", turn = "t1" }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2" }
+
+[[step]]
+action = "event.read"
+input = { session = "s1", after = "start", keep = "a" }
+
+[[step]]
+action = "budget.cap"
+input = { value = 5 }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.violation"
+input = { session = "s1" }
+expect = {}
+
+[[step]]
+action = "event.read"
+input = { after = "a" }
+expect = { events = [
+  "budget.cap value=5 unit=requests",
+  "adapter.protocol_violation s1 instance=1",
+  "session.stopping s1 cause=protocol_violation",
+  "turn.ended t1 reason=failed",
+] }
+
+# A session's filter leaves out installation events.
+[[step]]
+action = "event.read"
+input = { session = "s1", after = "a" }
+expect = { events = [
+  "adapter.protocol_violation s1 instance=1",
+  "session.stopping s1 cause=protocol_violation",
+  "turn.ended t1 reason=failed",
+] }
+
+[[step]]
+action = "event.read"
+input = { session = "s2", after = "a" }
+expect = { events = [] }
+
+[[step]]
+action = "event.read"
+input = { groups = ["turn"], after = "a" }
+expect = { events = ["turn.ended t1 reason=failed"] }
+
+# The violation is in the installation group, and belongs to its session.
+[[step]]
+action = "event.read"
+input = { session = "s1", groups = ["installation"], after = "a" }
+expect = { events = ["adapter.protocol_violation s1 instance=1"] }
+
+[[step]]
+action = "event.read"
+input = { groups = ["installation", "budget"], after = "a" }
+expect = { events = [
+  "budget.cap value=5 unit=requests",
+  "adapter.protocol_violation s1 instance=1",
+] }

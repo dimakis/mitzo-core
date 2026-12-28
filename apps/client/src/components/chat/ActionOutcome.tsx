@@ -9,6 +9,7 @@ import { useChat } from '../../data/chat/store';
 const NO_EFFECT: Record<string, string> = {
   op: 'Nothing changed: it was already answered.',
   needs: 'Nothing changed: the kernel had nothing to do.',
+  close: 'Nothing changed: the chat was already closed or closing.',
 };
 const NO_EFFECT_DEFAULT = 'Nothing changed: the kernel had nothing to do.';
 

@@ -1,0 +1,34 @@
+format = 1
+id = "ev-command-id-not-on-what-was-due"
+row = "EV-command-id"
+title = "What fell due before a command is written without its ID"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "event.read"
+input = { after = "start", keep = "a" }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 120000, timers_late = true }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1", id = "x1" }
+
+[[step]]
+action = "event.read"
+input = { after = "a", show = ["command"] }
+expect = { events = [
+  "op.denied c1 reason=expired",
+  "[command=x1] turn.steer st1 turn=t1 origin=owner",
+  "steer.written st1",
+] }

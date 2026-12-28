@@ -1,0 +1,79 @@
+format = 1
+id = "adm-capacity-refuses-commands-that-create-work"
+row = "ADM-9-capacity"
+title = "At the bound every command that creates work is refused capacity, and none uses space set aside for admitted work"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "session.open"
+input = { session = "s2" }
+expect = { reply = "capacity" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "capacity" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "capacity" }
+
+[[step]]
+action = "session.overrides"
+input = { tools = ["mitzo.note"] }
+expect = { reply = "capacity" }
+
+[[step]]
+action = "session.budget"
+input = { value = 5 }
+expect = { reply = "capacity" }
+
+# A restart is paid for when it is admitted, whether it only stops or sets
+# something for the next launch.
+[[step]]
+action = "session.restart"
+expect = { reply = "capacity" }
+
+[[step]]
+action = "session.restart"
+input = { start = "fresh" }
+expect = { reply = "capacity" }
+
+# The refused restarts did not cancel the turn.
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "running" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "capacity" }
+
+[[step]]
+action = "observe.receipts"
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["turn.ended t1 reason=completed"]] }

@@ -78,8 +78,8 @@ impl Backend for NoLauncher {
     fn kill_all(&mut self) {}
 }
 
-/// A transport with no harness or provider connections: nothing is ever
-/// taken, so actions stay queued.
+/// A transport with no harness: nothing is ever taken, so actions stay
+/// queued.
 #[derive(Debug, Default)]
 pub struct NoTransport;
 
