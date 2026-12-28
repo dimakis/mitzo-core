@@ -67,10 +67,10 @@ when a later revision of the note is accepted and a new copy is reviewed.
 - **One cross-reference corrected.** In section 3.12, `history_rotated`'s
   resume position is "the cursor bullet above"; the source says "below",
   but the cursor bullet comes earlier in the same list. No rule changes.
-- **One open item is closed with this copy.** Section 15.4 says the MVP
-  plan's wording is still to be matched to decision V20. `docs/mvp.md` was
-  matched in the pull request that made this copy; the item is kept as the
-  source has it.
+- **One open item was closed with the copy of revision 22.** Section 15.4
+  says the MVP plan's wording is still to be matched to decision V20.
+  `docs/mvp.md` was matched in the pull request that made the copy of
+  revision 22 (pull request 184); the item is kept as the source has it.
 - **Experiments 1 to 5** are cited by number. Their reports are not public.
 - **Evidence labels** in square brackets are kept as written: `[run]` seen
   in a run, `[src]` read in source, `[doc]` read in documentation, `[NV]`
