@@ -300,6 +300,7 @@ describe('sessions read from the gateway', () => {
         turn: { turn: TURN_1, state: 'running' },
         steer_pending: false,
         mode: 'agent',
+        policy_revision: 1,
         awaiting_approval: false,
         outcome_unknown: false,
       },

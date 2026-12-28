@@ -35,6 +35,12 @@ export interface SessionView {
   turn?: { turn: string; state: TurnState };
   steer_pending: boolean;
   mode: Mode;
+  /**
+   * What a change of mode names as `expect_policy`. Absent until a read or a
+   * policy change gives it: `session.opening` does not carry it, and a
+   * revocation moves it without saying to what.
+   */
+  policy_revision?: number;
   awaiting_approval: boolean;
   outcome_unknown: boolean;
 }
@@ -351,6 +357,14 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number, comman
   const v = s.view;
   const turn = str(data.turn);
   switch (e.type) {
+    case 'session.overrides_changed':
+      v.policy_revision = num(data.policy_revision);
+      break;
+    case 'grant.revoked':
+      delete v.policy_revision;
+      break;
+  }
+  switch (e.type) {
     case 'session.open':
       v.state = 'open';
       v.instance = num(data.instance) ?? v.instance;
@@ -359,6 +373,7 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number, comman
     case 'session.mode_changed': {
       const mode = str(data.mode);
       if (mode && MODES.has(mode)) v.mode = mode as Mode;
+      v.policy_revision = num(data.policy_revision);
       d.push({ kind: 'notice', key: e.cursor, type: e.type, detail: mode, at });
       return;
     }
@@ -673,6 +688,7 @@ export function parseSessionRead(v: unknown): SessionRead | null {
     !name ||
     !nameSource ||
     typeof o.session_revision !== 'number' ||
+    typeof o.policy_revision !== 'number' ||
     typeof o.instance !== 'number' ||
     typeof o.steer_pending !== 'boolean' ||
     typeof o.awaiting_approval !== 'boolean' ||
@@ -699,6 +715,7 @@ export function parseSessionRead(v: unknown): SessionRead | null {
       ...(turn ? { turn } : {}),
       steer_pending: o.steer_pending,
       mode: mode as Mode,
+      policy_revision: o.policy_revision,
       awaiting_approval: o.awaiting_approval,
       outcome_unknown: o.outcome_unknown,
     },

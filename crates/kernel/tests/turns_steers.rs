@@ -249,7 +249,7 @@ fn row_s8_refuses_by_the_code_table() {
     let mut rig = Rig::new();
     let s = rig.open_ready();
     quiesce(&mut rig, s);
-    receipt(rig.send(json!({"method": "session.revoke", "session": s, "expect": rig.rev(s)})));
+    receipt(rig.send(json!({"method": "session.revoke", "session": s})));
     assert_eq!(
         submit(&mut rig, s, json!({"prompt": "x"})),
         Err(Refusal::Revoked)

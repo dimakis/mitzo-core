@@ -98,7 +98,8 @@ stream connection, an event newer than the listing winning.
   "Complete the stop", "Stop again" and "Lift the hold" as they apply, and it
   lifts when the owner next writes.
 - The header's mode (Ask, Agent, Auto) is a control: choosing one sends one
-  `session.set_mode` with the session's revision, and the header shows the
+  `session.set_mode` with the policy revision of the mode shown, so a turn
+  that starts or ends does not refuse it, and the header shows the
   kernel's mode, changing on its `session.mode_changed` event, not on the
   tap. A closed or abandoned chat shows its mode as text.
 - "Close" in the header asks first, because closing discards work; "Close
