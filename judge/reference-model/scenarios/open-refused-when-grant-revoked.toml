@@ -1,0 +1,48 @@
+format = 1
+id = "open-refused-when-grant-revoked"
+row = "OPEN-grant"
+title = "A provider's open for an operation still in flight is refused revoked once the opening session's grant has been revoked"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.open_session", via = "inband", args = { child = "s2", purpose = "review" } }
+expect = {}
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["mitzo invoke c1"] }
+
+# The revocation stops s1; the invoke had left, so c1 stays dispatching (row
+# 14) and is asked to cancel as the gate's last act.
+[[step]]
+action = "grant.revoke"
+expect = { reply = "ok", sent = ["mitzo cancel c1"] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "dispatching" }
+
+[[step]]
+action = "observe.log"
+
+# Rule 3 holds (approved, dispatched to this provider, in flight, the same
+# configuration); rule 5 does not (step 8).
+[[step]]
+action = "session.open"
+input = { session = "s2", caller = "provider:mitzo", args = { child = "s2", purpose = "review" }, opened_for = "c1" }
+expect = { reply = "revoked" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s2" }
+expect = { state = "none" }

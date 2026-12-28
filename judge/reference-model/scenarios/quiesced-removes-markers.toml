@@ -1,0 +1,41 @@
+format = 1
+id = "quiesced-removes-markers"
+row = "S5"
+title = "A clean containment report records quiesced, then the markers' removal"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "stopping" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["session.quiesced s1"],
+  ["session.cleanup s1"],
+] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "quiesced" }

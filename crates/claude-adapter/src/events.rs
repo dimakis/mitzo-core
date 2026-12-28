@@ -11,7 +11,8 @@ use mitzo_claude_protocol::control::{
     SetPermissionModeAck,
 };
 use mitzo_claude_protocol::output::{
-    ApiRetry, AssistantMessage, ResultMessage, StreamEvent, SystemInit, UserMessage,
+    ApiRetry, AssistantMessage, CompactBoundary, ResultMessage, StreamEvent, SystemInit,
+    UserMessage,
 };
 use mitzo_claude_protocol::{CommandState, DecodeError, PermissionMode};
 use serde_json::{Map, Value};
@@ -203,6 +204,20 @@ pub enum Violation {
     WriteUncertain(String),
 }
 
+impl From<mitzo_harness::driver::Violation<DecodeError>> for Violation {
+    /// A violation the stdio driver met, as this adapter reports it.
+    fn from(v: mitzo_harness::driver::Violation<DecodeError>) -> Self {
+        use mitzo_harness::driver::Violation as V;
+        match v {
+            V::Undecodable(e) => Violation::Undecodable(e),
+            V::LineTooLong { limit } => Violation::LineTooLong { limit },
+            V::NotUtf8 => Violation::NotUtf8,
+            V::ReadFailed(e) => Violation::ReadFailed(e),
+            V::WriteUncertain(e) => Violation::WriteUncertain(e),
+        }
+    }
+}
+
 /// One fact about the process, in the order the adapter saw it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -217,6 +232,13 @@ pub enum Event {
     SessionInit { turn: TurnId, init: Box<SystemInit> },
     /// `system/api_retry`: a model request failed and will be retried.
     ApiRetry { turn: TurnId, retry: ApiRetry },
+    /// `system/compact_boundary`: Claude Code compacted the conversation's
+    /// context. `turn` is the running turn, if any; a compaction never
+    /// starts a turn. Display-only: the session goes on.
+    Compacted {
+        turn: Option<TurnId>,
+        boundary: Box<CompactBoundary>,
+    },
     /// An `assistant` message. `error` is set on a failed model request.
     Assistant {
         turn: TurnId,

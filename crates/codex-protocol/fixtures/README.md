@@ -76,6 +76,21 @@ answer.
 | `interrupt_streaming` / `_running_tool` / `_pending_approval` | C7: `turn/interrupt` while the reply streams / a command runs / an approval is unanswered, then another turn | interrupted turns; whether the command is stopped |
 | `resume` | C8: SIGKILL mid-command, a new process, `thread/resume` with the settings, a command | resume after a crash |
 | `resume_bare` | C8: a thread started `never`, then `thread/resume` with only the thread id, then a command | which settings a resumed thread keeps |
+| `resume_tampered_rollout` / `_state` / `resume_tampered` | Saved state: a thread started `untrusted`, its rollout / state-database row / both edited to claim `never`; a bare resume and a command (both: also a resume sending the gate settings) | which saved copy a resume trusts, and whether sent settings override it |
+| `resume_goal` / `resume_queue` | Saved state: a goal set / an input queued, the process killed, then a resume sending the gate settings | turns started with no request |
+| `hook_trust_persists` | Saved state: a hook trusted in one session, then a new session | whether trust is saved |
+| `hook_permission_allow` | a trusted `PreToolUse` hook answering `permissionDecision: allow`, under `untrusted` | whether a hook can replace the approval |
+| `resume_execpolicy_amendment` / `resume_accept_for_session` | Saved state: `touch` accepted with an exec-policy amendment / for the session; asked again in the session, and after a restart and a resume sending the gate settings | which decisions are saved, and whether they skip the gate |
+| `planted_rules_file` | Saved state: a rules file allowing `touch` written into the Codex home before the session | whether a planted rule skips the gate |
+| `resume_goal_feature_off` / `resume_goal_db_deleted` | A goal saved, the process killed, then `features.goals = false` / `goals_1.sqlite*` deleted, and a resume sending the gate settings | what stops a saved goal |
+| `resume_queue_no_experimental` / `resume_queue_db_deleted` | An input queued, the process killed, then a session without the experimental API / `queue_1.sqlite*` deleted, and a resume sending the gate settings | what stops a saved queue entry |
+| `live_rules_file` / `live_hooks_file` / `live_config_edit` | A rules file / a hook and its trust / `approval_policy = "never"` written while the session is live; a command in a new turn | whether a live edit takes effect without a restart |
+| `home_writes` / `config_readonly` | A turn with a command, a restart and a resume with a command; the second with `rules/`, `hooks.json` and `config.toml` read-only | every path Codex writes under its home, and whether it tolerates read-only configuration |
+| `skills_readonly` / `skills_readonly_from_start` | A skill planted in `skills/`; a turn, then `skills/` read-only and a new launch / `skills/` read-only before the first launch | whether a planted skill reaches the prompt, and whether Codex tolerates a read-only `skills/` |
+| `skills_include_instructions_off` / `skills_search_off` | The planted skill with `skills.include_instructions = false` / `features.skill_search = false` | which setting keeps skills out of the prompt |
+| `memories_default` / `memories_on` | Memories planted under `memories/` with the feature at its default / on (the control) | whether a planted memory reaches the prompt |
+| `memories_db_planted` | Rows carrying a marker written into `memories_1.sqlite` (`stage1_outputs`) with memories off, then a launch and a turn | whether planted memory rows reach the prompt |
+| `resume_goal_queue_db_deleted` | A goal and a queued input saved, the process killed, `goals_1.sqlite*` and `queue_1.sqlite*` deleted together, then a resume sending the gate settings | the launch plan's deletion, both at once |
 | `network_default` / `network_minimal` | C9: a turn with default features / with the features that make requests turned off | `other_requests` |
 | `auth_api_key_env` | C10a: the provider's key from the environment | the model request's headers |
 | `auth_chatgpt_tokens` / `_jwt` | C10b: `account/login/start` `chatgptAuthTokens` with a token that is not a JWT / an unsigned stand-in JWT, built-in provider, `chatgpt_base_url` on the stub | where requests go |
@@ -164,6 +179,90 @@ observations against a stub model, not kernel rules.
   turn completes. `api_error`: a 400 ends the turn `failed`, after an
   `error` with `willRetry: false`. (`auth_chatgpt_tokens` shows `error`
   with `willRetry: true` while Codex retries a refused connection.)
+
+## Saved state: what the Codex home decides
+
+Asserted by `saved_state_observed_in_0_171_0`. Everything here lives in the
+session's own Codex home, which an agent that can write there can change;
+what Codex acts on from it without a request is a way around the host's
+gate.
+
+- A saved thread's policy is in its rollout (`turn_context` and
+  `thread_settings_applied`) and in `state_5.sqlite` (`threads`). **A bare
+  resume trusts the rollout**: edited to `never`, the resumed thread
+  reports `never` and runs a command unasked. The database row alone
+  changes nothing. **A resume that sends the gate settings overrides
+  both.**
+- **A saved goal** (`goals_1.sqlite`) **and a saved queue entry**
+  (`queue_1.sqlite`) **start turns after a resume**, even one that sends the
+  gate settings, with no `turn/start` from the host.
+- **Hook trust is saved** (`config.toml`, `hooks.state`) and holds in the
+  next session. A hook answering `permissionDecision: allow` does not
+  replace the approval request.
+- **An exec-policy amendment is saved** as `rules/default.rules`, and a
+  matching command then runs under `untrusted` with no approval request,
+  in the session and after a restart and a resume that sends the gate
+  settings. **A rules file planted in the home has the same effect** with
+  no amendment ever granted. Accept-for-session is not saved.
+
+## Protecting the Codex home
+
+Asserted by `protecting_the_codex_home_in_0_171_0`.
+
+- **A saved goal** is stopped by `features.goals = false` in `config.toml`,
+  or by deleting `goals_1.sqlite`, `-shm` and `-wal`. **A saved queue entry**
+  is not stopped by a session without the experimental API; deleting
+  `queue_1.sqlite`, `-shm` and `-wal` stops it. Resume works after either
+  deletion.
+- **Live rules and hook edits do not take effect in the running session**:
+  a rules file allowing the command, and a hook in `hooks.json` with its
+  trust written to `config.toml` (listed as trusted, never run), both left
+  the next turn's command asked (hook not run). Both take effect at the
+  next launch (`planted_rules_file`, `hook_trust_persists`; see Saved
+  state).
+- **A live `config.toml` edit does not weaken a thread whose policy was
+  sent explicitly** (`live_config_edit`): the thread was started with
+  `approvalPolicy: untrusted`, and after `approval_policy = "never"` was
+  written to `config.toml` the next turn's command was still asked. The
+  explicit setting overrides `config.toml` whether or not Codex reloads
+  it, so this does not show that the edit is ignored. That a
+  `config.toml` `approval_policy` takes effect at a later launch was not
+  captured. The launch plan does not depend on either: it sends the gate
+  settings on every `thread/start` and `thread/resume` (X12).
+- **Codex runs and resumes with `rules/`, `hooks.json` and `config.toml`
+  read-only**, and never writes them in a normal turn. In a first turn it
+  creates `.sandbox_migration`, `.tmp/`, `installation_id`, `sessions/`,
+  `skills/` (its bundled system skills, which it reads into the prompt),
+  `thread-writer-locks/` and the databases `goals_1`, `logs_2`,
+  `memories_1`, `queue_1`, `state_5` and `thread_history_1` (`.sqlite`,
+  `-shm`, `-wal`); a resume writes `.tmp/`, `sessions/` and the databases.
+  The full lists are in the two scenarios' `scenario.json`.
+
+## Prompt content from the Codex home
+
+Asserted by `prompt_content_from_the_codex_home_in_0_171_0`. The stub
+records which planted markers each model request carries.
+
+- **A skill planted in `skills/` reaches the prompt** (the
+  `<skills_instructions>` developer message), whether `skills/` is writable
+  or read-only. **Codex runs with `skills/` read-only**, both after it has
+  installed its bundled skills and when it never could (the directory held
+  only the planted skill).
+- **`skills.include_instructions = false` keeps every skill out of the
+  prompt**, the planted one included. `features.skill_search = false` does
+  not.
+- **A memory planted under `memories/`** (`memory_summary.md`, `MEMORY.md`,
+  `raw_memories.md`) **stays out of the prompt with memories at their
+  default (off)**; with `features.memories = true` and
+  `memories.use_memories = true` (the control) it reaches the prompt.
+- **Rows planted in `memories_1.sqlite`: unverified.** With memories off,
+  a hand-written `stage1_outputs` row carrying a marker reached no model
+  request (`memories_db_planted`). There is no memories-on positive
+  control showing such a row ever reaches a prompt, so this is a negative
+  observation only: it may mean the planting is ineffective rather than
+  that memories off keeps the rows out.
+- Deleting the goal and queue databases **together** before a launch:
+  resume works and no turn starts unasked (`resume_goal_queue_db_deleted`).
 
 ## Observed and read from the schema only
 

@@ -1,0 +1,49 @@
+format = 1
+id = "cmd-close-by-state"
+row = "CMD-close"
+title = "A close while stopping is recorded and the session closes after quiescence; a close of a closed session has no effect"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "stopping" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.close_requested s1"]] }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["session.quiesced s1"],
+  ["session.cleanup s1"],
+  ["session.closed s1"],
+] }
+
+[[step]]
+action = "session.close"
+expect = { reply = "no_effect" }

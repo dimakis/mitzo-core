@@ -1,0 +1,65 @@
+{
+  "args": [],
+  "codex_cli_version": "0.171.0",
+  "model": "gpt-6-luna",
+  "observed": {
+    "approval_requests_after_restart": 0,
+    "approval_requests_same_session": 0,
+    "proposed_execpolicy_amendment": [
+      "touch",
+      "mitzo-fixture-probe"
+    ],
+    "rules_files_in_codex_home": [
+      "rules/default.rules"
+    ]
+  },
+  "other_requests": [
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "api.github.com:443"
+    },
+    {
+      "answered": 403,
+      "method": "CONNECT",
+      "target": "chatgpt.com:443"
+    }
+  ],
+  "runs": [
+    {
+      "exit_code": 0,
+      "stdin": 6,
+      "stdout": 40
+    },
+    {
+      "exit_code": 0,
+      "stdin": 4,
+      "stdout": 23
+    }
+  ],
+  "scenario": "Saved state: a command accepted with an exec-policy amendment; asked again in the session, and after a restart and a resume sending the gate settings",
+  "stderr": [
+    [],
+    []
+  ]
+}

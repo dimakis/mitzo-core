@@ -1,0 +1,24 @@
+format = 1
+id = "launch-fails"
+row = "S3"
+title = "A failed launch stops the opening session"
+
+[[step]]
+action = "session.open"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "launch.failed"
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.stopping s1 cause=launch_failed"]] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "stopping" }

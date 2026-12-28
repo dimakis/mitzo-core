@@ -30,7 +30,7 @@ expect = {}
 [[step]]
 action = "observe.log"
 expect = { steps = [[
-  "protocol_violation sender=harness:s1#1",
+  "adapter.protocol_violation s1 instance=1",
   "session.stopping s1 cause=protocol_violation",
   "turn.ended t1 reason=failed",
 ]] }
