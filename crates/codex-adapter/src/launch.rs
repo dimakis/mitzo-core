@@ -20,7 +20,7 @@
 //! Before **every** launch, [`HarnessLauncher::prepare`] makes the Codex
 //! home what the plan says ([`crate::home`]): the plan's files written
 //! afresh, `rules/` and `skills/` empty, the home's own instruction files and
-//! the goal and queue databases gone,
+//! the goal, queue and memories databases gone,
 //! no link followed, and what was written checked. Write-protecting the
 //! decision-bearing paths under the profile is slice C4a.
 

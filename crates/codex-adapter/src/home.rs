@@ -13,7 +13,7 @@
 //! | the plan's files ([`crate::launch::CONFIG_TOML`], [`crate::launch::HOOKS_JSON`]) | whatever is there removed, then written afresh and read back |
 //! | [`RULES`], [`SKILLS`] | whatever is there removed, then an empty directory |
 //! | [`INSTRUCTION_FILES`] | removed |
-//! | `goals_N.sqlite*`, `queue_N.sqlite*` ([`is_goal_or_queue_db`]), in any letter case | removed |
+//! | `goals_N.sqlite*`, `queue_N.sqlite*`, `memories_N.sqlite*` ([`is_removed_db`]), in any letter case | removed |
 //!
 //! Everything else (saved threads, the state, history and log databases,
 //! temporary files) is kept: resume needs it.
@@ -25,7 +25,8 @@
 //! The home itself, and each of its ancestors inside the session's home,
 //! must be a real directory. What was written is checked: the file is a
 //! regular file with one link and the planned bytes; the directories are
-//! real and empty; no instruction file and no goal or queue database is left.
+//! real and empty; no instruction file and no goal, queue or memories database is
+//! left.
 //!
 //! The kernel calls this with no instance of the session running, so
 //! nothing changes the home while it is prepared.
@@ -49,20 +50,24 @@ pub const SKILLS: &str = "skills";
 /// text an agent wrote there would be instructions in every later instance.
 pub const INSTRUCTION_FILES: &[&str] = &["AGENTS.md", "AGENTS.override.md"];
 
-/// Whether `name` is one of the goal or queue databases, at any schema
-/// version: `goals_N.sqlite` or `queue_N.sqlite`, and their `-wal`, `-shm`
-/// and `-journal` files. A saved goal or queued input starts a turn on
-/// resume that nobody asked for \[capture\].
+/// Whether `name` is one of the databases removed before every launch, at
+/// any schema version: `goals_N.sqlite`, `queue_N.sqlite` or
+/// `memories_N.sqlite`, and their `-wal`, `-shm` and `-journal` files. A
+/// saved goal or queued input starts a turn on resume that nobody asked for
+/// \[capture\]. Memories are off, and a row planted in their database
+/// reached no prompt, but that has no control with memories on, so the
+/// database an agent can write is not kept (harness design section 4.8).
 ///
 /// Letter case is ignored, as the default macOS file system ignores it: a
 /// database renamed `Queue_1.sqlite` still opens as `queue_1.sqlite`.
-pub fn is_goal_or_queue_db(name: &str) -> bool {
+pub fn is_removed_db(name: &str) -> bool {
     // Upper case first: it folds letters such as U+017F (long s), which
     // that file system also takes for `s`.
     let name = name.to_uppercase().to_lowercase();
     let Some(rest) = name
         .strip_prefix("goals_")
         .or_else(|| name.strip_prefix("queue_"))
+        .or_else(|| name.strip_prefix("memories_"))
     else {
         return false;
     };
@@ -92,13 +97,13 @@ pub fn prepare_home(plan: &LaunchPlan, dirs: &SessionDirs) -> Result<Preparation
     for f in &plan.files {
         names.push(file_name(f.root, &f.path)?);
     }
-    // What an earlier instance left: the goal and queue databases.
+    // What an earlier instance left: the goal, queue and memories databases.
     let entries = fs::read_dir(home).map_err(|e| err("list", home, e))?;
     let mut dbs = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| err("list", home, e))?;
         let name = entry.file_name();
-        if name.to_str().is_some_and(is_goal_or_queue_db) {
+        if name.to_str().is_some_and(is_removed_db) {
             dbs.push(name);
         }
     }
@@ -223,11 +228,11 @@ fn verify(plan: &LaunchPlan, home: &Path, names: &[&Path]) -> Result<(), Prepare
     }
     for entry in fs::read_dir(home).map_err(|e| err("verify", home, e))? {
         let entry = entry.map_err(|e| err("verify", home, e))?;
-        if entry.file_name().to_str().is_some_and(is_goal_or_queue_db) {
+        if entry.file_name().to_str().is_some_and(is_removed_db) {
             return Err(err(
                 "verify",
                 &entry.path(),
-                "a goal or queue database is left",
+                "a goal, queue or memories database is left",
             ));
         }
     }
@@ -337,6 +342,8 @@ mod tests {
             "queue_1.sqlite-shm",
             "queue_2.sqlite-journal",
             "Queue_3.sqlite",
+            "memories_1.sqlite",
+            "memories_1.sqlite-wal",
         ] {
             put(db, "x");
         }
@@ -345,7 +352,6 @@ mod tests {
             "state_5.sqlite",
             "logs_2.sqlite",
             "thread_history_1.sqlite",
-            "memories_1.sqlite",
             "goals_x.sqlite",
         ];
         for k in kept {
@@ -371,6 +377,8 @@ mod tests {
                 "Queue_3.sqlite",
                 "goals_1.sqlite",
                 "goals_1.sqlite-wal",
+                "memories_1.sqlite",
+                "memories_1.sqlite-wal",
                 "queue_1.sqlite",
                 "queue_1.sqlite-shm",
                 "queue_2.sqlite-journal",
@@ -474,7 +482,7 @@ mod tests {
     }
 
     #[test]
-    fn the_goal_and_queue_databases_are_named_exactly() {
+    fn the_databases_removed_are_named_exactly() {
         for yes in [
             "goals_1.sqlite",
             "queue_12.sqlite-wal",
@@ -484,8 +492,11 @@ mod tests {
             "Queue_1.sqlite",
             "GOALS_1.SQLITE-WAL",
             "queue_1.\u{17f}qlite",
+            "memories_1.sqlite",
+            "memories_2.sqlite-shm",
+            "Memories_1.sqlite",
         ] {
-            assert!(is_goal_or_queue_db(yes), "{yes}");
+            assert!(is_removed_db(yes), "{yes}");
         }
         for no in [
             "goals_.sqlite",
@@ -494,9 +505,9 @@ mod tests {
             "goals_1.sqlite.bak",
             "goals_1.db",
             "xgoals_1.sqlite",
-            "memories_1.sqlite",
+            "memories.sqlite",
         ] {
-            assert!(!is_goal_or_queue_db(no), "{no}");
+            assert!(!is_removed_db(no), "{no}");
         }
     }
 }
