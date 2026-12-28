@@ -16,7 +16,8 @@ name: Admission
 # The `t1-codex` job is experiment T1a (docs/harnesses.md 4.10): the pinned
 # Codex CLI's app-server through the gate under the same profile, against a
 # stub model, with the Codex home's decision-bearing files write-protected.
-# Not admission yet; its report goes to the step summary.
+# Not admission yet; its report goes to the step summary. The same job then
+# runs the Codex adapter's tests that need that binary, uncontained.
 
 on:
   pull_request:
@@ -24,14 +25,15 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     # Every crate mitzo-admission and mitzo-containment build on, directly or
     # through path dependencies, the Codex codec and T1a driver
-    # (crates/codex-protocol), and the workspace's own build inputs. Path
-    # filters apply to the whole workflow, so a codex-protocol change runs
-    # the suites too.
+    # (crates/codex-protocol), the Codex adapter (crates/codex-adapter), and
+    # the workspace's own build inputs. Path filters apply to the whole
+    # workflow, so a change to either Codex crate runs the suites too.
     paths:
       - "crates/admission/**"
       - "crates/harness/**"
       - "crates/claude-adapter/**"
       - "crates/claude-protocol/**"
+      - "crates/codex-adapter/**"
       - "crates/codex-protocol/**"
       - "crates/protocol-support/**"
       - "crates/session-harness/**"
@@ -52,6 +54,7 @@ on:
       - "crates/harness/**"
       - "crates/claude-adapter/**"
       - "crates/claude-protocol/**"
+      - "crates/codex-adapter/**"
       - "crates/codex-protocol/**"
       - "crates/protocol-support/**"
       - "crates/session-harness/**"
@@ -83,6 +86,11 @@ env:
   # runs (the darwin-arm64 build npm installs for this version).
   CLAUDE_CODE_VERSION: 2.1.322
   CLAUDE_CODE_SHA256: a9d237949db816a0b7afd88a9a8e1df36b3a597a30f5a41d1c0539eb180a3450
+  # The Codex build the t1-codex job runs. t1-contained.sh pins the same
+  # digest and the adapter's tests the same version, so a re-pin that misses
+  # one of them fails the job.
+  CODEX_VERSION: 0.171.0
+  CODEX_SHA256: fc8d77cf7585aded2b9bc487dad29c4ee2f066123e4e76dd3b17653a8322ce42
 
 jobs:
   suites:
@@ -166,8 +174,9 @@ jobs:
     # Spend a macOS runner only on heads that can still merge.
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: macos-latest
-    # Two runs of seven scenarios, eleven Codex launches each, after a cold
-    # build of two small crates; 30 leaves room for a slow runner.
+    # Two runs of seven scenarios, eleven Codex launches each, then the
+    # adapter's tests, after cold builds of a few small crates; 30 leaves room
+    # for a slow runner.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -177,15 +186,26 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
 
-      # The script installs @openai/codex@0.171.0 into a throwaway prefix
-      # with every install script off, refuses a binary whose SHA-256 is not
-      # the pinned one, builds the gate and the driver, then runs the control
-      # (no profile) and the contained run. Its work directory is under
-      # target/, never the system temporary directory.
+      # A throwaway prefix under target/, never a global install, with every
+      # install script off. The package's `codex` is a node script; sessions
+      # have no node on their PATH, so the native binary is used. CODEX_BIN is
+      # set only once the digest matches.
+      - name: Install the pinned Codex and check its digest
+        run: |
+          npm install --prefix target/codex-npm --no-audit --no-fund --ignore-scripts \
+            "@openai/codex@${CODEX_VERSION}"
+          bin="$PWD/target/codex-npm/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex"
+          echo "${CODEX_SHA256}  $bin" | shasum -a 256 --check --strict
+          echo "CODEX_BIN=$bin" >> "$GITHUB_ENV"
+
+      # The script checks the binary's digest again, builds the gate and the
+      # driver, then runs the control (no profile) and the contained run. Its
+      # work directory is under target/, never the system temporary directory.
       - name: Run T1a (control, then under the profile through the gate)
         run: |
           set +e
-          bash crates/codex-protocol/scripts/t1-contained.sh --out "$RUNNER_TEMP/t1-report.txt"
+          bash crates/codex-protocol/scripts/t1-contained.sh --codex "$CODEX_BIN" \
+            --out "$RUNNER_TEMP/t1-report.txt"
           status=$?
           set -e
           {
@@ -195,3 +215,17 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+
+      # CI's own test runs ignore these: they have no Codex binary. They call
+      # no model; a scripted stub on loopback answers behind the relay. They
+      # run even when T1a failed, so one run shows both results; without a
+      # verified binary the install step has already failed the job. The count
+      # is checked because a run that matches no test also passes.
+      - name: The Codex adapter against the pinned binary
+        if: ${{ !cancelled() && env.CODEX_BIN != '' }}
+        run: |
+          set -o pipefail
+          MITZO_CODEX_BIN="$CODEX_BIN" cargo test --locked -p mitzo-codex-adapter \
+            --test real_cli -- --ignored 2>&1 | tee "$RUNNER_TEMP/codex-real-cli.txt"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored' \
+            "$RUNNER_TEMP/codex-real-cli.txt"
