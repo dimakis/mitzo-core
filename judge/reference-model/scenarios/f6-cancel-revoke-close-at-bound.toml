@@ -51,4 +51,4 @@ expect = { state = "closed" }
 
 [[step]]
 action = "observe.log"
-expect = { steps = [["turn.cancelling t1 cause=owner"], ["grant.revoked s1 cause=owner", "session.stopping s1 cause=revoked", "turn.ended t1 reason=cancelled"], ["session.close_requested s1"], ["session.quiesced s1"], ["session.cleanup s1"], ["session.closed s1"]] }
+expect = { steps = [["turn.cancelling t1 cause=owner"], ["grant.revoked s1 cause=owner", "session.stopping s1 cause=revoked", "turn.ended t1 reason=cancelled"], ["session.close_requested s1"], ["session.quiesced s1"], ["session.cleaned_up s1"], ["session.closed s1"]] }

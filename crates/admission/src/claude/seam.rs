@@ -885,6 +885,8 @@ mod tests {
                 files: vec![],
                 tools: vec![],
                 in_band,
+                instructions: None,
+                resume: None,
             };
             let seam = ClaudeSeam::open(
                 &plan,

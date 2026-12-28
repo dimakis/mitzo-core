@@ -73,4 +73,4 @@ expect = { reply = "ok" }
 
 [[step]]
 action = "observe.log"
-expect = { steps = [["session.mode s1 mode=auto"], ["session.mode s1 mode=agent"]] }
+expect = { steps = [["session.mode_changed s1 mode=auto"], ["session.mode_changed s1 mode=agent"]] }

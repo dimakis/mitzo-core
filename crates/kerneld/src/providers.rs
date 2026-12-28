@@ -299,9 +299,8 @@ impl ProviderService for Providers {
             k.provider(provider, ConnectionId(connection), ProviderMsg::Lost, now)
         });
         if told.is_err() {
-            // The kernel's thread may have ended without running it. A link
-            // left here holds the socket open, and a provider on macOS that
-            // waits to read can then miss that the connection was shut down.
+            // The kernel's thread may have ended without running it, and
+            // nothing else removes the link then.
             self.links
                 .remove(&ProviderName::new(name.as_str()), connection);
         }
@@ -379,8 +378,7 @@ mod tests {
         }
     }
 
-    /// The link holds the connection's socket open, so it goes with the
-    /// connection also when no kernel is left to tell.
+    /// A link goes with its connection also when no kernel is left to tell.
     #[test]
     fn a_link_goes_with_its_connection_when_the_kernels_thread_has_ended() {
         let links = Links::default();
