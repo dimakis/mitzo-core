@@ -16,7 +16,15 @@ pub enum Provider {
     AnthropicMessages,
     /// The OpenAI Chat Completions API.
     OpenAiChat,
+    /// The OpenAI Responses API. Its body rules are in [`crate::responses`].
+    OpenAiResponses,
 }
+
+pub use crate::responses::{
+    RESPONSES_CLIENT_TOOL_TYPES, RESPONSES_FIELDS, RESPONSES_HEADERS, RESPONSES_INCLUDE,
+    RESPONSES_ITEM_TYPES, RESPONSES_NEVER_FIELDS, RESPONSES_NEVER_ITEM_TYPES, RESPONSES_PART_TYPES,
+    RESPONSES_PROVIDER_TOOL_TYPES, RESPONSES_ROLES, RESPONSES_SOURCE_TYPES,
+};
 
 /// OpenAI top-level request fields allowed by default. None makes the
 /// provider reach a network destination, store the request, or change who
@@ -77,9 +85,14 @@ pub const OPENAI_MESSAGE_FIELDS: &[&str] = &[
 pub const OPENAI_ROLES: &[&str] = &["system", "developer", "user", "assistant", "tool"];
 
 impl Provider {
-    pub const ALL: [Provider; 2] = [Provider::AnthropicMessages, Provider::OpenAiChat];
+    pub const ALL: [Provider; 3] = [
+        Provider::AnthropicMessages,
+        Provider::OpenAiChat,
+        Provider::OpenAiResponses,
+    ];
 
-    /// Parse the start-setting spelling: `anthropic-messages` or `openai-chat`.
+    /// Parse the start-setting spelling: `anthropic-messages`, `openai-chat`
+    /// or `openai-responses`.
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|p| p.name() == s)
     }
@@ -88,6 +101,7 @@ impl Provider {
         match self {
             Provider::AnthropicMessages => "anthropic-messages",
             Provider::OpenAiChat => "openai-chat",
+            Provider::OpenAiResponses => "openai-responses",
         }
     }
 
@@ -96,7 +110,7 @@ impl Provider {
     pub fn public_base_url(self) -> BaseUrl {
         let s = match self {
             Provider::AnthropicMessages => "https://api.anthropic.com",
-            Provider::OpenAiChat => "https://api.openai.com",
+            Provider::OpenAiChat | Provider::OpenAiResponses => "https://api.openai.com",
         };
         BaseUrl::parse(s).expect("built-in base URL is valid")
     }
@@ -109,7 +123,7 @@ impl Provider {
                 CredentialKind::AnthropicOauth,
                 CredentialKind::AnthropicApiKey,
             ],
-            Provider::OpenAiChat => &[CredentialKind::OpenAiApiKey],
+            Provider::OpenAiChat | Provider::OpenAiResponses => &[CredentialKind::OpenAiApiKey],
         }
     }
 
@@ -118,10 +132,17 @@ impl Provider {
         self == Provider::AnthropicMessages
     }
 
+    /// Whether a session must name exactly one model: the session uses the
+    /// model it was given or fails, with no fallback.
+    pub fn one_model(self) -> bool {
+        self != Provider::AnthropicMessages
+    }
+
     pub fn default_fields(self) -> &'static [&'static str] {
         match self {
             Provider::AnthropicMessages => policy::DEFAULT_FIELDS,
             Provider::OpenAiChat => OPENAI_FIELDS,
+            Provider::OpenAiResponses => RESPONSES_FIELDS,
         }
     }
 
@@ -129,13 +150,18 @@ impl Provider {
         match self {
             Provider::AnthropicMessages => policy::DEFAULT_HEADERS,
             Provider::OpenAiChat => OPENAI_HEADERS,
+            Provider::OpenAiResponses => RESPONSES_HEADERS,
         }
     }
 
+    /// Content-block (Anthropic) or content-part (OpenAI) types allowed by
+    /// default. For Responses, input item types are a separate list
+    /// ([`RESPONSES_ITEM_TYPES`]); a profile's `block_types` widen both.
     pub fn default_block_types(self) -> &'static [&'static str] {
         match self {
             Provider::AnthropicMessages => policy::DEFAULT_BLOCK_TYPES,
             Provider::OpenAiChat => OPENAI_PART_TYPES,
+            Provider::OpenAiResponses => RESPONSES_PART_TYPES,
         }
     }
 
@@ -143,6 +169,7 @@ impl Provider {
         match self {
             Provider::AnthropicMessages => policy::DEFAULT_SOURCE_TYPES,
             Provider::OpenAiChat => OPENAI_SOURCE_TYPES,
+            Provider::OpenAiResponses => RESPONSES_SOURCE_TYPES,
         }
     }
 
@@ -150,6 +177,7 @@ impl Provider {
         match self {
             Provider::AnthropicMessages => &[],
             Provider::OpenAiChat => OPENAI_CLIENT_TOOL_TYPES,
+            Provider::OpenAiResponses => RESPONSES_CLIENT_TOOL_TYPES,
         }
     }
 
@@ -161,6 +189,13 @@ impl Provider {
                 let path = policy::checked_path(target)?;
                 match (method, path) {
                     ("POST", "/v1/chat/completions") => Some(Route::ChatCompletions),
+                    _ => policy::models_route(method, path),
+                }
+            }
+            Provider::OpenAiResponses => {
+                let path = policy::checked_path(target)?;
+                match (method, path) {
+                    ("POST", "/v1/responses") => Some(Route::Responses),
                     _ => policy::models_route(method, path),
                 }
             }

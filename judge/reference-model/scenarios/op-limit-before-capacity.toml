@@ -1,0 +1,50 @@
+format = 1
+id = "op-limit-before-capacity"
+row = "1a"
+title = "When a proposal is over a limit and the store is full, the reason is limit; an earlier reason still comes first"
+
+[[step]]
+action = "config"
+input = { max_in_flight = 1 }
+expect = { ok = true }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+# One operation is in flight, the most there may be.
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Read" }
+expect = { sent = ["harness deny c2 hook limit"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "NoSuchTool" }
+expect = { sent = ["harness deny c3 hook unknown_tool"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+# Under the limit again, the reason left is capacity.
+[[step]]
+action = "harness.report"
+input = { call = "c4", tool = "Read" }
+expect = { sent = ["harness deny c4 hook capacity"] }

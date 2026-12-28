@@ -43,4 +43,4 @@ pub use launch::{
     PlanError, Preparation, PrepareError, RelayDelivery, RelayEndpoint, SavedState, SessionDirs,
     ToolEntry,
 };
-pub use wire::{Command, Event, GateRoute, InputId, InputPart, InputState, Origin};
+pub use wire::{Command, ContentKind, Event, GateRoute, InputId, InputPart, InputState, Origin};

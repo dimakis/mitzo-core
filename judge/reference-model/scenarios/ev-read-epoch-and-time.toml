@@ -1,0 +1,55 @@
+format = 1
+id = "ev-read-epoch-and-time"
+row = "EV-read"
+title = "Every event carries the epoch of the kernel that wrote it and the clock when its step was written"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "event.read"
+input = { after = "start", keep = "a" }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 5000 }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 1000 }
+expect = {}
+
+[[step]]
+action = "event.read"
+input = { after = "a", show = ["epoch", "at"] }
+expect = { events = [
+  "[epoch=1 at=5000] op.proposed c1 tool=Read",
+  "[epoch=1 at=5000] op.dispatching c1",
+] }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 1000 }
+expect = {}
+
+# The cursor is good across a restart.
+[[step]]
+action = "event.read"
+input = { session = "s1", groups = ["operation", "turn"], after = "a", show = ["epoch", "at"] }
+expect = { events = [
+  "[epoch=1 at=5000] op.proposed c1 tool=Read",
+  "[epoch=1 at=5000] op.dispatching c1",
+  "[epoch=2 at=6000] op.outcome_unknown c1 reason=kernel_restart scope=local",
+  "[epoch=2 at=6000] turn.ended t1 reason=kernel_restart",
+] }

@@ -1,0 +1,94 @@
+format = 1
+id = "ev-server-restart-in-a-turn"
+row = "EV-server-restart"
+title = "The Mitzo server goes away in the middle of a turn and comes back: the turn went on, and its events are all there"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "client.connect"
+input = { connection = "app", credential = "owner" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "event.subscribe"
+input = { subscription = "live", connection = "app", after = "head" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c2"] }
+
+[[step]]
+action = "event.read"
+input = { connection = "app", after = "start", keep = "a" }
+
+# The server is the owner's client and the provider of the Mitzo tools.
+[[step]]
+action = "client.disconnect"
+input = { connection = "app" }
+expect = {}
+
+[[step]]
+action = "provider.disconnect"
+expect = {}
+
+[[step]]
+action = "observe.subscription"
+input = { subscription = "live" }
+expect = { state = "gone" }
+
+# A Mitzo tool called now is denied, and a native one is not held up.
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["harness deny c3 inband provider_unavailable"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c4", tool = "Read" }
+expect = { sent = ["harness allow c4 hook"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "running" }
+
+[[step]]
+action = "provider.connect"
+expect = { sent = ["mitzo query c2"] }
+
+[[step]]
+action = "provider.result"
+input = { call = "c2" }
+expect = { sent = ["harness result c2"] }
+
+[[step]]
+action = "client.connect"
+input = { connection = "app-again", credential = "owner" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "event.read"
+input = { connection = "app-again", after = "a" }
+expect = { events = [
+  "op.proposed c3 tool=mitzo.search",
+  "op.denied c3 reason=provider_unavailable",
+  "op.proposed c4 tool=Read",
+  "op.dispatching c4",
+  "op.completed c1",
+  "op.completed c2",
+] }

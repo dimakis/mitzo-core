@@ -1,0 +1,52 @@
+format = 1
+id = "adm-stale-before-state"
+row = "ADM-6-stale"
+title = "Stale is decided before the session's state: an old submit to a busy, a stopped or a closed session is stale"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+# The session has a turn, so a current submit is busy.
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", stale = true }
+expect = { reply = "stale" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t3" }
+expect = { reply = "busy" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t4", stale = true }
+expect = { reply = "stale" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t5" }
+expect = { reply = "busy" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t6", stale = true }
+expect = { reply = "stale" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t7" }
+expect = { reply = "closed" }
