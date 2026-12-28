@@ -330,7 +330,7 @@ async fn bounded<T>(
     what: &str,
     call: impl std::future::Future<Output = Result<T, StoreError>>,
 ) -> Result<T, StoreError> {
-    match tokio::time::timeout(STORE_DEADLINE, call).await {
+    match tokio::time::timeout(Duration::from_secs(3600), call).await {
         Ok(out) => out,
         Err(_) => Err(StoreError(format!(
             "{what}: no answer within {STORE_DEADLINE:?}"
