@@ -250,7 +250,8 @@ pub struct LaunchPlan {
     pub cwd: PathBuf,
     pub files: Vec<ConfigFile>,
     /// Every tool of the launch under the harness's name for it. The
-    /// in-band ones are in the order of `in_band`.
+    /// in-band ones are those of `in_band`, in its order, each under its own
+    /// name after one prefix of the harness's ([`Self::in_band_called`]).
     pub tools: Vec<ToolEntry>,
     pub in_band: Vec<InBandTool>,
     /// The session's standing instructions, as the plan gives them. A
@@ -282,15 +283,46 @@ impl LaunchPlan {
             .map(|t| t.name.as_str())
     }
 
-    /// The in-band tool of this launch the harness calls `name`, whatever
-    /// it puts before the tool's own name.
-    pub fn in_band_called(&self, name: &str) -> Option<&InBandTool> {
-        self.tools
+    /// The in-band tool of this launch the harness calls `name`: the
+    /// harness's prefix (Codex has none), then the tool's own name.
+    ///
+    /// An error when `tools` and `in_band` do not list the same in-band
+    /// tools in the same order under one prefix. With one prefix for all of
+    /// them no two can be taken for each other, so a plan that does not line
+    /// up gives no tool rather than the wrong one.
+    pub fn in_band_called(&self, name: &str) -> Result<Option<&InBandTool>, PlanError> {
+        let bad = |why: String| Err(PlanError::Invalid(format!("in-band tools: {why}")));
+        let entries: Vec<&ToolEntry> = self
+            .tools
             .iter()
             .filter(|t| t.function.is_in_band())
-            .zip(&self.in_band)
-            .find(|(entry, _)| entry.name == name)
-            .map(|(_, tool)| tool)
+            .collect();
+        if entries.len() != self.in_band.len() {
+            return bad(format!(
+                "{} in the tool table for {} in the plan",
+                entries.len(),
+                self.in_band.len()
+            ));
+        }
+        let mut prefix = None;
+        let mut found = None;
+        for (entry, tool) in entries.into_iter().zip(&self.in_band) {
+            let before = entry.name.strip_suffix(tool.name.as_str());
+            if entry.function != tool.function
+                || before.is_none()
+                || prefix.is_some_and(|p| Some(p) != before)
+            {
+                return bad(format!(
+                    "{:?} in the tool table is not {:?} after the harness's prefix",
+                    entry.name, tool.name
+                ));
+            }
+            prefix = before;
+            if entry.name == name {
+                found = Some(tool);
+            }
+        }
+        Ok(found)
     }
 }
 
@@ -634,7 +666,7 @@ mod tests {
             description: "d".into(),
             input_schema: serde_json::json!({"type": "object"}),
         };
-        let plan = LaunchPlan {
+        let good = LaunchPlan {
             argv: vec!["h".into()],
             env: vec![],
             cwd: PathBuf::from("w"),
@@ -642,20 +674,48 @@ mod tests {
             tools: vec![
                 entry(ToolFunction::Shell, "Bash"),
                 entry(ToolFunction::MitzoInBand, "p__probe"),
-                entry(ToolFunction::MitzoSearch, "p__p__probe"),
+                entry(ToolFunction::MitzoInBand, "p__p__probe"),
+                entry(ToolFunction::MitzoSearch, "p__find"),
             ],
             in_band: vec![
                 tool(ToolFunction::MitzoInBand, "probe"),
-                tool(ToolFunction::MitzoSearch, "p__probe"),
+                tool(ToolFunction::MitzoInBand, "p__probe"),
+                tool(ToolFunction::MitzoSearch, "find"),
             ],
             instructions: None,
             resume: None,
         };
-        let found = |name| plan.in_band_called(name).map(|t| t.name.as_str());
+        let found = |name| good.in_band_called(name).unwrap().map(|t| t.name.as_str());
         assert_eq!(found("p__probe"), Some("probe"));
         assert_eq!(found("p__p__probe"), Some("p__probe"));
+        assert_eq!(found("p__find"), Some("find"));
         for other in ["probe", "Bash", ""] {
             assert_eq!(found(other), None, "{other}");
         }
+
+        // A plan whose two lists do not line up names no tool at all, not
+        // even one of its own.
+        let refused = |why: &str, break_it: &dyn Fn(&mut LaunchPlan)| {
+            let mut plan = good.clone();
+            break_it(&mut plan);
+            for name in ["p__probe", "Bash"] {
+                let got = plan.in_band_called(name);
+                assert!(matches!(got, Err(PlanError::Invalid(_))), "{why}: {got:?}");
+            }
+        };
+        refused("an entry missing", &|p| {
+            p.tools.pop();
+        });
+        refused("a tool missing", &|p| {
+            p.in_band.pop();
+        });
+        // Each name here still ends with the other tool's: only the prefix
+        // tells them apart.
+        refused("two swapped", &|p| p.in_band.swap(0, 1));
+        refused("another name", &|p| p.in_band[0].name = "other".into());
+        refused("another prefix", &|p| p.tools[3].name = "q__find".into());
+        refused("another function", &|p| {
+            p.in_band[2].function = ToolFunction::MitzoInBand;
+        });
     }
 }

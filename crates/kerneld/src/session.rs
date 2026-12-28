@@ -904,7 +904,14 @@ mod tests {
             tool("seat_open", ToolClass::Effectful, true, true),
         ];
         check(&h.mitzo_tools).unwrap();
-        let m = manifest(&plan(&h, PROVIDER_DEADLINE_MS).unwrap(), &h).unwrap();
+        let plan = plan(&h, PROVIDER_DEADLINE_MS).unwrap();
+        // Claude Code's name for each leads back to its own.
+        for t in &h.mitzo_tools {
+            let said = mitzo_admission::claude::in_band_name(&t.name);
+            let found = plan.in_band_called(&said).unwrap().unwrap();
+            assert_eq!(found.name, t.name);
+        }
+        let m = manifest(&plan, &h).unwrap();
         let effectful = |mark| ToolSpec::MitzoEffectful {
             provider: services(),
             mark,

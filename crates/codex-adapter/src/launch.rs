@@ -520,6 +520,8 @@ include_instructions = false
                 (ToolFunction::MitzoInBand, "mitzo_probe"),
             ]
         );
+        let probe = plan.in_band_called("mitzo_probe").unwrap();
+        assert_eq!(probe, plan.in_band.first());
         assert_eq!(plan.instructions.as_deref(), Some("Be brief."));
         assert_eq!(plan.resume, None);
     }
