@@ -1,0 +1,64 @@
+format = 1
+id = "ev-lists-internal-records-stay-inside"
+row = "EV-closed-lists"
+title = "A receipt, the day count and a rotation's carried records are records and not events"
+
+[[step]]
+action = "config"
+input = { count_every = 1 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "event.read"
+input = { after = "start", keep = "a" }
+
+[[step]]
+action = "budget.cap"
+input = { value = 5, id = "x1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "relay.ask"
+expect = { reply = "yes" }
+
+[[step]]
+action = "relay.ask"
+expect = { reply = "yes" }
+
+[[step]]
+action = "event.read"
+input = { groups = ["installation", "budget"], after = "a" }
+expect = { events = ["budget.cap value=5 unit=requests", "budget.day day=0 previous=0"] }
+
+[[step]]
+action = "observe.outside_lists"
+expect = { events = [] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "ok" }
+
+[[step]]
+action = "event.read"
+input = { after = "start" }
+expect = { events = ["store.rotated generation=2 previous=last"] }
+
+[[step]]
+action = "observe.outside_lists"
+expect = { events = [] }

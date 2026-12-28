@@ -31,7 +31,7 @@ action = "observe.log"
 expect = { steps = [
   ["session.restart_requested s1 start=fresh seed=sd1 seed_origin=owner", "session.stopping s1 cause=restart"],
   ["session.quiesced s1"],
-  ["session.cleanup s1"],
+  ["session.cleaned_up s1"],
 ] }
 
 [[step]]

@@ -1,0 +1,80 @@
+format = 1
+id = "rot-cap-and-count-survive"
+row = "ROT-cap-history"
+title = "The cap is still in force after a rotation and a restart, and the day's count resumes from the carried count plus N"
+
+[[step]]
+action = "config"
+input = { count_every = 3 }
+expect = { ok = true }
+
+[[step]]
+action = "budget.cap"
+input = { value = 8 }
+expect = { reply = "ok" }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "relay.ask"
+input = { session = "s1" }
+expect = { reply = "yes" }
+
+[[step]]
+action = "relay.ask"
+input = { session = "s1" }
+expect = { reply = "yes" }
+
+[[step]]
+action = "relay.ask"
+input = { session = "s1" }
+expect = { reply = "yes" }
+
+[[step]]
+action = "relay.ask"
+input = { session = "s1" }
+expect = { reply = "yes" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.close"
+input = { session = "s1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { session = "s1", result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "ok" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2" }
+
+# 4 were charged and the start adds 3: one is left of 8.
+[[step]]
+action = "relay.ask"
+input = { session = "s2" }
+expect = { reply = "yes" }
+
+[[step]]
+action = "relay.ask"
+input = { session = "s2" }
+expect = { reply = "no daily_cap" }

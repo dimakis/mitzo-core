@@ -1,0 +1,39 @@
+format = 1
+id = "sto-release-not-while-outcome-unknown"
+row = "STO-release"
+title = "An operation whose outcome is unknown keeps its reservation; its acknowledgement gives it back"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "clock.advance"
+input = { ms = 60000 }
+expect = { sent = ["harness unknown c1"] }
+
+# Not a terminal state: a reconciliation or an acknowledgement may follow.
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "capacity" }
+
+[[step]]
+action = "op.acknowledge"
+input = { call = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "ok" }

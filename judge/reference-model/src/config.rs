@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 
 use toml::{Table, Value};
 
+use crate::reserve::Sizes;
+
 /// Who runs a tool (section 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -78,6 +80,29 @@ pub struct Config {
     pub steers_per_turn: usize,
     /// Query answers recorded per operation (row 28).
     pub query_answers: usize,
+    /// Containment retries per session (row S7).
+    pub containment_retries: u64,
+    /// The result bound, in units (section 3.10, bounded records).
+    pub result_bound: u64,
+    /// Content per turn, in units (section 3.10).
+    pub content_limit: u64,
+    /// The profiles each session's relay serves (section 4.3): one
+    /// credential record each in a launch's allowance.
+    pub relay_profiles: u64,
+    /// How many further kernel starts are kept paid for (section 3.10).
+    pub paid_starts: u64,
+    /// N of section 4.3: the kernel writes a budget count every N requests.
+    /// Never 0.
+    pub count_every: u64,
+    /// A subscriber's buffer, in events (sections 3.8 and 3.12).
+    pub subscriber_buffer: usize,
+    /// Live subscriptions a caller may hold (section 3.12, `limit`).
+    pub max_subscriptions: usize,
+    /// The services that may read installation events (section 3.12).
+    pub installation_events: Vec<String>,
+    /// The maximum sizes of a record and a receipt. Not a scenario's to
+    /// set: no scenario may depend on them.
+    pub sizes: Sizes,
     /// The manifest's `interrupt_stops_tools` capability (section 4.6; rows
     /// T4, T7, 30 and S4): whether the harness's interrupt stops a tool that
     /// is already running. On by default here, so that most scenarios see
@@ -126,6 +151,16 @@ impl Default for Config {
             max_in_flight: 16,
             steers_per_turn: 4,
             query_answers: 3,
+            containment_retries: 3,
+            result_bound: 100,
+            content_limit: 1_000,
+            relay_profiles: 1,
+            paid_starts: 2,
+            count_every: 10,
+            subscriber_buffer: 1_000,
+            max_subscriptions: 8,
+            installation_events: Vec::new(),
+            sizes: Sizes::default(),
             interrupt_stops_tools: true,
         }
     }
@@ -147,27 +182,58 @@ impl Config {
                 "max_in_flight" => self.max_in_flight = size(key, value)?,
                 "steers_per_turn" => self.steers_per_turn = size(key, value)?,
                 "query_answers" => self.query_answers = size(key, value)?,
+                "containment_retries" => self.containment_retries = int(key, value)?,
+                "result_bound" => self.result_bound = int(key, value)?,
+                "content_limit" => self.content_limit = int(key, value)?,
+                "relay_profiles" => self.relay_profiles = int(key, value)?,
+                "paid_starts" => self.paid_starts = int(key, value)?,
+                "count_every" => {
+                    self.count_every = int(key, value)?;
+                    if self.count_every == 0 {
+                        return Err("config key 'count_every' must be at least 1".to_owned());
+                    }
+                }
+                "subscriber_buffer" => self.subscriber_buffer = size(key, value)?,
+                "max_subscriptions" => self.max_subscriptions = size(key, value)?,
+                "installation_events" => {
+                    self.installation_events = names(key, value)?;
+                }
                 "interrupt_stops_tools" => {
                     self.interrupt_stops_tools = value
                         .as_bool()
                         .ok_or("config key 'interrupt_stops_tools' needs true or false")?;
                 }
                 "providers" => {
-                    let names = value
-                        .as_array()
-                        .map(|items| items.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
-                        .and_then(|names| names)
-                        .ok_or("config key 'providers' needs a list of names")?;
-                    if !names.contains(&"mitzo") {
+                    let names = names(key, value)?;
+                    if !names.iter().any(|name| name == "mitzo") {
                         return Err("the providers must include 'mitzo', which runs the default Mitzo tools".to_owned());
                     }
-                    self.providers = names.into_iter().map(str::to_owned).collect();
+                    self.providers = names;
                 }
                 other => return Err(format!("unknown config key '{other}'")),
             }
         }
-        Ok(())
+        match self
+            .installation_events
+            .iter()
+            .find(|name| !self.providers.contains(name))
+        {
+            Some(name) => Err(format!("'{name}' is not one of the providers")),
+            None => Ok(()),
+        }
     }
+}
+
+fn names(key: &str, value: &Value) -> Result<Vec<String>, String> {
+    value
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .map(|item| item.as_str().map(str::to_owned))
+                .collect()
+        })
+        .ok_or_else(|| format!("config key '{key}' needs a list of names"))
 }
 
 fn int(key: &str, value: &Value) -> Result<u64, String> {

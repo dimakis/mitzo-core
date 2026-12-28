@@ -1,0 +1,27 @@
+format = 1
+id = "sto-release-turn"
+row = "STO-release"
+title = "A turn's unused reservation is given back when it ends"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "capacity" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "ok" }

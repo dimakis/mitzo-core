@@ -1,0 +1,81 @@
+format = 1
+id = "rot-old-operations-are-dropped-and-counted"
+row = "ROT-not-carried"
+title = "A message about an operation from before the rotation is dropped and counted, and is not a violation"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "provider.result"
+input = { call = "c1" }
+expect = { sent = ["harness result c1"] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.close"
+input = { session = "s1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { session = "s1", result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+# A repeat of its result.
+[[step]]
+action = "provider.result"
+input = { call = "c1" }
+expect = {}
+
+# Even one that contradicts it: the record is in the old generation.
+[[step]]
+action = "provider.result"
+input = { call = "c1", ok = false, digest = "other" }
+expect = {}
+
+# A late answer to a query about it.
+[[step]]
+action = "provider.query_answer"
+input = { call = "c1", answer = "not_found" }
+expect = {}
+
+[[step]]
+action = "observe.counter"
+input = { name = "earlier_generation" }
+expect = { count = 3 }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2" }
+
+# The provider's connection was not dropped.
+[[step]]
+action = "harness.report"
+input = { session = "s2", call = "c2", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c2"] }

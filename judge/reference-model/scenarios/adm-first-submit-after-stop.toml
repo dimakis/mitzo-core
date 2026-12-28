@@ -1,0 +1,49 @@
+format = 1
+id = "adm-first-submit-after-stop"
+row = "ADM-6-stale"
+title = "A first submit that arrives after the session was stopped is stale, and does not reopen it"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", stale = true, id = "k1" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "quiesced" }
+
+# One written for the stopped session does.
+[[step]]
+action = "turn.submit"
+input = { turn = "t3" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "opening" }

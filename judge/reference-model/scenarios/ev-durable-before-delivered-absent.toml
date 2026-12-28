@@ -1,0 +1,41 @@
+format = 1
+id = "ev-durable-before-delivered-absent"
+row = "EV-durable-first"
+title = "An event whose record was never written is never delivered"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "event.read"
+input = { after = "start", keep = "a" }
+
+[[step]]
+action = "event.subscribe"
+input = { subscription = "live", after = "head" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "absent" }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { reply = "storage_failed" }
+
+[[step]]
+action = "observe.delivered"
+input = { subscription = "live" }
+expect = { events = [] }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "event.read"
+input = { session = "s1", groups = ["operation"], after = "a" }
+expect = { events = [] }

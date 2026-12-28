@@ -9,6 +9,7 @@
 pub use crate::provider::Provider;
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use std::collections::BTreeSet;
 
 /// Longest query string passed through.
 pub const MAX_QUERY_LEN: usize = 256;
@@ -160,6 +161,11 @@ pub struct RequestPolicy {
     /// Request headers (lower-case names) forwarded in addition to
     /// [`DEFAULT_HEADERS`].
     pub extra_headers: Vec<String>,
+    /// Whether a tool result in a message may consist of `tool_reference`
+    /// blocks, each naming a client tool the same request defines. Default:
+    /// no. It allows that place and that shape only, which is why it is not
+    /// an entry in `extra_block_types`.
+    pub tool_references: bool,
 }
 
 impl RequestPolicy {
@@ -179,6 +185,7 @@ impl RequestPolicy {
             extra_block_types: Vec::new(),
             extra_source_types: Vec::new(),
             extra_headers: Vec::new(),
+            tool_references: false,
         }
     }
 
@@ -247,6 +254,8 @@ pub struct Widening {
     pub source_types: &'static [&'static str],
     /// Request headers forwarded, beyond [`DEFAULT_HEADERS`].
     pub headers: &'static [&'static str],
+    /// Sets [`RequestPolicy::tool_references`].
+    pub tool_references: bool,
 }
 
 impl Widening {
@@ -258,6 +267,7 @@ impl Widening {
         block_types: &[],
         source_types: &[],
         headers: &[],
+        tool_references: false,
     };
 }
 
@@ -321,15 +331,37 @@ pub const CLAUDE_CODE_2_1_322_SUBAGENT: Widening = Widening {
     ..Widening::EMPTY
 };
 
+/// Claude Code 2.1.322, compacting with an Opus or Sonnet main model, by
+/// `/compact` or automatically: the request for the summary carries one more
+/// beta. With Haiku it does not. The beta lets a refused request's response
+/// carry a one-time credit for a retry on another model. It selects neither:
+/// presenting the credit needs the `fallback_credit_token` field, and the
+/// retry another model, and the relay refuses both.
+pub const CLAUDE_CODE_2_1_322_COMPACT: Widening = Widening {
+    name: "claude-code-2.1.322/compact",
+    betas: &["fallback-credit-2026-06-01"],
+    ..Widening::EMPTY
+};
+
+/// Claude Code 2.1.322, loading a tool on demand: its own `ToolSearch` tool,
+/// which it runs itself, answers with one `tool_reference` block for each
+/// tool found, and the request then defines those tools. The provider's
+/// tool-search tools are server tools, and stay refused.
+pub const CLAUDE_CODE_2_1_322_TOOL_SEARCH: Widening = Widening {
+    name: "claude-code-2.1.322/tool-search",
+    tool_references: true,
+    ..Widening::EMPTY
+};
+
 /// Claude Code 2.1.322 as captured by `tests/claude_code_capture.rs` against
 /// a stub; the captured shape is recorded in
 /// `tests/fixtures/claude-code-2.1.322.json` and checked on every test run.
 /// Each part names the scenario that needed it. These scenarios needed
-/// nothing beyond the base part: a Sonnet main model with a `Bash` call (no
-/// side call to another model was seen); reading a local PNG (an `image`
-/// block with a `base64` source, allowed by default). A turn reporting a
-/// nearly full context did not provoke automatic compaction, so that path is
-/// not captured.
+/// nothing beyond the base part: an Opus or Sonnet main model with a `Bash`
+/// call (no side call to another model was seen); reading a local PNG (an
+/// `image` block with a `base64` source, allowed by default). Automatic
+/// compaction needs a launch setting the capture does not use; the admission
+/// suites' `5.compaction` shows it passing this profile.
 pub const CLAUDE_CODE_2_1_322: Profile = Profile {
     name: "claude-code-2.1.322",
     provider: Provider::AnthropicMessages,
@@ -337,6 +369,8 @@ pub const CLAUDE_CODE_2_1_322: Profile = Profile {
         &CLAUDE_CODE_2_1_322_BASE,
         &CLAUDE_CODE_2_1_322_SDK,
         &CLAUDE_CODE_2_1_322_SUBAGENT,
+        &CLAUDE_CODE_2_1_322_COMPACT,
+        &CLAUDE_CODE_2_1_322_TOOL_SEARCH,
     ],
 };
 
@@ -412,6 +446,7 @@ impl RequestPolicy {
         add(&mut self.extra_block_types, w.block_types);
         add(&mut self.extra_source_types, w.source_types);
         add(&mut self.extra_headers, w.headers);
+        self.tool_references |= w.tool_references;
         self
     }
 
@@ -652,9 +687,13 @@ fn check_anthropic_body(policy: &RequestPolicy, body: &[u8]) -> Result<(), Refus
     if !policy.models.iter().any(|m| m == model) {
         return Err(Refused::named(BodyRefusal::ModelNotAllowed, Some(model)));
     }
+    let mut client_tools = BTreeSet::new();
     if let Some(tools) = obj.get("tools") {
         for t in tools.as_array().ok_or(BodyRefusal::Malformed)? {
             check_tool(policy, t)?;
+            if matches!(t["type"].as_str(), None | Some("custom")) {
+                client_tools.extend(t["name"].as_str());
+            }
         }
     }
     if let Some(system) = obj.get("system") {
@@ -666,9 +705,59 @@ fn check_anthropic_body(policy: &RequestPolicy, body: &[u8]) -> Result<(), Refus
         .ok_or(BodyRefusal::Malformed)?;
     for m in messages {
         let m = m.as_object().ok_or(BodyRefusal::Malformed)?;
-        if let Some(c) = m.get("content") {
-            check_content(policy, c)?;
+        match m.get("content") {
+            Some(Value::Array(blocks)) => blocks
+                .iter()
+                .try_for_each(|b| check_message_block(policy, &client_tools, b))?,
+            Some(c) => check_content(policy, c)?,
+            None => {}
         }
+    }
+    Ok(())
+}
+
+/// A block directly in a message. Here, and nowhere deeper, a tool result
+/// may be a list of tool references, if the policy allows them.
+fn check_message_block(
+    policy: &RequestPolicy,
+    client_tools: &BTreeSet<&str>,
+    block: &Value,
+) -> Result<(), Refused> {
+    if policy.tool_references
+        && block["type"] == "tool_result"
+        && let Some(items) = block["content"].as_array()
+        && items.iter().any(|i| i["type"] == TOOL_REFERENCE)
+    {
+        check_block_itself(policy, block)?;
+        return items
+            .iter()
+            .try_for_each(|i| check_tool_reference(client_tools, i));
+    }
+    check_block(policy, block)
+}
+
+/// The block Claude Code's `ToolSearch` returns for each tool it found.
+const TOOL_REFERENCE: &str = "tool_reference";
+
+/// Exactly `{"type": "tool_reference", "tool_name": <name>}`, naming a client
+/// tool this request defines. The provider puts that tool's definition in the
+/// model's context, so the reference must not reach anything the relay has
+/// not checked: the definition passed [`check_tool`] and the client runs it.
+fn check_tool_reference(client_tools: &BTreeSet<&str>, item: &Value) -> Result<(), Refused> {
+    let i = item.as_object().ok_or(BodyRefusal::Malformed)?;
+    let ty = i
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or(BodyRefusal::Malformed)?;
+    if ty != TOOL_REFERENCE || i.keys().any(|k| k != "type" && k != "tool_name") {
+        return Err(Refused::named(BodyRefusal::BlockNotAllowed, Some(ty)));
+    }
+    let name = i
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .ok_or(BodyRefusal::Malformed)?;
+    if !client_tools.contains(name) {
+        return Err(Refused::named(BodyRefusal::ToolNotAllowed, Some(name)));
     }
     Ok(())
 }
@@ -697,6 +786,19 @@ fn check_content(policy: &RequestPolicy, content: &Value) -> Result<(), Refused>
 }
 
 fn check_block(policy: &RequestPolicy, block: &Value) -> Result<(), Refused> {
+    let b = check_block_itself(policy, block)?;
+    // Nested blocks: tool results and search results carry content.
+    if let Some(c) = b.get("content") {
+        check_content(policy, c)?;
+    }
+    Ok(())
+}
+
+/// A block's type and source, without the blocks in its `content`.
+fn check_block_itself<'a>(
+    policy: &RequestPolicy,
+    block: &'a Value,
+) -> Result<&'a Map<String, Value>, Refused> {
     let b: &Map<String, Value> = block.as_object().ok_or(BodyRefusal::Malformed)?;
     let ty = b
         .get("type")
@@ -725,11 +827,7 @@ fn check_block(policy: &RequestPolicy, block: &Value) -> Result<(), Refused> {
             _ => return Err(BodyRefusal::Malformed.into()),
         }
     }
-    // Nested blocks: tool results and search results carry content.
-    if let Some(c) = b.get("content") {
-        check_content(policy, c)?;
-    }
-    Ok(())
+    Ok(b)
 }
 
 #[cfg(test)]
@@ -849,6 +947,20 @@ mod tests {
                 !w.block_types
                     .iter()
                     .any(|b| b.starts_with("input_image") || b.starts_with("input_file")),
+                "{}",
+                w.name
+            );
+        }
+        // No widening lets a request name a fallback model or present the
+        // credit of a refused one.
+        for w in PROFILES.iter().flat_map(|p| p.parts.iter()) {
+            for f in ["fallback", "fallbacks", "fallback_credit_token"] {
+                assert!(!w.fields.contains(&f), "{}: {f}", w.name);
+            }
+            assert!(
+                !w.betas
+                    .iter()
+                    .any(|b| b.starts_with("server-side-fallback")),
                 "{}",
                 w.name
             );
@@ -1034,6 +1146,132 @@ mod tests {
         ] {
             assert_eq!(check(&b), Err(BodyRefusal::BlockNotAllowed), "{b}");
         }
+    }
+
+    /// A request whose tool result holds `content`, defining the client
+    /// tools `found` (deferred, as Claude Code sends it) and `custom`.
+    fn tool_result(content: &str) -> String {
+        format!(
+            r#"{{"model":"m1","tools":[{{"name":"found","input_schema":{{}},"defer_loading":true}},{{"type":"custom","name":"custom","input_schema":{{}}}}],
+            "messages":[{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"i","content":{content}}}]}}]}}"#
+        )
+    }
+
+    #[test]
+    fn tool_references_pass_only_with_the_profile() {
+        let one = tool_result(r#"[{"type":"tool_reference","tool_name":"found"}]"#);
+        let two = tool_result(
+            r#"[{"type":"tool_reference","tool_name":"found"},{"type":"tool_reference","tool_name":"custom"}]"#,
+        );
+        let with = p().apply(&CLAUDE_CODE_2_1_322);
+        for b in [one, two] {
+            assert_eq!(check_body(&with, b.as_bytes()), Ok(()), "{b}");
+            let refused = check_body(&p(), b.as_bytes()).unwrap_err();
+            assert_eq!(refused.kind, BodyRefusal::BlockNotAllowed);
+            assert_eq!(refused.item.as_deref(), Some("tool_reference"));
+        }
+    }
+
+    #[test]
+    fn near_misses_of_a_tool_reference_are_refused() {
+        use BodyRefusal::{BlockNotAllowed, Malformed, ToolNotAllowed};
+        const REF: &str = r#"{"type":"tool_reference","tool_name":"found"}"#;
+        let with = p().apply(&CLAUDE_CODE_2_1_322);
+        let kind = |b: &str| check_body(&with, b.as_bytes()).map_err(|r| r.kind);
+        for (content, want) in [
+            // A tool the request does not define.
+            (
+                r#"[{"type":"tool_reference","tool_name":"other"}]"#,
+                ToolNotAllowed,
+            ),
+            // One good reference does not carry a bad one.
+            (
+                r#"[{"type":"tool_reference","tool_name":"found"},{"type":"tool_reference","tool_name":"other"}]"#,
+                ToolNotAllowed,
+            ),
+            // Another member, which could carry a definition or an address.
+            (
+                r#"[{"type":"tool_reference","tool_name":"found","definition":{"type":"web_fetch_20250910"}}]"#,
+                BlockNotAllowed,
+            ),
+            (
+                r#"[{"type":"tool_reference","tool_name":"found","url":"https://x"}]"#,
+                BlockNotAllowed,
+            ),
+            // The toolset form and the tool-change form of a reference.
+            (
+                r#"[{"type":"tool_reference","name":"found"}]"#,
+                BlockNotAllowed,
+            ),
+            (
+                r#"[{"type":"mcp_toolset_reference","server_name":"s"}]"#,
+                BlockNotAllowed,
+            ),
+            (r#"[{"type":"tool_reference"}]"#, Malformed),
+            (r#"[{"type":"tool_reference","tool_name":7}]"#, Malformed),
+            // Beside other content, which was not recorded.
+            (
+                r#"[{"type":"tool_reference","tool_name":"found"},{"type":"text","text":"x"}]"#,
+                BlockNotAllowed,
+            ),
+            (
+                r#"[{"type":"text","text":"x"},{"type":"tool_reference","tool_name":"found"}]"#,
+                BlockNotAllowed,
+            ),
+            // The result block of the provider's own tool search.
+            (
+                r#"[{"type":"tool_search_tool_search_result","tool_references":[{"type":"tool_reference","tool_name":"found"}]}]"#,
+                BlockNotAllowed,
+            ),
+            // One level deeper.
+            (
+                r#"[{"type":"tool_result","tool_use_id":"j","content":[{"type":"tool_reference","tool_name":"found"}]}]"#,
+                BlockNotAllowed,
+            ),
+        ] {
+            assert_eq!(kind(&tool_result(content)), Err(want), "{content}");
+        }
+        // Anywhere but directly in a message's tool result.
+        let tools = r#""model":"m1","tools":[{"name":"found","input_schema":{}}]"#;
+        for rest in [
+            format!(r#""messages":[{{"role":"user","content":[{REF}]}}]"#),
+            format!(r#""system":[{REF}],"messages":[]"#),
+            format!(
+                r#""system":[{{"type":"tool_result","tool_use_id":"i","content":[{REF}]}}],"messages":[]"#
+            ),
+            format!(
+                r#""messages":[{{"role":"user","content":[{{"type":"search_result","source":"s","title":"t","content":[{REF}]}}]}}]"#
+            ),
+            format!(
+                r#""messages":[{{"role":"user","content":[{{"type":"document","source":{{"type":"content","content":[{REF}]}}}}]}}]"#
+            ),
+            format!(
+                r#""messages":[{{"role":"system","content":[{{"type":"tool_addition","tool":{REF}}}]}}]"#
+            ),
+        ] {
+            let b = format!("{{{tools},{rest}}}");
+            assert_eq!(kind(&b), Err(BlockNotAllowed), "{b}");
+        }
+        // The tool result around the references is still checked itself.
+        let b = format!(
+            r#"{{{tools},"messages":[{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"i","source":{{"type":"url","url":"https://x"}},"content":[{REF}]}}]}}]}}"#
+        );
+        assert_eq!(kind(&b), Err(BodyRefusal::SourceNotAllowed));
+    }
+
+    #[test]
+    fn a_tool_reference_cannot_name_a_server_tool() {
+        let body = r#"{"model":"m1","tools":[{"type":"web_fetch_20250910","name":"web_fetch"}],
+            "messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"i","content":[{"type":"tool_reference","tool_name":"web_fetch"}]}]}]}"#;
+        // The profile refuses the tool itself, by its type.
+        let mut pol = p().apply(&CLAUDE_CODE_2_1_322);
+        let refused = check_body(&pol, body.as_bytes()).unwrap_err();
+        assert_eq!(refused.item.as_deref(), Some("web_fetch_20250910"));
+        // A policy that enabled it would still not let a reference load it.
+        pol.tool_types.push("web_fetch_20250910".into());
+        let refused = check_body(&pol, body.as_bytes()).unwrap_err();
+        assert_eq!(refused.kind, BodyRefusal::ToolNotAllowed);
+        assert_eq!(refused.item.as_deref(), Some("web_fetch"));
     }
 
     #[test]

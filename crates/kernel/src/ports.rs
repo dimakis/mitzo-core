@@ -473,7 +473,8 @@ pub enum ProviderMsg {
         content: String,
         /// Rows 12 and 18 (revision 20): a failure for an operation the
         /// provider never applied, which it may say only on the strength of
-        /// a durable no-apply record. Ignored with a success.
+        /// a durable no-apply record. With a success it makes the message
+        /// invalid, as [`ProviderMsg::Invalid`] for this operation.
         not_applied: bool,
     },
     /// Row 28: an answer to a query.

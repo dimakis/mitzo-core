@@ -1,0 +1,76 @@
+format = 1
+id = "adm-no-effect-stores-nothing"
+row = "ADM-7-state"
+title = "A command that would change nothing is answered no_effect from the state, and leaves no record and no receipt"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "observe.receipts"
+
+[[step]]
+action = "session.mode"
+input = { mode = "agent", id = "k1" }
+expect = { reply = "no_effect" }
+
+# A retry is answered from the state again.
+[[step]]
+action = "session.mode"
+input = { mode = "agent", id = "k1" }
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "op.acknowledge"
+input = { call = "c1" }
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "session.retry"
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.receipts"
+expect = { receipts = [] }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "ok" }
+
+# Now the same command does change something, and is admitted.
+[[step]]
+action = "session.mode"
+input = { mode = "agent", id = "k1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.mode_changed s1 mode=auto"], ["session.mode_changed s1 mode=agent"]] }

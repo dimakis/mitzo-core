@@ -295,6 +295,14 @@ pub fn manifest(plan: &LaunchPlan, h: &HarnessSection) -> Result<Manifest, Strin
     .prototype())
 }
 
+/// The manifest's name and digest, for the daemon's log at start: the digest
+/// in the form `session.opening` carries it, so the owner can read which
+/// manifest an installation runs without opening a chat.
+pub fn manifest_line(m: &Manifest) -> String {
+    let hex: String = m.digest().0.iter().map(|b| format!("{b:02x}")).collect();
+    format!("manifest {HARNESS} sha256:{hex}")
+}
+
 /// The hold suite 4 runs by default (`4.hold.gate`, `4.hold.inband`): the
 /// longest approval expiry this manifest's admission can have shown to work
 /// (sections 3.8 and 4.6). A longer configured expiry is capped at it.
@@ -565,7 +573,10 @@ mod mac {
             &self,
             session: SessionId,
         ) -> Result<(), mitzo_claude_driver::KernelGone> {
-            self.drive(session, "transport ready", move |k, _now| {
+            self.drive(session, "transport ready", move |k, now| {
+                // What is due goes first: nothing queued under a grant or
+                // before a deadline that has passed leaves.
+                k.tick(now)?;
                 k.transport_ready(session, &Dest::Harness)
             })
             .map_err(|()| mitzo_claude_driver::KernelGone)
@@ -762,6 +773,12 @@ mod tests {
         other.model = "claude-sonnet-5-5".into();
         let m2 = manifest(&super::plan(&other, PROVIDER_DEADLINE_MS).unwrap(), &other).unwrap();
         assert_ne!(m.digest(), m2.digest());
+        // The start-up line names the digest that `session.opening` carries.
+        let recorded = serde_json::to_value(m.digest()).unwrap();
+        assert_eq!(
+            manifest_line(&m),
+            format!("manifest claude-code sha256:{}", recorded.as_str().unwrap())
+        );
     }
 
     /// Section 4.6, decision D3: no manifest this build makes can pass
