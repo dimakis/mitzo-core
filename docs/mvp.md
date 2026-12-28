@@ -98,7 +98,7 @@ network but the model relay, and it is marked a prototype.
 | 3.6 | Changing Ask, Agent and Auto from the chat's header | merged: kernel side (#62), and the header's control (#148) | |
 | 3.7 | Closing a chat | merged: kernel side, "Close the chat" on a Needs-you item that needs it (#109), and closing from the chat screen (#149) | |
 | 3.8 | A long chat opens at its end and pages backwards (slice 9's acceptance) | merged (#151) | |
-| 3.9 | **Recovery the owner can act on** (section 4.5 of `app.md`; slice 12): after a daemon restart, the restart line and its Acknowledge; an unknown outcome shown with its operation and acknowledged, never resent silently; every client disconnected in the middle of a turn and caught up on return; a login that expires in the middle of a turn affects nothing but the device, and its pending approval can be answered after a new sign-in | partly. The Needs-you list carries the unknown-outcome, recovery-hold and unavailable rows with Acknowledge, Restart and Close (#106, #109), and the chat screen offers the same controls (#152, merged). Slice 12 in part (#168, merged): the kernel note's two tests, every client disconnected mid-turn and a login expiring mid-turn, run against the real kernel. Slice 12's first criterion, slices 5 to 11's tests against the real kernel, is slice 12b, not merged | The slice 12b worker |
+| 3.9 | **Recovery the owner can act on** (section 4.5 of `app.md`; slice 12): after a daemon restart, the restart line and its Acknowledge; an unknown outcome shown with its operation and acknowledged, never resent silently; every client disconnected in the middle of a turn and caught up on return; a login that expires in the middle of a turn affects nothing but the device, and its pending approval can be answered after a new sign-in | partly. The Needs-you list carries the unknown-outcome, recovery-hold and unavailable rows (#106, #109), and offers what the kernel note's section 3.12 gives each: Acknowledge for an unknown outcome; Retry and Abandon for a chat that could not be shown stopped; no command for a recovery hold, which is cleared by answering the chat's next approval. The chat screen offers the same (#152, merged). Slice 12 in part (#168, merged): the kernel note's two tests, every client disconnected mid-turn and a login expiring mid-turn, run against the real kernel. Slice 12's first criterion, slices 5 to 11's tests against the real kernel, is slice 12b: not merged at the snapshot, and merged since as #169, which completes slice 12 | The slice 12b worker, done |
 
 ### 2.4 Needs you, approvals, notifications
 
@@ -140,7 +140,7 @@ At the snapshot, these lines are not on `main`, or only partly:
 - the one-hour hold run (2.7): the landing worker, then the owner;
 - a chat following its repository's instructions (3.3c, decision 12) and
   the Pipelines tab's first cut (6.1a): a worker;
-- the rest of slice 12 (3.9): the slice 12b worker;
+- the rest of slice 12 (3.9): merged since the snapshot, as #169;
 - the work-item route in today's app (5.2, decision 10): its seat.
 
 Lines 5.3 and 6.1b left MVP 1 by decision 1.
@@ -227,7 +227,7 @@ What each step waits for, taken from the slice tables of section 3.3
 | N7 push and pull-request grammar | N6b, N5 |
 | N8 suite 3 | N4, N5, N7, N10; the owner's merge (`crates/admission/`) |
 | N9 network prototype | N8, MVP 1's manifest |
-| 15 services as a provider | P1, P2 |
+| 15 services as a provider | P1, P2; for loading tools on demand, its last part, also line 2.5 and the owner's merge (`crates/admission/`) |
 | Seats, inbox, work-item tools, outside reads | 15 |
 | C3 Codex manifest admitted | C1, C2, N8 |
 
@@ -269,7 +269,8 @@ lacks is read at the snapshot:
 
 The chain with the most serial steps is N2, N6a, N6b, N7, N8 and N9: a
 kernel design revision, then its rows in the Judge and the kernel, then the
-push grammar, then the suite. Since #141, only N8 needs the owner's merge.
+push grammar, then the suite. Since #141, only N8 in that chain needs the
+owner's merge.
 No slice is estimated, so this is the order to start in, not a date.
 Start N2 first.
 
@@ -278,8 +279,10 @@ Start N2 first.
 Each fits one working session and ends with tests that pass in CI with no
 model call, as in section 9, except these: G1 and G2 are settings checked
 against GitHub; N2 is a design revision the owner accepts, and may take
-more than one session; N3 runs against real GitHub; and N9, C3 and the MVP
-2 acceptance run on the owner's Mac against a real model.
+more than one session; N3 runs against real GitHub; N9, C3 and the MVP
+2 acceptance run on the owner's Mac against a real model; and the last part
+of slice 15, turning loading on demand on, needs an evaluation with a real
+model (section 3.11 of `app.md`).
 
 Two columns give dependencies, not progress, so they stay true as slices
 land. **Build** says what a slice needs before it can be written: "Free"
@@ -295,7 +298,8 @@ kept where a slice is already there.
 and the files they rely on, `judge/waivers/`, `judge/JUDGING_REVISION`,
 `.github/`; `.github/CODEOWNERS` has the exact list) goes in its own pull
 request and waits for the owner's merge, as `AGENTS.md` requires. Of the
-slices below, those are N8 and the flows design's record schemas (F-1b).
+slices below, those are N8, the flows design's record schemas (F-1b) and the
+last part of slice 15, which changes the launch plan in `crates/admission/`.
 Other `judge/` changes (N6a) go in a pull request of their own, and merge
 after the normal gate.
 
@@ -303,7 +307,8 @@ after the normal gate.
 configuration) and `crates/kerneld/src/session.rs` (launch and providers)
 are changed by P2 and N4, and the relay's network module by N4, N5, N7 and
 N10. Each lands in that order, one at a time, and the next is updated from
-`main` before it is reviewed.
+`main` before it is reviewed. Slice 15 also changes `session.rs`, after P2,
+for loading tools on demand.
 
 **Track G: the agents' GitHub principal**
 
@@ -334,7 +339,7 @@ N10. Each lands in that order, one at a time, and the next is updated from
 |---|---|---|---|---|
 | P1 | **The services process**: the rest of slice 1, under `apps/`, with its own PostgreSQL role and the gateway's channel. It hosts named services: the providers of slice 15, the pull-request watch, and the flow runner (decision F1) | Free | Nothing | Slice 1's checks of roles and rights, for services: it cannot load the owner's kernel credential or his GitHub login, and its role has no right on the gateway's schema. A second named service starts and stops without touching the first. |
 | P2 | **Provider connections in `mitzo-kerneld`**: `providers` in `kerneld.json` (as `services` is), the `provider:<name>` caller, dispatch of Mitzo tool calls with the provider deadline | Free | Nothing | Against a stub provider through the real daemon: a tool call is dispatched once, by operation ID. With the provider down, the call is denied as the kernel specifies and the turn goes on. After a daemon restart, no call is dispatched twice. A tool not in the table cannot be called. |
-| 15 | Services as a provider | After P1 and P2 | Nothing | Section 9. |
+| 15 | Services as a provider, with a tool table that follows the rules of section 3.11 of `app.md` | After P1 and P2 | The provider and its table: nothing. Turning loading on demand on, its last pull request: rule 6's evaluation, each run approved by the owner; line 2.5's record; and the owner's merge (`crates/admission/`). No slice that comes after 15 waits for that last part | Section 9, which includes section 3.11's test over the whole table and its conditions for loading on demand. |
 | 29 | Work items: the service on its own, lifted out of today's app | Free | Nothing | Section 9. |
 | 16 | Work-item tools for agents. The Work tab's own route to the service is MVP 1 line 5.2, not this slice | After 15 | MVP 1 line 5.2's route to the service | Section 9. |
 | 17 | Knowledge | After 15 | Nothing | Section 9. |

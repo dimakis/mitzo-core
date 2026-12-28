@@ -22,323 +22,34 @@
 //!    event is written, another device's stream goes on with the turn, and
 //!    after a new sign-in the same owner answers the approval.
 //!
-//! This is part of slice 12, not all of it. Its first criterion, "slices 5
-//! to 11 against it: their tests pass unchanged", is not covered here: those
-//! suites still run against the fake service and the fake source, and the
-//! end-to-end smoke stops at `session.open` refused `self_test`. Running
-//! them against `Kerneld` is separate work.
+//! Slice 12's first criterion, "slices 5 to 11 against it: their tests pass
+//! unchanged", is met where those suites are written: their tests declared
+//! with `both!` run on the fake and on this kernel, through the rigs of
+//! `backends.rs`, which also holds [`Kerneld`] and [`Gateway`].
 
-use std::collections::{BTreeMap, BTreeSet};
-
-use mitzo_client_events::{After, LoggedEvent};
+use mitzo_client_events::LoggedEvent;
 use mitzo_client_transport::ids::{ApprovalId, Digest as WireDigest, OpId};
-use mitzo_client_transport::wire::{Mode as WireMode, ReadParams, SessionConfig};
-use mitzo_client_transport::{Client, CredentialKey};
-use mitzo_journal::FailStop;
-use mitzo_kernel::Config;
-use mitzo_kernel::fake::{FakeBackend, FakeHandle, FakeRandom, FakeTransport};
-use mitzo_kernel::ids::{
-    InstanceNo, OwnerId, ProviderName, SessionId as KSession, ToolName, TurnId as KTurn,
-};
-use mitzo_kernel::policy::ToolSpec;
-use mitzo_kernel::ports::{Account, Capabilities, HarnessEvent, Manifest};
-use mitzo_kernel::record::{ContentKind, Digest as KDigest};
-use mitzo_kernel::reserve::ReserveConfig;
-use mitzo_kerneld::credentials::Store;
-use mitzo_kerneld::daemon::{Daemon, Effects, Options, system_clock};
+use mitzo_client_transport::wire::{Mode as WireMode, SessionConfig};
+use mitzo_kernel::ids::{ToolName, TurnId as KTurn};
+use mitzo_kernel::ports::HarnessEvent;
+use mitzo_kerneld::daemon::system_clock;
 
+use super::backends::{ACCOUNT, Gateway, HARNESS, Kerneld, MODEL, OWNER, output};
 use super::*;
 
-const OWNER: &str = "owner";
-const HARNESS: &str = "claude-code";
-const ACCOUNT: &str = "acct-a";
-const ACCOUNT_KIND: &str = "anthropic-api";
-const MODEL: &str = "model-a";
-
-/// The daemon tests' kernel configuration, with a shell tool: in Agent mode
-/// its call waits for the owner's approval.
-fn kernel_config() -> Config {
-    let tools = BTreeMap::from([
-        (ToolName::new("Read"), ToolSpec::NativeRead),
-        (ToolName::new("Bash"), ToolSpec::NativeShell),
-    ]);
-    Config {
-        owner: OwnerId::new(OWNER),
-        capacity: 4 << 20,
-        reserve: ReserveConfig::default(),
-        manifests: BTreeMap::from([(
-            HARNESS.to_owned(),
-            Manifest::new(
-                KDigest::of(b"manifest"),
-                BTreeMap::from([(ACCOUNT_KIND.to_owned(), BTreeSet::from([MODEL.to_owned()]))]),
-                Capabilities {
-                    interrupt_stops_tools: true,
-                    steering: false,
-                    resume_across_accounts: false,
-                },
-                tools,
-                600_000,
-            ),
-        )]),
-        accounts: BTreeSet::from([ACCOUNT.to_owned()]),
-        services: BTreeMap::new(),
-        max_id_draws: 4,
-        max_served_names: 4,
-        max_grant_all_ms: 3_600_000,
-        launch_deadline_ms: 600_000,
-        providers: BTreeSet::from([ProviderName::new("mitzo")]),
-        provider_deadline_ms: 600_000,
-        native_deadline_ms: 600_000,
-        cancel_deadline_ms: 600_000,
-        approval_expiry_ms: 600_000,
-        approval_expiry_by_tool: Default::default(),
-        max_in_flight: 8,
-        max_pending_approvals: 4,
-        max_steers_per_turn: 3,
-        steer_deadline_ms: 600_000,
-        budget_interval: 4,
-        utc_offset_minutes: 0,
-    }
+fn kerneld() -> Kerneld {
+    Kerneld::start(HubConfig::default(), system_clock())
 }
 
-/// The real kernel: `mitzo-kerneld`'s daemon on a temporary data directory,
-/// with the owner's credential in its store and the fake backend.
-struct Kerneld {
-    secret: String,
-    key: CredentialKey,
-    daemon: Daemon,
-    _backend: FakeHandle,
-    // Last, so the daemon stops before its directory is removed.
-    _dir: tempfile::TempDir,
+fn gateway(k: &Kerneld) -> Gateway {
+    Gateway::start(k, false, Arc::new(|_| {}))
 }
 
-impl Kerneld {
-    fn start() -> Self {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let (id, secret) = Store::new(dir.path()).add(OWNER).unwrap();
-        let (backend, handle) = FakeBackend::new();
-        handle.script(|sc| {
-            sc.accounts = BTreeMap::from([(ACCOUNT.to_owned(), Account::usable(ACCOUNT_KIND))]);
-        });
-        let custodian = handle.custodian();
-        let opts = Options {
-            data_dir: dir.path().to_owned(),
-            kernel: kernel_config(),
-            hub: HubConfig::default(),
-            server: ServerConfig {
-                poll: Duration::from_millis(20),
-                ..ServerConfig::default()
-            },
-            tick: Duration::from_millis(20),
-            credential_poll: Duration::from_millis(40),
-            latch: FailStop::isolated(),
-            clock: system_clock(),
-            diagnostics: Arc::new(|_: mitzo_kerneld::daemon::Diagnostic| {}),
-        };
-        let daemon = Daemon::start_unattached(
-            opts,
-            Box::new(move |_kernel| {
-                let (transport, _) = FakeTransport::new();
-                Effects {
-                    backend: Box::new(backend),
-                    transport: Box::new(transport),
-                    random: Box::new(FakeRandom::default()),
-                    custodian: Box::new(custodian),
-                }
-            }),
-        )
-        .expect("the daemon starts");
-        Self {
-            secret,
-            key: CredentialKey(id),
-            daemon,
-            _backend: handle,
-            _dir: dir,
-        }
-    }
-
-    /// A connection of the test's own, as the owner, and its generation.
-    fn client(&self) -> (Client, u64) {
-        let (ours, theirs) = UnixStream::pair().unwrap();
-        self.daemon.server().attach(theirs).unwrap();
-        let c = Client::from_stream(ours).unwrap();
-        let ok = c
-            .authenticate(CallerName::Owner, self.secret.clone())
-            .unwrap();
-        (c, ok.generation)
-    }
-
-    fn generation(&self) -> u64 {
-        tokio::task::block_in_place(|| self.client().1)
-    }
-
-    /// The owner's whole log, read from the kernel directly.
-    fn log(&self) -> Vec<LoggedEvent> {
-        tokio::task::block_in_place(|| {
-            let (c, _) = self.client();
-            let mut out = Vec::new();
-            let mut after = After::Start;
-            loop {
-                let page = c
-                    .read(&ReadParams {
-                        after,
-                        filter: None,
-                        limit: None,
-                    })
-                    .unwrap();
-                out.extend(page.events);
-                if page.next == page.head {
-                    return out;
-                }
-                after = page.next.into();
-            }
-        })
-    }
-
-    /// A report from the session's harness (its first instance).
-    fn harness(&self, session: u64, event: HarnessEvent) {
-        tokio::task::block_in_place(|| {
-            self.daemon
-                .kernel()
-                .drive(Box::new(move |k, now| {
-                    k.harness(KSession(session), InstanceNo(1), event, now)
-                        .expect("the harness event is taken");
-                }))
-                .expect("the kernel is running");
-        });
-    }
-
-    /// Closes every client connection: they all hold the owner's one
-    /// credential, which stays valid for new connections.
-    async fn close_every_connection(&self) {
-        let server = self.daemon.server();
-        server.revoke_credential(self.key);
-        let deadline = tokio::time::Instant::now() + WAIT;
-        while server.connection_count() > 0 {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "{} kernel connections still open",
-                server.connection_count()
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }
-}
-
-/// A gateway over the real kernel, with its logins in memory.
-struct Gateway {
-    app: Arc<App>,
-    pump: Option<Pump>,
-}
-
-impl Gateway {
-    fn start(kerneld: &Kerneld) -> Self {
-        let server = kerneld.daemon.server().clone();
-        let diag: DiagnosticSink = Arc::new(|_: Diagnostic| {});
-        let kernel = Kernel::with_timing(
-            Arc::new(move || {
-                let (ours, theirs) = UnixStream::pair()?;
-                server.attach(theirs)?;
-                Ok(ours)
-            }),
-            kerneld.secret.clone(),
-            diag.clone(),
-            TIMING,
-        );
-        let pump = kernel.start_subscription().unwrap();
-        let mut app = App::new(
-            kernel,
-            Logins::Memory(MemoryLogins::default()),
-            PassphraseHash::hash_with(PASSPHRASE, 1_000).unwrap(),
-            24,
-            diag,
-        );
-        app.recheck = Duration::from_millis(50);
-        app.index_wait = Duration::from_millis(500);
-        Self {
-            app: Arc::new(app),
-            pump: Some(pump),
-        }
-    }
-
-    /// The gateway goes away: its subscription ends with its thread.
-    fn stop(mut self) {
-        if let Some(p) = self.pump.take() {
-            tokio::task::block_in_place(|| p.stop());
-        }
-    }
-
-    fn memory(&self) -> &MemoryLogins {
-        match &self.app.logins {
-            Logins::Memory(m) => m,
-            Logins::Postgres(_) => unreachable!(),
-        }
-    }
-
-    async fn call(&self, req: Request<Body>) -> (StatusCode, axum::http::HeaderMap, Value) {
-        let r = router(self.app.clone()).oneshot(req).await.unwrap();
-        let status = r.status();
-        let headers = r.headers().clone();
-        let bytes = r.into_body().collect().await.unwrap().to_bytes();
-        let body = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes).unwrap()
-        };
-        (status, headers, body)
-    }
-
-    async fn sign_in(&self) -> String {
-        let (status, headers, _) = self
-            .call(post(
-                "/api/sign-in",
-                None,
-                json!({"passphrase": PASSPHRASE, "device": "phone"}),
-            ))
-            .await;
-        assert_eq!(status, StatusCode::OK);
-        let cookie = headers[header::SET_COOKIE].to_str().unwrap();
-        cookie.split(';').next().unwrap().to_owned()
-    }
-
-    async fn command(&self, cookie: &str, cmd: &CommandParams) -> (StatusCode, Value) {
-        let (s, _, b) = self
-            .call(post(
-                "/api/command",
-                Some(cookie),
-                serde_json::to_value(cmd).unwrap(),
-            ))
-            .await;
-        (s, b)
-    }
-
-    async fn events(&self, cookie: &str, after: &str, last: Option<&str>) -> Stream {
-        let mut req =
-            Request::get(format!("/api/events?after={after}")).header(header::COOKIE, cookie);
-        if let Some(l) = last {
-            req = req.header("last-event-id", l);
-        }
-        let r = router(self.app.clone())
-            .oneshot(req.body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(r.status(), StatusCode::OK);
-        Stream {
-            status: r.status(),
-            body: r.into_body(),
-            buf: String::new(),
-        }
-    }
-}
-
-impl Drop for Gateway {
-    fn drop(&mut self) {
-        if let Some(p) = self.pump.take() {
-            tokio::task::block_in_place(|| p.stop());
-        }
-    }
+/// A device's stream of every event, after `after` or its `last` cursor.
+async fn open_stream(gw: &Gateway, cookie: &str, after: &str, last: Option<&str>) -> Stream {
+    let s = gw.events(Some(cookie), after, last).await;
+    assert_eq!(s.status, StatusCode::OK);
+    s
 }
 
 fn cmd(id: &str, generation: u64, command: Command) -> CommandParams {
@@ -347,13 +58,6 @@ fn cmd(id: &str, generation: u64, command: Command) -> CommandParams {
         owner: OWNER.parse().unwrap(),
         generation,
         command,
-    }
-}
-
-fn output(text: &str) -> HarnessEvent {
-    HarnessEvent::Content {
-        kind: ContentKind::Output,
-        text: text.into(),
     }
 }
 
@@ -393,7 +97,9 @@ async fn open_with_turn(k: &Kerneld, gw: &Gateway, cookie: &str, generation: u64
         opened_for: None,
         serves: Vec::new(),
     };
-    let (s, b) = gw.command(cookie, &cmd("open-1", generation, open)).await;
+    let (s, b) = gw
+        .command(Some(cookie), &cmd("open-1", generation, open))
+        .await;
     assert_eq!(s, StatusCode::OK, "{b}");
     let opening = last_of(&k.log(), "session.opening");
     let session: u64 = opening["session"].as_str().unwrap().parse().unwrap();
@@ -417,7 +123,9 @@ async fn open_with_turn(k: &Kerneld, gw: &Gateway, cookie: &str, generation: u64
         operation: None,
         expect_policy: None,
     };
-    let (s, b) = gw.command(cookie, &cmd("turn-1", generation, submit)).await;
+    let (s, b) = gw
+        .command(Some(cookie), &cmd("turn-1", generation, submit))
+        .await;
     assert_eq!(s, StatusCode::OK, "{b}");
     let started = last_of(&k.log(), "turn.started");
     let turn = u128::from_str_radix(started["data"]["turn"].as_str().unwrap(), 16).unwrap();
@@ -448,11 +156,11 @@ async fn reads_exactly(stream: &mut Stream, expected: &[LoggedEvent], seen: &[St
 }
 
 async fn every_connection_closed_mid_turn(end_while_away: bool) {
-    let k = Kerneld::start();
+    let k = kerneld();
     let generation = k.generation();
-    let gw = Gateway::start(&k);
+    let gw = gateway(&k);
     let cookie = gw.sign_in().await;
-    let mut stream = gw.events(&cookie, "start", None).await;
+    let mut stream = open_stream(&gw, &cookie, "start", None).await;
     let (s, turn) = open_with_turn(&k, &gw, &cookie, generation).await;
     k.harness(s, output("before"));
 
@@ -481,9 +189,9 @@ async fn every_connection_closed_mid_turn(end_while_away: bool) {
 
     // The gateway and the device return. The device signs in again and
     // reads on from its last cursor.
-    let gw = Gateway::start(&k);
+    let gw = gateway(&k);
     let cookie = gw.sign_in().await;
-    let mut stream = gw.events(&cookie, "start", Some(&cursor)).await;
+    let mut stream = open_stream(&gw, &cookie, "start", Some(&cursor)).await;
     let log = k.log();
     assert_eq!(&log[..before.len()], &before[..], "the record is unchanged");
     let since = &log[before.len()..];
@@ -533,9 +241,9 @@ async fn every_connection_closed_mid_turn_and_the_turn_ended_while_away() {
 /// affected, and after a new sign-in the owner answers the approval.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_login_expiring_mid_turn_affects_only_its_device_and_the_approval_waits() {
-    let k = Kerneld::start();
+    let k = kerneld();
     let generation = k.generation();
-    let gw = Gateway::start(&k);
+    let gw = gateway(&k);
     let phone = gw.sign_in().await;
     let laptop = gw.sign_in().await;
     let (s, _) = open_with_turn(&k, &gw, &phone, generation).await;
@@ -556,8 +264,8 @@ async fn a_login_expiring_mid_turn_affects_only_its_device_and_the_approval_wait
         .parse()
         .unwrap();
     let cursor = log.last().unwrap().position.to_string();
-    let mut phone_stream = gw.events(&phone, &cursor, None).await;
-    let mut laptop_stream = gw.events(&laptop, &cursor, None).await;
+    let mut phone_stream = open_stream(&gw, &phone, &cursor, None).await;
+    let mut laptop_stream = open_stream(&gw, &laptop, &cursor, None).await;
 
     // The phone's login expires.
     let login = match gw.memory().check(phone.split_once('=').unwrap().1) {
@@ -576,7 +284,7 @@ async fn a_login_expiring_mid_turn_affects_only_its_device_and_the_approval_wait
             approval,
         },
     );
-    let (st, b) = gw.command(&phone, &approve).await;
+    let (st, b) = gw.command(Some(&phone), &approve).await;
     assert_eq!(
         (st, gateway_code(&b)),
         (StatusCode::UNAUTHORIZED, "login_expired")
@@ -597,7 +305,7 @@ async fn a_login_expiring_mid_turn_affects_only_its_device_and_the_approval_wait
 
     // Signed in again, the phone answers the approval that waited.
     let phone = gw.sign_in().await;
-    let (st, b) = gw.command(&phone, &approve).await;
+    let (st, b) = gw.command(Some(&phone), &approve).await;
     assert_eq!(st, StatusCode::OK, "{b}");
     let answered = k.log();
     let rest = &answered[now.len()..];
