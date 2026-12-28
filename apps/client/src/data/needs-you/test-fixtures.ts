@@ -60,6 +60,54 @@ export const storageItem = (): NeedsYouItem => ({
   resolve: [{ by: 'outside', action: 'raise_storage_bound' }],
 });
 
+/** An operation whose outcome is unknown, after a restart lost its agent. */
+export const unknownItem = (session = '1', op = 'g1.1'): NeedsYouItem => ({
+  id: `outcome_unknown:${session}:${op}`,
+  kind: 'outcome_unknown',
+  group: 'blocking',
+  reason: 'harness_lost',
+  since: 1_796_950_008_000,
+  cursor: 'c1.8.0',
+  session,
+  session_revision: 8,
+  mode: 'agent',
+  detail: { op, turn: '1'.repeat(32), tool: 'Bash', locality: 'native' },
+  resolve: [{ by: 'command', command: { method: 'op.acknowledge', session, op } }],
+});
+
+/** Effects that may be half done: the next effectful action asks first. */
+export const recoveryHoldItem = (session = '1'): NeedsYouItem => ({
+  id: `recovery_hold:${session}`,
+  kind: 'recovery_hold',
+  group: 'decision',
+  reason: 'at_risk',
+  since: 1_796_950_008_000,
+  cursor: 'c1.8.0',
+  session,
+  session_revision: 8,
+  mode: 'agent',
+  detail: { ops: ['g1.1'] },
+  resolve: [{ by: 'outside', action: 'answer_next_effectful_approval' }],
+});
+
+/** A session the kernel could not show stopped. */
+export const unavailableItem = (session = '1', expect = 8): NeedsYouItem => ({
+  id: `session_unavailable:${session}`,
+  kind: 'session_unavailable',
+  group: 'blocking',
+  reason: 'not_quiesced',
+  since: 1_796_950_008_000,
+  cursor: 'c1.8.0',
+  session,
+  session_revision: expect,
+  mode: 'agent',
+  detail: {},
+  resolve: [
+    { by: 'command', command: { method: 'session.retry_containment', session, expect } },
+    { by: 'command', command: { method: 'session.abandon', session, expect } },
+  ],
+});
+
 export function viewOf(
   items: NeedsYouItem[],
   cursor = 'c1.7.0',

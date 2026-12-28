@@ -29,7 +29,8 @@ use mitzo_kernel::record::LaunchParams;
 use mitzo_relay::{AccessLog, JsonLinesLog, Relay, RelayHandle, StandIn};
 
 use crate::{
-    ConfigError, Diagnostic, LauncherConfig, Reporter, SessionIo, check_program, launch_name,
+    ConfigError, Diagnostic, LauncherConfig, Reporter, SessionIo, StartDir, check_program,
+    launch_name, start_dir,
 };
 
 /// The backend's name, recorded in `session.opening`.
@@ -297,7 +298,8 @@ impl Launcher {
         })
     }
 
-    /// Where a session's working directory is.
+    /// Where a session's own work directory is: writable in every launch,
+    /// and where the harness starts when the grant names no workspace.
     pub fn work_dir(&self, session: SessionId) -> PathBuf {
         self.inner.dirs.session(session).join("work")
     }
@@ -623,6 +625,16 @@ impl Inner {
         // The session's directories, made at the reservation.
         let dir = self.dirs.session(session);
         let (home, work, tmp) = (dir.join("home"), dir.join("work"), dir.join("tmp"));
+        // The harness starts in the session's workspace when the grant has
+        // one; it changes no root (see the crate documentation).
+        let cwd = match start_dir(&launch.write_roots) {
+            StartDir::Workspace(copy) => copy,
+            StartDir::Own => work.clone(),
+            StartDir::Undecided(why) => {
+                self.diagnose("launch", "workspace_undecided", Some(session), why);
+                work.clone()
+            }
+        };
         let mut read_roots = vec![dir.clone()];
         read_roots.extend(self.cfg.program.read_roots.iter().cloned());
         // The profile requires every write root to be readable as well.
@@ -678,7 +690,7 @@ impl Inner {
             profile,
             argv: self.cfg.program.argv.clone(),
             env,
-            cwd: Some(work),
+            cwd: Some(cwd),
             stdio: [
                 StdioSpec::Fd(in_r.into()),
                 StdioSpec::Fd(out_w.into()),

@@ -99,6 +99,9 @@ fn kinds(m: &OutputMessage) -> Vec<String> {
     match m {
         OutputMessage::System(SystemMessage::Init(_)) => k.push("system/init".into()),
         OutputMessage::System(SystemMessage::ApiRetry(_)) => k.push("system/api_retry".into()),
+        OutputMessage::System(SystemMessage::CompactBoundary(_)) => {
+            k.push("system/compact_boundary".into())
+        }
         OutputMessage::System(SystemMessage::Unknown(_)) => k.push("system/unknown".into()),
         OutputMessage::Assistant(a) => {
             k.push("assistant".into());

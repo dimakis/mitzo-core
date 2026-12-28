@@ -1,0 +1,63 @@
+format = 1
+id = "steer-becomes-next-turn"
+row = "T10"
+title = "One left-over steer reported queued becomes the next turn in the same step as the old turn's end"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "queued" }
+expect = {}
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["steer.became_turn st1 turn=st1", "turn.ended t1 reason=completed", "turn.started st1 origin=owner input=st1"]] }
+
+[[step]]
+action = "observe.turn"
+input = { turn = "st1" }
+expect = { state = "running" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "busy" }
+
+[[step]]
+action = "harness.input"
+input = { input = "st1", event = "started" }
+expect = {}
+
+[[step]]
+action = "harness.announce"
+input = { input = "st1" }
+expect = {}
+
+[[step]]
+action = "harness.turn_result"
+input = { input = "st1" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["turn.ended st1 reason=completed"]] }
+
+[[step]]
+action = "observe.steer"
+input = { steer = "st1" }
+expect = { state = "became_turn" }

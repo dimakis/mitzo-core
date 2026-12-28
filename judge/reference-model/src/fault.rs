@@ -81,6 +81,12 @@ faults! {
     NativeClockRunsDuringApproval,
     /// Row 24: a revocation waits for the native tool's report.
     RevokeWaitsForReport,
+    /// The command table: revoking the grant of a closed or abandoned
+    /// session is recorded instead of having no effect.
+    RevokeRecordedWhenClosed,
+    /// Rule 4 of opening from inside another: a provider other than the
+    /// one serving the operation repeats the open of its child.
+    RepeatOpenByOtherProvider,
     /// Row 27: a late native result reconciles an unknown outcome.
     NativeUnknownReconciled,
     /// Row 28: query answers are recorded without limit.
@@ -96,4 +102,111 @@ faults! {
     AskAllowsEdit,
     /// Section 3.11: a named-tool override may name an "always asks" tool.
     OverrideAcceptsAlwaysAsks,
+    /// Row T5: a cancel the instance answers in time still stops the session
+    /// (revision 17's rule, superseded on Claude Code 2.1.322).
+    CancelStopsSession,
+    /// Row T9: a steer still queued when its turn is cancelled leaves later.
+    QueuedSteerLeavesAfterCancel,
+    /// Row T9a: a steer reported completed without having been reported
+    /// queued is recorded taken.
+    SteerTakenWithoutQueued,
+    /// Row T10: a left-over steer never reported queued becomes a turn
+    /// ("relax only on positive evidence").
+    SteerTurnWithoutEvidence,
+    /// Row T10 and the steer table: a cancelled turn's left-over steer
+    /// becomes a turn instead of ending the instance.
+    SteerTurnAfterCancel,
+    /// Row T10a: a turn begun by row T10 has no start deadline.
+    NoSteerStartDeadline,
+    /// Row T10a: a turn or result for an input other than the running
+    /// turn's is accepted.
+    UnmatchedInputAccepted,
+    /// Row S8: a launch goes ahead while the earlier launch's markers are
+    /// not recorded removed.
+    LaunchBesideMarkers,
+    /// Row S9: a close of an `unavailable` session records it closed
+    /// without quiescence.
+    CloseWithoutQuiescence,
+    /// Section 3.5, opening from inside another, rule 3: one approval opens
+    /// a second child.
+    SecondChildForOneApproval,
+    /// Rule 1: the open's configuration is not compared with the approved
+    /// operation's arguments.
+    OpenConfigUnchecked,
+    /// Section 3.10: recovery follows what the caller was told, treating a
+    /// failed write that reached the disk as absent.
+    RecoveryFollowsReply,
+    /// Section 3.10: a failed write does not latch fail-stop; other work
+    /// goes on.
+    NoFailStopLatch,
+    /// Section 3.10 and trace F1: actions still leave after a failed write.
+    FailedWriteStillSends,
+    /// Step R0: every start takes epoch 2, reusing an epoch already used.
+    EpochReused,
+    /// Step R0: a log found untrusted is trusted again at the next start,
+    /// although the unreadable record is still on the device.
+    UntrustedForgottenAtRestart,
+    /// Step R3: a native operation that was dispatching is denied after a
+    /// restart, though it may have run.
+    RecoveryDeniesDispatched,
+    /// Step R4: a Mitzo tool's invoke is sent again after a restart instead
+    /// of a query.
+    RecoveryReinvokes,
+    /// Step R5: an open turn is left running across a restart.
+    RecoveryLeavesTurnRunning,
+    /// Step R5 and "every written steer ends with exactly one outcome
+    /// record": a steer written and with no outcome is left without one
+    /// after a restart.
+    RecoveryLeavesWrittenSteer,
+    /// Row T9b: the harness's refusal of a steer is ignored, so the steer is
+    /// left over and the instance is ended.
+    SteerRefusalIgnored,
+    /// Row T9b: a refusal for a steer that already has an outcome writes a
+    /// second outcome record instead of being dropped and counted.
+    RefusalAfterOutcomeRecorded,
+    /// "One steer at a time": a second steer is admitted while the first is
+    /// still pending.
+    SecondSteerWhilePending,
+    /// The refusal codes' order (section 3.5): the steer limit, decided at
+    /// step 9, is given before `steer_pending`, decided at step 7.
+    LimitBeforeSteerPending,
+    /// Row T4 and `interrupt_stops_tools`: a cancel sends the interrupt with
+    /// a native tool in flight on a harness whose interrupt cannot stop it.
+    InterruptSentWhenToolsCannotStop,
+    /// The code table's `stale`: a steer or a restart that names an
+    /// instance other than the newest is admitted.
+    StaleInstanceAccepted,
+    /// Rule 3: a repeat of a provider's open is answered from the
+    /// operation's state rather than like a duplicate, so it is refused once
+    /// the operation has finished.
+    RepeatOpenCheckedAfterState,
+    /// Rule 5: a provider's open is admitted though the opening operation's
+    /// session no longer holds its grant.
+    OpenIgnoresRevokedGrant,
+    /// The role table: a provider's submit that names no operation it is
+    /// serving is admitted with the origin `service:<name>` (revision 20's
+    /// rule) instead of refused `forbidden`.
+    ProviderSubmitWithoutOperation,
+    /// The role table: a submit from a service is admitted to a session
+    /// where its name does not hold `deliver`.
+    DeliverWithoutGrant,
+    /// The role table: a service may cancel a turn.
+    ServiceCancelsTurn,
+    /// Trace F4: a failed write of `session.quiesced` tells clients the
+    /// session is `unavailable {storage}` (revision 19) instead of
+    /// `kernel.failing {storage}`.
+    FailingNoticeAsUnavailable,
+    /// The start kind: the pending launch configuration is not emptied by
+    /// the launch, so a later launch starts fresh again.
+    PendingStartNotEmptied,
+    /// Section 3.6, step 6: a turn that has ended still counts as current,
+    /// so a cancel or a steer that names another turn is `stale`.
+    EndedTurnStillCurrent,
+    /// The code table: a submit that causes no launch and names a start
+    /// kind gets `outcome_unknown`, which is lower in the table than
+    /// `invalid`.
+    OutcomeUnknownBeforeInvalid,
+    /// The code table: a patch that puts a seed onto a pending `resume` is
+    /// checked after step 6, so a stale command is not `invalid`.
+    StaleBeforeInvalidPatch,
 }

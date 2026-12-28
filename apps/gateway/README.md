@@ -65,6 +65,7 @@ content.
 ## Interface
 
 See the `http` module's documentation: `POST /api/sign-in`, `POST /api/sign-out`,
+`GET /api/devices`, `POST /api/devices/remove`, `POST /api/devices/renew`,
 `GET /api/me`, `POST /api/command`, `GET /api/events?after=start|head|CURSOR`
 (with `&session=ID` for one session's events), `GET /api/repositories`,
 `POST /api/working-copies`, and the kernel's current-state reads:

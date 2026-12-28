@@ -12,6 +12,7 @@
 //! | `GET /api/events?after=CURSOR&session=ID` | The same, for session `ID`'s events only |
 //! | `GET /api/sessions` | `sessions.list`: every session's current state and its cursor; `?live_only=true` leaves out closed and abandoned ones. Each session also carries `name`, `name_source` and, once the owner has written, `last_input_at` ([`crate::chats`]), as of the cursor or later; `index_behind` if the gateway's index has not reached it |
 //! | `GET /api/sessions/ID` | `session.state`: session `ID`'s current state and its cursor, with the same three members |
+//! | `GET /api/sessions/ID/turns` | Where session `ID`'s turns start, from the gateway's index ([`crate::chats::TurnStart`]): `{"cursor", "turns": [{"at", "after", "turn"}]}`, oldest first, as of the index's `cursor` or later. A device opens a long chat at its end by reading the session's events after a late turn's `after`, and pages backwards with the earlier ones. A session with no input yet, or one the index has not reached, has none: read it from the start |
 //! | `GET /api/installation` | `installation.state` |
 //! | `GET /api/accounts` | `accounts.list` |
 //! | `GET /api/manifests` | `manifests.list` |
@@ -25,6 +26,9 @@
 //! | `POST /api/working-copies` `{repository, request}` | A new working copy of `repository` for one open, `{repository, path}`; the same `request` again gets the same copy ([`crate::working_copies`]) |
 //! | `POST /api/push/device` `{token}` | This device's APNs token: notifications go to it until it signs out |
 //! | `DELETE /api/push/device` | Ends this device's push. Its login is unchanged. |
+//! | `GET /api/devices` | Every device's login, live or expired: `{"devices": [{id, device, expires_at, state, push, this}]}`, oldest first, `this` marking the asking device |
+//! | `POST /api/devices/remove` `{id}` | Ends that device's login and its push, and no other. Once gone, removing it again changes nothing. Removing the asking device signs it out |
+//! | `POST /api/devices/renew` `{passphrase}` | The asking device's live login lasts the configured hours from now, same token; the passphrase is checked under the sign-in throttle. An expired login signs in again |
 //! | `GET /api/needs-you?after=CURSOR` | The Needs-you list (`needs_you` module): `{"needs_you": {sources, items}}`. With `after`, it answers once the kernel source has read past `CURSOR` (or cannot be read), waiting [`NEEDS_YOU_WAIT`] at most |
 //! | `POST /api/needs-you/dismiss` `{id}` | "Not needed": dismisses a finished item for every device, once |
 //!
@@ -205,6 +209,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/work/{*op}", post(work_items::forward))
         .route("/api/sessions", get(sessions_list))
         .route("/api/sessions/{session}", get(session_state))
+        .route("/api/sessions/{session}/turns", get(session_turns))
         .route("/api/installation", get(installation_state))
         .route("/api/accounts", get(accounts_list))
         .route("/api/manifests", get(manifests_list))
@@ -219,6 +224,9 @@ pub fn router(app: Arc<App>) -> Router {
             "/api/push/device",
             post(push_register).delete(push_unregister),
         )
+        .route("/api/devices", get(devices_list))
+        .route("/api/devices/remove", post(device_remove))
+        .route("/api/devices/renew", post(device_renew))
         .route("/api/needs-you", get(needs_you))
         .route("/api/needs-you/dismiss", post(dismiss_needs_you))
         .fallback(client_file)
@@ -402,6 +410,37 @@ impl App {
     }
 }
 
+/// Checks the owner's passphrase, one attempt at a time and with a growing
+/// wait for a peer after each wrong one it sends. On success, the permit
+/// held for the rest of the attempt; otherwise the refusal to send.
+async fn passphrase_proved<'a>(
+    app: &'a App,
+    peer: Option<IpAddr>,
+    passphrase: String,
+    stage: &'static str,
+) -> Result<tokio::sync::SemaphorePermit<'a>, Response> {
+    let Ok(permit) = app.sign_in.acquire().await else {
+        return Err(refusal(GatewayCode::SignInThrottled));
+    };
+    if app.throttled(peer) {
+        return Err(refusal(GatewayCode::SignInThrottled));
+    }
+    let hash = app.passphrase.clone();
+    let ok = match tokio::task::spawn_blocking(move || hash.verify(&passphrase)).await {
+        Ok(ok) => ok,
+        Err(e) => {
+            app.report(stage, "verify_task_failed", e.to_string());
+            return Err(refusal(GatewayCode::SignInRefused));
+        }
+    };
+    app.attempted(peer, ok);
+    if !ok {
+        app.report(stage, "sign_in_refused", "a wrong passphrase".into());
+        return Err(refusal(GatewayCode::SignInRefused));
+    }
+    Ok(permit)
+}
+
 async fn sign_in(
     State(app): State<Arc<App>>,
     peer: Option<axum::Extension<axum::extract::ConnectInfo<SocketAddr>>>,
@@ -420,27 +459,10 @@ async fn sign_in(
     if device.is_empty() || device.chars().count() > DEVICE_MAX {
         return refusal(GatewayCode::BadRequest);
     }
-    // One attempt at a time, and a growing wait for a peer after each wrong
-    // one it sends.
-    let Ok(_permit) = app.sign_in.acquire().await else {
-        return refusal(GatewayCode::SignInThrottled);
+    let _permit = match passphrase_proved(&app, peer, req.passphrase, "sign_in").await {
+        Ok(p) => p,
+        Err(r) => return r,
     };
-    if app.throttled(peer) {
-        return refusal(GatewayCode::SignInThrottled);
-    }
-    let hash = app.passphrase.clone();
-    let ok = match tokio::task::spawn_blocking(move || hash.verify(&req.passphrase)).await {
-        Ok(ok) => ok,
-        Err(e) => {
-            app.report("sign_in", "verify_task_failed", e.to_string());
-            return refusal(GatewayCode::SignInRefused);
-        }
-    };
-    app.attempted(peer, ok);
-    if !ok {
-        app.report("sign_in", "sign_in_refused", "a wrong passphrase".into());
-        return refusal(GatewayCode::SignInRefused);
-    }
     match app.logins.sign_in(&device, app.login_hours).await {
         Ok(issued) => {
             let mut r = json_response(
@@ -528,6 +550,132 @@ async fn push_unregister(State(app): State<Arc<App>>, uri: Uri, headers: HeaderM
         return refusal(GatewayCode::StoreUnavailable);
     }
     json_response(StatusCode::OK, json!({}))
+}
+
+/// `GET /api/devices`: every device's login, live or expired, oldest first,
+/// with the asking device marked `this` (docs/app.md section 3.8, slice 2).
+async fn devices_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    let login = match signed_in(&app, &headers).await {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    match app.logins.devices().await {
+        Ok(rows) => {
+            let devices: Vec<serde_json::Value> = rows
+                .iter()
+                .map(|d| {
+                    let state = if d.live { "live" } else { "expired" };
+                    json!({
+                        "id": d.id,
+                        "device": d.device,
+                        "expires_at": d.expires_at_ms,
+                        "state": state,
+                        "push": d.push,
+                        "this": d.id == login.id,
+                    })
+                })
+                .collect();
+            json_response(StatusCode::OK, json!({ "devices": devices }))
+        }
+        Err(e) => {
+            app.report("devices_list", "store_unavailable", e.to_string());
+            refusal(GatewayCode::StoreUnavailable)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoveDevice {
+    id: i64,
+}
+
+/// `POST /api/devices/remove {id}`: ends that device's login, and its push
+/// with it, and no other. Removing a device already gone changes nothing,
+/// so the same request sent twice has one effect. Removing the asking
+/// device is signing it out.
+async fn device_remove(
+    State(app): State<Arc<App>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = same_origin(&headers, &uri) {
+        return r;
+    }
+    let login = match signed_in(&app, &headers).await {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    let Some(req) = json_body::<RemoveDevice>(&headers, &body) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    if let Err(e) = app.logins.sign_out(req.id).await {
+        app.report("device_remove", "store_unavailable", e.to_string());
+        return refusal(GatewayCode::StoreUnavailable);
+    }
+    let mut r = json_response(StatusCode::OK, json!({}));
+    if req.id == login.id {
+        r.headers_mut()
+            .insert(header::SET_COOKIE, login_cookie("", 0));
+    }
+    r
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenewLogin {
+    passphrase: String,
+}
+
+/// `POST /api/devices/renew {passphrase}`: the asking device's live login
+/// lasts the configured hours from now, with the same token. The passphrase
+/// is asked again, under the sign-in throttle, so a login cannot extend
+/// itself without the owner. An expired login is renewed by signing in.
+async fn device_renew(
+    State(app): State<Arc<App>>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<SocketAddr>>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let peer = peer.map(|axum::Extension(axum::extract::ConnectInfo(a))| a.ip());
+    if let Err(r) = same_origin(&headers, &uri) {
+        return r;
+    }
+    let login = match signed_in(&app, &headers).await {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    let Some(req) = json_body::<RenewLogin>(&headers, &body) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    let _permit = match passphrase_proved(&app, peer, req.passphrase, "device_renew").await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    match app.logins.renew(login.id, app.login_hours).await {
+        Ok(Some(renewed)) => {
+            let mut r = json_response(
+                StatusCode::OK,
+                json!({"device": renewed.device, "expires_at": renewed.expires_at_ms}),
+            );
+            // The same token, for as long as the login now lasts.
+            if let Some(token) = cookie_token(&headers) {
+                r.headers_mut().insert(
+                    header::SET_COOKIE,
+                    login_cookie(token, i64::from(app.login_hours) * 3600),
+                );
+            }
+            r
+        }
+        // Expired or removed between the check and the store.
+        Ok(None) => refusal(GatewayCode::NotSignedIn),
+        Err(e) => {
+            app.report("device_renew", "store_unavailable", e.to_string());
+            refusal(GatewayCode::StoreUnavailable)
+        }
+    }
 }
 
 async fn me(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
@@ -940,7 +1088,10 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
     if !send(&tx, status_event(&first)).await {
         return;
     }
-    let until = expiry_instant(login.expires_at_ms);
+    // When the login expires, as last read: a renewal moves it, so each
+    // recheck takes the store's expiry, and reaching it reads the login again
+    // before the stream is ended.
+    let mut until = expiry_instant(login.expires_at_ms);
     let mut recheck = tokio::time::interval(app.recheck);
     recheck.tick().await;
     let ended = |code: GatewayCode| {
@@ -959,17 +1110,24 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
                 return;
             }
             if tokio::time::Instant::now() >= until {
-                let _ = send(&tx, ended(GatewayCode::LoginExpired)).await;
-                return;
-            }
-            tokio::select! {
-                biased;
-                _ = recheck.tick() => {
-                    if let Some(code) = login_ended(&app, login.id).await {
+                match at_expiry(&app, login.id).await {
+                    Ok(later) => until = later,
+                    Err(code) => {
                         let _ = send(&tx, ended(code)).await;
                         return;
                     }
                 }
+            }
+            tokio::select! {
+                biased;
+                _ = recheck.tick() => match login_recheck(&app, login.id).await {
+                    Err(code) => {
+                        let _ = send(&tx, ended(code)).await;
+                        return;
+                    }
+                    Ok(Some(later)) => until = later,
+                    Ok(None) => {}
+                },
                 () = std::future::ready(()) => {}
             }
             let params = ReadParams {
@@ -1017,18 +1175,23 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
                     }
                     tokio::select! {
                         () = tx.closed() => return,
-                        () = tokio::time::sleep_until(until) => {
-                            let _ = send(&tx, ended(GatewayCode::LoginExpired)).await;
-                            return;
-                        }
-                        _ = recheck.tick() => {
-                            // A sign-out elsewhere ends the stream within
-                            // `recheck`, kernel or no kernel.
-                            if let Some(code) = login_ended(&app, login.id).await {
+                        () = tokio::time::sleep_until(until) => match at_expiry(&app, login.id).await {
+                            Ok(later) => until = later,
+                            Err(code) => {
                                 let _ = send(&tx, ended(code)).await;
                                 return;
                             }
-                        }
+                        },
+                        // A sign-out elsewhere ends the stream within
+                        // `recheck`, kernel or no kernel.
+                        _ = recheck.tick() => match login_recheck(&app, login.id).await {
+                            Err(code) => {
+                                let _ = send(&tx, ended(code)).await;
+                                return;
+                            }
+                            Ok(Some(later)) => until = later,
+                            Ok(None) => {}
+                        },
                         _ = live.recv() => {}
                         _ = status.changed() => {}
                         u = outbox_recv(&mut outbox) => {
@@ -1045,16 +1208,21 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
         loop {
             tokio::select! {
                 () = tx.closed() => return,
-                () = tokio::time::sleep_until(until) => {
-                    let _ = send(&tx, ended(GatewayCode::LoginExpired)).await;
-                    return;
-                }
-                _ = recheck.tick() => {
-                    if let Some(code) = login_ended(&app, login.id).await {
+                () = tokio::time::sleep_until(until) => match at_expiry(&app, login.id).await {
+                    Ok(later) => until = later,
+                    Err(code) => {
                         let _ = send(&tx, ended(code)).await;
                         return;
                     }
-                }
+                },
+                _ = recheck.tick() => match login_recheck(&app, login.id).await {
+                    Err(code) => {
+                        let _ = send(&tx, ended(code)).await;
+                        return;
+                    }
+                    Ok(Some(later)) => until = later,
+                    Ok(None) => {}
+                },
                 changed = status.changed() => {
                     if changed.is_err() {
                         return;
@@ -1138,17 +1306,31 @@ async fn relay_update(
     }
 }
 
-/// Why login `id` no longer holds, if it does not. A store that cannot be
-/// read is reported and keeps the stream: expiry still ends it on time.
-async fn login_ended(app: &App, id: i64) -> Option<GatewayCode> {
+/// A stream's login, read again: `Err(code)` once it has ended; otherwise
+/// the expiry it has now, when the store answered. A renewal
+/// (`POST /api/devices/renew`) moves that expiry later. A store that cannot
+/// be read is reported and keeps the stream (`Ok(None)`): the expiry it
+/// last knew still ends it on time.
+async fn login_recheck(app: &App, id: i64) -> Result<Option<tokio::time::Instant>, GatewayCode> {
     match app.logins.state(id).await {
-        Ok(Check::Live(_)) => None,
-        Ok(Check::Expired) => Some(GatewayCode::LoginExpired),
-        Ok(Check::Unknown) => Some(GatewayCode::NotSignedIn),
+        Ok(Check::Live(l)) => Ok(Some(expiry_instant(l.expires_at_ms))),
+        Ok(Check::Expired) => Err(GatewayCode::LoginExpired),
+        Ok(Check::Unknown) => Err(GatewayCode::NotSignedIn),
         Err(e) => {
             app.report("stream_recheck", "store_unavailable", e.to_string());
-            None
+            Ok(None)
         }
+    }
+}
+
+/// At the expiry a stream last knew: the login's later expiry if it was
+/// renewed meanwhile, or the code to end the stream with. A store that
+/// cannot answer then ends it as expired, as the expiry said.
+async fn at_expiry(app: &App, id: i64) -> Result<tokio::time::Instant, GatewayCode> {
+    match login_recheck(app, id).await {
+        Ok(Some(until)) if until > tokio::time::Instant::now() => Ok(until),
+        Ok(_) => Err(GatewayCode::LoginExpired),
+        Err(code) => Err(code),
     }
 }
 
@@ -1325,6 +1507,33 @@ async fn session_state(
         Ok(result) => with_chats(&app, result.cursor, result).await,
         Err(r) => r,
     }
+}
+
+/// Where a session's turns start (`GET /api/sessions/ID/turns`), from the
+/// gateway's index. No kernel read: the index answers as of its own cursor,
+/// and a turn after that cursor only makes a device's last page longer.
+async fn session_turns(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path(session): Path<String>,
+) -> Response {
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    let Ok(session) = EventSessionId::new(session) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    // The cursor first: the chats are set before the view that carries it
+    // is published, so they are at least as new as it.
+    let cursor = app.needs_you.view().kernel_cursor();
+    let chats = app.needs_you.chats();
+    json_response(
+        StatusCode::OK,
+        json!({
+            "cursor": String::from(cursor),
+            "turns": chats.turns(&session),
+        }),
+    )
 }
 
 async fn installation_state(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
