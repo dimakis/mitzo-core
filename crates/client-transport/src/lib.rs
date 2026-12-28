@@ -37,6 +37,7 @@
 //! sent on it is cancelled (row 29).
 
 pub mod client;
+mod closer;
 pub mod frame;
 pub mod ids;
 pub mod provider;
