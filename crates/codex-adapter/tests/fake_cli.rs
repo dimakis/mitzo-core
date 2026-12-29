@@ -500,6 +500,9 @@ fn output_that_is_not_json_is_a_violation_and_stops_writes() {
         &with_turn(vec![
             json!({"raw": "this is not json"}),
             turn_completed("completed"),
+            // `stop` closes the input first. A fake that ended there could be
+            // gone before `stop` looks at whether it was running.
+            json!({"hang": true}),
         ]),
     );
     f.ready();

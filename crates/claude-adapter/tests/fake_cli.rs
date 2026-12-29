@@ -354,7 +354,10 @@ fn permission_mode_changes() {
 #[test]
 fn output_that_is_not_json_is_a_violation_and_stops_writes() {
     let mut a = start(false, Initialize::default());
-    a.submit(UserContent::text("[fake:garbage]")).unwrap();
+    // `stop` closes the input first. A fake that ended there could be gone
+    // before `stop` looks at whether it was running.
+    a.submit(UserContent::text("[fake:garbage] [fake:then-hang]"))
+        .unwrap();
     let ev = until(&mut a, |e| matches!(e, Event::ProtocolViolation(_)));
     assert!(matches!(
         ev.last(),
