@@ -36,7 +36,8 @@ pub enum Containment {
 pub struct Stopped {
     /// Its exit, if collected. `None`: it could not be reaped in the bound.
     pub exit: Option<ProcessExit>,
-    /// Whether it was still running when it was stopped.
+    /// Whether it was still running when it was stopped. With an exit code,
+    /// it ended by itself while it was being stopped.
     pub was_running: bool,
     pub containment: Containment,
 }
