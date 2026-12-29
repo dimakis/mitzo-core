@@ -45,7 +45,10 @@ pub struct Stopped {
     /// Read `None` together with `containment`, never alone as "may still
     /// be alive".
     pub exit: Option<ProcessExit>,
-    /// Whether the process was still running when it was stopped.
+    /// Whether the process was still running when it was stopped. With an exit
+    /// code, it ended by itself while it was being stopped, because its input
+    /// closes first. So for a harness session this can be true although the
+    /// exit in `report` is a code, not [`Exit::Running`].
     pub was_running: bool,
     pub containment: Containment,
     /// The session harness's full report, for a harness-run process.
@@ -91,6 +94,10 @@ impl Supervised for Box<dyn Process> {
 
     fn stopped_exit(stopped: &Stopped) -> Option<ProcessExit> {
         stopped.exit
+    }
+
+    fn mark_was_running(stopped: &mut Stopped) {
+        stopped.was_running = true;
     }
 }
 

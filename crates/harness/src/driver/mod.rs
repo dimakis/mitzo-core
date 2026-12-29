@@ -127,6 +127,10 @@ pub trait Supervised {
     fn stop(self) -> Self::Stopped;
     /// The exit a stop collected, if any.
     fn stopped_exit(stopped: &Self::Stopped) -> Option<ProcessExit>;
+    /// Records that the process was running when the driver was told to stop
+    /// it. The driver closes the input before [`Supervised::stop`], and a
+    /// process that ends there can be gone by the time that looks.
+    fn mark_was_running(stopped: &mut Self::Stopped);
 }
 
 impl Supervised for Box<dyn Process> {
@@ -146,6 +150,10 @@ impl Supervised for Box<dyn Process> {
 
     fn stopped_exit(stopped: &Stopped) -> Option<ProcessExit> {
         stopped.exit
+    }
+
+    fn mark_was_running(stopped: &mut Stopped) {
+        stopped.was_running = true;
     }
 }
 
@@ -373,11 +381,15 @@ impl<P: Protocol, S: Supervised> Driver<P, S> {
     /// already read stay available from [`Driver::next_event`]. `None` if
     /// it was already stopped.
     pub fn stop(&mut self) -> Option<S::Stopped> {
-        let process = self.process.take()?;
+        let mut process = self.process.take()?;
+        // Looked at before the input closes: the process may end on that.
         // The stop carries the exit; a held one is not reported again.
-        self.exit_seen = None;
+        let was_running = self.exit_seen.take().is_none() && process.exit(Duration::ZERO).is_none();
         self.writer.close();
-        let stopped = process.stop();
+        let mut stopped = process.stop();
+        if was_running {
+            S::mark_was_running(&mut stopped);
+        }
         self.gone = true;
         self.protocol.stopped(S::stopped_exit(&stopped));
         Some(stopped)
