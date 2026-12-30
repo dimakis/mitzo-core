@@ -1,0 +1,36 @@
+format = 1
+id = "w1a-relay-of-an-earlier-launch"
+row = "W1a"
+title = "Only the relay of the session's current launch may have a write held"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "launch.ready"
+expect = { sent = ["harness prompt t2"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", instance = 1, push = ["create refs/heads/topic"] }
+expect = { reply = "no gate_closed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", instance = 2, push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w1 binding=same"] }

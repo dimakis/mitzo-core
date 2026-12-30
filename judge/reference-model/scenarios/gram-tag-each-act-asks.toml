@@ -1,0 +1,65 @@
+format = 1
+id = "gram-tag-each-act-asks"
+row = "GRAM-tag"
+title = "Creating, moving and deleting a tag each ask in Auto, and the operation says which it is"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/tags/v1"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed w1 class=R-push-tag repository=app refs=create:refs/tags/v1 turn=t1"],
+  ["op.awaiting_approval w1"],
+] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["update refs/tags/v1"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed w2 class=R-push-tag repository=app refs=move:refs/tags/v1 turn=t1"],
+  ["op.awaiting_approval w2"],
+] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w3", push = ["delete refs/tags/v1"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed w3 class=R-push-tag repository=app refs=delete:refs/tags/v1 turn=t1"],
+  ["op.awaiting_approval w3"],
+] }
+
+# A branch in the same push waits with the tag, and one answer releases both.
+[[step]]
+action = "relay.write"
+input = { call = "w4", push = ["update refs/heads/topic", "create refs/tags/v2"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed w4 class=R-push-tag repository=app refs=update:refs/heads/topic,create:refs/tags/v2 turn=t1"],
+  ["op.awaiting_approval w4"],
+] }
+
+[[step]]
+action = "approval.approve"
+input = { call = "w4" }
+expect = { reply = "ok", sent = ["relay release w4 binding=same"] }

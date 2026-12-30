@@ -32,6 +32,8 @@ pub enum Mode {
     Big(usize),
     /// Accept, read the request, then say nothing for this long.
     Stall(Duration),
+    /// Exactly these bytes, then keep the connection open this long.
+    Raw(Vec<u8>, Duration),
     /// Send the response head, then stall.
     HeadThenStall(Duration),
     /// Behave like the Messages API for a harness: answer `count_tokens`,
@@ -263,6 +265,12 @@ fn serve<S: Read + Write>(s: &mut S, seen: &Mutex<Vec<Seen>>, mode: &Mutex<Mode>
             let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n");
             let _ = s.flush();
             std::thread::sleep(d);
+            return;
+        }
+        Mode::Raw(bytes, open) => {
+            let _ = s.write_all(&bytes);
+            let _ = s.flush();
+            std::thread::sleep(open);
             return;
         }
         Mode::Model => model_reply(&request_line, &body),

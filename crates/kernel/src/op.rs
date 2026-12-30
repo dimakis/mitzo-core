@@ -314,6 +314,22 @@ pub enum TurnCancelCause {
     /// The turn reached its content limit (section 3.12: `content_limit`).
     #[serde(rename = "content_limit")]
     Limit,
+    /// The turn's tool calls and results passed the tool limit (revision
+    /// 24, `LIM-tool-content`). A kernel from before revision 24 cannot read
+    /// a log that has one.
+    ToolLimit,
+}
+
+impl TurnCancelCause {
+    /// Rows T5, T6 and T7: how a turn cancelled for this cause ends.
+    pub fn end_reason(self) -> TurnEndReason {
+        match self {
+            Self::Limit | Self::ToolLimit => TurnEndReason::Limit,
+            Self::Owner | Self::Close | Self::Restart | Self::OpDeadline => {
+                TurnEndReason::Cancelled
+            }
+        }
+    }
 }
 
 /// Why a turn ended (section 3.5). A closed list.
@@ -326,7 +342,7 @@ pub enum TurnEndReason {
     Cancelled,
     /// Rows T3 and T7.
     Failed,
-    /// Rows T5 and T6, when the content limit was the cause.
+    /// Rows T5 to T7, when the content limit or the tool limit was the cause.
     Limit,
     /// Step R5.
     KernelRestart,

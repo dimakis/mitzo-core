@@ -1207,8 +1207,9 @@ The same for every kind:
 |---|---|---|---|---|
 | Enrolment refused: unknown kind, a value whose well-known prefix contradicts its kind, a missing or past expiry, a kind the provider does not accept | Does not start | The launch fails (row S4, launch failed), with the typed reason | Nothing: no instance starts | The owner enrols correctly |
 | The credential expires during a session | Refuses locally, in the provider's own error shape, telling the client not to retry; tells its host once per launch [src, pull request 33] | `relay.upstream_refused`, once per turn | An API error; the turn ends as the harness reports it | New value, restart the instance |
-| The provider refuses the credential (401) or the permission (403) | Passes the answer on; reports `credential_refused` or `permission_refused` [src, pull request 33] | The same record | The provider's error | The owner |
-| The provider is rate-limited or overloaded | Passes the answer on; not a credential refusal [src] | None beyond the report | The harness's own retry | Time |
+| The provider refuses the credential (401) | Answers 401 itself, in the provider's error shape with a fixed text; nothing of the provider's answer is passed on (`RELAY-key-back`); reports `credential_refused` [src] | The same record | An API error | The owner |
+| The provider refuses the permission (403) | Passes the answer on unchanged once it has shown that it does not quote the credential; otherwise sends the same status with a fixed text (`RELAY-key-back`); reports `permission_refused` [src] | The same record | The provider's error, or the fixed text | The owner |
+| The provider is rate-limited or overloaded | The same as for a 403, but it is not a credential refusal [src] | None beyond the report | The harness's own retry | Time |
 
 **The harness sees a stand-in, always.** For every kind, the harness is
 given the relay's loopback address and the session's stand-in, by whatever
@@ -1298,17 +1299,35 @@ above.
 | What an open names | The session's configuration at open names the **harness kind**, the **account** by its label, and the **model**. The harness kind selects the admitted manifest. All three are recorded in `session.opening`. A choice that is not valid is refused before anything is launched, with a typed reason. |
 | One event shape, and capabilities for the differences | The neutral events of section 3.3 are the only harness events there are. A session carries its manifest's capabilities, from the one closed list of section 3.3. A client reads the ones it has a control for (`steer`, `native_resume`, `resume_across_accounts`, `sub_agents`, `reports_usage`, `reports_compaction`) and disables what a session cannot do; the kernel also refuses it. Changing mode in a session and starting an instance afresh are the kernel's own and work for every harness, so they are not capabilities. |
 | A limit a person can act on | When a provider refuses for a usage limit, the relay's report after the forward says `limit_reached`, with the reset time when the provider gives one. Which response says that, for each provider, is recorded in its request profile from captures [NV]. Budget records already name their unit. |
-| Signing in to a personal account from a phone | An **enrolment run**: the custodian runs the vendor's own sign-in outside any session and stores the result under a label with its kind. It reports `started`, `needs_owner` with a link or a code to show, `completed`, or `failed` with a reason. The secret never reaches the application. Codex offers a device-code sign-in for this [help, schema]; the Claude subscription's long-lived token has its own interactive command. An API key is different: the owner has the value and types it. That can be in the application, on a phone included, or at the machine (section 9, item 7). Section 5.8 proposes how the application handles it. |
+| Signing in to a personal account from a phone | An **enrolment run**: the custodian runs the vendor's own sign-in outside any session and stores the result under a label with its kind. It reports `started`, `needs_owner` with a link or a code to show, `completed`, or `failed` with a reason. The secret never reaches the application. Codex offers a device-code sign-in for this [help, schema]; the Claude subscription's long-lived token has its own interactive command. An API key is different: the owner has the value and types it. That can be in the application, on a phone included, or at the machine (section 9, item 7). Section 5.8 says how. |
 | Expiry | Version 1 renews nothing. An expired personal account is the state `expired` with reason `credential_expired`, so an application can say "sign in again" on that account. |
 | Continuing on another account | A restart of a session's instance may name another account of a kind its manifest allows. The new instance gets a new relay, and `session.opening` records the account. **Afresh, always.** With native resume, only if the manifest claims it: saved state may hold content that only the first account's provider will accept back [NV], so it is the capability `resume_across_accounts` of section 3.3, off until a suite shows it. So an application can offer "continue on another account" in the same chat, as a fresh instance. |
 | The same accounts for pipelines | Yes: one custodian, one list (section 5.5). |
 
 ### 5.8 Adding an API key from the application
 
-**Decided by the owner:** an API key can be added anywhere, the phone
-application included (section 9, item 7). **Everything else in this
-section is a proposal for review and is not built.** Today only the local
-`mitzo-kerneld account` command writes the custodian's store [src].
+**Decided by the owner:** an API key can be added, replaced and removed
+from any device the owner is signed in on, the phone included (section 9,
+item 7), in two steps:
+
+1. **Adding** is in revision 24 of the kernel note, accepted on
+   2026-12-30: `account.add_key`, section 4.3, rule `ENROL-key`. That text
+   is the contract. This section says what it asks of the application and
+   the gateway.
+2. **Replacing and removing** follow in a revision of their own, whose text
+   the owner accepts separately. Until then both are done at the Mac, and
+   the application does not offer them.
+
+Of the first step, the daemon's and the custodian's side is built (pull
+request 224): `mitzo-kerneld` serves `account.add_key` on its client
+connection, to a caller with the owner's role, and the custodian stores the
+key [src]. The gateway's route and the application's screen are not built,
+so today the owner still adds a key with the local `mitzo-kerneld account`
+command.
+
+An earlier version of this section, written before the contract, proposed
+a method that could also replace a key, a method that removed one, and a
+lookup of a lost answer by request ID. Revision 24 has none of the three.
 
 The rule: a key is **write-only**. It goes from the field it is typed in
 straight to the custodian, and the application, the gateway and the
@@ -1316,43 +1335,54 @@ kernel never store it, log it, journal it or show it back.
 
 | Where | What the rule means there |
 |---|---|
-| **The journal** | Adding a key is **not a kernel command**. A command's receipt is stored, and a repeat of its ID is recognised by its payload, so a key sent as a command would leave the key, or something computed from it, in the kernel's log for good. It is a method of its own, which the kernel's command path does not accept. No command, receipt, event or journal record holds the value, a part of it, its length or a digest of it. A later issue to a relay is recorded as it is today, by label, kind, profile and expiry (`relay.credential_issued`). |
-| The application | The value is in the input field and in memory until the answer, and nowhere else: not in a draft, the queue of messages waiting to be sent, the device's storage, a log, a crash report or a notification. The field is cleared on the answer, on leaving the screen and when the application goes to the background. With no connection the action fails; it is never queued for later. |
-| The gateway | It passes the request to the custodian on a route of its own, whose body is never logged, stored or put in an error. It does not retry. |
-| The kernel | Its command path and its log never receive the value. Today's custodian is part of the kernel's daemon [src], so the value does pass through that process: from the socket to the custodian's code, and through nothing else. The kernel learns that an account changed as it does today, by re-reading the custodian's list. |
-| The custodian | The only place the value is stored. It checks the label, kind, expiry and form, and refuses a value whose known prefix contradicts the declared kind. A refusal names the reason and never quotes the value. |
-| Reading back | No read returns the value or any part of it, the last characters included. The accounts read shows the label, kind, state and expiry. A lost key is replaced, not recovered. |
+| **The journal** | Adding a key is **not a kernel command**. A command's receipt is stored, and a repeat of its ID is recognised by its payload, so a key sent as a command would leave the key, or something computed from it, in the kernel's log for good. It is a method of its own, with no command ID. No receipt, event or journal record holds the value, a part of it, its length or a digest of it, and adding a key writes no record at all. A later issue to a relay is recorded as it is today, by label, kind, profile and expiry (`relay.credential_issued`). |
+| The application | The value is in the input field and in memory until the answer, and nowhere else: not in a draft, the queue of messages waiting to be sent, the device's storage, a cache, a URL, a log, a crash report or a notification. The browser is told not to remember the field. The field is cleared on the answer, on leaving the screen and when the application goes to the background. With no connection the action fails; it is never queued for later or sent again by itself. |
+| The gateway | It passes the request to the kernel on a route of its own, whose body is never logged, stored, buffered to disk by a proxy or put in an error. It does not retry. |
+| The kernel | Its log never receives the value. The value passes through the kernel's process, from the connection to the custodian's code and through nothing else. The kernel refreshes its view of the accounts before it answers. |
+| The custodian | The only place the value is stored, once. It checks the label, the kind and the form, and refuses a value whose known prefix contradicts the declared kind. A refusal names the reason and never quotes the value. |
+| Reading back | No read returns the value or any part of it, the last characters included. The accounts read shows the label, kind, state and expiry, and when and by which way (at the Mac or from a client) the account was added. A lost key is not recovered: a new one is made at the provider and added under a new name, or put under the old name at the Mac. |
 
-Three more rules, because adding a key is also a change of authority:
+**What is sent and what comes back.** The label, the kind
+(`anthropic-api-key` or `openai-api-key`), optionally the models, and the
+value. The schema calls the value secret in words only, so each type that
+holds it must hide it: the client transport's own type prints it as
+redacted [src].
 
-1. **Only the owner's role may do it.** No service, provider or session
-   can.
-2. **Replacing is explicit.** A label that is already enrolled is refused
-   unless the request says it replaces it. Whoever replaces a key moves
-   that account's traffic, and what is in it, to another account, so an
-   addition, a replacement and a removal are each shown on the owner's
-   other devices, by label and kind.
-3. **The provider's address is not accepted from the application.** A key
+| Answer | What the application says |
+|---|---|
+| `added {ready: true}` | The account is there and can be used |
+| `added {ready: false}` | The key is saved. It can't be used yet |
+| `store_failed` | The key was not saved |
+| `store_unknown`, or no answer | The key may have been saved. Check the accounts before you try again |
+| `label_in_use` | That name is taken. Choose another |
+| `invalid`, `forbidden` | The reason. Never the value |
+
+**A lost answer** is settled by reading the accounts, which asks the
+custodian first. If the name is there, the key was saved. There is no
+request ID, and nothing compares values to find out.
+
+**Who may add one.** Adding a key is also a change of authority. The
+kernel checks that the caller has the owner's role. It cannot tell the
+owner's own act from one that the gateway was made to send. So these are
+the application's and the gateway's to keep and to test:
+
+1. **Only the owner's own act on a signed-in device reaches the call.** The
+   gateway checks the device's login for this route itself. No tool,
+   service, room, pipeline or agent's text can reach it, and no generic
+   forwarder of kernel calls carries it.
+2. **Another web page cannot make the request**: the gateway checks the
+   request's origin and its cross-site token, and the page cannot be
+   framed.
+3. **Every try is recorded, without the value**: the label, the kind, the
+   time, the device and the answer. The owner's other devices are told
+   that an account was added. The custodian keeps its own time and way, so
+   a fault in this record does not hide an account.
+4. **The provider's address is not accepted from the application.** A key
    and an address together could send a session's content anywhere. An
    account's gateway address stays a start setting made at the machine
    (section 5.3).
-
-**A lost answer.** The application cannot tell whether the key was stored,
-and nothing may compare values to find out. The request carries an ID, the
-custodian keeps the ID with its outcome and never the value, and the
-application asks for that outcome by ID. If there is none, the owner types
-the key again.
-
-**What the client wire needs.** Named here so that the need is recorded;
-it is a separate slice (K5), and the client schema is a protected path
-with its own pull request.
-
-| Need | Shape |
-|---|---|
-| Add or replace | A request ID, the label, the kind, the value, the expiry for a kind that has one, and whether it replaces. The value's field is marked secret in the schema, so that no generated type prints it. The answer is `enrolled`, or a refusal from a closed list. |
-| Remove | A request ID and the label |
-| Ask for an outcome | The request ID |
-| On the custodian's side | The enrolment interface has two calls, `account.status` and `credential.issue` (kernel note, section 4.3). It needs these as well, over the same local channel. |
+5. **Only the owner fills in the form.** No link and no agent's text may
+   prefill any part of it, the name and the kind included.
 
 **The test that matters** sends a marked value through the whole path,
 answered, refused and with its answer lost, and then searches the
@@ -1361,11 +1391,13 @@ and every diagnostic for it, whole or in part, and for its digest. It may
 be found only in the custodian's store.
 
 **What this does not protect against.** The gateway's memory holds the
-value for the length of the request. Encrypting it on the device to a key
-only the custodian holds would keep it out of that memory, and out of any
-log made by mistake. It would not stop a gateway that has been taken over,
-because the gateway also serves the application's code. Whether that is
-worth building is for the review of slice K5.
+value for the length of the request, so a gateway that has been taken over
+could read a key as it is added. Encrypting it on the device to a key only
+the custodian holds would keep it out of any log made by mistake. It would
+not stop such a gateway, because the gateway also serves the application's
+code. It is not part of revision 24. A backup of the Mac copies the
+custodian's store, as it does for an account enrolled there. Removing an
+account never cancels its key at the provider; the owner does that there.
 
 ## 6. Admission for each harness
 
@@ -1536,7 +1568,7 @@ listed; live runs are L1 and L2 only. The State column is as of
 | K2 | Custody: the custodian's record for each label, an owner command to enrol, list and remove, the hand-over to a relay at launch, and the two reads of section 5.7 (accounts; valid choices). Partly built: `account enrol`, `list` and `remove` (pull request 92). | Against a fake store: enrol, list, remove; the account read shows each state with its reason and never a secret; a session opened with a missing, expired or incompatible account is refused with the typed reason and starts no instance; a restart may name another account of an allowed kind | K1 | The backend's builder; the application's designer for the two reads |
 | K3 | The `chatgpt-oauth` kind, by the route section 5.3 settles on | At the stub: the bearer and the account-ID header from metadata, nothing from the agent; expiry enforced; then L2 only after the owner approves it | R2, K1 | Relay builder; the owner for L2 |
 | K4 | The enrolment run for a personal account (section 5.7): the vendor's sign-in driven by the custodian, reported as steps | With a scripted stand-in for the vendor's sign-in: the four steps are reported in order; a failed or abandoned sign-in stores nothing; the stored record has the declared kind and expiry; the secret is in no event | K2; for `chatgpt-oauth`, K3 | The backend's builder; the application's designer |
-| K5 | Adding an API key from the application (section 5.8): the three methods on the client wire, the gateway's own route, and the custodian's side. A proposal; the client schema part is a protected path and its own pull request. | The marked-value test of section 5.8: found in the custodian's store and nowhere else, whether the request was answered, refused or lost its answer; an enrolled label is not replaced unless the request says so; a caller without the owner's role, and a request that names a provider address, are refused | K2; the review of section 5.8 | The backend's builder; the application's designer; the owner merges the schema |
+| K5 | Adding an API key from the application (section 5.8): `account.add_key` on the client wire, the gateway's own route, and the custodian's side. The contract is accepted (kernel note, revision 24), and the client schema with its types in the client transport has landed (pull request 221). The daemon's and the custodian's side is built (pull request 224). The gateway's route and the application's screen remain. | The marked-value test of section 5.8: found in the custodian's store and nowhere else, whether the request was answered, refused or lost its answer; a label in use is refused and its key stays; a caller without the owner's role, and a request that names a provider address, are refused | K2 | The backend's builder; the application's designer |
 
 Order. S1, S2, S3, S6, R1, R2, C1 and C3 are merged, and S4 and S5 are
 done or superseded. C2, the first decision point, is passed: Codex needs
@@ -1563,7 +1595,9 @@ and revision 21 (merged as pull request 126) has been accepted since.**
 The second table is kept as the record of what this design asked for.
 Revision 21 absorbed none of the four asks still open, so all four are
 asked of the next revision, with a fifth that revision 21's approval
-expiry raises and a sixth from the owner's answer on API keys. Line numbers are those of `docs/kernel.md` at revision 21.
+expiry raises and a sixth from the owner's answer on API keys. **Revision
+24 has taken the sixth**, for adding a key. The other five were not checked
+against revisions 22 to 24. Line numbers are those of `docs/kernel.md` at revision 21.
 
 | Section of the note | Asked of the next revision | State at revision 21 |
 |---|---|---|
@@ -1572,7 +1606,7 @@ expiry raises and a sixth from the owner's answer on API keys. Line numbers are 
 | 4.6, environment | The note says a launch never tells the harness which account kind is behind the relay. With the login mode of section 3.3, one route for one kind lets the harness learn that a provider's login is in use. The note needs the same narrowing that section 5.5 states. | No rule. Lines 3442 and 3443 are unchanged; the narrowing is named only as an open item in section 9 (lines 4398 to 4406). |
 | 3.5, steering | For a harness that answers every steer, a written steer with no report at its turn's end is pending its answer until the steer deadline, and no turn is admitted meanwhile; the captures show that is the order Codex produces (this design's section 3.3, "pending its answer"; section 4.5). | Still open: section 13.12 (lines 4684 to 4700) and 14.8 (line 4829). |
 | 3.8 and 4.6, approval expiry | How a second manifest's per-tool expiry keys are introduced. `kerneld` refuses at start a key that no admitted manifest has (`kernel.rs`, lines 305 to 310), so a Codex tool's key cannot be configured before the Codex manifest is admitted, and the note does not say what applies meanwhile (section 3.6). | New with revision 21 |
-| 4.3, the enrolment interface; 13.1, D9 | D9 records that API keys are enrolled at the Mac and not typed into the application on a phone. The owner has since decided otherwise (section 9, item 7). The note needs that part of D9 replaced; the interface's calls for adding and removing an account; and the rule that a key's value is never in a command, receipt, event or journal record (section 5.8). The rest of D9, that Vertex is deferred and that an expired personal account is signed in again, stands. | Conflicts |
+| 4.3, the enrolment interface; 13.1, D9 | D9 records that API keys are enrolled at the Mac and not typed into the application on a phone. The owner has since decided otherwise (section 9, item 7). The note needs that part of D9 replaced; the interface's calls for adding and removing an account; and the rule that a key's value is never in a command, receipt, event or journal record (section 5.8). The rest of D9, that Vertex is deferred and that an expired personal account is signed in again, stands. | Conflicted. **Taken by revision 24** for adding (`ENROL-key`; decisions V22 and V23). Replacing and removing are decided and follow in a revision of their own |
 
 What revision 20 took:
 
@@ -1632,8 +1666,9 @@ was put to the owner as information and drew no objection.
    only, so that a key never passes through the application. **Decided,
    against the recommendation: an API key can be added anywhere, the
    phone application included.** Personal accounts can be signed in from
-   the phone as well. How the application handles a key safely was not
-   part of the answer: section 5.8 proposes it, for review.
+   the phone as well. On 2026-12-30 the owner accepted how a key is added
+   (kernel note, revision 24), and decided that replacing and removing one
+   will also work from any device, by a later revision (section 5.8).
 8. **Where the admission suites sit** (section 6). Decided (kernel-v1
    r20, D11): protect their directory now, which is done by code-owner
    review (pull request 52), and then have the gate run them at the

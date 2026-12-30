@@ -1023,6 +1023,7 @@ impl Mapper {
                     kop::TurnCancelCause::Restart => ce::CancelCause::Restart,
                     kop::TurnCancelCause::OpDeadline => ce::CancelCause::OpDeadline,
                     kop::TurnCancelCause::Limit => ce::CancelCause::ContentLimit,
+                    kop::TurnCancelCause::ToolLimit => ce::CancelCause::ToolLimit,
                 },
                 deadline: *deadline,
             }),

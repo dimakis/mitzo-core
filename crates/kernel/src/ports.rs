@@ -78,6 +78,13 @@ pub trait Backend {
         quarantined: &[String],
     ) -> Result<LaunchParams, BackendError>;
 
+    /// The launch parameters [`reserve`](Self::reserve) renders for a new
+    /// session, at their largest. Row 1 checks a call that opens a session
+    /// against them (`LIM-call-size`, revision 24), so that the owner is
+    /// never asked to approve a session that could not be opened. Reserves
+    /// nothing.
+    fn largest_launch(&self) -> LaunchParams;
+
     /// Give back a reservation whose step was not written.
     fn unreserve(&mut self, params: &LaunchParams);
 
@@ -202,6 +209,16 @@ pub enum DenyCode {
     StaleInstance,
     /// Row 1a.
     UnknownTool,
+    /// Row 1a (revision 24, `LIM-call-size`): the call is too large to
+    /// record. The model is told both sizes, so that it can split the work.
+    TooLarge {
+        /// What was too large.
+        what: Oversize,
+        /// Its size, in bytes.
+        size: u64,
+        /// The most it may be, in bytes.
+        limit: u64,
+    },
     /// Row 1a.
     Limit,
     /// Row 1a.
@@ -221,6 +238,21 @@ pub enum DenyCode {
     /// Row 1b: a second report of a kind already seen, or a report for an
     /// operation that is finished.
     Repeat,
+}
+
+/// What was too large in a call denied `too_large`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Oversize {
+    /// The canonical operation, the tool's name and its arguments: over the
+    /// call limit.
+    Call,
+    /// The rest of the call's record, for example its tool-call ID: over a
+    /// control record's bound.
+    Record,
+    /// For a tool that opens a session, the `session.opening` its arguments
+    /// would make: over a control record's bound.
+    Opening,
 }
 
 /// An action for the harness instance.

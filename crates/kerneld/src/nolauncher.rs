@@ -47,6 +47,10 @@ impl Backend for NoLauncher {
         Err(BackendError(WHY.into()))
     }
 
+    fn largest_launch(&self) -> LaunchParams {
+        LaunchParams::default()
+    }
+
     fn unreserve(&mut self, _params: &LaunchParams) {}
 
     fn launch(

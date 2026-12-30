@@ -37,6 +37,7 @@ use mitzo_client_events::{Hub, HubConfig, ReadRules, SourceError};
 use mitzo_client_transport::account::{
     AddKeyParams, AddKeyRefusal, AddKeyRefusalCode, AddKeyResult, Member,
 };
+use mitzo_client_transport::client::CLIENT_MAX_LINE;
 use mitzo_client_transport::ids::GeneralId;
 use mitzo_client_transport::provider::ProviderService;
 use mitzo_client_transport::state::{StateRequest, StateResult};
@@ -53,6 +54,7 @@ use mitzo_kernel::ports::{
     AccountState, Backend, Custodian, RandomSource, StepObserver, Transport,
 };
 use mitzo_kernel::record::{Record, Step};
+use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kernel::{Config, Kernel, Ports, StartError, StartReport};
 
 use crate::convert;
@@ -175,6 +177,9 @@ pub enum DaemonError {
     Socket(io::Error),
     /// The kernel's thread ended before it reported its start.
     KernelLost,
+    /// A channel to the clients cannot carry the largest event there can be
+    /// (sections 3.8 and 3.12).
+    Limits(String),
 }
 
 impl std::fmt::Display for DaemonError {
@@ -192,6 +197,7 @@ impl std::fmt::Display for DaemonError {
             Self::Thread(e) => write!(f, "thread: {e}"),
             Self::Socket(e) => write!(f, "socket: {e}"),
             Self::KernelLost => f.write_str("the kernel's thread ended during its start"),
+            Self::Limits(e) => write!(f, "limits: {e}"),
         }
     }
 }
@@ -582,6 +588,34 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()>
         .map_err(DaemonError::Thread)
 }
 
+/// The largest event a client can be sent, in bytes: a call at the call
+/// limit, a result at the result bound, or a turn's input at the content
+/// limit, each with the rest of its record and the event's own members. An
+/// event holds these as the log does, so they are the same size in both.
+pub fn largest_event(cfg: &ReserveConfig) -> u64 {
+    cfg.call_limit
+        .max(cfg.result_bound)
+        .max(cfg.content_limit)
+        .saturating_add(2 * cfg.record_bound)
+}
+
+/// Sections 3.8 and 3.12 (revision 24): a page, a delivery and a
+/// subscriber's buffer each hold the largest event, and a client reads a
+/// line that holds a page.
+fn channels_carry(cfg: &ReserveConfig, hub: &HubConfig) -> Result<(), String> {
+    let largest = largest_event(cfg);
+    hub.carries(largest)?;
+    // An invoke to a provider is one call, and so smaller than a page.
+    let line = (hub.max_page_bytes as u64).saturating_add(cfg.record_bound);
+    if line > CLIENT_MAX_LINE as u64 {
+        return Err(format!(
+            "a page may be {} bytes, and a client reads lines of {CLIENT_MAX_LINE}",
+            hub.max_page_bytes
+        ));
+    }
+    Ok(())
+}
+
 impl Daemon {
     /// Starts the kernel (steps R0 to R5a), rebuilds its events from the
     /// log, then binds the socket. Nothing is admitted before the start is
@@ -605,6 +639,7 @@ impl Daemon {
     }
 
     fn prepare(opts: &Options) -> Result<(), DaemonError> {
+        channels_carry(&opts.kernel.reserve, &opts.hub).map_err(DaemonError::Limits)?;
         private_dir(&opts.data_dir)?;
         private_dir(&opts.data_dir.join(JOURNAL))
     }
