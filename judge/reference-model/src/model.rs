@@ -1163,7 +1163,12 @@ impl Model {
     }
 
     fn bump(&mut self, s: &str) {
-        self.sess(s).revision += 1;
+        let moves_policy = self.has(Fault::TurnMovesPolicyRevision);
+        let sess = self.sess(s);
+        sess.revision += 1;
+        if moves_policy {
+            sess.policy_revision += 1;
+        }
     }
 
     fn enqueue(&mut self, s: &str, dest: Dest, text: String, op: Option<usize>, kind: ActionKind) {
@@ -1998,7 +2003,8 @@ impl Model {
         let sess = self.sess(s);
         sess.turn = Some(t.to_owned());
         sess.turn_mode = sess.mode;
-        sess.revision += 1;
+        self.bump(s);
+        let sess = self.sess(s);
         if quiesced {
             if per_launch {
                 sess.retries = 0;
@@ -2505,10 +2511,13 @@ impl Model {
     /// is a revocation made by the clock (section 3.2, notes). `cause` is
     /// `owner` or `expiry`.
     fn revoke_inner(&mut self, s: &str, cause: &str) {
+        let keeps_policy = self.has(Fault::RevocationKeepsPolicyRevision);
         let state = self.sessions[s].state;
         let sess = self.sess(s);
         sess.revoked = true;
-        sess.policy_revision += 1;
+        if !keeps_policy {
+            sess.policy_revision += 1;
+        }
         let stopping = if cause == "expiry" {
             "grant_expired"
         } else {
