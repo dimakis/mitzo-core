@@ -59,8 +59,8 @@ cite it, and the coverage report lists it apart. The note reserves `S10`
 about bytes on the wire, a real client or a real App, which this model cannot
 show; `table-rows.txt` names who tests each (section 15.3). Of the relay's
 write rows the model has `W1` and `W1a`, and what becomes of an operation of
-kind R where another row ends it; the rest are pending. The `fresh` start kind, reserved in revision 19,
-is cited as `START-kind`.
+kind R where another row ends it; the rest are pending. The `fresh` start
+kind, reserved in revision 19, is cited as `START-kind`.
 
 The test fails unless the uncovered rows are exactly the `PENDING` list in
 `tests/scenarios.rs`. Each pull request that adds scenarios removes the rows
@@ -422,9 +422,10 @@ the values that only a pending row of the relay's writes can write.
 
 Revisions 20 and 21 settled the questions this model had left open against
 revision 19. The model follows revision 23, which the public copy holds, for
-every part it has. Revision 22 changed only the relay: its writes (kind R)
-and the renewal of its credentials. The model has neither yet; the new
-identifiers join `table-rows.txt` with them. Revision 23 settled reading 26:
+every part it has. Revision 22 changed only the relay: its writes (kind R),
+of which the model has the part said under "Row IDs", and the renewal of its
+credentials, which the relay's and the kernel's own tests cover (`RENEW`).
+Revision 23 settled reading 26:
 
 - **What takes authority away.** A revocation names only the session and the
   store generation, so within its generation it is never `stale`
