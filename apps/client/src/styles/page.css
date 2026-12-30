@@ -1,0 +1,138 @@
+/* The frame of every page but a chat, from today's frontend
+   (components/MobileShell.tsx, WorkspacePageHeading.tsx; workspace.css,
+   mobile-workspace.css, workspace-chat.css), with its overrides resolved: on a
+   phone a masthead over the page and its heading. A wide window has the brand
+   in its rail (desktop.css). */
+
+.workspace-frame {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - var(--tabs-height, env(safe-area-inset-bottom)));
+  overflow: hidden;
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+
+.workspace-masthead {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: calc(var(--mobile-masthead-height) + env(safe-area-inset-top));
+  padding: env(safe-area-inset-top) var(--page-gutter) 0;
+}
+
+.workspace-masthead .mitzo-brand {
+  height: 44px;
+}
+
+.workspace-page {
+  --bg: var(--workspace-bg);
+  --surface: var(--workspace-panel);
+  --text: var(--workspace-text);
+  --text-dim: var(--workspace-muted);
+  --border: var(--workspace-line);
+  --accent: var(--workspace-accent);
+  flex: 1;
+  min-height: 0;
+  padding: 16px var(--page-gutter) 24px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+
+/* A list keeps its heading in place and scrolls under it. */
+.workspace-page--list {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 0;
+  overflow: hidden;
+}
+
+.workspace-page--list > .workspace-page-body {
+  flex: 1;
+  min-height: 0;
+  padding-bottom: 24px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+
+.workspace-page-heading {
+  flex-shrink: 0;
+  margin: 0 0 24px;
+}
+
+.workspace-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-height: var(--control-height);
+}
+
+.workspace-page-heading h1 {
+  margin: 0;
+  font-size: var(--text-page-title);
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: -0.035em;
+}
+
+.workspace-page-heading > .workspace-muted {
+  max-width: 62ch;
+  margin: 8px 0 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.workspace-heading-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  max-width: 100%;
+}
+
+.workspace-count {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin-left: 10px;
+  padding: 4px 8px;
+  border-radius: var(--radius-control);
+  background: var(--color-panel);
+  color: var(--color-accent);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.workspace-muted {
+  color: var(--workspace-muted);
+}
+
+.workspace-page h2 {
+  font-size: var(--text-section-title);
+  font-weight: 550;
+  line-height: 1.4;
+}
+
+.session-list-empty {
+  padding: 3rem 1rem;
+  color: var(--text-dim);
+  font-size: var(--text-md);
+  text-align: center;
+}
+
+.conversation-list-caption {
+  min-height: var(--control-height);
+  margin: var(--space-4) 0 var(--space-1);
+  color: var(--text-dim);
+  font-size: var(--text-section-label);
+  font-weight: 500;
+}
+
+.conversation-list-caption:first-child {
+  margin-top: 0;
+}

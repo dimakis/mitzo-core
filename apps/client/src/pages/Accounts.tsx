@@ -241,7 +241,11 @@ export function Accounts() {
   const used = [...(chats.value ?? [])].sort((a, b) => b.spent - a.spent);
 
   return (
-    <Page title="Accounts and usage" fromMore className="accounts-page">
+    <Page
+      title="Accounts and usage"
+      description="Your model accounts and what they have used."
+      className="accounts-page"
+    >
       <section aria-label="Today">
         <p className="conversation-list-caption">Today</p>
         <Unread what="today’s usage" reading={day} />

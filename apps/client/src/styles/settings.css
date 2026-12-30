@@ -1,11 +1,8 @@
 /* Settings, from today's frontend (pages/SettingsView.tsx; appearance.css,
    workspace.css). */
 
-.workspace-muted {
-  color: var(--workspace-muted);
-}
-
 .workspace-eyebrow {
+  margin: 0 0 8px;
   color: var(--workspace-muted);
   font-size: 12px;
 }
@@ -17,6 +14,7 @@
 }
 
 .workspace-setting select {
+  width: 100%;
   min-height: 44px;
   padding: 8px;
   border: 1px solid var(--workspace-line);
@@ -24,6 +22,10 @@
 
 .appearance-section > h2 {
   margin-bottom: 4px;
+}
+
+.appearance-section p {
+  line-height: 1.6;
 }
 
 .appearance-section > p {
@@ -51,6 +53,7 @@
   background: var(--color-bg);
   border-radius: var(--radius-control);
   font-family: var(--ui-font);
+  font-size: 16px;
 }
 
 .appearance-accents {

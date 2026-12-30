@@ -1,49 +1,63 @@
-// The frame every page but a chat shares: the header, and what scrolls under it.
+// The frame every page but a chat shares, from today's MobileShell.tsx and
+// WorkspacePageHeading.tsx: a phone's masthead, the page's heading, and the page.
 
 import type { ReactNode } from 'react';
-import { Link } from 'react-router-dom';
 import { streamText } from '../data/chat/describe';
 import { useChat } from '../data/chat/store';
 import { describeRefusal } from '../data/refusals';
 import { useSession } from '../data/store';
-import { Icon } from './chat/Icon';
 import { MitzoBrand } from './shell';
 import '../styles/chat-shared.css';
-import '../styles/chat-list.css';
+import '../styles/page.css';
+
+/** A phone's masthead over a page; in a wide window the rail has the brand. */
+export function Masthead({ children }: { children: ReactNode }) {
+  return (
+    <div className="workspace-frame">
+      <header className="workspace-masthead">
+        <MitzoBrand />
+      </header>
+      {children}
+    </div>
+  );
+}
 
 export function Page({
   title,
-  fromMore = false,
+  description,
+  count = 0,
   actions,
+  list = false,
   className,
   children,
 }: {
   title: string;
-  /** It is reached from More, and goes back there. */
-  fromMore?: boolean;
+  description?: string;
+  /** How many of what it lists wait on the owner. */
+  count?: number;
   actions?: ReactNode;
+  /** A list keeps its heading in place and scrolls under it. */
+  list?: boolean;
   className?: string;
   children: ReactNode;
 }) {
+  const classes = ['workspace-page', list && 'workspace-page--list', className];
   return (
-    <div
-      className={`session-list-page workspace-page conversation-library${className ? ` ${className}` : ''}`}
-    >
-      <header className="session-list-header">
-        <div className="session-list-header-title">
-          {fromMore ? (
-            <Link className="header-action" aria-label="Back to more" to="/more">
-              <Icon name="back" />
-            </Link>
-          ) : (
-            <MitzoBrand />
-          )}
-          <h1>{title}</h1>
-        </div>
-        {actions && <div className="conversation-header-actions">{actions}</div>}
-      </header>
-      <div className="session-list-scroll">{children}</div>
-    </div>
+    <Masthead>
+      <main className={classes.filter(Boolean).join(' ')}>
+        <header className="workspace-page-heading">
+          <div className="workspace-title-row">
+            <h1>
+              {title}
+              {count > 0 && <span className="workspace-count">{count}</span>}
+            </h1>
+            {actions && <div className="workspace-heading-actions">{actions}</div>}
+          </div>
+          {description && <p className="workspace-muted">{description}</p>}
+        </header>
+        <div className="workspace-page-body">{children}</div>
+      </main>
+    </Masthead>
   );
 }
 

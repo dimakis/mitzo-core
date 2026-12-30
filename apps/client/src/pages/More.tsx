@@ -31,7 +31,7 @@ export function More() {
   const refusal = useSession((s) => s.signOutRefusal);
   const refused = refusal && describeRefusal(refusal);
   return (
-    <Page title="More" className="more-page">
+    <Page title="More" description="Your tools and preferences." className="more-page">
       {GROUPS.map(({ title, items }) => (
         <section className="more-group" key={title} aria-label={title}>
           <h2>{title}</h2>

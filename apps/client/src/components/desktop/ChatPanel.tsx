@@ -10,7 +10,6 @@ import { chatName, type ChatSession } from '../../data/chat/model';
 import { useChat } from '../../data/chat/store';
 import { Icon } from '../chat/Icon';
 import { SessionStatus } from '../SessionStatus';
-import '../../styles/chat-list.css';
 
 const ChatRow = memo(function ChatRow({
   chat,

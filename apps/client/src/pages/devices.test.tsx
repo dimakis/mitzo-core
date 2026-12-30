@@ -226,7 +226,7 @@ describe('the devices screen', () => {
     await userEvent.type(within(form).getByLabelText('Passphrase'), 'wrong');
     await userEvent.click(within(form).getByRole('button', { name: 'Renew this login' }));
     await within(form).findByRole('alert');
-    await userEvent.click(screen.getByRole('link', { name: 'Back to more' }));
+    await userEvent.click(screen.getByRole('link', { name: 'More' }));
 
     // The next read does not answer yet: the screen says it is reading.
     let answer: (r: Response) => void = () => {};

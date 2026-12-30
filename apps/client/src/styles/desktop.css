@@ -23,9 +23,31 @@
   overflow-y: auto;
 }
 
-.desktop-shell .session-list-page.conversation-library {
+.desktop-shell .workspace-frame {
   height: 100%;
+}
+
+.desktop-shell .workspace-masthead {
+  display: none;
+}
+
+.desktop-shell .workspace-page {
+  padding: 32px clamp(24px, 4vw, 64px);
+}
+
+.desktop-shell .workspace-page--list {
   padding: var(--space-6) var(--space-6) 0;
+}
+
+.desktop-shell .workspace-page--list > * {
+  width: 100%;
+  max-width: 1080px;
+  margin-inline: auto;
+}
+
+.desktop-shell .workspace-page-heading h1 {
+  font-size: var(--text-collection-title);
+  line-height: 1.15;
 }
 
 .desktop-shell :is(.new-chat-page, .auth-status) {

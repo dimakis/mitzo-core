@@ -8,7 +8,7 @@ import '../styles/settings.css';
 export function Settings() {
   const { theme, accent, font, kept, change, reset } = useAppearance();
   return (
-    <Page title="Settings" fromMore>
+    <Page title="Settings" description="Your preferences.">
       <section className="appearance-section">
         <h2>Appearance</h2>
         <p className="workspace-muted">Make Mitzo feel like yours. Saved on this device.</p>

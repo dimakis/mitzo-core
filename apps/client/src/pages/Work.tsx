@@ -8,6 +8,7 @@
 
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { Page } from '../components/Page';
 import { Chevron, RefusalLine } from '../components/work';
 import { useRevalidateOnReturn, useWorkState } from '../data/work/context';
 import { ROOT } from '../data/work/store';
@@ -144,7 +145,7 @@ export function Work() {
   }, [typed, query, setQuery]);
 
   return (
-    <main className="work-page">
+    <Page title="Work" description="Your outcomes and their child work." list>
       <section className="work-outcomes" aria-label="Work">
         <div className="work-tree-toolbar">
           <label className="work-search">
@@ -163,6 +164,6 @@ export function Work() {
         </div>
         {query.trim() ? <SearchResults /> : <Level parentId={null} />}
       </section>
-    </main>
+    </Page>
   );
 }

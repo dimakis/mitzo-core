@@ -21,6 +21,7 @@ export function Chats() {
   return (
     <Page
       title="Chats"
+      list
       actions={
         <Link to="/new" className="header-action" aria-label="New chat">
           <Icon name="plus" />

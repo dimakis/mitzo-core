@@ -122,8 +122,8 @@ describe('the needs-you tab', () => {
       ...within(decision).getAllByRole('listitem'),
     ];
     expect(rows).toHaveLength(3);
-    // The chat list's frame: safe area, gutter and a bounded scroll.
-    expect(screen.getByRole('heading', { name: 'Inbox' }).closest('.conversation-library')).not.toBeNull();
+    // The heading has the count too.
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Inbox3');
     const tab = screen.getByRole('link', { name: /^Inbox/ });
     expect(within(tab).getByLabelText('3 waiting')).toHaveTextContent('3');
     // Named by its chat, from the chat stream.

@@ -3,6 +3,7 @@
 
 import { chatStateText, needsOwner, relativeTime } from '../data/chat/describe';
 import type { ChatSession } from '../data/chat/model';
+import '../styles/chat-list.css';
 
 export function activity(c: ChatSession): 'working' | 'waiting' | 'idle' {
   if (needsOwner(c)) return 'waiting';

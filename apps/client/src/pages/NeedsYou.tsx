@@ -46,7 +46,12 @@ export function NeedsYou() {
   // Times are as of this render; nothing ticks (FE-12).
   const now = Date.now();
   return (
-    <Page title="Inbox">
+    <Page
+      title="Inbox"
+      description="Everything waiting on you, in one place."
+      count={items.length}
+      list
+    >
       {failure && (
         <p className="chat-status-message chat-status-message--error" role="alert">
           Couldn’t check the gateway: {describeRefusal(failure).text}{' '}

@@ -18,7 +18,7 @@ export function Pipelines() {
   // Times are as of this render; nothing ticks (FE-12).
   const now = Date.now();
   return (
-    <Page title="Pipelines">
+    <Page title="Pipelines" description="Background runs of services." list>
       <ConnectionLine />
       <SessionGroups
         groups={groups}

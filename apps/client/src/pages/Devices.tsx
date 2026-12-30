@@ -116,7 +116,7 @@ export function Devices() {
     return reset;
   }, [load, reset]);
   return (
-    <Page title="Devices" fromMore>
+    <Page title="Devices" description="Where you are signed in.">
       {readRefusal && (
         <Refused
           refusal={readRefusal}
