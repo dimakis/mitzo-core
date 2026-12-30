@@ -165,7 +165,9 @@ pub use fold::{Fold, Item, ItemGroup, ItemKind, Resolve};
 /// 5: each chat also carries what says whether it is a background run
 /// (who opened it, who wrote first) and its last activity; a format-4 index
 /// is read again from the start, its chats carried over.
-pub const FORMAT: i32 = 5;
+/// 6: each session also carries its model account; an older index is read
+/// again from the start, its chats carried over.
+pub const FORMAT: i32 = 6;
 
 /// The kernel source's code before the index's first read.
 pub const NOT_STARTED: &str = "not_started";

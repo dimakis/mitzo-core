@@ -130,17 +130,18 @@ ok   kerneld data dir …/.mitzo-app/kerneld (harness …/.mitzo-app/harness/cla
 S enrol personal
 ```
 
-`--kind anthropic-oauth` (the default) or `--kind anthropic-api-key`. Paste
-the value when asked; it is not shown, and it goes to the kernel on standard
-input, never on a command line.
+`--kind anthropic-oauth` (the default), `--kind anthropic-api-key` or
+`--kind openai-api-key`. Paste the value when asked; it is not shown, and it
+goes to the kernel on standard input, never on a command line.
 
 ```
 Paste the anthropic-oauth value for personal (not shown), then Return:
 enrolled personal (anthropic-oauth)
 ```
 
-To enrol again later (an expired credential cannot be refreshed): `S stop`,
-`S enrol personal`, `S start`.
+To sign in again later (an expired credential cannot be refreshed), run
+`S enrol personal` again. The running kernel takes the new value; a chat that
+is already open uses it from its agent's next restart.
 
 ## 5. The certificate, and trusting it on the phone
 

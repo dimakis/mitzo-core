@@ -8,38 +8,41 @@
 //! configuration has no field for either, and it keeps nothing it inherits
 //! that could be one ([`boundary`]).
 //!
-//! It does four things, and nothing else:
+//! It does these things, and nothing else:
 //!
 //! - **Its own store.** One PostgreSQL schema, `services`, owned by its own
 //!   role, which has no right at all on the gateway's schema. The gateway's
 //!   role reads this schema and cannot write it ([`store`]). Migrations are
 //!   versioned and only go forward; the process refuses to start against a
 //!   store whose recorded versions it does not know.
-//! - **It hosts named services** ([`service`]): the tool providers of slice
-//!   15, the pull-request watch and the flow runner (decision F1) each
-//!   arrive as one. At P1 every named service follows the gateway's channel:
-//!   it reads the content-free session state the gateway forwards
-//!   (`apps/gateway/src/service_feed.rs`) as `service:<name>`, from its own
-//!   stored cursor, and persists that cursor. Each has its own connection,
-//!   so one starting or stopping does not touch another.
+//! - **It runs Mitzo's own tools** ([`provider`]): the calls the kernel sends
+//!   it as `provider:mitzo`, each once ([`operations`]). [`tools`] is the
+//!   table of them: what an agent is told of each, and the rules each follows.
+//! - **It hosts named services** ([`service`]): the tool provider, the
+//!   pull-request watch and the flow runner (decision F1). All but the tool
+//!   provider follow the gateway's channel: each reads the content-free
+//!   session state the gateway forwards (`apps/gateway/src/service_feed.rs`)
+//!   as `service:<name>`, from its own stored cursor, and persists that
+//!   cursor. Each has its own connection, so one starting or stopping does
+//!   not touch another.
 //! - **It reports health and takes local control** ([`http`]): one loopback
 //!   listener, `GET /health` and a start and stop for each named service.
 //!   This is the process's own control surface for its operator, not one of
 //!   the two authenticated callers of the application spec (the gateway's
 //!   channel and the orchestrator's hand-over interface), which arrive with
 //!   the slices that own them.
-//! - **It holds the table of Mitzo's own tools** ([`tools`]): what an agent
-//!   is told of each, and the rules each follows. Nothing here runs one yet:
-//!   the provider that does is the rest of slice 15.
 //!
 //! Nothing here sends a command to the kernel, in any name: that begins with
-//! the inbox (slice 18) and the providers (slice 15). Stopping this process,
-//! or any named service in it, stops no turn.
+//! the inbox (slice 18). Stopping this process, or any named service in it,
+//! stops no turn. While the tool provider is stopped, the kernel denies a
+//! call to one of its tools as `provider_unavailable`.
 
 pub mod boundary;
 pub mod config;
 pub mod feed;
 pub mod http;
+pub mod operations;
+pub mod provider;
 pub mod service;
 pub mod store;
 pub mod tools;

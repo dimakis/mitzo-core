@@ -477,6 +477,8 @@ impl TestRig for Rig {
 pub(super) const OWNER: &str = "owner";
 pub(super) const HARNESS: &str = "claude-code";
 pub(super) const ACCOUNT: &str = "acct-a";
+/// A second enrolled account of the same kind, which no rig opens with.
+pub(super) const OTHER_ACCOUNT: &str = "acct-b";
 const ACCOUNT_KIND: &str = "anthropic-api";
 /// The one configured name: a provider's and a service's.
 pub(super) const SERVICE: &str = "mitzo";
@@ -513,7 +515,7 @@ fn kernel_config() -> Config {
                 600_000,
             ),
         )]),
-        accounts: BTreeSet::from([ACCOUNT.to_owned()]),
+        accounts: BTreeSet::from([ACCOUNT.to_owned(), OTHER_ACCOUNT.to_owned()]),
         services: BTreeMap::new(),
         max_id_draws: 4,
         max_served_names: 4,
@@ -578,7 +580,9 @@ impl Kerneld {
             .unwrap();
         let (backend, handle) = FakeBackend::new();
         handle.script(|sc| {
-            sc.accounts = BTreeMap::from([(ACCOUNT.to_owned(), Account::usable(ACCOUNT_KIND))]);
+            sc.accounts = [ACCOUNT, OTHER_ACCOUNT]
+                .map(|a| (a.to_owned(), Account::usable(ACCOUNT_KIND)))
+                .into();
         });
         let custodian = handle.custodian();
         let random = FakeRandom::default();
@@ -666,16 +670,29 @@ impl Kerneld {
         })
     }
 
-    /// A report from the session's harness (its first instance).
-    pub(super) fn harness(&self, session: u64, event: HarnessEvent) {
+    /// Runs `f` on the kernel's thread, as the backend and a session's
+    /// relay reach it: what it returned.
+    pub(super) fn drive<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut mitzo_kernel::Kernel<mitzo_journal::FileStorage>, u64) -> T + Send + 'static,
+    ) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
         tokio::task::block_in_place(|| {
             self.daemon
                 .kernel()
                 .drive(Box::new(move |k, now| {
-                    k.harness(KSession(session), InstanceNo(1), event, now)
-                        .expect("the harness event is taken");
+                    let _received = tx.send(f(k, now));
                 }))
                 .expect("the kernel is running");
+            rx.recv().expect("it ran")
+        })
+    }
+
+    /// A report from the session's harness (its first instance).
+    pub(super) fn harness(&self, session: u64, event: HarnessEvent) {
+        self.drive(move |k, now| {
+            k.harness(KSession(session), InstanceNo(1), event, now)
+                .expect("the harness event is taken");
         });
     }
 

@@ -8,6 +8,8 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Icon } from '../components/chat/Icon';
+import { capReached, capText, requests } from '../data/accounts/describe';
+import { useAccounts } from '../data/accounts/store';
 import { describeRefusal } from '../data/refusals';
 import { kindName, MISSING_CAPABILITY, pickerChoices, type Capability } from '../data/open/picker';
 import {
@@ -53,6 +55,23 @@ function RefusalLine({ refusal, stage }: { refusal: Refusal; stage?: string }) {
     <>
       <strong>{what}</strong> {d.text} {d.next}
     </>
+  );
+}
+
+/** The day's count beside the budget: a new chat spends from both. */
+function DayLine() {
+  const day = useAccounts((s) => s.day);
+  const follow = useAccounts((s) => s.follow);
+  useEffect(() => follow(), [follow]);
+  return (
+    <p className="new-chat-option-detail">
+      {day.value && `Today: ${requests(day.value.count)}. ${capText(day.value)} `}
+      {day.value &&
+        capReached(day.value) &&
+        'The cap is reached: this chat’s requests are refused until the next day, or until you raise it. '}
+      {day.refusal && `Couldn’t read today’s usage. ${describeRefusal(day.refusal).text} `}
+      <Link to="/accounts">Accounts and usage</Link>
+    </p>
   );
 }
 
@@ -297,6 +316,7 @@ export function NewChat() {
               onChange={(e) => setBudget(e.target.value)}
             />
           </label>
+          <DayLine />
         </fieldset>
 
         <p className="new-chat-option-detail">

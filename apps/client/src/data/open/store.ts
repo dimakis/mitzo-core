@@ -43,7 +43,7 @@ export function instructionsDigest(workingCopy: boolean): string {
 }
 
 /** The budget a new chat is offered, in requests. The owner changes it on the sheet. */
-export const DEFAULT_BUDGET = 200;
+export const DEFAULT_BUDGET = 1000;
 
 export type Mode = 'ask' | 'agent' | 'auto';
 
