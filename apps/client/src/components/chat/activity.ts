@@ -3,7 +3,7 @@
 // the same turn, and never across anything the owner sees between them.
 
 import { opStatusText } from '../../data/chat/describe';
-import type { TranscriptItem } from '../../data/chat/model';
+import type { OpStatus, TranscriptItem } from '../../data/chat/model';
 
 export type OpItem = Extract<TranscriptItem, { kind: 'op' }>;
 
@@ -56,7 +56,11 @@ export function groupActivity(items: TranscriptItem[]): Row[] {
 
 export type Tone = 'pending' | 'done' | 'error' | 'interrupted' | 'waiting';
 
-/** How a call is drawn. An approval nobody answered is quiet, as today; a refusal is not. */
+/**
+ * How a call is drawn. An approval nobody answered is quiet, as today; a
+ * refusal is not. A reconciled call is quiet too, never done: the kernel may
+ * have settled it as failed, and the transcript is not told which.
+ */
 export function opTone(op: OpItem): Tone {
   switch (op.status) {
     case 'proposed':
@@ -65,7 +69,6 @@ export function opTone(op: OpItem): Tone {
     case 'awaiting_approval':
       return 'waiting';
     case 'completed':
-    case 'reconciled':
       return 'done';
     case 'denied':
       return op.reason === 'expired' ? 'interrupted' : 'error';
@@ -77,11 +80,13 @@ export function opTone(op: OpItem): Tone {
   }
 }
 
-const COMMAND: Record<Tone, string> = {
-  pending: 'Running command',
-  waiting: 'Command waiting for you',
-  done: 'Command completed',
-  error: 'Command failed',
+/** Any other status says less than these would: only the kernel's words are right for it. */
+const COMMAND: Partial<Record<OpStatus, string>> = {
+  proposed: 'Running command',
+  dispatching: 'Running command',
+  awaiting_approval: 'Command waiting for you',
+  completed: 'Command completed',
+  failed: 'Command failed',
   interrupted: 'Command interrupted',
 };
 
@@ -98,11 +103,7 @@ function toolWords(tool: string): string {
 /** What the folded activity says about its latest call. Arguments that are JSON stay inside. */
 export function activityPreview(op: OpItem, summary: string): string {
   if (op.tool === 'Bash') {
-    // Neither ran, or not known whether it did: only the kernel's words are right.
-    if (op.status === 'denied' || op.status === 'outcome_unknown') {
-      return `Command: ${lowerFirst(opStatusText(op))}`;
-    }
-    return COMMAND[opTone(op)];
+    return COMMAND[op.status] ?? `Command: ${lowerFirst(opStatusText(op))}`;
   }
   const name = toolWords(op.tool);
   const input = summary.trim();
@@ -119,8 +120,11 @@ export function activityCounts(ops: OpItem[]): { quiet: string[]; errors: string
   };
   return {
     quiet: [
-      ...count((op) => op.status === 'interrupted' || op.status === 'cancelled', 'interrupted'),
+      ...count((op) => op.status === 'interrupted', 'interrupted'),
+      ...count((op) => op.status === 'cancelled', 'cancelled'),
       ...count((op) => op.status === 'denied' && op.reason === 'expired', 'expired'),
+      ...count((op) => op.status === 'reconciled', 'reconciled'),
+      ...count((op) => op.status === 'unknown_acknowledged', 'outcome unknown, acknowledged'),
     ],
     errors: [
       ...count((op) => op.status === 'failed', 'failed'),

@@ -22,8 +22,8 @@ import { common, createLowlight } from 'lowlight';
 import type { ReactNode } from 'react';
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 
-/** `common` holds the rest of today's list; markdown's code blocks use the same set. */
-export const languages = {
+/** `common` holds the rest of today's list. */
+const lowlight = createLowlight({
   ...common,
   clojure,
   cmake,
@@ -39,9 +39,7 @@ export const languages = {
   powershell,
   protobuf,
   scala,
-};
-
-const lowlight = createLowlight(languages);
+});
 
 /** Longer code is shown plain: today's app never colours more than this either. */
 const MAX_HIGHLIGHTED = 50_000;

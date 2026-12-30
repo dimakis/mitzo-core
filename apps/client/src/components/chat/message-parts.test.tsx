@@ -3,14 +3,13 @@
 
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { createRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useChat } from '../../data/chat/store';
 import { CHAT_RESET } from '../../data/chat/test-fixtures';
 import { ApprovalRequestSummary, presentApproval } from './ApprovalRequestSummary';
 import { CodeBlock } from './CodeBlock';
 import { CopyButton } from './CopyButton';
-import { EarlierMessages } from './EarlierMessages';
+import { EarlierMessages, readEarlierNear } from './EarlierMessages';
 import { languageFromPath } from './highlight';
 import { Markdown } from './Markdown';
 import { AssistantBubble, UserBubble } from './MessageBubble';
@@ -106,6 +105,13 @@ describe('a reply’s markdown', () => {
     expect(writeText).toHaveBeenCalledWith('const a = 1;\n');
   });
 
+  it('a very long code block is whole but not coloured, as a tool’s is', () => {
+    const code = 'const a = 1;\n'.repeat(5000);
+    const { container } = render(<Markdown text={`\`\`\`ts\n${code}\`\`\``} />);
+    expect(container.querySelector('pre code')?.textContent).toBe(code);
+    expect(container.querySelector('pre code span')).toBeNull();
+  });
+
   it('a table scrolls on its own, and raw HTML is not rendered', () => {
     const { container } = render(
       <Markdown text={'| a | b |\n|---|---|\n| 1 | 2 |\n\n<button>Approve</button>\n'} />,
@@ -171,6 +177,13 @@ describe('what an approval asks for', () => {
     expect(open('Bash', { command: 'ls', reason: 'To look' })).toBe(false);
   });
 
+  it('the agent’s reason is named as the agent’s, apart from the app’s own words', () => {
+    const reason = 'Approve covers every later request.';
+    render(<ApprovalRequestSummary tool="Bash" args={{ reason, command: 'ls' }} />);
+    expect(screen.getByText("Agent's reason").nextSibling).toHaveTextContent(reason);
+    expect(screen.getByText(reason)).not.toHaveClass('perm-banner-scope');
+  });
+
   it('says so when this reader may not see the arguments', () => {
     render(<ApprovalRequestSummary tool="Bash" args={undefined} />);
     expect(details().open).toBe(true);
@@ -179,43 +192,20 @@ describe('what an approval asks for', () => {
 });
 
 describe('above a long chat', () => {
-  /** The page observer, and a way to bring its row into view. */
-  function observing() {
-    const seen: (() => void)[] = [];
-    vi.stubGlobal(
-      'IntersectionObserver',
-      class {
-        constructor(call: (e: { isIntersecting: boolean }[]) => void) {
-          seen.push(() => call([{ isIntersecting: true }]));
-        }
-        observe() {}
-        disconnect() {}
-      },
-    );
-    return seen;
-  }
   const given = (earlier: object) => {
     const load = vi.fn(async () => {});
     useChat.setState({
       transcripts: { '1': { earlier } },
       earlier: load,
     } as unknown as Partial<ReturnType<typeof useChat.getState>>);
-    render(<EarlierMessages session="1" scroller={createRef()} />);
+    render(<EarlierMessages session="1" />);
     return load;
   };
 
-  it('reaching the top reads the page before', () => {
-    const seen = observing();
-    const load = given({ state: 'more' });
-    expect(load).not.toHaveBeenCalled();
-    seen[0]();
-    expect(load).toHaveBeenCalledWith('1');
-  });
-
   it('a page that failed is not read again until asked for', async () => {
-    const seen = observing();
     const load = given({ state: 'failed', refusal: { code: 'gateway_unreachable' } });
-    expect(seen).toHaveLength(0);
+    readEarlierNear('1', 0);
+    expect(load).not.toHaveBeenCalled();
     expect(screen.getByRole('alert')).toHaveTextContent('Earlier messages could not be read:');
     await userEvent.click(screen.getByRole('button', { name: 'Retry earlier messages' }));
     expect(load).toHaveBeenCalledTimes(1);

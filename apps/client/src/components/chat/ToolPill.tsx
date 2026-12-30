@@ -70,7 +70,14 @@ function Details({ op }: { op: OpItem }) {
   return (
     <>
       {detail ? (
-        <InputSection detail={detail} />
+        <>
+          <InputSection detail={detail} />
+          {detail.rest && (
+            <div className="tool-pill-section">
+              <ToolResultContent text={asText(detail.rest)} label="Other input" />
+            </div>
+          )}
+        </>
       ) : (
         <div className="tool-pill-section">
           {op.arguments === undefined ? (

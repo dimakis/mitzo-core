@@ -61,42 +61,57 @@ function summaryOf(tool: string, f: Fields): string {
 }
 
 /** A tool's input in the form its pill opens to. */
-export type InputDetail =
+type KnownInput =
   | { type: 'read'; path: string; language?: string }
   | { type: 'write'; path: string; contents: string; language?: string }
   | { type: 'diff'; path: string; before: string; after: string; language?: string }
   | { type: 'command'; command: string; language: 'bash' }
   | { type: 'agent'; prompt: string; language?: undefined };
 
+/** `rest` is every argument the form does not show, so nothing is hidden. */
+export type InputDetail = KnownInput & { rest?: Fields };
+
+/** The arguments each tool's form shows: all text, and all there, or it is not that form. */
+const FORMS: Record<string, { fields: string[]; form: (...f: string[]) => KnownInput }> = {
+  Read: {
+    fields: ['file_path'],
+    form: (path) => ({ type: 'read', path, language: languageFromPath(path) }),
+  },
+  Write: {
+    fields: ['file_path', 'content'],
+    form: (path, contents) => ({ type: 'write', path, contents, language: languageFromPath(path) }),
+  },
+  Edit: {
+    fields: ['file_path', 'old_string', 'new_string'],
+    form: (path, before, after) => ({
+      type: 'diff',
+      path,
+      before,
+      after,
+      language: languageFromPath(path),
+    }),
+  },
+  Bash: {
+    fields: ['command'],
+    form: (command) => ({ type: 'command', command, language: 'bash' }),
+  },
+  Agent: { fields: ['prompt'], form: (prompt) => ({ type: 'agent', prompt }) },
+};
+const SAME_FORM: Record<string, string> = { StrReplace: 'Edit', Shell: 'Bash' };
+
 /**
  * The known tools' input, or undefined when the input is not in the shape its
- * tool has: then the pill shows the input itself, so nothing is hidden.
+ * tool has: then the pill shows the input itself.
  */
 export function inputDetail(tool: string, args: unknown): InputDetail | undefined {
   const f = fieldsOf(args);
-  if (!f) return undefined;
-  const path = str(f.file_path);
-  const language = languageFromPath(path);
-  switch (tool) {
-    case 'Read':
-      return path ? { type: 'read', path, language } : undefined;
-    case 'Write':
-      return path ? { type: 'write', path, contents: str(f.content), language } : undefined;
-    case 'Edit':
-    case 'StrReplace':
-      return path
-        ? { type: 'diff', path, before: str(f.old_string), after: str(f.new_string), language }
-        : undefined;
-    case 'Bash':
-    case 'Shell':
-      return str(f.command)
-        ? { type: 'command', command: str(f.command), language: 'bash' }
-        : undefined;
-    case 'Agent':
-      return str(f.prompt) ? { type: 'agent', prompt: str(f.prompt) } : undefined;
-    default:
-      return undefined;
-  }
+  const name = SAME_FORM[tool] ?? tool;
+  if (!f || !Object.hasOwn(FORMS, name)) return undefined;
+  const { fields, form } = FORMS[name];
+  const values = fields.map((key) => f[key]);
+  if (!values.every((v) => typeof v === 'string') || !values[0]) return undefined;
+  const rest = Object.entries(f).filter(([key]) => !fields.includes(key));
+  return { ...form(...values), ...(rest.length > 0 && { rest: Object.fromEntries(rest) }) };
 }
 
 /** A result as text: its text blocks joined, or anything else as JSON. */
