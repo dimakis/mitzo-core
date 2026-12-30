@@ -89,6 +89,9 @@ pub const FEATURES_OFF: &[&str] = &[
 /// or without it; the kernel stops the instance for that, and containment ends
 /// the command.
 ///
+/// It holds only while no steer is sent: one ends the wait of a running script
+/// at once \[observed\], so the descriptor claims no steering.
+///
 /// It is a default. The model can ask for less, script by script, so a call
 /// can still be dropped while it is open; the adapter reports each one as
 /// withdrawn.
@@ -137,8 +140,13 @@ pub static DESCRIPTOR: HarnessDescriptor = HarnessDescriptor {
     version: CODEX_CLI_VERSION,
     model_api: ModelApi::OpenAiResponses,
     capabilities: Capabilities {
-        // `turn/steer` [capture]; suite 4 for Codex is slice C5.
-        steer: true,
+        // Codex takes one (`turn/steer`) [capture], but none may be sent. A
+        // steer ends the wait of a running script at once [observed]: Codex
+        // tells the model that the script is still running, whatever its yield
+        // time, so an approved command can go on past the end of its turn.
+        // Suite 4's steering checks fail, and until they pass a Codex
+        // manifest declares steering off (section 4.5).
+        steer: false,
         // Its answer comes back at once [capture].
         steer_answered: true,
         // `thread/resume` [capture]; suite 4 for Codex is slice C5.
@@ -762,5 +770,6 @@ include_instructions = false
         assert!(!DESCRIPTOR.capabilities.gate_hook);
         assert!(!DESCRIPTOR.capabilities.interrupt_stops_tools);
         assert!(!DESCRIPTOR.capabilities.sub_agents);
+        assert!(!DESCRIPTOR.capabilities.steer);
     }
 }
