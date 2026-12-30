@@ -1316,6 +1316,14 @@ mod pg_tests {
         provider::a_long_handover_is_read_in_parts(store).await;
     }
 
+    #[tokio::test]
+    #[ignore = "needs MITZO_SERVICES_TEST_DATABASE"]
+    async fn the_tables_belong_to_the_first_credential() {
+        let _one = serial().lock().await;
+        let (store, _) = fresh().await;
+        provider::the_tables_belong_to_the_first_credential(store).await;
+    }
+
     /// A call whose transaction is still open when the kernel asks about it.
     /// The answer waits for the transaction, and is what became of it: the
     /// result if it was committed, never run if its process died first.
@@ -1405,7 +1413,7 @@ mod pg_tests {
         let c2 = Cursor::At(Position::new(9, 1));
         store.apply(&alpha, c2).await.expect("applies");
         assert_eq!(store.cursor(&alpha).await.expect("reads"), Some(c2));
-        assert_eq!(store.check().await, Ok(()));
+        assert!(store.healthy().await);
         // A store from a newer build is refused, naming what it does not
         // know (application spec, section 3.5).
         admin
@@ -1460,7 +1468,7 @@ mod pg_tests {
             admin.batch_execute(gain).await.expect(gain);
             let err = store.migrate().await.expect_err(gain);
             assert!(err.contains("must have no right"), "{gain}: {err}");
-            assert!(store.check().await.is_err(), "{gain}");
+            assert!(!store.healthy().await, "{gain}");
             admin.batch_execute(lose).await.expect(lose);
         }
         let row = admin

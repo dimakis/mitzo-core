@@ -23,17 +23,25 @@
 //! of, so the row has nothing left to do. A row that says a call never
 //! arrived is kept: the call may still be on its way.
 //!
-//! **Operation IDs start again with a new kernel data directory**, and an
-//! invoke does not say which one it is from. A call is the recorded one only
-//! if its session, tool and deadline (an absolute time in milliseconds) are
-//! the same. Anything else is refused, never answered with another call's
-//! result. Sessions' numbers start again too, so whoever replaces that
-//! directory empties these tables (README, "What it keeps").
+//! **These tables are about one kernel data directory.** Sessions and
+//! operations are numbered from the start again in a new one, where session
+//! 1 would read the old session 1's handover, and nothing on the wire says
+//! which directory a call is from. The provider's credential does: the kernel
+//! draws it at random and keeps its digest in that directory, so another
+//! directory does not take it. The first credential the kernel takes is
+//! recorded ([`Store::claim`]), and with any other the provider does not
+//! connect ([`Store::is_for`]) until the owner says which case it is
+//! (README, "When the kernel's data directory or the credential changes").
+//!
+//! As a second guard, a call is the recorded one only if its session, tool
+//! and deadline (an absolute time in milliseconds) are the same. Anything
+//! else is refused, never answered with another call's result.
 
 use std::collections::BTreeMap;
 
 use mitzo_client_transport::ids::{OpId, SessionId};
 use mitzo_client_transport::provider::Invoke;
+use mitzo_crypto_provider::digest::sha256;
 
 use crate::store::Store;
 use crate::tools::{self, Action, Reply, Tool};
@@ -67,8 +75,17 @@ const TOO_LATE: &str = "The call's time ran out before it started. Nothing was c
 
 /// The same, for a call whose operation ID another call has.
 const ID_TAKEN: &str = "Nothing was changed. Another call is recorded under this call's operation \
-                        ID, which happens after the kernel's data was replaced. The owner has to \
+                        ID, which happens after the kernel's log was replaced. The owner has to \
                         empty the services' tool tables (apps/services/README.md).";
+
+/// A provider credential as [`Store::claim`] keeps it. The credential is 32
+/// random bytes, so its digest gives nothing away.
+fn digest(credential: &str) -> String {
+    sha256(credential.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
 
 /// The identity of a call, as its row has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +126,8 @@ impl Row {
 /// The in-memory tables, for tests.
 #[derive(Debug, Default)]
 pub struct MemoryTables {
+    /// The digest of the credential the rest belongs to.
+    kernel: Option<String>,
     operations: BTreeMap<OpId, Row>,
     /// Each session's handover and its revision.
     handovers: BTreeMap<SessionId, (i64, String)>,
@@ -151,6 +170,43 @@ fn read_from(handover: Option<&str>, from: usize) -> Reply {
 }
 
 impl Store {
+    /// Whether what is kept here is about the kernel that takes `credential`,
+    /// as far as is known: nothing is recorded, or that credential is.
+    pub async fn is_for(&self, credential: &str) -> Result<bool, String> {
+        let recorded: Option<String> = match self {
+            Store::Postgres(pg) => {
+                let c = pg.client().await?;
+                c.query_opt("SELECT credential_digest FROM services.kernel_store", &[])
+                    .await
+                    .map_err(|e| format!("read which kernel the tables are for: {e}"))?
+                    .map(|row| row.get(0))
+            }
+            Store::Memory(m) => m.tools().kernel.clone(),
+        };
+        Ok(recorded.is_none_or(|d| d == digest(credential)))
+    }
+
+    /// Records that what is kept here is about the kernel that has just taken
+    /// `credential`, unless another is recorded. False if one is.
+    pub async fn claim(&self, credential: &str) -> Result<bool, String> {
+        match self {
+            Store::Postgres(pg) => {
+                let c = pg.client().await?;
+                c.execute(
+                    "INSERT INTO services.kernel_store (credential_digest) VALUES ($1) \
+                     ON CONFLICT DO NOTHING",
+                    &[&digest(credential)],
+                )
+                .await
+                .map_err(|e| format!("record which kernel the tables are for: {e}"))?;
+            }
+            Store::Memory(m) => {
+                m.tools().kernel.get_or_insert_with(|| digest(credential));
+            }
+        }
+        self.is_for(credential).await
+    }
+
     /// Runs the call `invoke`, or gives the answer recorded for it. An error
     /// says nothing of whether it ran: ask with [`Store::settle`].
     pub async fn run(&self, invoke: &Invoke, now: u64) -> Result<Answer, String> {

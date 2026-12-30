@@ -249,11 +249,11 @@ impl Store {
         }
     }
 
-    /// Whether the store answers at all, and if not, why.
-    pub async fn check(&self) -> Result<(), String> {
+    /// Whether the store answers at all.
+    pub async fn healthy(&self) -> bool {
         match self {
-            Store::Postgres(pg) => pg.client().await.map(|_| ()),
-            Store::Memory(_) => Ok(()),
+            Store::Postgres(pg) => pg.client().await.is_ok(),
+            Store::Memory(_) => true,
         }
     }
 }

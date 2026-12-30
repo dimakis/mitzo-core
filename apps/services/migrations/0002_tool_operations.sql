@@ -24,6 +24,19 @@ CREATE TABLE IF NOT EXISTS services.tool_operations (
     CHECK (session IS NOT NULL OR NOT ok)
 );
 
+-- kernel_store: which kernel data directory the two other tables here are
+-- about, as the SHA-256 digest of the first provider credential the kernel
+-- took. That directory made the credential, so another one never takes it.
+-- One row at most.
+--
+-- kind: owned
+
+CREATE TABLE IF NOT EXISTS services.kernel_store (
+    only_row          boolean     PRIMARY KEY DEFAULT true CHECK (only_row),
+    credential_digest text        NOT NULL,
+    recorded_at       timestamptz NOT NULL DEFAULT now()
+);
+
 -- handovers: what each session last saved to go on from (section 4.6).
 --
 -- kind: owned

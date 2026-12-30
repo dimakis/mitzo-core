@@ -393,10 +393,10 @@ fn directly<T>(operation: impl Future<Output = Result<T, String>>) -> T {
 /// Waits until the kernel takes a call of `mitzo`'s, as it does once the
 /// provider has connected, and gives the call's result.
 fn once_connected(k: &Kerneld, session: SessionId, tool: &str, args: Value) -> String {
-    let tries = AtomicUsize::new(0);
+    static TRIES: AtomicUsize = AtomicUsize::new(0);
     let done = Mutex::new(None);
     wait_until("the provider to connect", || {
-        let call = format!("try-{}", tries.fetch_add(1, Ordering::SeqCst));
+        let call = format!("try-{}", TRIES.fetch_add(1, Ordering::SeqCst));
         k.call(session, &call, tool, args.clone());
         match k.told(&call) {
             Ok((true, text)) => {
@@ -518,6 +518,50 @@ fn while_services_are_down_a_call_is_denied_and_the_turn_goes_on() {
     assert!(k.turn_runs(a));
 }
 
+/// A new kernel data directory numbers its sessions from the start again. Its
+/// first session has the old first one's number, and must not read what that
+/// one saved. No tool runs until the owner has emptied the tables.
+#[test]
+fn a_replaced_data_directory_gets_nothing_of_the_old_ones() {
+    let store = Store::memory();
+    let old = Kerneld::new();
+    let first = old.session("a");
+    let services = old.services(store.clone());
+    services.start();
+    let secret = json!({"text": "the old one's"});
+    once_connected(&old, first, "handover_write", secret);
+    // The same directory's provider comes back as often as it likes.
+    services.stop();
+    services.start();
+    let read = once_connected(&old, first, "handover_read", json!({}));
+    assert_eq!(read, "the old one's");
+    services.stop();
+
+    let new = Kerneld::new();
+    let again = new.session("a");
+    assert_eq!(first, again, "the numbers start again");
+    // The old credential is not one of its own.
+    let services = new.services_as(store.clone(), &old.credential);
+    services.start();
+    services.failed_with("provider_refused");
+    services.stop();
+    // With its own, the services process does not connect, and says why.
+    let services = new.services(store.clone());
+    services.start();
+    services.failed_with("kernel_store_changed");
+    new.call(again, "r1", "handover_read", json!({}));
+    assert_eq!(new.told("r1"), Err(DenyCode::ProviderUnavailable));
+    assert!(new.turn_runs(again));
+    assert_eq!(services.opened.load(Ordering::SeqCst), 0);
+    services.stop();
+
+    // With the tables emptied, it runs.
+    let services = new.services(Store::memory());
+    services.start();
+    let read = once_connected(&new, again, "handover_read", json!({}));
+    assert_eq!(read, NONE_SAVED);
+}
+
 /// A name in neither table is refused by the kernel. One that `kerneld.json`
 /// still has and this build does not is refused here.
 #[test]
@@ -628,6 +672,21 @@ pub(super) async fn each_operation_has_one_effect(store: Store) {
     let next = run(&write(4, 2_000, "two")).await;
     assert!(next.content.starts_with("Saved as revision 2."), "{next:?}");
     assert_eq!(saved().await, "two");
+}
+
+/// The first credential taken is the one the tables are for.
+pub(super) async fn the_tables_belong_to_the_first_credential(store: Store) {
+    let is_for = async |c: &str| store.is_for(c).await.expect("the store answers");
+    let claim = async |c: &str| store.claim(c).await.expect("the store answers");
+    assert!(is_for("one").await && is_for("two").await);
+    assert!(claim("one").await && claim("one").await);
+    assert!(!claim("two").await && !is_for("two").await);
+    assert!(is_for("one").await);
+}
+
+#[tokio::test]
+async fn the_tables_belong_to_the_first_credential_in_memory() {
+    the_tables_belong_to_the_first_credential(Store::memory()).await;
 }
 
 #[tokio::test]

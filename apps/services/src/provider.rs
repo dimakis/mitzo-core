@@ -15,6 +15,10 @@
 //! **While the store does not answer, the provider stays away.** It does not
 //! connect, so the kernel denies a call at once as `provider_unavailable`
 //! and the turn goes on, where a call taken here would wait for its deadline.
+//!
+//! **It serves one kernel data directory.** With another credential than the
+//! one its tables were first used with, it does not connect either, and says
+//! why in health ([`ProviderFailure::KernelChanged`]).
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,6 +67,9 @@ pub enum ProviderFailure {
     Refused(String),
     /// This process's own store did not answer.
     Store(String),
+    /// What the store keeps belongs to another provider credential, so
+    /// perhaps to another kernel data directory. The owner has to say.
+    KernelChanged,
 }
 
 impl ProviderFailure {
@@ -72,6 +79,7 @@ impl ProviderFailure {
             ProviderFailure::Unavailable(_) => "kernel_unavailable",
             ProviderFailure::Refused(_) => "provider_refused",
             ProviderFailure::Store(_) => "store_unavailable",
+            ProviderFailure::KernelChanged => "kernel_store_changed",
         }
     }
 }
@@ -82,6 +90,11 @@ impl std::fmt::Display for ProviderFailure {
             ProviderFailure::Unavailable(d) => write!(f, "the kernel is unavailable: {d}"),
             ProviderFailure::Refused(d) => write!(f, "the kernel refused this provider: {d}"),
             ProviderFailure::Store(d) => write!(f, "the store is unavailable: {d}"),
+            ProviderFailure::KernelChanged => f.write_str(
+                "the saved handovers were made with another provider credential, so they may \
+                 belong to a kernel data directory that was replaced. No tool runs until the \
+                 owner has done what apps/services/README.md says for this",
+            ),
         }
     }
 }
@@ -123,9 +136,14 @@ pub fn run_session(
     let unavailable = |what: &str, e: &dyn std::fmt::Display| {
         ProviderFailure::Unavailable(format!("{what}: {e}"))
     };
-    handle
-        .block_on(within(provider.timing.call_timeout, store.check()))
-        .map_err(ProviderFailure::Store)?;
+    // Before connecting: the kernel sends calls as soon as it has a provider.
+    let ours = |answer: Result<bool, String>| match answer {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(ProviderFailure::KernelChanged),
+        Err(e) => Err(ProviderFailure::Store(e)),
+    };
+    let limit = provider.timing.call_timeout;
+    ours(handle.block_on(within(limit, store.is_for(&provider.credential))))?;
 
     let link = Link::connect(&provider.connect, provider.timing, stop)
         .map_err(|e| unavailable("connect", &e))?;
@@ -137,6 +155,8 @@ pub fn run_session(
             }
             e => unavailable("authenticate", &e),
         })?;
+    // Only a credential the kernel took says anything about its directory.
+    ours(handle.block_on(within(limit, store.claim(&provider.credential))))?;
     status
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

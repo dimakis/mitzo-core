@@ -78,15 +78,9 @@ Its PostgreSQL tables (`migrations/`):
   that is known never to have arrived.
 - `services.handovers` (the same file), **owned**: what each session last
   saved with `handover_write`.
-
-**If the kernel's data directory is replaced**, its session and operation
-numbers start again, and the last two tables would give a new session an old
-one's handover. Stop this process and empty them before the new kernel's
-first turn:
-
-```sql
-TRUNCATE services.tool_operations, services.handovers;
-```
+- `services.kernel_store` (the same file), **owned**: which kernel data
+  directory the last two are about, as the digest of the provider credential
+  they were first used with.
 
 `provision.sql` creates the role and the schema, and grants the gateway's
 role read access to the tables this role later creates. Run it once, as a
@@ -95,6 +89,29 @@ PostgreSQL administrator, after the gateway's own `provision.sql`:
 ```sh
 psql -v ON_ERROR_STOP=1 -d mitzo -f apps/services/migrations/provision.sql
 ```
+
+### When the kernel's data directory or the credential changes
+
+A new kernel data directory numbers its sessions and operations from the
+start again, so a new session would be given an old one's handover. The
+kernel makes the provider's credential in that directory and nowhere else.
+So once the tables have been used with one credential, the tool provider does
+not connect with another: health shows `kernel_store_changed`, and the kernel
+denies each call as `provider_unavailable`. Stop this process, and do one of
+these:
+
+```sql
+-- The data directory was replaced: the old handovers are of no use.
+TRUNCATE services.kernel_store, services.tool_operations, services.handovers;
+
+-- The same directory, with a new credential for the provider: keep them.
+TRUNCATE services.kernel_store;
+```
+
+**This check does not see** a log that was replaced while the directory's
+`callers.json` was kept or copied over, or a directory put back from an older
+copy of itself: the credential is the same. Nothing on the provider's wire
+tells either apart. After doing one of those, use the first statement.
 
 ## Running
 
