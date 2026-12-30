@@ -289,7 +289,7 @@ What the relay does with a write it holds:
 | `relay.not_sent {call, cause}` | `relay.not_sent` for a released write (row W4). `cause` is `client_gone`, or what the relay's own check at release found: `binding_mismatch`, `out_of_scope` or `credential_expired`. The fifth cause, `gate_closed`, goes with a stop and is reserved (below) |
 
 **Reserved: a released write whose session stops.** Rows W4 and W6 can be read
-two ways about when such a write gets its outcome, and the next revision of the
+two ways about when such a write gets its outcome, and a later revision of the
 note is to settle it. Until then no scenario encodes one of these, and
 `relay.not_sent` refuses the cause `gate_closed`:
 
