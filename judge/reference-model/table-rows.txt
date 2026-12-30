@@ -7,10 +7,11 @@
 # Source: kernel design note, revision 21 (accepted 2026-12-14, with its
 # amendment of 2026-12-17; the public copy is docs/kernel.md), section 3,
 # the relay's write rows of section 4.7.1, the rules of sections 4.7.2 to
-# 4.7.7 that revision 22 (accepted 2026-12-26) added, and the rows of sections 4.3 and
-# 5 that section 3 depends on. Rows with a number or a letter-and-number ID
-# in the note keep that ID. Every rule without a row number has the
-# identifier that section 3.13 gives it, listed under its section below.
+# 4.7.7 that revision 22 (accepted 2026-12-26) added, and the rows of
+# sections 4.3 and 5 that section 3 depends on. Rows with a number or a
+# letter-and-number ID in the note keep that ID. Every rule without a row
+# number has the identifier that section 3.13 gives it, listed under its
+# section below.
 
 # 3.2 Normal operation
 1
