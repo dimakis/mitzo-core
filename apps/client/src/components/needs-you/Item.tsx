@@ -6,6 +6,7 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ActionOutcome } from '../chat/ActionOutcome';
+import { ContinueElsewhere } from './ContinueElsewhere';
 import { relativeTime } from '../../data/chat/describe';
 import { chatName } from '../../data/chat/model';
 import { askAgainId } from '../../data/chat/outbox';
@@ -51,6 +52,7 @@ function CommandButton({ item, r }: { item: NeedsYouItem; r: Extract<Resolve, { 
         inputMode="numeric"
         min={0}
         aria-label={`${label}: requests`}
+        placeholder="Requests"
         value={value}
         onChange={(e) => setValue(e.target.value)}
       />
@@ -192,10 +194,20 @@ export const Item = memo(function Item({
       <div className="needs-you-actions">
         {item.resolve.map((r, i) =>
           r.by === 'command' ? (
-            <CommandButton key={i} item={item} r={r} />
+            r.needs?.includes('account') ? (
+              <ContinueElsewhere key={i} item={item} r={r} actionKey={itemKey(item)} />
+            ) : (
+              <CommandButton key={i} item={item} r={r} />
+            )
           ) : r.by === 'outside' ? (
             <p key={i} className="needs-you-outside">
               {resolveLabel(r)}
+              {r.action === 'sign_in_again' && (
+                <>
+                  {' '}
+                  <Link to="/accounts">Show me how</Link>
+                </>
+              )}
             </p>
           ) : (
             <ApplicationButton key={i} item={item} action={r.action} />

@@ -85,3 +85,37 @@
   margin: 0;
   color: var(--color-muted);
 }
+
+/* "Continue on another account": the accounts to choose from. */
+.needs-you-choice {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+}
+
+.needs-you-choice p {
+  margin: 0;
+}
+
+.needs-you-option {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0 10px;
+  align-items: center;
+  min-height: 44px;
+}
+
+.needs-you-option[data-disabled] {
+  color: var(--color-muted);
+}
+
+.needs-you-option-detail {
+  grid-column: 2;
+  color: var(--color-muted);
+  font-size: 0.85rem;
+}

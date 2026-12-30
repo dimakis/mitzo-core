@@ -110,7 +110,8 @@ export function waitingSession(s = script()) {
 
 /**
  * One session as the gateway's `/api/sessions` reads give it: the kernel's
- * `session_view` with the gateway's `name`, `name_source` and `last_input_at`.
+ * `session_view` with the gateway's `name`, `name_source`, `last_input_at` and
+ * `last_activity_at`, and `run` on a service's background run.
  */
 export function wireView(session: string, over: Record<string, unknown> = {}) {
   return {

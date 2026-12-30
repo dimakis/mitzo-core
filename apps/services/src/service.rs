@@ -1,11 +1,12 @@
 //! The named services this process hosts, and how each runs.
 //!
-//! A named service (application spec, section 3.1: the tool providers of
-//! slice 15, the pull-request watch and the flow runner) is one thread of
-//! this process with its own connection to the gateway's feed. At P1 every
-//! named service follows that feed — read, subscribe, persist its cursor
-//! ([`feed`]) — and nothing else; what a named service *does* with the
-//! state it follows arrives with the slice that owns it.
+//! A named service (application spec, section 3.1: the tool provider, the
+//! pull-request watch and the flow runner) is one thread of this process with
+//! its own connection. The tool provider's is to the kernel, where it runs
+//! the calls it is sent ([`provider`]). Every other one follows the gateway's
+//! feed — read, subscribe, persist its cursor ([`feed`]) — and nothing else;
+//! what it *does* with the state it follows arrives with the slice that owns
+//! it.
 //!
 //! Each one is started and stopped on its own, and each has its own
 //! connection and its own lock, so a second named service starting or
@@ -23,6 +24,8 @@
 //! service's status. A failing service cannot take down another.
 
 use std::collections::BTreeMap;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -31,8 +34,10 @@ use std::time::Duration;
 use mitzo_client_events::Name;
 
 use crate::config::Config;
-use crate::feed::{self, Follower, Status};
+use crate::feed::{self, Connect, Follower, Status};
+use crate::provider::{self, ToolProvider};
 use crate::store::Store;
+use crate::tools;
 use crate::{Diagnostic, DiagnosticSink};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -95,9 +100,67 @@ struct Run {
     thread: JoinHandle<()>,
 }
 
+/// What a named service does with its thread.
+#[derive(Clone)]
+enum Work {
+    /// It follows the gateway's feed.
+    Feed(Follower),
+    /// It runs tool calls for the kernel.
+    Tools(ToolProvider),
+}
+
+/// Why a named service's session ended.
+struct Failure {
+    stage: &'static str,
+    code: &'static str,
+    detail: String,
+}
+
+impl Work {
+    fn name(&self) -> &Name {
+        match self {
+            Work::Feed(f) => &f.name,
+            Work::Tools(p) => &p.name,
+        }
+    }
+
+    fn timing(&self) -> Timing {
+        match self {
+            Work::Feed(f) => f.timing,
+            Work::Tools(p) => p.timing,
+        }
+    }
+
+    /// One session, until it fails or `stop` is set.
+    fn session(
+        &self,
+        store: &Store,
+        handle: &tokio::runtime::Handle,
+        stop: &AtomicBool,
+        status: &Mutex<Status>,
+    ) -> Result<(), Failure> {
+        match self {
+            Work::Feed(f) => feed::run_session(f, store, handle, stop, status, &|_| {})
+                .map(|_| ())
+                .map_err(|e| Failure {
+                    stage: "feed",
+                    code: e.code(),
+                    detail: e.to_string(),
+                }),
+            Work::Tools(p) => {
+                provider::run_session(p, store, handle, stop, status).map_err(|e| Failure {
+                    stage: "provider",
+                    code: e.code(),
+                    detail: e.to_string(),
+                })
+            }
+        }
+    }
+}
+
 /// One named service.
 struct Entry {
-    follower: Follower,
+    work: Work,
     status: Arc<Mutex<Status>>,
     /// Held while this service starts or stops, and only then: its status
     /// is read without it.
@@ -105,9 +168,9 @@ struct Entry {
 }
 
 impl Entry {
-    fn new(follower: Follower) -> Self {
+    fn new(work: Work) -> Self {
         Entry {
-            follower,
+            work,
             status: Arc::new(Mutex::new(Status::stopped())),
             run: Mutex::new(None),
         }
@@ -136,7 +199,7 @@ impl Registry {
     /// Builds the registry from the checked configuration and the call
     /// timing (the configuration's own for a served process, a faster one
     /// for tests), each named service connecting to the gateway's feed
-    /// socket. Nothing runs yet.
+    /// socket and the tool provider to the kernel's. Nothing runs yet.
     pub fn new(
         config: &Config,
         timing: Timing,
@@ -144,24 +207,29 @@ impl Registry {
         handle: tokio::runtime::Handle,
         diag: DiagnosticSink,
     ) -> Self {
-        let socket = config.feed_socket.clone();
-        let connect: crate::feed::Connect =
-            Arc::new(move || std::os::unix::net::UnixStream::connect(&socket));
-        Self::over_connectors(config, timing, store, handle, diag, connect)
+        let to = |socket: PathBuf| -> Connect { Arc::new(move || UnixStream::connect(&socket)) };
+        let feed = to(config.feed_socket.clone());
+        let kernel = to(config
+            .provider
+            .as_ref()
+            .map(|p| p.kernel_socket.clone())
+            .unwrap_or_default());
+        Self::over_connectors(config, timing, store, handle, diag, feed, kernel)
     }
 
-    /// The same, with every session's connection made by `connect`
-    /// instead of the socket. For tests, which hand over one end of a
-    /// pair to an in-process feed.
+    /// The same, with every session's connection made by `feed` or `kernel`
+    /// instead of a socket. For tests, which hand over one end of a pair to
+    /// an in-process server.
     pub fn over_connectors(
         config: &Config,
         timing: Timing,
         store: Store,
         handle: tokio::runtime::Handle,
         diag: DiagnosticSink,
-        connect: crate::feed::Connect,
+        feed: Connect,
+        kernel: Connect,
     ) -> Self {
-        let entries = config
+        let mut entries: BTreeMap<Name, Entry> = config
             .services
             .iter()
             .map(|(name, credential)| {
@@ -169,11 +237,21 @@ impl Registry {
                     name.clone(),
                     credential.clone(),
                     timing,
-                    Arc::clone(&connect),
+                    Arc::clone(&feed),
                 );
-                (name.clone(), Entry::new(follower))
+                (name.clone(), Entry::new(Work::Feed(follower)))
             })
             .collect();
+        if let Some(p) = &config.provider {
+            let name = tools::provider_name();
+            let provider = ToolProvider {
+                name: name.clone(),
+                credential: p.credential.clone(),
+                timing,
+                connect: kernel,
+            };
+            entries.insert(name, Entry::new(Work::Tools(provider)));
+        }
         Registry {
             entries,
             store,
@@ -219,7 +297,7 @@ impl Registry {
         // answer reports it at once; the thread clears it when it ends.
         lock(&entry.status).running = true;
         let stop = Arc::new(AtomicBool::new(false));
-        let follower = entry.follower.clone();
+        let work = entry.work.clone();
         let store = self.store.clone();
         let handle = self.handle.clone();
         let stopping = Arc::clone(&stop);
@@ -227,7 +305,7 @@ impl Registry {
         let diag = Arc::clone(&self.diag);
         let spawned = std::thread::Builder::new()
             .name(format!("service-{name}"))
-            .spawn(move || supervise(follower, store, handle, stopping, status, diag));
+            .spawn(move || supervise(work, store, handle, stopping, status, diag));
         match spawned {
             Ok(thread) => {
                 *run = Some(Run { stop, thread });
@@ -317,10 +395,10 @@ impl Drop for Running {
     }
 }
 
-/// One named service's thread: run the feed session, and on failure report
+/// One named service's thread: run its session, and on failure report
 /// it, wait, and run it again, until the stop flag is set.
 fn supervise(
-    follower: Follower,
+    work: Work,
     store: Store,
     handle: tokio::runtime::Handle,
     stop: Arc<AtomicBool>,
@@ -332,8 +410,8 @@ fn supervise(
     // repeated on every retry.
     let mut reported: Option<String> = None;
     while !stop.load(Ordering::Relaxed) {
-        match feed::run_session(&follower, &store, &handle, &stop, &status, &|_| {}) {
-            Ok(_) => break,
+        match work.session(&store, &handle, &stop, &status) {
+            Ok(()) => break,
             Err(e) => {
                 if stop.load(Ordering::Relaxed) {
                     break;
@@ -342,21 +420,20 @@ fn supervise(
                 // comes back after the service recovered is reported again.
                 let standing = lock(&status)
                     .last_error
-                    .replace(format!("{}: {e}", e.code()));
-                let detail = e.to_string();
-                if standing.is_none() || reported.as_deref() != Some(detail.as_str()) {
+                    .replace(format!("{}: {}", e.code, e.detail));
+                if standing.is_none() || reported.as_deref() != Some(e.detail.as_str()) {
                     diag(Diagnostic {
-                        stage: "feed",
-                        code: e.code(),
-                        detail: format!("{} {}: {e}", e.code(), follower.name),
+                        stage: e.stage,
+                        code: e.code,
+                        detail: format!("{} {}: {}", e.code, work.name(), e.detail),
                     });
-                    reported = Some(detail);
+                    reported = Some(e.detail);
                 }
                 // Wait before trying again, in ticks, so a stop is answered
                 // within one tick and not one retry delay.
-                let deadline = std::time::Instant::now() + follower.timing.retry_delay;
+                let deadline = std::time::Instant::now() + work.timing().retry_delay;
                 while !stop.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
-                    std::thread::sleep(follower.timing.recv_tick);
+                    std::thread::sleep(work.timing().recv_tick);
                 }
             }
         }

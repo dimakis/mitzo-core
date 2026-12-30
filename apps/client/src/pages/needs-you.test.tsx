@@ -201,6 +201,10 @@ describe('the needs-you tab', () => {
     list = viewOf([budgetItem()]);
     await open('/needs-you', []);
     const input = await screen.findByLabelText('Set the budget: requests');
+    // The number the owner has to go above is in front of them.
+    expect(
+      screen.getByText('This chat has spent its budget. Budget: 10 model requests, 10 used.'),
+    ).toBeVisible();
     const button = screen.getByRole('button', { name: 'Set the budget' });
     expect(button).toBeDisabled();
     await userEvent.type(input, '50');
