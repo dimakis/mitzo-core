@@ -623,7 +623,7 @@ def launcher_section(bin_dir: Path, work: Path) -> dict:
             "tools": ["read"],
         },
         # Never reached: the fake harness answers by itself and no turn runs.
-        "relay": {"base_url": "https://api.anthropic.com", "budget": 1},
+        "relay": {"base_url": "https://api.anthropic.com"},
     }
 
 

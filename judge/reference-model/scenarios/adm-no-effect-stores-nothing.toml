@@ -65,12 +65,12 @@ action = "session.mode"
 input = { mode = "auto" }
 expect = { reply = "ok" }
 
-# Now the same command does change something, and is admitted.
+# What the same command names has moved on, so now it is stale.
 [[step]]
 action = "session.mode"
 input = { mode = "agent", id = "k1" }
-expect = { reply = "ok" }
+expect = { reply = "stale" }
 
 [[step]]
 action = "observe.log"
-expect = { steps = [["session.mode_changed s1 mode=auto"], ["session.mode_changed s1 mode=agent"]] }
+expect = { steps = [["session.mode_changed s1 mode=auto"]] }

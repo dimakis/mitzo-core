@@ -21,6 +21,9 @@ pub struct Event {
     /// The session it is about; `None` for the installation.
     session: Option<String>,
     revision: Option<u64>,
+    /// The policy revision, on the two events that record a change of the
+    /// mode or of the overrides.
+    policy: Option<u64>,
     /// The ID of the command whose step wrote it.
     command: Option<String>,
     /// What its `content` member holds, if it has one.
@@ -51,6 +54,17 @@ impl Event {
     /// The session it is about, with the session's revision after its step.
     pub fn revision(&self) -> Option<(&str, u64)> {
         self.session.as_deref().zip(self.revision)
+    }
+
+    /// What the event tells a reader of its session's policy revision: the
+    /// revision itself, or, for a revocation or a grant's expiry, only that
+    /// what the reader knew is old. `None` if it tells nothing.
+    pub fn policy(&self) -> Option<(&str, Option<u64>)> {
+        let session = self.session.as_deref()?;
+        match self.policy {
+            Some(revision) => Some((session, Some(revision))),
+            None => (self.kind() == "grant.revoked").then_some((session, None)),
+        }
     }
 }
 
@@ -282,6 +296,12 @@ impl Model {
             .as_deref()
             .and_then(|s| self.session(s))
             .map(|x| x.revision.saturating_sub(late));
+        let old = u64::from(self.has(Fault::PolicyEventCarriesOld));
+        let policy = session
+            .as_deref()
+            .filter(|_| matches!(kind, "session.mode_changed" | "session.overrides_changed"))
+            .and_then(|s| self.session(s))
+            .map(|x| x.policy_revision.saturating_sub(old));
         let content = match kind {
             "op.proposed" => Some("arguments"),
             "turn.waiting" | "turn.started" => Some("prompt"),
@@ -301,6 +321,7 @@ impl Model {
             at: self.now,
             session,
             revision,
+            policy,
             command: None,
             content,
             expires: op

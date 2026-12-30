@@ -49,6 +49,28 @@ export const budgetItem = (session = '2'): NeedsYouItem => ({
   ],
 });
 
+/** The provider refused the credential of `account`, which the chat runs on. */
+export const refusedItem = (session = '1', account = 'personal'): NeedsYouItem => {
+  const restart = { method: 'session.restart', session, expect: 4 };
+  return {
+    id: `model_access:${session}`,
+    kind: 'model_access',
+    group: 'blocking',
+    reason: 'credential_refused',
+    since: 1_796_950_007_000,
+    cursor: 'c1.7.0',
+    session,
+    session_revision: 4,
+    mode: 'agent',
+    detail: { resets_at: null, account },
+    resolve: [
+      { by: 'outside', action: 'sign_in_again' },
+      { by: 'command', command: restart },
+      { by: 'command', command: { ...restart, start: 'fresh' }, needs: ['account'] },
+    ],
+  };
+};
+
 export const storageItem = (): NeedsYouItem => ({
   id: 'storage_near_bound',
   kind: 'storage_near_bound',
