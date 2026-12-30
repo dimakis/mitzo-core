@@ -130,9 +130,9 @@ ok   kerneld data dir …/.mitzo-app/kerneld (harness …/.mitzo-app/harness/cla
 S enrol personal
 ```
 
-`--kind anthropic-oauth` (the default) or `--kind anthropic-api-key`. Paste
-the value when asked; it is not shown, and it goes to the kernel on standard
-input, never on a command line.
+`--kind anthropic-oauth` (the default), `--kind anthropic-api-key` or
+`--kind openai-api-key`. Paste the value when asked; it is not shown, and it
+goes to the kernel on standard input, never on a command line.
 
 ```
 Paste the anthropic-oauth value for personal (not shown), then Return:
