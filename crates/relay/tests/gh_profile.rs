@@ -543,6 +543,84 @@ fn an_unlisted_graphql_document_is_refused() {
     assert!(relay.stub.seen().is_empty(), "{:?}", relay.stub.seen());
 }
 
+/// The message of an API refusal.
+fn message(response: &str) -> String {
+    let (_, body) = response.split_once("\r\n\r\n").unwrap();
+    let body: Value = serde_json::from_str(body).unwrap();
+    body["message"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_refused_json_command_is_told_the_commands_that_pass() {
+    let relay = Relay::start();
+    let fixture = fixture();
+    let recorded = fixture["refused"].as_array().unwrap();
+    assert_eq!(recorded.len(), REFUSED.len());
+    for (r, (args, _, instead)) in recorded.iter().zip(REFUSED) {
+        assert_eq!(r["gh"], *args);
+        relay.stub.clear();
+        let response = relay.raw(&wire(&r["request"], &fixture["header_names"]));
+        assert!(refused(&response, 403, "not_allowlisted"), "{response}");
+        assert!(relay.stub.seen().is_empty(), "{args}");
+        let message = message(&response);
+        assert_eq!(named_commands(&message), *instead, "{args}: {message}");
+        // Each passes as it is written: `gh api` sends the path unchanged.
+        for command in *instead {
+            let Some(call) = command.strip_prefix("gh api ") else {
+                assert_eq!(*command, "gh pr checks 7 -R acme/widgets");
+                continue;
+            };
+            let path = call.trim_start_matches("--paginate ").replace('\'', "");
+            let response = relay.get(&format!("/{path}"));
+            assert!(response.starts_with("HTTP/1.1 200 "), "{path}: {response}");
+        }
+    }
+}
+
+#[test]
+fn a_refusal_repeats_nothing_a_command_should_not_hold() {
+    let relay = Relay::start();
+    let fixture = fixture();
+    let recorded = |start: &str| {
+        let mut all = fixture["refused"].as_array().unwrap().iter();
+        let found = all.find(|r| r["gh"].as_str().unwrap().starts_with(start));
+        let body = found.unwrap()["request"]["body"].as_str().unwrap();
+        serde_json::from_str::<Value>(body).unwrap()
+    };
+    let general = [
+        "gh api repos/OWNER/REPO/pulls/NUMBER",
+        "gh api 'repos/OWNER/REPO/pulls?state=open'",
+    ];
+    let told = |body: &Value| {
+        let response = relay.graphql(body);
+        assert!(refused(&response, 403, "not_allowlisted"), "{response}");
+        message(&response)
+    };
+    // Another document, or a value that is no name or number.
+    let viewer = json!({ "query": "{ viewer { login } }" });
+    assert_eq!(named_commands(&told(&viewer)), general);
+    for (start, variable, value) in [
+        ("pr view 7", "owner", json!("acme; rm -rf x")),
+        ("pr view 7", "repo", json!("widgets\n  gh repo delete")),
+        ("pr view 7", "pr_number", json!("7; x")),
+        ("pr view --json", "headRefName", json!("x".repeat(300))),
+        ("pr list", "limit", json!("30' x")),
+        ("pr list", "baseBranch", json!(["main"])),
+    ] {
+        let mut body = recorded(start);
+        body["variables"][variable] = value;
+        assert_eq!(named_commands(&told(&body)), general, "{variable}");
+    }
+    // A branch name is encoded, so it cannot end the quotes or the line.
+    let mut body = recorded("pr view --json");
+    body["variables"]["headRefName"] = "a' b\n  $(c)&d".into();
+    assert_eq!(
+        named_commands(&told(&body)),
+        ["gh api 'repos/acme/widgets/pulls?state=all&head=acme:a%27%20b%0A%20%20%24%28c%29%26d'"]
+    );
+    assert!(relay.stub.seen().is_empty());
+}
+
 #[test]
 fn only_the_listed_rest_reads_pass() {
     let relay = Relay::start();
@@ -551,7 +629,8 @@ fn only_the_listed_rest_reads_pass() {
         "/user",
         "/repos/acme/widgets",
         "/repos/acme/widgets/",
-        "/repos/acme/widgets/pulls",
+        "/repos/acme/widgets/pulls/",
+        "/repos/acme/widgets/pulls?sort=created",
         "/repos/acme/widgets/pulls/7/",
         "/repos/acme/widgets/pulls/07",
         "/repos/acme/widgets/pulls/+7",

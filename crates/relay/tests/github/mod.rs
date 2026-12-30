@@ -643,6 +643,7 @@ pub fn github(seen: &Seen) -> Answer {
             b"diff --git a/widget b/widget\n--- a/widget\n+++ b/widget\n@@ -0,0 +1 @@\n+one\n"
                 .to_vec(),
         ),
+        ["pulls"] => Answer::json(json!([{ "number": PULL, "title": "Add a widget" }])),
         ["pulls", _] => Answer::json(json!({ "number": PULL, "title": "Add a widget" })),
         ["pulls", _, _] | ["issues", _, _] => Answer::json(json!([{ "id": 1, "body": "hello" }])),
         ["commits", _, "check-runs"] => {
@@ -684,4 +685,82 @@ pub fn github(seen: &Seen) -> Answer {
         }])),
         _ => Answer::status(404),
     }
+}
+
+/// Commands that ask for fields with `--json`, which the relay refuses,
+/// whether each runs inside a clone, and the commands its refusal must name.
+pub const REFUSED: &[(&str, bool, &[&str])] = &[
+    (
+        "pr view 7 --json title,state,mergeable",
+        false,
+        &["gh api repos/acme/widgets/pulls/7"],
+    ),
+    (
+        "pr view 7 --json reviews,comments,files,commits,statusCheckRollup",
+        false,
+        &[
+            "gh api repos/acme/widgets/pulls/7",
+            "gh api --paginate repos/acme/widgets/pulls/7/reviews",
+            "gh api --paginate repos/acme/widgets/issues/7/comments",
+            "gh api --paginate repos/acme/widgets/pulls/7/files",
+            "gh api --paginate repos/acme/widgets/pulls/7/commits",
+            "gh pr checks 7 -R acme/widgets",
+        ],
+    ),
+    (
+        "pr view 7 --json latestReviews",
+        false,
+        &[
+            "gh api repos/acme/widgets/pulls/7",
+            "gh api --paginate repos/acme/widgets/pulls/7/reviews",
+        ],
+    ),
+    (
+        "pr view 7 --json statusCheckRollup",
+        false,
+        &[
+            "gh api repos/acme/widgets/pulls/7",
+            "gh pr checks 7 -R acme/widgets",
+        ],
+    ),
+    (
+        "pr view --json title",
+        true,
+        &["gh api 'repos/acme/widgets/pulls?state=all&head=acme:feature'"],
+    ),
+    (
+        "pr view fix/a#b --json title",
+        false,
+        &["gh api 'repos/acme/widgets/pulls?state=all&head=acme:fix%2Fa%23b'"],
+    ),
+    (
+        "pr list --json number,title",
+        false,
+        &["gh api 'repos/acme/widgets/pulls?state=open&per_page=30'"],
+    ),
+    (
+        "pr list --state all --limit 5 --json number",
+        false,
+        &["gh api 'repos/acme/widgets/pulls?state=all&per_page=5'"],
+    ),
+    (
+        "pr list --state closed --json number",
+        false,
+        &["gh api 'repos/acme/widgets/pulls?state=closed&per_page=30'"],
+    ),
+    (
+        "pr list --state merged --base main --head fix/x --limit 500 --json number",
+        false,
+        &[
+            "gh api --paginate 'repos/acme/widgets/pulls?state=closed&per_page=100&base=main&head=acme:fix%2Fx'",
+        ],
+    ),
+];
+
+/// The commands a refusal names: each is on a line of its own.
+pub fn named_commands(message: &str) -> Vec<&str> {
+    message
+        .lines()
+        .filter_map(|l| l.strip_prefix("  "))
+        .collect()
 }

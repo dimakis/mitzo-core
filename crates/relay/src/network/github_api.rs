@@ -18,8 +18,8 @@
 //!   only a label: an unlisted document never passes.
 //!
 //! So `gh pr view --json` and `gh pr list --json` are refused: `gh` writes a
-//! new document for every choice of fields. The REST routes give the same
-//! facts through `gh api`.
+//! new document for every choice of fields. The refusal names the commands
+//! that do pass, for the same pull request or list ([`use_instead`]).
 
 use crate::http::RequestHead;
 use crate::log::Outcome;
@@ -108,6 +108,7 @@ const fn download(label: &'static str, path: &'static [Seg]) -> Route {
 }
 
 const PAGES: &[&str] = &["page", "per_page"];
+const PULLS: &[&str] = &["base", "head", "page", "per_page", "state"];
 const RUN: &[&str] = &["exclude_pull_requests"];
 const RUNS: &[&str] = &[
     "actor",
@@ -125,6 +126,7 @@ const RUNS: &[&str] = &[
 const ROUTES: &[Route] = {
     use Seg::{Is, Name, Number};
     &[
+        route("api:pulls", &[Is("pulls")], PULLS),
         route("api:pull", &[Is("pulls"), Number], &[]),
         route(
             "api:pull-comments",
@@ -554,6 +556,106 @@ pub(crate) fn classify_graphql(body: &[u8]) -> Result<ApiRead, Outcome> {
         }),
         None => Err(Outcome::ValueNotAllowed),
     }
+}
+
+/// The parts of a pull request that are not in its own REST answer: how the
+/// document `gh` makes for `--json` asks for one, and the call that reads it.
+const PARTS: &[(&str, &str)] = &[
+    ("eviews(first", "pulls/{n}/reviews"),
+    ("comments(first", "issues/{n}/comments"),
+    ("files(first", "pulls/{n}/files"),
+    ("commits(first", "pulls/{n}/commits"),
+];
+
+/// What to tell a client whose GraphQL document is not listed: the commands
+/// that pass, spelled out for the pull request or the list it asked for.
+/// This is only text. What is refused has been decided, and each command is
+/// checked like any other request when it comes.
+pub(crate) fn use_instead(body: &[u8]) -> String {
+    let commands = commands_instead(body).unwrap_or_else(|| {
+        vec![
+            "gh api repos/OWNER/REPO/pulls/NUMBER".to_string(),
+            "gh api 'repos/OWNER/REPO/pulls?state=open'".to_string(),
+        ]
+    });
+    // Each on a line of its own: `gh` adds the address to the first line.
+    format!(
+        ". The relay takes only the GraphQL documents it lists, and `--json` makes a new one for each choice of fields. Use:\n  {}",
+        commands.join("\n  ")
+    )
+}
+
+fn commands_instead(body: &[u8]) -> Option<Vec<String>> {
+    let v = policy::parse_strict(body)?;
+    let document = v["query"].as_str()?;
+    let variables = &v["variables"];
+    let name = |key: &str| variables[key].as_str().filter(|s| text_ok(s));
+    let (owner, repo) = (name("owner")?, name("repo")?);
+    let branch = |key: &str| {
+        let branch = variables[key].as_str().filter(|s| !s.is_empty())?;
+        (branch.len() <= MAX_TEXT / 3).then(|| percent_encoded(branch))
+    };
+    let pulls = format!("repos/{owner}/{repo}/pulls");
+    if document.contains("query PullRequestByNumber(") {
+        let n = variables["pr_number"].as_u64()?;
+        let mut commands = vec![format!("gh api {pulls}/{n}")];
+        for (asked, path) in PARTS {
+            if document.contains(asked) {
+                let path = path.replace("{n}", &n.to_string());
+                commands.push(format!("gh api --paginate repos/{owner}/{repo}/{path}"));
+            }
+        }
+        if document.contains("statusCheckRollup") {
+            commands.push(format!("gh pr checks {n} -R {owner}/{repo}"));
+        }
+        return Some(commands);
+    }
+    if document.contains("query PullRequestForBranch(") {
+        let head = branch("headRefName")?;
+        return Some(vec![format!(
+            "gh api '{pulls}?state=all&head={owner}:{head}'"
+        )]);
+    }
+    if document.contains("query PullRequestList(") {
+        let states: Vec<&str> = variables["state"]
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        // REST has no state for merged: those are closed, with `merged_at`.
+        let state = match (states.contains(&"OPEN"), states.len()) {
+            (true, 1) => "open",
+            (true, _) => "all",
+            (false, _) => "closed",
+        };
+        let limit = variables["limit"].as_u64()?;
+        let mut query = format!("state={state}&per_page={}", limit.clamp(1, 100));
+        for (key, parameter) in [("baseBranch", "base="), ("headBranch", "head=")] {
+            if variables[key].is_null() {
+                continue;
+            }
+            query.push_str(&format!("&{parameter}"));
+            if key == "headBranch" {
+                query.push_str(&format!("{owner}:"));
+            }
+            query.push_str(&branch(key)?);
+        }
+        // `gh` asks for at most 100 at a time, however many it was told to get.
+        let pages = if limit >= 100 { "--paginate " } else { "" };
+        return Some(vec![format!("gh api {pages}'{pulls}?{query}'")]);
+    }
+    None
+}
+
+/// `text` as one query parameter's value.
+fn percent_encoded(text: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"._~-".contains(&b);
+    text.bytes()
+        .map(|b| match plain(b) {
+            true => char::from(b).to_string(),
+            false => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 /// The repository's number in GitHub's answer to [`RESOLVE_NODE`]. `None`

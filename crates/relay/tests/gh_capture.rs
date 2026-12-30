@@ -19,6 +19,8 @@
 //!
 //! Phase 2 runs the same commands through the relay. Each must succeed with
 //! the output it had in phase 1, and the relay must forward every request.
+//! It then runs the `--json` commands the relay refuses: `gh` must print the
+//! commands the refusal names, and each of those must pass.
 
 mod github;
 
@@ -90,6 +92,11 @@ const COMMANDS: &[(&str, bool, &str)] = &[
     ),
     ("run-view-job-log", false, "run view --job 9001 --log"),
     ("run-watch", false, "run watch 7001"),
+    (
+        "api-pulls",
+        false,
+        "api repos/acme/widgets/pulls?state=all&per_page=5&base=main&head=acme:feature",
+    ),
     ("api-pull", false, "api repos/acme/widgets/pulls/7"),
     (
         "api-pull-comments",
@@ -159,7 +166,7 @@ impl Gh {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("HTTPS_PROXY", proxy)
             .env("SSL_CERT_FILE", ca);
-        if !in_clone && !args.starts_with("api") {
+        if !in_clone && !args.starts_with("api") && !args.contains(" -R ") {
             cmd.args(["-R", "acme/widgets"]);
         }
         cmd.output().unwrap()
@@ -276,6 +283,13 @@ fn capture_and_prove_the_github_api_profile() {
         before.insert(*name, said(&o));
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+    // The documents the relay refuses. What the stub answers is no matter.
+    let mut refused = Vec::new();
+    for (args, in_clone, _) in REFUSED {
+        stub.clear();
+        gh.run(args, *in_clone, &proxy, &ca);
+        refused.push(json!({ "gh": args, "request": recorded(&stub.seen()[0]) }));
+    }
     let index: BTreeMap<&String, usize> =
         requests.keys().enumerate().map(|(i, k)| (k, i)).collect();
     let report = json!({
@@ -288,6 +302,7 @@ fn capture_and_prove_the_github_api_profile() {
             "gh": args,
             "requests": keys.iter().map(|k| index[k]).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
+        "refused": refused,
     });
     if let Ok(out) = std::env::var("MITZO_RELAY_CAPTURE_OUT") {
         let path = Path::new(&out).join(format!("gh-{VERSION}.json"));
@@ -335,10 +350,22 @@ fn capture_and_prove_the_github_api_profile() {
         );
         assert_eq!(said(&o), before[name], "{name}");
     }
-    drop(relay);
     for r in log.records() {
         assert_eq!(r.outcome, Outcome::Forwarded, "{r:?}");
     }
+    for (args, in_clone, instead) in REFUSED {
+        let o = gh.run(args, *in_clone, &proxy, &ca);
+        assert!(!o.status.success(), "{args}");
+        let said = String::from_utf8_lossy(&o.stderr).to_string();
+        assert_eq!(named_commands(&said), *instead, "{args}: {said}");
+        for command in *instead {
+            // No name in them needs more of a shell than its quotes.
+            let command = command.strip_prefix("gh ").unwrap().replace('\'', "");
+            let o = gh.run(&command, false, &proxy, &ca);
+            assert!(o.stderr.is_empty(), "{command}: {o:?}");
+        }
+    }
+    drop(relay);
     for s in upstream.seen() {
         let want = (s.host() == API).then(|| format!("Bearer {TOKEN}"));
         assert_eq!(s.header("authorization"), Vec::from_iter(want.as_deref()));

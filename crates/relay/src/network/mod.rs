@@ -448,14 +448,14 @@ fn plain(w: &mut dyn Write, rec: &mut AccessRecord, status: u16, outcome: Outcom
 }
 
 /// Send a refusal in the shape of GitHub's API, whose `message` `gh` prints.
-fn api_refusal(w: &mut dyn Write, rec: &mut AccessRecord, status: u16, outcome: Outcome) {
-    let hint = match outcome {
-        // An agent can act on this one: `gh` makes a document for `--json`.
-        Outcome::NotAllowlisted if rec.path == GRAPHQL => {
-            " (this GraphQL document is not in the relay's list; `gh api repos/OWNER/REPO/pulls/N` and the other listed REST routes give the same facts)"
-        }
-        _ => "",
-    };
+/// `hint` says what to do instead, if there is something.
+fn api_refusal(
+    w: &mut dyn Write,
+    rec: &mut AccessRecord,
+    status: u16,
+    outcome: Outcome,
+    hint: &str,
+) {
     let message = format!("mitzo-relay refused the request: {}{hint}", outcome.code());
     let body = serde_json::json!({ "message": message }).to_string();
     let json = "application/json; charset=utf-8";
@@ -715,7 +715,10 @@ fn serve_tunnel(
                 let fwd = redirect::follow(tls, opened, hosts, limits, deadline);
                 api_forwarded(tls, rec, fwd);
             }
-            Err(Refused::With(status, outcome)) => api_refusal(tls, rec, status, outcome),
+            Err(Refused::With(status, outcome)) => api_refusal(tls, rec, status, outcome, ""),
+            Err(Refused::Unlisted(hint)) => {
+                api_refusal(tls, rec, 403, Outcome::NotAllowlisted, &hint)
+            }
             Err(Refused::Upstream(fwd)) => api_forwarded(tls, rec, fwd),
             Err(Refused::ClientGone) => rec.outcome = Outcome::ClientError,
         }
@@ -792,6 +795,8 @@ const GRAPHQL: &str = "api:graphql";
 enum Refused {
     /// Answer with this status and reason.
     With(u16, Outcome),
+    /// An unlisted GraphQL document, and what the client can use instead.
+    Unlisted(String),
     /// The upstream gave no usable answer.
     Upstream(upstream::Forwarded),
     /// There is no client left to answer.
@@ -863,7 +868,13 @@ fn serve_api(
             return Err(Refused::With(400, Outcome::BadRequest));
         }
         let body = receive_body(reader, head, github_api::MAX_API_BODY, rec)?;
-        (github_api::classify_graphql(&body).map_err(refused)?, body)
+        (
+            github_api::classify_graphql(&body).map_err(|outcome| match outcome {
+                Outcome::NotAllowlisted => Refused::Unlisted(github_api::use_instead(&body)),
+                _ => refused(outcome),
+            })?,
+            body,
+        )
     } else {
         let read = github_api::classify_rest(&head.method, &head.target).map_err(refused)?;
         // A read has no body.
@@ -953,7 +964,7 @@ fn repository_of_node(shared: &Shared, id: &str, started: Instant) -> Result<Opt
 fn api_forwarded(w: &mut dyn Write, rec: &mut AccessRecord, fwd: upstream::Forwarded) {
     rec.upstream_status = fwd.upstream_status;
     if fwd.response_bytes == 0 && fwd.outcome != Outcome::Forwarded {
-        api_refusal(w, rec, fwd.status_to_agent, fwd.outcome);
+        api_refusal(w, rec, fwd.status_to_agent, fwd.outcome, "");
     } else {
         rec.status = fwd.status_to_agent;
         rec.outcome = fwd.outcome;
