@@ -251,9 +251,16 @@ struct WriteArgs {
     text: String,
 }
 
+/// The most characters of an argument error the agent is told. The error may
+/// quote the call, which may be long.
+const WHY_MAX: usize = 200;
+
 /// A call's arguments as `T`, or what is wrong with them.
 fn arguments<T: DeserializeOwned>(args: &Value) -> Result<T, String> {
-    T::deserialize(args).map_err(|e| format!("The arguments do not fit: {e}."))
+    T::deserialize(args).map_err(|e| {
+        let why: String = e.to_string().chars().take(WHY_MAX).collect();
+        format!("The arguments do not fit: {why}.")
+    })
 }
 
 /// The tool named `name`. One that is not in the table cannot be called.
@@ -504,6 +511,9 @@ mod tests {
             let why = read(args).expect_err("refused");
             assert!(why.starts_with("The arguments do not fit: "), "{why}");
         }
+
+        let why = read(json!({"x".repeat(5_000): 1})).expect_err("refused");
+        assert!(why.len() < 2 * WHY_MAX, "{why}");
 
         let write = |text: &str| {
             let tool = find("handover_write").expect("there");
