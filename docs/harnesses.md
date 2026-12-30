@@ -122,7 +122,7 @@ model call.
 | [capture] | Observed by the Codex capture work against a loopback stub of the Responses API, with a fresh Codex home and a stand-in key. The fixtures of experiments X1 to X11 are on the main branch with the codec (pull request 51, merged 2026-12-18, `8a4262d`). Those of X12 to X16, 27 scenarios, followed with pull request 144. |
 | [schema 0.179] | The same schema for Codex CLI 0.179.0, generated locally on 2026-12-22 and compared with 0.171.0's (section 4.11) |
 | [capture, Claude] | Observed by the admission suites' builder on Claude Code 2.1.322 against a loopback stub, with no sandbox profile yet. Reported to this design in the same way. |
-| [run] | Observed on 2026-12-28 by running the pinned Codex 0.171.0 binary from the launch plan as built (pull request 170), against a scripted stub, with no sandbox profile and no model call. The runs that also go through the relay are tests in the Codex adapter crate (pull request 194), which the T1a job runs (pull request 202). |
+| [run] | Observed on 2026-12-28 by running the pinned Codex 0.171.0 binary from the launch plan as built (pull request 170), against a scripted stub, with no sandbox profile and no model call. The runs that also go through the relay are tests in the Codex adapter crate (pull request 194), which the T1a job runs (pull request 202). What sections 4.2, 4.4, 4.5, 4.8 and 4.9 say of code mode, sub-agents, web search, `sleep`, namespaces and commands that outlive a turn was observed the same way on 2026-12-30. |
 | [NV] | Not verified. Section 4.10 names the experiment that would settle it. |
 
 The label says where a claim comes from, not that it is settled: [help] and
@@ -565,7 +565,9 @@ route by which code runs or state leaks with no gate.
 | Model provider | A custom provider entry whose base URL is the session's relay and whose key is read from one named environment variable holding the stand-in; wire API `responses`. Never the built-in provider: with it Codex tries a WebSocket first and reaches other hosts. | [capture] |
 | Sandbox | Codex's own sandbox off: `danger-full-access`, sent with every `thread/start` and every `thread/resume`, and checked in the reply (section 4.7; rule 9 of section 3.5) | [capture] |
 | Approval policy | `untrusted`, fixed (section 4.3), sent with every `thread/start` and every `thread/resume` and checked in the reply. It is the only policy under which every command and patch asks. **It cannot be in `config.toml`:** with `approval_policy = "untrusted"` there, 0.171.0 exits at start ("no longer supported"), with or without `--strict-config`; it accepts the same policy on the thread request, and the reply reports it. So the thread request is the only place the policy is set, and the check of the reply is what shows it took effect. Approvals are routed to the client, never to Codex's automatic reviewer: the reply's `approvalsReviewer` must be `user`, and any other value fails the handshake like a different policy or sandbox (pull request 163). | [capture]; the refusal to start, [run] |
-| Features | An explicit list, off: `plugins`, `apps`, `remote_plugin`, `in_app_updates`, `skill_search`, `tool_suggest`, `image_generation`, `goals`, `multi_agent`, `computer_use`, `browser_use`, `api_key_model_discovery`; and the start-up update check and analytics off. With those off, Codex made no request but the model call. With defaults it tried three other hosts. | [capture]. Which flag owns which host is not yet bisected. |
+| Features | An explicit list, off: `plugins`, `apps`, `remote_plugin`, `in_app_updates`, `skill_search`, `tool_suggest`, `image_generation`, `goals`, `multi_agent`, `computer_use`, `browser_use`, `api_key_model_discovery`, `sleep_tool`; and the start-up update check, analytics, sub-agents (`agents.enabled = false`) and the provider's web search (`web_search = "disabled"`) off. `multi_agent` alone does not turn sub-agents off: it is deprecated and covers only their first version, while Codex's model catalogue gives most models the second. With the features off, Codex made no request but the model call. With defaults it tried three other hosts. | [capture]. Which flag owns which host is not yet bisected. Sub-agents, web search and `sleep`: [run]. |
+| Waiting for the owner | A script in Codex's `exec` tool may run for one day before Codex tells the model to go on (`default_exec_yield_time_ms`), and the namespace of Mitzo's tools is kept out of `exec` (`direct_only_tool_namespaces`). Section 4.4 has why. | [run] |
+| Offered tools | The adapter crate keeps the full list of tools Codex offers its models under this plan (`OFFERED_TOOLS`), with what stands between each one's call and an effect. A test against the pinned binary fails on a tool that is not listed, for one model of each kind in Codex's catalogue, because the catalogue decides which tools a model gets. | [run] |
 | Hooks | None. A hook Codex has not been told to trust is listed and never runs, and the app-server ignores the setting that bypasses trust. But trust is a value in the Codex home's configuration and outlives the session, so the hooks file and the configuration are prepared and write-protected as the next row says. | [capture] |
 | Preparing the Codex home | **Before every launch** the kernel writes `config.toml` from the launch plan, writes an empty `hooks.json`, makes `rules/` empty, empties `skills/`, deletes the home's own `AGENTS.md` and `AGENTS.override.md`, and deletes the queue, goal and memories databases (the memories database because a planted row's effect is [NV], section 4.8). The database names are matched in any letter case, because the default macOS file system ignores case. This preparation, and the kernel's check of what it wrote, is the control that carries the weight: nothing written during a running session affects that session (X14), so what an earlier instance left is undone before the next one reads it. The session's profile should also deny it write access to `config.toml`, `hooks.json` and `rules/`, and to `skills/` and `memories/`, as defence in depth against what preparation cannot rewrite; that needs a change to the profile (below and slice C4a). Saved threads, Codex's state, history and log databases and its temporary files stay writable. The configuration also sets `skills.include_instructions = false` and leaves memories off. The kernel treats the home as hostile while preparing it: it follows no links and checks what it wrote. | [capture]: Codex runs with `config.toml`, `hooks.json` and `rules/` read-only across a first turn, a restart and a resume, and never writes them itself. A read-only `skills/` is tolerated too, whether or not Codex has installed its own bundle there. Deleting the goal and queue databases together leaves resume working and starts no turn (pull request 144). With all three databases deleted, a saved thread still resumes with its history and its next command still asks [run]. Section 4.8 has the reason for each. Under the profile (T1a, with the deny line of option (i) added by hand): writes to `config.toml`, `hooks.json` and `rules/` are refused, and Codex completes a first turn, a restart and a resume; a read-only `memories/` and a read-only `skills/` are each tolerated. |
 | Write-protection under the profile | The containment profile (`crates/containment/src/profile.rs`, `AgentProfile`) is an allowlist of write roots, each a whole subtree, with no way to deny a path inside a write root [src]. Codex writes files at the root of its home, not only in subdirectories: `installation_id`, `goals_1`, `queue_1` and `memories_1` databases with their `-wal` and `-shm` files, `logs_2.sqlite`, `.tmp/`, `sessions/` and the `skills/.system/` bundle (fixture `home_writes`). So "the profile denies write to `config.toml`" cannot be said today. Two ways: (i) the profile gains **protected paths**, rendered as `(deny file-write* ...)` after the write-root allows, since a later Seatbelt rule wins; or (ii) the home becomes a read root and only named children are write roots, which fails on the files Codex creates at the home's root. **Chosen: (i)**, slice C4a: a change to `profile.rs`, with new rows in the protected Seatbelt suite. | [src], [capture]. T1a showed (i) holding with Codex as the program (section 4.10). |
@@ -573,7 +575,7 @@ route by which code runs or state leaks with no gate.
 | Session instructions | `developerInstructions` on `thread/start`. The manifest says so and `session.opening` records their digest, as for Claude Code. | [schema] |
 | Environment | Built from nothing: home, temporary directory, path, Codex home, and the stand-in variable | As for Claude Code |
 | Tools | Section 4.4 | |
-| Timers | The design note requires a harness's own timers to sit above the kernel's. An approval request and an in-band tool call that the client did not answer were each still held after 95 seconds, with nothing emitted and no time-out; no setting for either was found. The kernel's expiry is capped at the admitted hold (section 3.6), so suite 4's hold check sets how long a Codex approval may wait. | [capture], to 95 seconds only. A hold of many minutes is [NV]. |
+| Timers | The design note requires a harness's own timers to sit above the kernel's. An approval request and an in-band tool call that the client did not answer were each still held after 95 seconds, with nothing emitted and no time-out; no setting for either was found. The kernel's expiry is capped at the admitted hold (section 3.6), so suite 4's hold check sets how long a Codex approval may wait. That holds for a call the model makes itself. A call made from a script in `exec` also runs against the script's own time (the row above). | [capture], to 95 seconds only. A hold of many minutes is [NV]. The script's time: [run]. |
 
 ### 4.3 Stopping a tool call before its effect
 
@@ -635,7 +637,9 @@ it says so.
 
 **The proposal key.** A native operation is keyed on the session, the
 instance and the harness's tool-call ID. For Codex that is the item's ID,
-which the approval request carries. One command item can raise more than
+which the approval request carries. It is the model's own call ID only when
+the model calls the tool itself; for a call made from a script in `exec`
+Codex makes one up (section 4.4). One command item can raise more than
 one approval when Codex's shell bridge asks for sub-commands separately,
 each with its own approval ID [schema]; that was not seen in the captures
 and is [NV]. If it happens, the later approvals of one item are repeats
@@ -661,8 +665,8 @@ By function, against the version 1 list in the design note:
 | Read | A read tool | No separate tool: the model reads through shell | As shell |
 | Write, edit | Write and edit tools | A patch tool; items of type `fileChange` [schema] | `item/fileChange/requestApproval` [capture] |
 | Foreground shell | A shell tool | A command tool; items of type `commandExecution` [schema] | `item/commandExecution/requestApproval` [capture] |
-| Sub-agent | A sub-agent tool | Collaboration and sub-agent items exist [schema]. Off in the first Codex manifest (`multi_agent` off): a sub-agent is another thread in the same process, and how its approvals are attributed is [NV]. | n/a until captured |
-| Mitzo in-band tools | `mcp_message` on the stdio channel | `dynamicTools` on `thread/start`, called back as `item/tool/call` on the stdio channel [capture] | The call itself is the proposal |
+| Sub-agent | A sub-agent tool | Collaboration and sub-agent items exist [schema]. Off in the first Codex manifest (`agents.enabled = false`). A sub-agent is another thread in the same process. Its command did ask for approval, naming that thread [run], and the adapter treats a request of any thread but the session's as a violation. | n/a while off |
+| Mitzo in-band tools | `mcp_message` on the stdio channel | `dynamicTools` on `thread/start`, in the namespace `mitzo`, called back as `item/tool/call` on the stdio channel [capture]; the namespace, [run] | The call itself is the proposal |
 
 **Mitzo's tools stay in-band.** The design note chose in-band tools so that
 there is no endpoint to name and no secret to steal, and so that no MCP
@@ -676,8 +680,11 @@ all. What the captures show [capture]:
   `untrusted`. So for Codex the in-band call is the only report of a Mitzo
   tool call. That is simpler than Claude Code, where a hook request comes
   first and has to be answered allow.
-- The call's ID is the model's own call ID, not the item's ID. A Mitzo
-  tool operation is keyed on it.
+- The operation is keyed on the call ID in `item/tool/call`, whatever it is.
+  It is the model's own call ID when the model calls the tool itself, and one
+  Codex makes up when a script in `exec` does [run]. The adapter relies on
+  neither form: it pairs a request, its answer and its item by the ID Codex
+  sends in all three.
 - An answered call completes. An error answer reports the tool as failed
   to the model and the turn goes on. An unanswered call waits.
 
@@ -687,10 +694,42 @@ native call is effectful. So every read asks the owner in every mode in
 which shell asks: Ask, and Agent too. That is correct by the note's rules
 and will feel heavy; it is listed for the owner in section 9.
 
-Codex in its "code mode" declares its tools to the model in a developer
-message and not in the request's `tools` array [capture]. That changes
-nothing for the adapter. It changes the relay's request profile (section
-5.2) and the stub model's script.
+**Code mode.** Codex declares its tools to most models in a developer
+message and not in the request's `tools` array [capture]. That changes the
+relay's request profile (section 5.2) and the stub model's script. Such a
+model is given a tool `exec` that runs its JavaScript, and calls commands
+and patches from there. The script has no file or network access of its
+own. What the pinned binary shows [run]:
+
+- A command or a patch a script calls asks for approval like any other, one
+  approval for each call, under an ID Codex makes up.
+- **A script has 30 seconds by default**, and the time an approval waits
+  counts. Codex holds the model while a command or a patch waits. But if the
+  approval comes after the 30 seconds, it tells the model that the script is
+  still running just as the call starts, and the model can end its turn
+  before there is a result. The kernel stops a session for that (its row 17).
+- **An in-band call made from a script does not hold.** After the 30 seconds
+  the model is asked to go on, and when it ends its turn Codex fails the call
+  while the owner is still deciding.
+
+So the plan gives a script one day, which is longer than an approval may
+wait (one hour by the kernel's default) with room for several in one
+script, and it declares Mitzo's tools in a namespace that Codex keeps out
+of `exec`. The model then calls them itself, and the call waits. The long
+time does not make the model wait for a slow command, which gives control
+back to its script after 10 seconds by default. Nor does it delay an
+interrupt.
+
+The model can still ask for a shorter time, script by script. So the
+adapter has a second layer: an approval or in-band call that is open when
+its turn ends, or whose item ends unanswered, is reported as withdrawn
+before the turn's result. The kernel then cannot run an approved action
+that the model was told had failed. Codex itself reports a dropped approval
+only after the turn's result, and a dropped in-band call only as a failed
+item.
+
+A few models have no code mode, and are given the command and patch tools
+themselves.
 
 ### 4.5 Steer and interrupt
 
@@ -734,7 +773,8 @@ nothing left that will report its end. So a Codex manifest declares that
 **an interrupt does not stop a running tool**, and for such a manifest a
 cancel while a native operation is in flight stops the instance, in the
 cancel's own durable step, with the cause `interrupt_cannot_stop`: the
-gate closes and containment ends the command. No interrupt is sent,
+gate closes and containment ends the command. A few interrupted commands did
+end with their turn [run], so neither outcome can be relied on. No interrupt is sent,
 because nothing useful could come back.
 
 What the kernel then records has to be honest, and the kernel's builder
@@ -749,6 +789,14 @@ owner before the session's next turn. So cancelling a running Codex
 command costs one acknowledgement, which is the price of not pretending to
 know. A cancel with nothing in flight sends the interrupt and leaves the
 instance up. Section 8 asks for the rule.
+
+**A turn that ends before its command** [run]. The model can also end its
+turn itself while an approved command is still running: one it started as a
+server, say. The turn's result then comes before the command's, and the
+kernel stops the session (row 17), because it cannot tell a result that is
+late from one that will never come. That fails closed. Ordinary work could
+meet it, so it is to be measured in the admission suites and put to the
+owner.
 
 ### 4.6 Resume
 
@@ -845,7 +893,9 @@ manifest. The Codex list is longer:
 | A skill in the Codex home. Its text reaches the prompt as developer instructions, so text an agent wrote, perhaps at the prompting of something it read, would be instructions in every later instance. | `skills.include_instructions = false` removes the skills message altogether. Switching skill search off does not. The skills directory is emptied and write-protected as well. | [capture] |
 | **An instruction file in the Codex home** (`AGENTS.md` or `AGENTS.override.md`). Codex puts it in the prompt of every thread, so text an agent wrote there would be instructions in every later instance. `project_doc_max_bytes = 0`, which stops the workspace's, does not stop these. | Both are deleted before every launch. | [run] |
 | Memory files in the Codex home. They reach the prompt when memories are on. | Memories stay off, which is the default, and then they do not. Rows written straight into the memories database reached no model request while memories were off, but there is no positive control showing that a row in that form reaches a prompt with memories on, so this is [NV]. The database is written by the session, so preparation deletes it with the goal and queue databases (slice C4). | Memory files: [capture]. Database rows: a negative observation without a control, pull request 144 (`memories_db_planted`) |
-| Background terminals; sub-agents; a `sleep` item | `multi_agent` off; the rest [NV] | Not yet tested |
+| Sub-agents | `agents.enabled = false`. With it Codex offers none of the tools that start or steer one, to any kind of model in its catalogue. `multi_agent = false` alone left them for most models. | [run] |
+| A `sleep` call, which could hold a turn for up to twelve hours | The `sleep_tool` feature off: the tool is not offered | [run] |
+| Background terminals: a command that goes on after its turn | Nothing in Codex. The command itself was approved. Writing to it later is refused when it was started without a terminal; whether a write to a terminal would ask first is not known, and the profile names no terminal device. Section 4.5 has what the kernel does. | [run]; the terminal, [NV] |
 | MCP servers in configuration, which launch a command at start | No MCP server configured; the generated configuration is the only one | [help] |
 | Hooks in user or project configuration | An untrusted hook never runs, and the app-server ignores the setting that bypasses trust. A hook trusted in one session is still trusted in the next, so the hooks file and the configuration are rewritten before every launch. A hook that answers "allow" does not skip the approval request. | [capture] |
 | Plugins, a marketplace, apps and skills | Features off | [capture]: no requests with them off |
@@ -853,7 +903,7 @@ manifest. The Codex list is longer:
 | Instruction files in or above the workspace | `project_doc_max_bytes = 0`; the workspace is also its own Git root | [run]; [capture] |
 | A shared background server that outlives the client | Stdio only, no daemon | [help] |
 | A saved login in the account's Codex home | The session has its own Codex home and cannot read the account's | Suite 7 |
-| Web search run by the provider | Never enabled; the relay also refuses the tool type | |
+| Web search run by the provider | `web_search = "disabled"`; left out, Codex offers it to some models. The relay also refuses the tool type. | [run] |
 
 Each line is a row for suite 6 with Codex as the harness. None has run
 as a suite row under the profile; T1a (section 4.10) covered the rules
@@ -923,8 +973,9 @@ item with the developer role, as `namespace` tools holding `function` and
 `features.code_mode` or `features.code_mode_only` on changed nothing:
 0.171.0 already declares its tools this way. Every request carries
 `store: false` and `include: ["reasoning.encrypted_content"]`, plus
-`client_metadata` and `prompt_cache_key`. Section 5.2 has what the relay
-allows.
+`client_metadata` and `prompt_cache_key`. Codex sends a call of a tool in a
+namespace back to the provider with the namespace's name [run]. Section 5.2
+has what the relay allows.
 
 ### 4.10 Experiments
 
@@ -944,13 +995,13 @@ runner, as the admission suites already do.
 | X2 | Is a `preToolUse` hook a gate? | No: it fires before the effect for every tool, but fails open on a failed or slow handler. A planted exec-policy rules file was not tested here; X13 since showed that one in the Codex home skips the approval request. Only one in the workspace is still [NV]. | none | none |
 | X3 | Does a patch ask before the write? | Yes, inside and outside the workspace | none | none |
 | X4 | `externalSandbox` against `danger-full-access` | The same. Whether any configuration but the generated one loads: not tested, [NV]. | none | none |
-| X5 | Dynamic tools, and the timers | The call's ID is the model's call ID; no approval first; an error answer fails the tool; no answer waits. No time-out in 95 seconds for a call or an approval; longer is [NV]. | none | none |
+| X5 | Dynamic tools, and the timers | The call's ID is the model's call ID when the model makes the call itself (section 4.4); no approval first; an error answer fails the tool; no answer waits. No time-out in 95 seconds for a call or an approval; longer is [NV]. | none | none |
 | X6 | Steer | Accepted at all three moments; identifier echoed; typed refusals. In the end-of-turn race every refusal came after the turn's result. Started and completed marks: [NV]. | none | none |
 | X7 | Interrupt | The process survives; a pending approval is dropped; **a running command is not stopped** | none | none |
 | X8 | Resume after a kill mid-command | Resume works, and nothing started unasked. The thread in this capture had been started under `untrusted`, so it still asked when resumed with only its thread ID; that is not evidence that a bare resume is safe. X12 shows it is not: a resume believes the saved thread unless the gate settings are sent with it (section 4.6). A repeated call after resume: [NV]. | none | none |
 | X9 | Every non-model request | None, with the feature list of section 4.2 off. Three other hosts with defaults. | none | none |
 | X10 | Header forms; a ChatGPT login with a stand-in | Section 4.9 for the API key. Section 5.3 for the ChatGPT login: it can reach the relay, by a third route. | none | none |
-| X11 | What starts a turn unasked | Goals (continuously) and the message queue. Goals off holds. Background terminals and sub-agents: not tested, [NV]. | none | none |
+| X11 | What starts a turn unasked | Goals (continuously) and the message queue. Goals off holds. Sub-agents and background terminals: section 4.8. | none | none |
 | X12 | Does a resume believe the saved thread? | Yes, unless the gate settings are sent with it. An edited saved thread is believed by a bare resume. Section 4.6. | none | none |
 | X13 | What in the Codex home takes effect at the next launch with nothing sent? | A rules file (commands skip the approval request), a saved goal, a saved queue entry, hook trust, a skill, and memory files when memories are on. Not: a hook answering "allow", or an acceptance "for the session". Section 4.8. | none | none |
 | X14 | Does anything written during a running session affect it? | No: a rules file, a hook with its trust, and a weaker policy in the configuration each changed nothing until the next launch | none | none |
@@ -1080,7 +1131,8 @@ item are refused (`block_type_not_allowed`); `input_image` and `input_file`
 are refused by default, and a `file_id`, `file_url` or fetched URL is
 refused even when they are enabled (`source_type_not_allowed`). The
 profile adds the two fields, the one item type and the eight headers Codex
-was recorded sending, and nothing else; `openai-organization` and
+was recorded sending, and nothing else. A call item the client sends back may
+name its tool's `namespace`, which only the client uses. `openai-organization` and
 `openai-project` stay refused. Refusals are in OpenAI's error shape with
 the typed code in `error.code`.
 
@@ -1524,7 +1576,7 @@ listed; live runs are L1 and L2 only. The State column is as of
 | C4a | Protected paths in the containment profile: `AgentProfile` gains paths rendered as `(deny file-write* ...)` after the write roots (section 4.2, option (i)) | Not built | Under the profile, the session cannot write `config.toml`, `hooks.json`, `rules/`, `skills/` or `memories/` in its Codex home, nor rename or unlink them, while it can still write the rest of the home; the session cannot rename or unlink the Codex home itself or any directory between it and its write root (otherwise it could move the home away, edit `rules/` at the new path and move it back), so the home and those ancestors are protected as literal paths; a protected path outside every write root is refused at render. Whether a literal deny on a directory blocks its rename without blocking the creation of files inside it is [NV], and is the first row to write | T1a's result | A second builder; the new Seatbelt rows are protected, so the owner merges them |
 | C5 | Steering, resume and cancel for Codex: the suite 4 rows, then the capabilities switched on in the manifest; and the kernel's `Transport` for Codex, which is what `claude-driver` is for Claude Code (a `codex-driver`, or `claude-driver` made generic) | Partly built: `claude-driver` opens either harness's seam (pull requests 195, 197 and 199). Left: `kerneld` chooses the harness by its kind and prepares the Codex home before every launch; the suite 4 rows, with C6. | The suite 4 steering and resume rows pass for Codex, or the manifest keeps them off and says why; a cancel while a command runs ends the instance, the command's marker never appears, and the operation is recorded with an unknown outcome; a cancel with nothing in flight leaves the instance up; the kernel drives a Codex instance through its ports | C3; the kernel rules of section 8 | Codex adapter builder; kernel core worker |
 | C6 | Codex admission: the Codex `HarnessUnderTest` in the admission crate, suites 1 to 8 with the Codex manifest, then T1b, then L1 | Not built | The admission table for the Codex manifest, published with the manifest's digest, with suites 4 and 6 passing under the profile (section 6, the admission condition); suite 4's hold check runs at the hold Claude Code's manifest is admitted with (section 9, item 10); L1 only after the owner approves it | First part (the `HarnessUnderTest` and suites 4 to 6): C3, R2. The admission run: C4, C4a, C5, C7 | Codex adapter builder; the owner merges the admission crate and approves L1 |
-| C7 | Re-pin to the then-current stable Codex (section 4.11) | Not built | `capture-fixtures.sh` takes the version as a parameter; the fixtures, schema summary and closed method list are regenerated for the new version; every C3 to C5 test passes on it, or the difference is a finding; `multi_agent`, which 0.171.0 already reports as deprecated at start [run], is replaced by the new version's own setting, with a capture that it holds | C5 | Codex adapter builder |
+| C7 | Re-pin to the then-current stable Codex (section 4.11) | Not built | `capture-fixtures.sh` takes the version as a parameter; the fixtures, schema summary and closed method list are regenerated for the new version; every C3 to C5 test passes on it, or the difference is a finding; `multi_agent`, which 0.171.0 already reports as deprecated at start [run], goes, and the test of the offered tools passes on the new version's own settings | C5 | Codex adapter builder |
 
 **Relay and credentials.**
 
