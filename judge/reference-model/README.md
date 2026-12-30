@@ -59,8 +59,8 @@ cite it, and the coverage report lists it apart. The note reserves `S10`
 about bytes on the wire, a real client or a real App, which this model cannot
 show; `table-rows.txt` names who tests each (section 15.3). Of the relay's
 write rows the model has `W1` and `W1a`, and what becomes of an operation of
-kind R where another row ends it; the rest are pending. The `fresh` start
-kind, reserved in revision 19, is cited as `START-kind`.
+kind R where another row ends it; the rest are pending. The `fresh` start kind, reserved in revision 19,
+is cited as `START-kind`.
 
 The test fails unless the uncovered rows are exactly the `PENDING` list in
 `tests/scenarios.rs`. Each pull request that adds scenarios removes the rows
