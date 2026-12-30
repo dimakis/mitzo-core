@@ -244,7 +244,9 @@ fn parse_status(head: &[u8]) -> Option<u16> {
     std::str::from_utf8(code).ok()?.parse().ok()
 }
 
-/// Forward one request and stream the response to the agent.
+/// Forward one request and stream the response to the agent. `on_status` is
+/// called with the upstream's status before any of the response goes to the
+/// agent, and not at all if there is no response to stream.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn forward(
     agent: &mut dyn Write,
@@ -255,9 +257,19 @@ pub(crate) fn forward(
     cred: &Credential,
     limits: &Limits,
     started: Instant,
+    on_status: impl FnOnce(u16),
 ) -> Forwarded {
     let request_head = build_head(head, target, upstream, cred, body.len());
-    forward_head(agent, request_head, body, upstream, limits, started)
+    let deadline = started + limits.request_deadline;
+    let opened = match open_response(request_head, body, upstream, limits, deadline) {
+        Ok(o) => o,
+        Err(failed) => return failed,
+    };
+    if let Some(refused) = opened.redirect_refused() {
+        return refused;
+    }
+    on_status(opened.status);
+    stream_response(agent, opened, limits, deadline)
 }
 
 /// Send a request head the caller built (it may contain the credential, so
@@ -272,22 +284,64 @@ pub(crate) fn forward_head(
     started: Instant,
 ) -> Forwarded {
     let deadline = started + limits.request_deadline;
-    let fail = |status: u16, outcome: Outcome| Forwarded {
-        status_to_agent: status,
-        upstream_status: None,
+    match open_response(request_head, body, upstream, limits, deadline) {
+        Ok(opened) => opened
+            .redirect_refused()
+            .unwrap_or_else(|| stream_response(agent, opened, limits, deadline)),
+        Err(failed) => failed,
+    }
+}
+
+/// A forward that sent the agent nothing.
+fn unsent(status_to_agent: u16, upstream_status: Option<u16>, outcome: Outcome) -> Forwarded {
+    Forwarded {
+        status_to_agent,
+        upstream_status,
         response_bytes: 0,
         outcome,
-    };
+    }
+}
+
+/// A response whose head has been read and of which the agent has been sent
+/// nothing.
+pub(crate) struct Opened {
+    /// The upstream's status, 200 or above. It may be a redirect.
+    pub status: u16,
+    /// Everything read so far: the response head and what followed it.
+    pending: Vec<u8>,
+    tls: rustls::StreamOwned<rustls::ClientConnection, TcpStream>,
+}
+
+impl Opened {
+    /// The refusal of a redirect, which is not followed.
+    fn redirect_refused(&self) -> Option<Forwarded> {
+        (300..400)
+            .contains(&self.status)
+            .then(|| unsent(502, Some(self.status), Outcome::UpstreamRedirectRefused))
+    }
+}
+
+/// Connect, send the request and read the response head. Nothing goes to
+/// the agent, so the caller can still refuse cleanly: a failure, a malformed
+/// head and a 1xx are each an `Err` with no response bytes.
+pub(crate) fn open_response(
+    request_head: Zeroizing<Vec<u8>>,
+    body: &[u8],
+    upstream: &Upstream,
+    limits: &Limits,
+    deadline: Instant,
+) -> Result<Opened, Forwarded> {
+    let fail = |status: u16, outcome: Outcome| unsent(status, None, outcome);
     let sock = match connect(upstream, limits.upstream_connect_timeout) {
         Ok(s) => s,
-        Err(e) if is_timeout(&e) => return fail(504, Outcome::UpstreamTimeout),
-        Err(_) => return fail(502, Outcome::UpstreamError),
+        Err(e) if is_timeout(&e) => return Err(fail(504, Outcome::UpstreamTimeout)),
+        Err(_) => return Err(fail(502, Outcome::UpstreamError)),
     };
     let Ok(server) = rustls::pki_types::ServerName::try_from(upstream.host.clone()) else {
-        return fail(502, Outcome::UpstreamError);
+        return Err(fail(502, Outcome::UpstreamError));
     };
     let Ok(conn) = rustls::ClientConnection::new(upstream.tls.clone(), server) else {
-        return fail(502, Outcome::UpstreamError);
+        return Err(fail(502, Outcome::UpstreamError));
     };
     // The TLS handshake reads during the first write, so bound both directions.
     let io_timeout = limits
@@ -297,7 +351,7 @@ pub(crate) fn forward_head(
         || sock.set_write_timeout(Some(io_timeout)).is_err()
         || sock.set_read_timeout(Some(io_timeout)).is_err()
     {
-        return fail(504, Outcome::UpstreamTimeout);
+        return Err(fail(504, Outcome::UpstreamTimeout));
     }
     let mut tls = rustls::StreamOwned::new(conn, sock);
 
@@ -307,15 +361,13 @@ pub(crate) fn forward_head(
         .and_then(|_| tls.flush());
     drop(request_head);
     if let Err(e) = sent {
-        return if is_timeout(&e) {
+        return Err(if is_timeout(&e) {
             fail(504, Outcome::UpstreamTimeout)
         } else {
             fail(502, Outcome::UpstreamError)
-        };
+        });
     }
 
-    // Read the response head before sending anything to the agent, so a
-    // redirect or a malformed response can still be refused cleanly.
     let mut buf = vec![0u8; 16 * 1024];
     let mut pending: Vec<u8> = Vec::new();
     let head_end = loop {
@@ -323,36 +375,42 @@ pub(crate) fn forward_head(
             break i + 4;
         }
         if pending.len() > limits.max_response_head {
-            return fail(502, Outcome::UpstreamError);
+            return Err(fail(502, Outcome::UpstreamError));
         }
         match read_until(&mut tls, &mut buf, deadline, limits.upstream_idle_timeout) {
-            Ok(0) => return fail(502, Outcome::UpstreamError),
+            Ok(0) => return Err(fail(502, Outcome::UpstreamError)),
             Ok(n) => pending.extend_from_slice(&buf[..n]),
-            Err(e) if is_timeout(&e) => return fail(504, Outcome::UpstreamTimeout),
-            Err(_) => return fail(502, Outcome::UpstreamError),
+            Err(e) if is_timeout(&e) => return Err(fail(504, Outcome::UpstreamTimeout)),
+            Err(_) => return Err(fail(502, Outcome::UpstreamError)),
         }
     };
     let Some(status) = parse_status(&pending[..head_end]) else {
-        return fail(502, Outcome::UpstreamError);
+        return Err(fail(502, Outcome::UpstreamError));
     };
-    if (300..400).contains(&status) {
-        return Forwarded {
-            status_to_agent: 502,
-            upstream_status: Some(status),
-            response_bytes: 0,
-            outcome: Outcome::UpstreamRedirectRefused,
-        };
-    }
     if status < 200 {
-        return Forwarded {
-            status_to_agent: 502,
-            upstream_status: Some(status),
-            response_bytes: 0,
-            outcome: Outcome::UpstreamError,
-        };
+        return Err(unsent(502, Some(status), Outcome::UpstreamError));
     }
+    Ok(Opened {
+        status,
+        pending,
+        tls,
+    })
+}
 
-    // Stream the response through, up to the byte cap and the deadline.
+/// Stream an opened response to the agent, up to the byte cap and the
+/// deadline.
+pub(crate) fn stream_response(
+    agent: &mut dyn Write,
+    opened: Opened,
+    limits: &Limits,
+    deadline: Instant,
+) -> Forwarded {
+    let Opened {
+        status,
+        pending,
+        mut tls,
+    } = opened;
+    let mut buf = vec![0u8; 16 * 1024];
     let cap = limits.max_response_bytes;
     let mut sent_bytes: u64 = 0;
     let mut outcome = Outcome::Forwarded;

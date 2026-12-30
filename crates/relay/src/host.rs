@@ -1,6 +1,7 @@
 //! The relay's link to its host: ask before each forward, report after it.
 //! See the crate policy, section 4, and `mitzo-relay-control`.
 
+pub(crate) use mitzo_relay_control::Decision;
 use mitzo_relay_control::wire::{self, RelayFrame, WireError};
 use mitzo_relay_control::{
     Answer, Ask, FinalReport, LocalRefusal, NotForwarded, Outcome, RelayHost, Report, Route,
@@ -11,17 +12,6 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
-/// What became of an ask, as the relay sees it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Decision {
-    /// The host answered in time.
-    Answer(Answer),
-    /// The host did not answer in time.
-    Unanswered,
-    /// The host has gone, or the relay is stopping.
-    Closed,
-}
-
 /// The relay's side of the channel.
 pub(crate) trait Gate: Send + Sync {
     /// Ask for one request on `route`. The gate assigns the ask's ID, so
@@ -30,6 +20,9 @@ pub(crate) trait Gate: Send + Sync {
     fn ask(&self, route: Route) -> (u64, Decision);
     fn report(&self, report: &Report);
     fn refused_locally(&self, refusal: &LocalRefusal);
+    /// The relay is stopping: see [`RelayHost::closing`]. A pipe's asks end
+    /// with the pipe or at the answer timeout, so it needs nothing here.
+    fn closing(&self) {}
     fn finish(&self, last: &FinalReport);
 }
 
@@ -45,7 +38,7 @@ impl std::fmt::Debug for HostLink {
 
 impl HostLink {
     /// A host in the same process: the kernel with the relay embedded, or a
-    /// test double. Its [`RelayHost::ask`] must return in bounded time.
+    /// test double. Its answers must come in bounded time.
     pub fn embedded(host: Arc<dyn RelayHost>) -> Self {
         HostLink(Arc::new(Embedded {
             host,
@@ -62,26 +55,29 @@ impl HostLink {
 
 struct Embedded {
     host: Arc<dyn RelayHost>,
-    /// Held across the host's answer, so the host takes asks one at a time
-    /// in the order of their IDs, as the kernel does anyway.
+    /// Held while the host takes an ask, so it takes them in the order of
+    /// their IDs, and never while it answers: a slow answer holds up no
+    /// other ask.
     last_id: Mutex<u64>,
 }
 
 impl Gate for Embedded {
     fn ask(&self, route: Route) -> (u64, Decision) {
-        let mut last = self.last_id.lock().unwrap_or_else(|p| p.into_inner());
-        *last += 1;
-        let id = *last;
-        (
-            id,
-            Decision::Answer(self.host.ask(&Ask::request(id, route))),
-        )
+        let (id, waiting) = {
+            let mut last = self.last_id.lock().unwrap_or_else(|p| p.into_inner());
+            *last += 1;
+            (*last, self.host.begin(&Ask::request(*last, route)))
+        };
+        (id, waiting())
     }
     fn report(&self, report: &Report) {
         self.host.report(report)
     }
     fn refused_locally(&self, refusal: &LocalRefusal) {
         self.host.refused_locally(refusal)
+    }
+    fn closing(&self) {
+        self.host.closing()
     }
     fn finish(&self, last: &FinalReport) {
         self.host.finish(last)
@@ -360,6 +356,45 @@ impl Gate for PipeHost {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    /// Takes every ask at once and answers none within `0`.
+    struct Stalled(Duration, Mutex<Vec<u64>>);
+
+    impl RelayHost for Stalled {
+        fn ask(&self, _: &Ask) -> Answer {
+            unreachable!("the relay begins every ask")
+        }
+        fn begin(&self, ask: &Ask) -> mitzo_relay_control::Waiting {
+            self.1.lock().unwrap().push(ask.id);
+            let bound = self.0;
+            Box::new(move || {
+                std::thread::sleep(bound);
+                Decision::Unanswered
+            })
+        }
+        fn report(&self, _: &Report) {}
+        fn refused_locally(&self, _: &LocalRefusal) {}
+        fn finish(&self, _: &FinalReport) {}
+    }
+
+    #[test]
+    fn asks_an_embedded_host_does_not_answer_each_wait_their_own_bound() {
+        let bound = Duration::from_millis(500);
+        let host = Arc::new(Stalled(bound, Mutex::default()));
+        let link = HostLink::embedded(host.clone());
+        let t = Instant::now();
+        std::thread::scope(|s| {
+            let asks: Vec<_> = (0..6)
+                .map(|_| s.spawn(|| link.0.ask(Route::Messages)))
+                .collect();
+            for a in asks {
+                assert_eq!(a.join().unwrap().1, Decision::Unanswered);
+            }
+        });
+        // One after another they would take six times the bound.
+        assert!(t.elapsed() < bound * 3, "{:?}", t.elapsed());
+        assert_eq!(*host.1.lock().unwrap(), [1, 2, 3, 4, 5, 6]);
+    }
 
     /// Takes the first write (the `ready` frame), then blocks for ever, as a
     /// pipe whose reader has stopped reading.

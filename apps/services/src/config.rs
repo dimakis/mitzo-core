@@ -6,9 +6,12 @@
 //!   "database": "host=/path/to/socket-dir dbname=mitzo user=mitzo_services",
 //!   "feed_socket": "/path/to/gateway/feed.sock",
 //!   "services": [
-//!     {"name": "providers", "credential_file": "/path/service-credential"},
 //!     {"name": "pr-watch", "credential_file": "/path/service-credential"}
-//!   ]
+//!   ],
+//!   "provider": {
+//!     "kernel_socket": "/path/to/kerneld/kernel.sock",
+//!     "credential_file": "/path/provider-credential"
+//!   }
 //! }
 //! ```
 //!
@@ -27,17 +30,23 @@
 //!   connects there as `service:<name>`; the gateway's configuration decides
 //!   which sessions' state it receives. This process sends no command on it:
 //!   the feed refuses commands from every caller.
-//! - Each `credential_file` holds the credential the gateway's
-//!   `service_feed` configuration names for that service. It must be a
+//! - `provider`, which may be left out, makes this process run Mitzo's own
+//!   tools (`src/tools.rs`). It connects to the kernel's client socket as
+//!   `provider:mitzo`, with the credential `mitzo-kerneld credential add
+//!   provider:mitzo` made; `kerneld.json` must name `mitzo` in `providers`.
+//!   It is the named service `mitzo`, so no entry of `services` may have that
+//!   name.
+//! - Each `credential_file` of a service holds the credential the gateway's
+//!   `service_feed` configuration names for that service. Every one must be a
 //!   regular file of at most 4 KiB whose mode gives nobody but its owner any
 //!   right, and not a symbolic link. What is checked is the opened file, so
 //!   one swapped in at that path is checked too. The mode of the directory
 //!   that holds it, and access-control lists, are not checked: who may
-//!   replace the file is the directory's to say. It is a credential at the
-//!   gateway's feed, not at the kernel: this process has no kernel
-//!   credential and no field for one, and no field for a GitHub login of
-//!   any kind. The owner's kernel credential and his GitHub login belong to
-//!   the gateway, which is the point of there being two processes.
+//!   replace the file is the directory's to say. The one kernel credential
+//!   here is a provider's, which can answer the calls it is sent and command
+//!   no session. There is no field for the owner's, which the kernel refuses
+//!   under a provider's name, and none for a GitHub login of any kind. Both
+//!   belong to the gateway, which is the point of there being two processes.
 //! - Every path is absolute.
 
 use std::collections::BTreeMap;
@@ -51,6 +60,7 @@ use serde::Deserialize;
 
 use crate::service::Timing;
 use crate::store;
+use crate::tools;
 
 /// The checked configuration. Its `Debug` form leaves out every credential.
 pub struct Config {
@@ -60,8 +70,26 @@ pub struct Config {
     pub database: tokio_postgres::Config,
     /// The gateway's service feed socket.
     pub feed_socket: PathBuf,
-    /// The named services, by name.
+    /// The named services that follow the feed, each with its credential.
     pub services: BTreeMap<Name, String>,
+    /// The tool provider, if this process runs it.
+    pub provider: Option<Provider>,
+}
+
+/// How the tool provider reaches the kernel.
+pub struct Provider {
+    /// The kernel's client socket.
+    pub kernel_socket: PathBuf,
+    /// The provider's credential there.
+    pub credential: String,
+}
+
+impl std::fmt::Debug for Provider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Provider")
+            .field("kernel_socket", &self.kernel_socket)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -71,6 +99,15 @@ struct FileConfig {
     database: String,
     feed_socket: PathBuf,
     services: Vec<FileService>,
+    #[serde(default)]
+    provider: Option<FileProvider>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileProvider {
+    kernel_socket: PathBuf,
+    credential_file: PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,6 +124,7 @@ impl std::fmt::Debug for Config {
             .field("database", &"<redacted>")
             .field("feed_socket", &self.feed_socket)
             .field("services", &self.services.keys().collect::<Vec<_>>())
+            .field("provider", &self.provider)
             .finish()
     }
 }
@@ -118,11 +156,30 @@ fn check(f: &FileConfig) -> Result<Config, String> {
             return Err(format!("service {:?} is named twice", s.name));
         }
     }
+    let provider = match &f.provider {
+        None => None,
+        Some(p) => {
+            if !p.kernel_socket.is_absolute() {
+                return Err("provider: kernel_socket must be an absolute path".into());
+            }
+            if services.contains_key(&tools::provider_name()) {
+                return Err(format!(
+                    "service {:?} has the tool provider's name",
+                    tools::PROVIDER
+                ));
+            }
+            Some(Provider {
+                kernel_socket: p.kernel_socket.clone(),
+                credential: read_secret(&p.credential_file)?,
+            })
+        }
+    };
     Ok(Config {
         listen: f.listen,
         database: store::local_database(&f.database)?,
         feed_socket: f.feed_socket.clone(),
         services,
+        provider,
     })
 }
 

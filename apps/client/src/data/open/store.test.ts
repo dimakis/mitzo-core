@@ -91,6 +91,14 @@ describe('opening a chat', () => {
     expect(s.getState().manifests.state).toBe('loaded');
   });
 
+  it('names the open with a bare UUID, by which the gateway knows a chat opened here', async () => {
+    // `opened_in_app` in apps/gateway/src/chats.rs: any other form, and an
+    // empty chat a service writes in first would be listed as its run.
+    const s = createOpenStore({ fetchImpl: fetchImpl as typeof fetch, storage: null });
+    await s.getState().open(CHOICE);
+    expect(calls[0].body?.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  });
+
   it('opens with the choices as made, and no working copy without a repository', async () => {
     const s = store();
     expect(await s.getState().open(CHOICE)).toBe('7');

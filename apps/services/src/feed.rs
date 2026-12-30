@@ -62,9 +62,9 @@ use mitzo_client_transport::{Client, ClientError, SubscriptionMessage};
 use crate::service::Timing;
 use crate::store::Store;
 
-/// How one session reaches the feed: one Unix stream, connected afresh
-/// for each attempt. The default connects to the gateway's socket; a test
-/// hands over one end of a pair instead.
+/// How one session reaches the feed, or the kernel: one Unix stream,
+/// connected afresh for each attempt. The default connects to a socket; a
+/// test hands over one end of a pair instead.
 pub type Connect = Arc<dyn Fn() -> std::io::Result<UnixStream> + Send + Sync>;
 
 /// Everything one named service needs to follow the feed, apart from its
@@ -175,9 +175,9 @@ pub struct Status {
     /// Whether its thread is running. A refused or unreachable feed still
     /// leaves it running: it retries.
     pub running: bool,
-    /// The last cursor it applied, if any.
+    /// The last cursor it applied, if any. The tool provider has none.
     pub cursor: Option<Cursor>,
-    /// The last failure, if the feed session is not working.
+    /// The last failure, if its session is not working.
     pub last_error: Option<String>,
 }
 
@@ -192,12 +192,12 @@ impl Status {
     }
 }
 
-/// One connection to the feed, with a bound on each call.
+/// One connection to the feed, or to the kernel, with a bound on each call.
 ///
 /// The bound is not a read timeout on the socket: the client reads its
 /// whole connection on one thread, so a socket that times out would end a
 /// live subscription whenever the feed is quiet for that long.
-struct Link<'a> {
+pub(crate) struct Link<'a> {
     client: Client,
     /// The same connection, to cut it from another thread.
     control: UnixStream,
@@ -206,14 +206,18 @@ struct Link<'a> {
 }
 
 impl<'a> Link<'a> {
-    /// Connects to the feed.
-    fn connect(follower: &Follower, stop: &'a AtomicBool) -> std::io::Result<Self> {
-        let stream = (follower.connect)()?;
+    /// Connects.
+    pub(crate) fn connect(
+        connect: &Connect,
+        timing: Timing,
+        stop: &'a AtomicBool,
+    ) -> std::io::Result<Self> {
+        let stream = connect()?;
         let control = stream.try_clone()?;
         Ok(Link {
             client: Client::from_stream(stream)?,
             control,
-            timing: follower.timing,
+            timing,
             stop,
         })
     }
@@ -221,7 +225,7 @@ impl<'a> Link<'a> {
     /// Makes one call. The connection is cut if the call is not answered
     /// within `call_timeout`, or once `stop` is set; the call then fails as
     /// disconnected.
-    fn call<T>(
+    pub(crate) fn call<T>(
         &self,
         make: impl FnOnce(&Client) -> Result<T, ClientError>,
     ) -> Result<T, ClientError> {
@@ -337,7 +341,7 @@ pub fn run_session(
         on_event,
     };
     let mut after = session.load_cursor()?;
-    let link = Link::connect(follower, stop)
+    let link = Link::connect(&follower.connect, follower.timing, stop)
         .map_err(|e| FeedFailure::Unavailable(format!("connect: {e}")))?;
     link.call(|c| {
         c.authenticate(
