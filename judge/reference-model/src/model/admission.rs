@@ -28,8 +28,12 @@ pub struct Envelope {
     pub session: Option<String>,
     /// The session revision the message names, if it names one.
     pub revision: Option<u64>,
-    /// The policy revision a submit or a steer names, if it names one.
+    /// The policy revision a submit, a steer, or a change of mode or of the
+    /// overrides names, if it names one.
     pub policy: Option<u64>,
+    /// The session revision the sender knew, for a revocation and a change
+    /// of mode or overrides, which do not name it. Only planted bugs look.
+    pub knew: Option<u64>,
 }
 
 /// A client's connection.
@@ -127,8 +131,16 @@ impl Model {
         let policy = envelope
             .policy
             .is_some_and(|r| r != session.policy_revision)
-            && !self.has(Fault::OldPolicyAccepted);
-        revision || policy
+            && !self.has(Fault::OldPolicyAccepted)
+            && !(envelope.knew.is_some() && self.has(Fault::PolicyChangeNamesNothing));
+        // Revision 23: neither a revocation nor a policy change names the
+        // session revision.
+        let wrongly = envelope.knew.is_some_and(|r| r != session.revision)
+            && self.has(match envelope.policy {
+                None => Fault::RevocationNamesRevision,
+                Some(_) => Fault::PolicyChangeNamesRevision,
+            });
+        revision || policy || wrongly
     }
 
     /// What the deduplication records hold for the command's ID in its
@@ -177,6 +189,12 @@ impl Model {
     /// Whether a command ID fits the schema.
     pub fn id_fits(&self, id: &str) -> bool {
         id.len() <= MAX_ID || self.has(Fault::LongIdAccepted)
+    }
+
+    /// Step 2: whether a change of mode or of the overrides fits the schema
+    /// when it names no policy revision (step 6: "it must name one").
+    pub fn policy_may_be_left_out(&self) -> bool {
+        self.has(Fault::PolicyRevisionOptional)
     }
 
     /// Step 2: a message that does not fit the schema. Nothing else changes,
