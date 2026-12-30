@@ -1,0 +1,48 @@
+format = 1
+id = "w1a-reasons-in-order"
+row = "W1a"
+title = "The first reason that applies is given: too_large, then limit, then capacity"
+
+[[step]]
+action = "config"
+input = { writes_per_hour = 1 }
+
+[[step]]
+action = "start"
+input = { mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2", mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", size = 134217729, push = ["create refs/heads/topic"] }
+expect = { reply = "no too_large" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/heads/topic"] }
+expect = { reply = "no limit" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", session = "s2", push = ["create refs/heads/topic"] }
+expect = { reply = "no capacity" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }

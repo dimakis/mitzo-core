@@ -1,0 +1,42 @@
+format = 1
+id = "w1a-operations-in-flight"
+row = "W1a"
+title = "Writes and tool calls count together against the session's operations in flight"
+
+[[step]]
+action = "config"
+input = { max_in_flight = 2 }
+
+[[step]]
+action = "start"
+input = { mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/heads/topic"] }
+expect = { reply = "no limit" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Read" }
+expect = { sent = ["harness deny c2 hook limit"] }
+
+[[step]]
+action = "approval.reject"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["harness deny c1 hook approver"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }

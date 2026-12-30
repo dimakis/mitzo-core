@@ -1,0 +1,80 @@
+format = 1
+id = "pol-r-pr-write"
+row = "POL-R-pr-write"
+title = "A write to the agent's own pull request asks in Ask and Agent and is allowed in Auto"
+
+[[step]]
+action = "start"
+input = { mode = "ask", grant = { app = "write" } }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2", mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "start"
+input = { session = "s3", turn = "t3", mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "comment" }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", session = "s2", operation = "comment" }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w3", session = "s3", operation = "comment" }
+expect = { reply = "held", sent = ["relay release w3 binding=same"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w4", session = "s3", operation = "reply" }
+expect = { reply = "held", sent = ["relay release w4 binding=same"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w5", session = "s3", operation = "resolve_thread" }
+expect = { reply = "held", sent = ["relay release w5 binding=same"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w6", session = "s3", operation = "unresolve_thread" }
+expect = { reply = "held", sent = ["relay release w6 binding=same"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w7", session = "s3", operation = "edit" }
+expect = { reply = "held", sent = ["relay release w7 binding=same"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w8", session = "s3", operation = "mark_ready" }
+expect = { reply = "held", sent = ["relay release w8 binding=same"] }
+
+[[step]]
+action = "observe.records"
+expect = { records = [
+  "op.awaiting_approval w1",
+  "op.awaiting_approval w2",
+  "op.dispatching w3",
+  "op.dispatching w4",
+  "op.dispatching w5",
+  "op.dispatching w6",
+  "op.dispatching w7",
+  "op.dispatching w8",
+  "op.proposed w1 class=R-pr-write repository=app operation=comment author=agent turn=t1",
+  "op.proposed w2 class=R-pr-write repository=app operation=comment author=agent turn=t2",
+  "op.proposed w3 class=R-pr-write repository=app operation=comment author=agent turn=t3",
+  "op.proposed w4 class=R-pr-write repository=app operation=reply author=agent turn=t3",
+  "op.proposed w5 class=R-pr-write repository=app operation=resolve_thread author=agent turn=t3",
+  "op.proposed w6 class=R-pr-write repository=app operation=unresolve_thread author=agent turn=t3",
+  "op.proposed w7 class=R-pr-write repository=app operation=edit author=agent turn=t3",
+  "op.proposed w8 class=R-pr-write repository=app operation=mark_ready author=agent turn=t3",
+] }
