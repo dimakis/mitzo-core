@@ -62,14 +62,27 @@
 //! The admitted Claude Code plan passes no setting sources, and admission
 //! suite 6 requires that a workspace `CLAUDE.md` never reaches the model,
 //! so it is not loaded from here either. The session can still read such a
-//! file with its own tools, like any file in its workspace.
+//! file with its own tools, like any file in its workspace, and its
+//! instructions can tell it to.
+//!
+//! ## A session's instructions
+//!
+//! A session's open names its instructions by digest, the kernel records
+//! that digest (`session.opening`) and gives it to every launch, and
+//! [`Program::argv_for`] has the arguments that deliver the text it names.
+//! So what the log says a session was told is what its harness was told, at
+//! its first launch and at every reopen. A digest with no text here launches
+//! with [`Program::argv`], and the launcher says so
+//! (`instructions_unknown`).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use mitzo_kernel::ids::{InstanceNo, SessionId};
 use mitzo_kernel::ports::{ContainOutcome, CredentialBlock};
+use mitzo_kernel::record::Digest;
 
 #[cfg(target_os = "macos")]
 mod mac;
@@ -89,6 +102,10 @@ pub struct Program {
     /// resolves it (symlinks included), because Seatbelt matches resolved
     /// paths.
     pub argv: Vec<String>,
+    /// The program and its arguments for a session that has instructions of
+    /// its own, by their digest (see the crate documentation). The same
+    /// program as `argv`, only told more.
+    pub argv_for: BTreeMap<Digest, Vec<String>>,
     /// Extra environment. The launcher sets `HOME`, `TMPDIR`,
     /// `CLAUDE_CODE_TMPDIR`, the git system-config switches and the relay
     /// client variables (`ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY`) itself;
@@ -288,12 +305,29 @@ pub fn start_dir(write_roots: &[PathBuf]) -> StartDir {
     }
 }
 
-/// Checks a program before any launch: an absolute `argv[0]` and no
-/// reserved environment variable.
+impl Program {
+    /// The arguments for a session whose open named `instructions`, and
+    /// whether that digest is one this program can deliver: the digest of no
+    /// text, or one of [`argv_for`](Self::argv_for).
+    pub fn argv_with(&self, instructions: &Digest) -> (&[String], bool) {
+        match self.argv_for.get(instructions) {
+            Some(argv) => (argv, true),
+            None => (&self.argv, *instructions == Digest::of(b"")),
+        }
+    }
+}
+
+/// Checks a program before any launch: an absolute `argv[0]`, the same one
+/// whatever a session's instructions, and no reserved environment variable.
 pub fn check_program(p: &Program) -> Result<(), ConfigError> {
     match p.argv.first() {
         Some(a) if std::path::Path::new(a).is_absolute() => {}
         _ => return Err(ConfigError::Invalid("argv[0] must be absolute".into())),
+    }
+    if p.argv_for.values().any(|a| a.first() != p.argv.first()) {
+        return Err(ConfigError::Invalid(
+            "argv_for names another program than argv".into(),
+        ));
     }
     if let Some((k, _)) = p
         .env
@@ -312,6 +346,7 @@ mod tests {
     fn program(argv0: &str, env: &[(&str, &str)]) -> Program {
         Program {
             argv: vec![argv0.into()],
+            argv_for: BTreeMap::new(),
             env: env
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -399,5 +434,29 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_sessions_instructions_choose_its_arguments_and_never_its_program() {
+        let told = Digest::of(b"told");
+        let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let p = Program {
+            argv_for: BTreeMap::from([(told, argv(&["/bin/cat", "--told"]))]),
+            ..program("/bin/cat", &[])
+        };
+        check_program(&p).unwrap();
+        assert_eq!(
+            p.argv_with(&told),
+            (&argv(&["/bin/cat", "--told"])[..], true)
+        );
+        let plain = argv(&["/bin/cat"]);
+        assert_eq!(p.argv_with(&Digest::of(b"")), (&plain[..], true));
+        assert_eq!(p.argv_with(&Digest::of(b"other")), (&plain[..], false));
+
+        let other = Program {
+            argv_for: BTreeMap::from([(told, argv(&["/bin/sh", "--told"]))]),
+            ..p
+        };
+        assert!(check_program(&other).is_err(), "another program");
     }
 }

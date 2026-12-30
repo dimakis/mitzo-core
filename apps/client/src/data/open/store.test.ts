@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSession } from '../store';
 import {
@@ -7,6 +10,7 @@ import {
   harnessKey,
   lacks,
   NO_INSTRUCTIONS,
+  WORKING_COPY_INSTRUCTIONS,
   type OpenChoice,
 } from './store';
 import { ACCOUNTS, CLAUDE, CODEX, json, opened } from './test-fixtures';
@@ -87,6 +91,14 @@ describe('opening a chat', () => {
     expect(s.getState().manifests.state).toBe('loaded');
   });
 
+  it('names the open with a bare UUID, by which the gateway knows a chat opened here', async () => {
+    // `opened_in_app` in apps/gateway/src/chats.rs: any other form, and an
+    // empty chat a service writes in first would be listed as its run.
+    const s = createOpenStore({ fetchImpl: fetchImpl as typeof fetch, storage: null });
+    await s.getState().open(CHOICE);
+    expect(calls[0].body?.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  });
+
   it('opens with the choices as made, and no working copy without a repository', async () => {
     const s = store();
     expect(await s.getState().open(CHOICE)).toBe('7');
@@ -119,11 +131,22 @@ describe('opening a chat', () => {
     const copyCalls = calls.filter((c) => c.url === '/api/working-copies');
     expect(copyCalls).toHaveLength(2);
     expect(copyCalls[0].body?.request).not.toEqual(copyCalls[1].body?.request);
-    const roots = calls
+    const configs = calls
       .filter((c) => c.url === '/api/command')
-      .map((c) => (c.body?.command as { config: { write_roots: string[] } }).config.write_roots);
-    expect(roots).toEqual([[`/copies/project--id-1`], [`/copies/project--id-3`]]);
-    expect(roots[0]).not.toEqual(roots[1]);
+      .map(
+        (c) =>
+          (c.body?.command as { config: { write_roots: string[]; instructions: string } }).config,
+      );
+    expect(configs.map((c) => c.write_roots)).toEqual([
+      [`/copies/project--id-1`],
+      [`/copies/project--id-3`],
+    ]);
+    // Each is told to read its repository's instructions (mvp.md line 3.3c).
+    expect(configs.map((c) => c.instructions)).toEqual([
+      WORKING_COPY_INSTRUCTIONS.digest,
+      WORKING_COPY_INSTRUCTIONS.digest,
+    ]);
+    expect(configs[0].write_roots).not.toEqual(configs[1].write_roots);
   });
 
   it('shows the kernel’s refusal of the open, and keeps nothing as opened', async () => {
@@ -287,5 +310,20 @@ describe('an attempt’s lifetime', () => {
     await s.getState().open(CHOICE);
     s.getState().fresh();
     expect(s.getState().attempt?.state).toBe('uncertain');
+  });
+});
+
+describe('the working-copy instructions', () => {
+  // Tests run from apps/client (the vitest root); the repository is two up.
+  const daemon = readFileSync(
+    resolve(process.cwd(), '../../crates/kerneld/src/working-copy-instructions.txt'),
+    'utf8',
+  ).trimEnd();
+  const sha256 = (text: string) => `sha256:${createHash('sha256').update(text).digest('hex')}`;
+
+  it("are the daemon's text, under the digest the daemon knows it by", () => {
+    expect(WORKING_COPY_INSTRUCTIONS.text).toBe(daemon);
+    expect(WORKING_COPY_INSTRUCTIONS.digest).toBe(sha256(daemon));
+    expect(NO_INSTRUCTIONS).toBe(sha256(''));
   });
 });

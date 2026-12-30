@@ -491,6 +491,11 @@ service is cut over to it (section 9, slices 28 to 30).
   names the revision in its answer. It is allowed in every mode.
 - **If no publication can be verified**, opening a session says so, and the
   owner chooses whether to open without it. It is never silently empty.
+- **A chat with a working copy is told to read its repository's
+  `AGENTS.md` and `CLAUDE.md` first**, in one fixed line of its
+  instructions (`crates/kerneld/src/working-copy-instructions.txt`). The
+  model reads the files itself, inside its sandbox: nothing loads them for
+  it, and the application does not read the working copy.
 
 Saving drafts and capturing notes into the knowledge store are writes, are
 not in the prototype, and are named in section 8's order. Where knowledge
@@ -1218,6 +1223,10 @@ usage, what it may do, history) and the run page. The gateway is a client of
 the orchestrator. It reads run events from a cursor and sends the owner's
 commands, and keeps no run state. The orchestrator's "needs the owner" items
 appear in Needs you.
+
+Until the orchestrator exists, the tab lists the background runs the kernel
+has: sessions a service writes in and the owner does not
+([mvp.md](mvp.md), line 6.1a, has the rule). They are not in the chat list.
 
 This tab needs nothing from the kernel, so it can be the first part of the
 new application that the owner uses. Where it is built first is a question
