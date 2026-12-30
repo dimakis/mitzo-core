@@ -40,7 +40,8 @@ use mitzo_kernel::ids::{InstanceNo, SessionId};
 use mitzo_kernel::ports::{CredentialProfile, Custodian, IssueRequest};
 use mitzo_kerneld::custodian::FileCustodian;
 use mitzo_kerneld::session::{HarnessSection, RelaySection, relay_setup};
-use mitzo_relay::{MemoryLog, Relay, StandIn};
+use mitzo_relay::control::LocalBudget;
+use mitzo_relay::{HostLink, MemoryLog, Relay, StandIn};
 use mitzo_session_harness::{StubUpstream, messages_responder};
 
 const BIN: &str = env!("CARGO_BIN_EXE_mitzo-kerneld");
@@ -145,7 +146,7 @@ fn rig() -> Rig {
     let relay = RelaySection {
         base_url: format!("https://localhost:{}", stub.addr().port()),
         ca_pem: Some(ca),
-        budget: 8,
+        budget: None,
     };
     Rig {
         data: data.path().to_owned(),
@@ -184,7 +185,8 @@ fn an_enrolled_claude_account_reaches_the_upstream_only_through_the_sessions_rel
     let stand_in = StandIn::generate().unwrap();
     let presented = stand_in.expose().to_owned();
     let setup = relay_setup(&r.relay, &r.harness).expect("the relay setup is built");
-    let config = setup("model-path", stand_in, &[block]).expect("the relay is configured");
+    let host = HostLink::embedded(Arc::new(LocalBudget::new(8)));
+    let config = setup("model-path", stand_in, &[block], host).expect("the relay is configured");
     let log = Arc::new(MemoryLog::default());
     let relay = Relay::bind(config, log.clone())
         .expect("the relay binds")
@@ -305,5 +307,6 @@ fn an_unexpired_enrolment_with_an_expiry_is_issued_with_it() {
     let block = FileCustodian::system(&r.data).issue(&request()).unwrap();
     assert_eq!(block.expiry, Some(u64::try_from(later).unwrap()));
     let setup = relay_setup(&r.relay, &r.harness).unwrap();
-    assert!(setup("model-path", StandIn::generate().unwrap(), &[block]).is_ok());
+    let host = HostLink::embedded(Arc::new(LocalBudget::new(0)));
+    assert!(setup("model-path", StandIn::generate().unwrap(), &[block], host).is_ok());
 }

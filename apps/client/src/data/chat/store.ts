@@ -21,6 +21,7 @@ import {
   parseSessionRead,
   type ChatSession,
   type Chats,
+  type Mode,
   type SessionRead,
 } from './model';
 import {
@@ -669,6 +670,48 @@ export function createChatStore(deps: ChatDeps = {}) {
       return {
         envelope: { id: newId(), owner: kernel.owner, generation: kernel.generation, command },
       };
+    }
+
+    /**
+     * The policy revision a change of mode names: that of the mode the owner
+     * was shown. The open chat's own copy has it once a policy change is in
+     * its events, and otherwise the list's copy has it from its read. If
+     * neither does, the session is read first. If that copy or read shows
+     * another mode than the one shown, the owner chose from an old screen,
+     * and the change is refused here as the kernel would refuse it.
+     */
+    async function policyShown(session: string, shown: Mode): Promise<number | Refusal> {
+      const known = [chatOf(session)?.view, get().sessions[session]?.view].find(
+        (v) => v?.policy_revision !== undefined,
+      );
+      let view = known;
+      if (!view) {
+        const r = await gateway.session(session);
+        if (!r.ok) {
+          console.warn('[mitzo] session read failed', {
+            stage: 'mode_change_read',
+            source: r.refusal.source,
+            code: r.refusal.code,
+            session,
+          });
+          if (loginGone(r.refusal)) useSession.getState().loginEnded(r.refusal);
+          return r.refusal;
+        }
+        const read = parseSessionRead(r.value.value);
+        if (!read || read.view.session !== session) {
+          console.warn('[mitzo] unreadable session read', {
+            stage: 'mode_change_read',
+            code: 'unexpected_answer',
+            session,
+          });
+          return { source: 'network', code: 'unexpected_answer' };
+        }
+        view = read.view;
+      }
+      if (view.policy_revision === undefined || view.mode !== shown) {
+        return { source: 'command', code: 'stale' };
+      }
+      return view.policy_revision;
     }
 
     async function run(key: string, command: CommandEnvelope['command']): Promise<boolean> {
@@ -1542,7 +1585,12 @@ export function createChatStore(deps: ChatDeps = {}) {
           setAction(key, { state: 'refused', refusal: { source: 'read', code: 'unknown_session' } });
           return false;
         }
-        return run(key, { method: 'session.set_mode', session, expect: v.session_revision, mode });
+        const policy = await policyShown(session, v.mode);
+        if (typeof policy !== 'number') {
+          setAction(key, { state: 'refused', refusal: policy });
+          return false;
+        }
+        return run(key, { method: 'session.set_mode', session, expect_policy: policy, mode });
       },
 
       async close(session) {

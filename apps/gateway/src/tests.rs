@@ -1098,6 +1098,7 @@ mod needs_you;
 
 // ----- The real kernel (docs/app.md section 9, slice 12) -----
 
+mod accounts;
 mod backends;
 mod real_kernel;
 

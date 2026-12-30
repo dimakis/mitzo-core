@@ -1,5 +1,5 @@
 // The phone's tabs (docs/app.md section 4.1): Needs you first, carrying a
-// count, then Chats and Work. Pipelines joins when it is built.
+// count, then Chats, Work and Pipelines.
 
 import { NavLink } from 'react-router-dom';
 import { needsYouCount, useNeedsYou } from '../data/needs-you/store';
@@ -22,6 +22,9 @@ export function TabBar() {
       </NavLink>
       <NavLink to="/work" className="tab-bar-tab">
         Work
+      </NavLink>
+      <NavLink to="/pipelines" className="tab-bar-tab">
+        Pipelines
       </NavLink>
     </nav>
   );

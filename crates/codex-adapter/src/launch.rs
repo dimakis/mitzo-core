@@ -8,14 +8,15 @@
 //! |---|---|
 //! | Program | `codex app-server --strict-config`, stdio. No socket, no daemon. |
 //! | Codex home | `CODEX_HOME` is the session's configuration directory ([`mitzo_harness::SessionDirs::config`]), never the account's. |
-//! | Configuration | One generated [`CONFIG_TOML`] ([`config_toml`]): the custom provider [`PROVIDER`] at the relay, its key read from the stand-in variable ([`RelayDelivery::codex`]), wire API `responses`; the gate settings; every feature in [`FEATURES_OFF`] off, the update check and analytics off; `skills.include_instructions = false`; memories left off (the default). |
+//! | Configuration | One generated [`CONFIG_TOML`] ([`config_toml`]): the custom provider [`PROVIDER`] at the relay, its key read from the stand-in variable ([`RelayDelivery::codex`]), wire API `responses`; the gate settings; every feature in [`FEATURES_OFF`] off, sub-agents, web search, the update check and analytics off; `skills.include_instructions = false`; memories left off (the default). |
+//! | Waiting for the owner | Codex lets a script in its `exec` tool run for [`EXEC_YIELD_MS`] before it goes on without it, and in-band tools are not offered inside `exec` at all. |
 //! | Hooks | An empty [`HOOKS_JSON`] ([`EMPTY_HOOKS`]). |
 //! | Gate settings | [`crate::APPROVAL_POLICY`] and [`SANDBOX`], sent and checked on every `thread/start` and `thread/resume` by the adapter. The sandbox is in the configuration as well; the policy cannot be: 0.171.0 does not start with `approval_policy = "untrusted"` in it (observed on the pinned binary). |
 //! | Instruction files | `project_doc_max_bytes = 0`, so no `AGENTS.md` of the workspace, or above it, reaches the prompt. It does not cover the Codex home's own, which [`crate::home`] removes. |
 //! | Session instructions | [`LaunchPlan::instructions`], sent as `developerInstructions` on the thread request. |
 //! | Resume | [`LaunchPlan::resume`]: `thread/resume` of the saved thread, with the gate settings. |
 //! | Environment | Built from nothing: `PATH`, `HOME`, `TMPDIR`, `CODEX_HOME` and the stand-in variable. |
-//! | Tools | Shell is [`TOOL_COMMAND`]; write and edit are [`TOOL_FILE_CHANGE`]; in-band tools are dynamic tools under their own names. Codex has no read tool (the model reads through shell) and no sub-agent tool in this plan (`multi_agent` off), so a manifest listing either is refused. |
+//! | Tools | Shell is [`TOOL_COMMAND`]; write and edit are [`TOOL_FILE_CHANGE`]; in-band tools are dynamic tools under their own names, in the namespace [`IN_BAND_NAMESPACE`]. Codex has no read tool (the model reads through shell) and no sub-agent tool in this plan (`agents.enabled` off), so a manifest listing either is refused. [`OFFERED_TOOLS`] is every tool Codex's model is then offered. |
 //!
 //! Before **every** launch, [`HarnessLauncher::prepare`] makes the Codex
 //! home what the plan says ([`crate::home`]): the plan's files written
@@ -34,7 +35,7 @@ use mitzo_harness::{
 };
 
 use crate::CodexAdapter;
-use crate::protocol::{SANDBOX, TOOL_COMMAND, TOOL_FILE_CHANGE};
+use crate::protocol::{IN_BAND_NAMESPACE, SANDBOX, TOOL_COMMAND, TOOL_FILE_CHANGE};
 use mitzo_codex_protocol::CODEX_CLI_VERSION;
 
 /// The custom model provider's ID in the generated configuration.
@@ -47,8 +48,13 @@ pub const HOOKS_JSON: &str = "hooks.json";
 pub const EMPTY_HOOKS: &str = "{\"hooks\": {}}\n";
 /// The features the configuration turns off. With these off, Codex made no
 /// request but the model call \[capture\]; with defaults it tried three other
-/// hosts. `multi_agent` is the captured spelling; 0.171.0 warns that it is
-/// deprecated, and its replacement is not yet captured.
+/// hosts.
+///
+/// `multi_agent` alone does not turn sub-agents off. In 0.171.0 it is
+/// deprecated and covers only the first version of that feature, while Codex's
+/// model catalogue gives most models the second; [`config_toml`] also sets
+/// `agents.enabled = false`, which removes both \[observed\]. `sleep_tool` let
+/// the model hold a turn for up to twelve hours.
 pub const FEATURES_OFF: &[&str] = &[
     "plugins",
     "apps",
@@ -62,6 +68,68 @@ pub const FEATURES_OFF: &[&str] = &[
     "computer_use",
     "browser_use",
     "api_key_model_discovery",
+    "sleep_tool",
+];
+
+/// How long a script in `exec` may run before Codex tells the model that it is
+/// still running, in milliseconds: one day.
+///
+/// The time an approval waits for the owner counts. Codex holds the model
+/// while a command or a patch is waiting, but at its own 30 seconds it then
+/// tells the model, just as the approved call starts, that the script is still
+/// running, and the model can end its turn or the script before there is a
+/// result \[observed\]. The kernel stops a session whose turn ended with an
+/// approved call unreported. So this must be longer than an approval may wait,
+/// which is one hour by the kernel's default, and a script can wait for
+/// several in turn; one day leaves room for that.
+///
+/// The model does not wait longer for a slow command, which has a yield of
+/// its own inside the script, and a stop is not delayed: an interrupt ends the
+/// turn at once \[observed\]. It can leave a running command behind, with this
+/// or without it; the kernel stops the instance for that, and containment ends
+/// the command.
+///
+/// It holds only while no steer is sent: one ends the wait of a running script
+/// at once \[observed\], so the descriptor claims no steering.
+///
+/// It is a default. The model can ask for less, script by script, so a call
+/// can still be dropped while it is open; the adapter reports each one as
+/// withdrawn.
+pub const EXEC_YIELD_MS: u64 = 86_400_000;
+
+/// Every tool Codex 0.171.0 offers a model under this plan, by its own name,
+/// besides the session's in-band tools, which are in [`IN_BAND_NAMESPACE`] and
+/// not inside `exec`. Codex's model catalogue decides which
+/// of them a model gets, so no model is offered all of them. A test against
+/// the pinned binary fails on any tool that is not listed here, because a
+/// setting that turned a tool off can stop doing so in a new build without an
+/// error, and a new build can offer a new tool.
+///
+/// | Tool | What stands between its call and an effect |
+/// |---|---|
+/// | `exec_command` | A command approval |
+/// | `apply_patch` | A file-change approval |
+/// | `exec`, `wait` | They run the model's JavaScript, which has no file or network access of its own. A command or a patch it makes comes to the adapter as it would without `exec`, but under an ID Codex makes up, not the model's call ID \[observed\] |
+/// | `write_stdin` | Codex refuses to write to a command that was started without a terminal \[observed\], and the version 1 profile names no terminal device a session may open. Whether a write to a terminal would ask first is not known |
+/// | `view_image` | **No approval** \[observed\]. It reads an image file the profile lets the session read; the relay refuses a request that carries an image |
+/// | `list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource` | Nothing to reach: the plan configures no MCP server |
+/// | `request_user_input` | A request the adapter refuses |
+/// | `request_user_input_async`, `send_message_to_user_async` | Nothing to approve: text for the user |
+/// | `clock__curr_time` | Nothing to approve: the time |
+pub const OFFERED_TOOLS: &[&str] = &[
+    "apply_patch",
+    "clock__curr_time",
+    "exec",
+    "exec_command",
+    "list_mcp_resource_templates",
+    "list_mcp_resources",
+    "read_mcp_resource",
+    "request_user_input",
+    "request_user_input_async",
+    "send_message_to_user_async",
+    "view_image",
+    "wait",
+    "write_stdin",
 ];
 
 /// What Codex 0.171.0 can do, as the kernel relies on it (harness design
@@ -72,15 +140,20 @@ pub static DESCRIPTOR: HarnessDescriptor = HarnessDescriptor {
     version: CODEX_CLI_VERSION,
     model_api: ModelApi::OpenAiResponses,
     capabilities: Capabilities {
-        // `turn/steer` [capture]; suite 4 for Codex is slice C5.
-        steer: true,
+        // Codex takes one (`turn/steer`) [capture], but none may be sent. A
+        // steer ends the wait of a running script at once [observed]: Codex
+        // tells the model that the script is still running, whatever its yield
+        // time, so an approved command can go on past the end of its turn.
+        // Suite 4's steering checks fail, and until they pass a Codex
+        // manifest declares steering off (section 4.5).
+        steer: false,
         // Its answer comes back at once [capture].
         steer_answered: true,
         // `thread/resume` [capture]; suite 4 for Codex is slice C5.
         native_resume: true,
         // Not shown.
         resume_across_accounts: false,
-        // `multi_agent` is off in this plan.
+        // `agents.enabled` is off in this plan.
         sub_agents: false,
         // Dynamic tools [capture].
         in_band_tools: true,
@@ -270,6 +343,9 @@ pub fn config_toml(model: &str, relay: &str, stand_in_var: &str) -> String {
         format!("sandbox_mode = {}", s(SANDBOX)),
         "check_for_update_on_startup = false".to_string(),
         "project_doc_max_bytes = 0".to_string(),
+        // Codex offers the provider's own search to some models otherwise,
+        // and the relay refuses every request that declares it.
+        "web_search = \"disabled\"".to_string(),
         String::new(),
         format!("[model_providers.{PROVIDER}]"),
         format!("name = {}", s(PROVIDER)),
@@ -285,10 +361,17 @@ pub fn config_toml(model: &str, relay: &str, stand_in_var: &str) -> String {
         "[analytics]".to_string(),
         "enabled = false".to_string(),
         String::new(),
+        "[agents]".to_string(),
+        "enabled = false".to_string(),
+        String::new(),
         "[features]".to_string(),
     ];
     lines.extend(FEATURES_OFF.iter().map(|f| format!("{f} = false")));
     lines.extend([
+        String::new(),
+        "[features.code_mode]".to_string(),
+        format!("default_exec_yield_time_ms = {EXEC_YIELD_MS}"),
+        format!("direct_only_tool_namespaces = [{}]", s(IN_BAND_NAMESPACE)),
         String::new(),
         "[skills]".to_string(),
         "include_instructions = false".to_string(),
@@ -474,6 +557,7 @@ model_provider = \"mitzo-relay\"
 sandbox_mode = \"danger-full-access\"
 check_for_update_on_startup = false
 project_doc_max_bytes = 0
+web_search = \"disabled\"
 
 [model_providers.mitzo-relay]
 name = \"mitzo-relay\"
@@ -484,6 +568,9 @@ request_max_retries = 1
 stream_max_retries = 1
 
 [analytics]
+enabled = false
+
+[agents]
 enabled = false
 
 [features]
@@ -499,6 +586,11 @@ multi_agent = false
 computer_use = false
 browser_use = false
 api_key_model_discovery = false
+sleep_tool = false
+
+[features.code_mode]
+default_exec_yield_time_ms = 86400000
+direct_only_tool_namespaces = [\"mitzo\"]
 
 [skills]
 include_instructions = false
@@ -678,5 +770,6 @@ include_instructions = false
         assert!(!DESCRIPTOR.capabilities.gate_hook);
         assert!(!DESCRIPTOR.capabilities.interrupt_stops_tools);
         assert!(!DESCRIPTOR.capabilities.sub_agents);
+        assert!(!DESCRIPTOR.capabilities.steer);
     }
 }

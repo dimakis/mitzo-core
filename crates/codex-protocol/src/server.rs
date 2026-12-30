@@ -248,6 +248,13 @@ pub struct DynamicToolCallParams {
     pub thread_id: String,
     pub turn_id: String,
     pub call_id: String,
+    /// The namespace the host declared the tool in; `null` for a bare one.
+    #[serde(
+        default,
+        deserialize_with = "optional_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub namespace: Option<Option<String>>,
     pub tool: String,
     pub arguments: Value,
     #[serde(flatten)]

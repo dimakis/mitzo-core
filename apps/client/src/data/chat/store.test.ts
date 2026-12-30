@@ -2,7 +2,13 @@ import { act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Gateway, Result } from '../gateway';
 import { useSession } from '../store';
-import { createChatStore, isAfter, actionKey, type ChatDeps } from './store';
+import {
+  createChatStore,
+  isAfter,
+  actionKey,
+  type ChatDeps,
+  type CommandEnvelope,
+} from './store';
 import { sendAgainId } from './outbox';
 import {
   FakeOutbox,
@@ -1369,5 +1375,95 @@ describe('an open chat', () => {
       state: 'refused',
       refusal: { source: 'read', code: 'unknown_session' },
     });
+  });
+});
+
+describe('what a change of mode names', () => {
+  const modeSent = () => {
+    const sent: CommandEnvelope['command'][] = [];
+    const command: CommandFn = async (envelope) => {
+      sent.push((envelope as CommandEnvelope).command);
+      return { ok: true, value: { answer: 'admitted', receipt: {} } };
+    };
+    return { sent, command };
+  };
+
+  it('names the policy revision of the mode shown, which a turn does not move', async () => {
+    const { sent, command } = modeSent();
+    const s = script('7', 40, 5);
+    const { store, asked } = listed(
+      [wireView('7', { policy_revision: 4, mode: 'auto' })],
+      'c1.40.0',
+      {},
+      command,
+    );
+    await follow(store);
+    FakeSource.latest().send(
+      s.ev('turn.waiting', prompt(TURN_1, 'Go')),
+      s.ev('turn.started', prompt(TURN_1, 'Go')),
+    );
+    await settle();
+    expect(store.getState().sessions['7'].view.session_revision).toBe(7);
+    asked.length = 0;
+    expect(await store.getState().setMode('7', 'ask')).toBe(true);
+    expect(sent).toEqual([
+      { method: 'session.set_mode', session: '7', expect_policy: 4, mode: 'ask' },
+    ]);
+    expect(asked).toEqual([]);
+
+    // Each policy change carries the new one.
+    FakeSource.latest().send(
+      s.ev('session.mode_changed', { mode: 'ask', policy_revision: 5 }),
+      s.ev('session.overrides_changed', { tools: ['search'], policy_revision: 6 }),
+    );
+    await settle();
+    await store.getState().setMode('7', 'agent');
+    expect(sent[1]).toMatchObject({ expect_policy: 6, mode: 'agent' });
+  });
+
+  it('reads the session first when a revocation moved it without saying to what', async () => {
+    const { sent, command } = modeSent();
+    const s = script('7', 40, 5);
+    const { store, asked } = listed(
+      [wireView('7')],
+      'c1.40.0',
+      { '7': [readOf('c1.41.0', wireView('7', { policy_revision: 2 }))] },
+      command,
+    );
+    await follow(store);
+    FakeSource.latest().send(s.ev('grant.revoked', { cause: 'owner' }));
+    await settle();
+    expect(store.getState().sessions['7'].view.policy_revision).toBeUndefined();
+    expect(await store.getState().setMode('7', 'ask')).toBe(true);
+    expect(asked).toEqual(['7']);
+    expect(sent).toEqual([
+      { method: 'session.set_mode', session: '7', expect_policy: 2, mode: 'ask' },
+    ]);
+  });
+
+  it('sends nothing when that read shows another mode than the screen, or fails', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { sent, command } = modeSent();
+    const s = script('7', 40, 5);
+    const { store } = listed(
+      [wireView('7')],
+      'c1.40.0',
+      { '7': [readOf('c1.42.0', wireView('7', { mode: 'ask', policy_revision: 3 }))] },
+      command,
+    );
+    await follow(store);
+    FakeSource.latest().send(s.ev('grant.revoked', { cause: 'owner' }));
+    await settle();
+    const refusal = () => {
+      const a = store.getState().actions[actionKey.mode('7')];
+      return a?.state === 'refused' ? a.refusal : undefined;
+    };
+    // The screen showed Agent; the kernel is in Ask, set from elsewhere.
+    expect(await store.getState().setMode('7', 'auto')).toBe(false);
+    expect(refusal()).toEqual({ source: 'command', code: 'stale' });
+    // The next read is not answered.
+    expect(await store.getState().setMode('7', 'auto')).toBe(false);
+    expect(refusal()).toEqual({ source: 'network', code: 'unreachable' });
+    expect(sent).toEqual([]);
   });
 });

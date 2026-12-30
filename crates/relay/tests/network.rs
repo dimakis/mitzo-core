@@ -3,12 +3,17 @@
 //! untouched, against `git http-backend` behind a stub that answers as
 //! `github.com`. No real GitHub and no model calls.
 
+mod github;
+
 use base64::Engine;
+use github::{auth, read_request};
 use mitzo_crypto_provider::rcgen;
-use mitzo_relay::network::{GithubProfile, NetworkConfig, NetworkHandle, NetworkRelay};
+use mitzo_relay::network::{
+    GithubProfile, GrantedRepository, NetworkConfig, NetworkHandle, NetworkRelay,
+};
 use mitzo_relay::{AccessLog, Credential, CredentialKind, MemoryLog, Outcome, StandIn, Upstream};
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
-use std::io::{BufRead, BufReader, Read, Write};
+use rustls::pki_types::PrivatePkcs8KeyDer;
+use std::io::{BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -41,49 +46,6 @@ struct GitHub {
     addr: SocketAddr,
     roots: rustls::RootCertStore,
     seen: Arc<Mutex<Vec<Seen>>>,
-}
-
-/// A request line, its headers (lower-case names) and its body.
-type Request = (String, Vec<(String, String)>, Vec<u8>);
-
-fn read_request(r: &mut impl BufRead) -> Option<Request> {
-    let mut line = String::new();
-    r.read_line(&mut line).ok()?;
-    let request_line = line.trim_end().to_string();
-    let mut headers = Vec::new();
-    loop {
-        let mut h = String::new();
-        r.read_line(&mut h).ok()?;
-        let h = h.trim_end();
-        if h.is_empty() {
-            break;
-        }
-        let (n, v) = h.split_once(':')?;
-        headers.push((n.trim().to_ascii_lowercase(), v.trim().to_string()));
-    }
-    let get = |n: &str| headers.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone());
-    let mut body = Vec::new();
-    if let Some(len) = get("content-length") {
-        body.resize(len.parse().ok()?, 0);
-        r.read_exact(&mut body).ok()?;
-    } else if get("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
-        loop {
-            let mut size = String::new();
-            r.read_line(&mut size).ok()?;
-            let n = usize::from_str_radix(size.trim(), 16).ok()?;
-            if n == 0 {
-                let mut end = String::new();
-                r.read_line(&mut end).ok()?;
-                break;
-            }
-            let start = body.len();
-            body.resize(start + n, 0);
-            r.read_exact(&mut body[start..]).ok()?;
-            let mut crlf = [0u8; 2];
-            r.read_exact(&mut crlf).ok()?;
-        }
-    }
-    Some((request_line, headers, body))
 }
 
 /// Run `git http-backend` as CGI for one request and turn its output into
@@ -304,9 +266,11 @@ impl Fixture {
         )
         .unwrap();
         let profile = GithubProfile {
-            repositories: vec![("Acme".into(), "Widgets".into())],
+            repositories: vec![GrantedRepository::new("Acme", "Widgets", 1001)],
             credential,
             git: Upstream::at_address("github.com", github.addr, github.roots.clone()).unwrap(),
+            api: Upstream::at_address("api.github.com", github.addr, github.roots.clone()).unwrap(),
+            redirects: Vec::new(),
         };
         let config = NetworkConfig::new("net-test", stand_in.clone(), profile);
         let log = Arc::new(MemoryLog::default());
@@ -488,13 +452,6 @@ fn raw(addr: SocketAddr, bytes: &str) -> String {
     out
 }
 
-fn auth(si: &StandIn) -> String {
-    format!(
-        "proxy-authorization: Basic {}\r\n",
-        base64::engine::general_purpose::STANDARD.encode(format!("mitzo:{}", si.expose()))
-    )
-}
-
 #[test]
 fn the_proxy_is_one_door_for_profile_hosts_only() {
     let f = Fixture::start();
@@ -548,78 +505,10 @@ fn the_proxy_is_one_door_for_profile_hosts_only() {
     assert!(f.github.seen().is_empty());
 }
 
-/// Accepts any server certificate: lets a test present a name in the TLS
-/// handshake that differs from the CONNECT target.
-#[derive(Debug)]
-struct AnyCert(Arc<rustls::crypto::CryptoProvider>);
-
-impl rustls::client::danger::ServerCertVerifier for AnyCert {
-    fn verify_server_cert(
-        &self,
-        _: &CertificateDer<'_>,
-        _: &[CertificateDer<'_>],
-        _: &ServerName<'_>,
-        _: &[u8],
-        _: UnixTime,
-    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        Ok(rustls::client::danger::ServerCertVerified::assertion())
-    }
-    fn verify_tls12_signature(
-        &self,
-        m: &[u8],
-        c: &CertificateDer<'_>,
-        d: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(m, c, d, &self.0.signature_verification_algorithms)
-    }
-    fn verify_tls13_signature(
-        &self,
-        m: &[u8],
-        c: &CertificateDer<'_>,
-        d: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(m, c, d, &self.0.signature_verification_algorithms)
-    }
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
-    }
-}
-
 /// CONNECT to `target`, then speak TLS with SNI `sni`, then send `request`.
 fn tunnel(f: &Fixture, target: &str, sni: &str, request: &str) -> String {
-    let mut s = TcpStream::connect(f.relay.local_addr()).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    write!(s, "CONNECT {target} HTTP/1.1\r\n{}\r\n", auth(&f.stand_in)).unwrap();
-    let mut reply = Vec::new();
-    let mut byte = [0u8; 1];
-    while !reply.ends_with(b"\r\n\r\n") {
-        s.read_exact(&mut byte).unwrap();
-        reply.push(byte[0]);
-    }
-    assert!(
-        reply.starts_with(b"HTTP/1.1 200"),
-        "{}",
-        String::from_utf8_lossy(&reply)
-    );
-    let provider = Arc::new(mitzo_crypto_provider::tls_provider());
-    let config = rustls::ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(AnyCert(provider)))
-        .with_no_client_auth();
-    let conn = rustls::ClientConnection::new(
-        Arc::new(config),
-        ServerName::try_from(sni.to_string()).unwrap(),
-    )
-    .unwrap();
-    let mut tls = rustls::StreamOwned::new(conn, s);
-    if tls.write_all(request.as_bytes()).is_err() {
-        return String::new();
-    }
-    let mut out = Vec::new();
-    let _ = tls.read_to_end(&mut out);
-    String::from_utf8_lossy(&out).to_string()
+    let addr = f.relay.local_addr();
+    github::tunnel(addr, &f.stand_in, target, sni, request.as_bytes())
 }
 
 #[test]

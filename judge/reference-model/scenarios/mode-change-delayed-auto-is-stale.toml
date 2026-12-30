@@ -1,0 +1,41 @@
+format = 1
+id = "mode-change-delayed-auto-is-stale"
+row = "ADM-6-stale"
+title = "An Auto that had no effect and is sent again after the owner set Ask is stale, and Ask stays in force"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto", id = "k1" }
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "ask" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+# The same message, delayed: it names the policy revision from before Ask.
+[[step]]
+action = "session.mode"
+input = { mode = "auto", id = "k1" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "awaiting_approval" }

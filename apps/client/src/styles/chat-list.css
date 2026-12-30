@@ -210,6 +210,15 @@
   line-height: 1.5;
 }
 
+/* A run's service and budget, on the Pipelines tab */
+.session-item-detail {
+  margin-top: var(--space-1);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .session-activity-label {
   display: inline-flex;
   align-items: center;

@@ -86,6 +86,6 @@ pub use launch::{Codex, DESCRIPTOR};
 pub use mitzo_codex_protocol::CODEX_CLI_VERSION;
 pub use protocol::{
     APPROVAL_POLICY, APPROVALS_REVIEWER, ApprovalKind, CodexCommand, CodexProtocol, CommandError,
-    DynamicTool, Fact, Handshake, PATHS_UNKNOWN, Phase, Rendered, SANDBOX, Status, Step,
-    TOOL_COMMAND, TOOL_FILE_CHANGE, ThreadOpen,
+    DynamicTool, Fact, Handshake, IN_BAND_NAMESPACE, PATHS_UNKNOWN, Phase, Rendered, SANDBOX,
+    Status, Step, TOOL_COMMAND, TOOL_FILE_CHANGE, ThreadOpen,
 };
