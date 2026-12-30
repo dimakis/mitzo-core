@@ -35,6 +35,13 @@ use crate::config::{self, Config};
 use crate::service::{Registry, Timing};
 use crate::store::Store;
 
+mod provider;
+
+/// A connection that no test here needs.
+fn nowhere() -> crate::feed::Connect {
+    Arc::new(|| Err(std::io::ErrorKind::NotFound.into()))
+}
+
 /// Asserts `pred` holds within a few seconds, polling on a short tick.
 fn wait_until(what: &str, pred: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -56,6 +63,7 @@ fn test_config(socket: &Path, services: &[(&str, &str)]) -> Config {
             .iter()
             .map(|(n, c)| (Name::new(*n).expect("name"), (*c).to_owned()))
             .collect(),
+        provider: None,
     }
 }
 
@@ -177,6 +185,31 @@ fn a_config_is_refused_that_breaks_its_rules() {
     )
     .expect_err("a service named twice must be refused");
     assert!(err.contains("twice"), "{err}");
+}
+
+/// The provider is configured on its own, under its own name, and its
+/// credential is not shown.
+#[test]
+fn a_provider_is_configured_with_the_kernels_socket_and_its_credential() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secret = secret_file(dir.path(), "provider", "provider-secret");
+    let load = |socket: &str, services: &[(&str, PathBuf)]| {
+        let mut file: serde_json::Value =
+            serde_json::from_str(&config_json(Path::new("/tmp/feed.sock"), services))
+                .expect("JSON");
+        file["provider"] = serde_json::json!({"kernel_socket": socket, "credential_file": secret});
+        load_config(dir.path(), &file.to_string())
+    };
+    let cfg = load("/tmp/kernel.sock", &[]).expect("loads");
+    let provider = cfg.provider.as_ref().expect("configured");
+    assert_eq!(provider.kernel_socket, Path::new("/tmp/kernel.sock"));
+    assert_eq!(provider.credential, "provider-secret");
+    assert!(!format!("{cfg:?}").contains("provider-secret"));
+
+    let err = load("kernel.sock", &[]).expect_err("a relative path");
+    assert!(err.contains("absolute"), "{err}");
+    let err = load("/tmp/kernel.sock", &[("mitzo", secret.clone())]).expect_err("its name");
+    assert!(err.contains("the tool provider's name"), "{err}");
 }
 
 /// A credential file readable by others is refused.
@@ -473,6 +506,7 @@ mod rig {
             handle.clone(),
             Arc::new(|_| {}),
             connector(rig, Arc::new(AtomicUsize::new(0))),
+            nowhere(),
         )
     }
 }
@@ -755,6 +789,7 @@ fn alpha_over(
         handle.clone(),
         Arc::new(|_| {}),
         connect,
+        nowhere(),
     );
     (Name::new("alpha").expect("name"), registry)
 }
@@ -1254,6 +1289,91 @@ mod pg_tests {
             .expect("provisions the services' half");
     }
 
+    /// A migrated store on a clean database, and the test's own connection
+    /// to it as the services' role.
+    async fn fresh() -> (Store, tokio_postgres::Client) {
+        let admin = connect(&url()).await;
+        teardown(&admin).await;
+        provision(&admin).await;
+        let store = own_store();
+        store.migrate().await.expect("migrates");
+        (store, connect(&as_role("mitzo_services")).await)
+    }
+
+    #[tokio::test]
+    #[ignore = "needs MITZO_SERVICES_TEST_DATABASE"]
+    async fn each_operation_has_one_effect() {
+        let _one = serial().lock().await;
+        let (store, _) = fresh().await;
+        provider::each_operation_has_one_effect(store).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs MITZO_SERVICES_TEST_DATABASE"]
+    async fn a_long_handover_is_read_in_parts() {
+        let _one = serial().lock().await;
+        let (store, _) = fresh().await;
+        provider::a_long_handover_is_read_in_parts(store).await;
+    }
+
+    /// A call whose transaction is still open when the kernel asks about it.
+    /// The answer waits for the transaction, and is what became of it: the
+    /// result if it was committed, never run if its process died first.
+    #[tokio::test]
+    #[ignore = "needs MITZO_SERVICES_TEST_DATABASE"]
+    async fn an_answer_waits_for_a_call_that_is_still_open() {
+        let _one = serial().lock().await;
+        let (store, watch) = fresh().await;
+        for (n, commits) in [(1, true), (2, false)] {
+            let dying = connect(&as_role("mitzo_services")).await;
+            dying
+                .batch_execute(&format!(
+                    "BEGIN; \
+                     INSERT INTO services.tool_operations \
+                     (op, session, tool, deadline, ok, content) \
+                     VALUES ('g1.{n}', '1', 'handover_write', '1', true, 'done'); \
+                     INSERT INTO services.handovers (session, revision, text) \
+                     VALUES ('{n}', 1, 'kept');"
+                ))
+                .await
+                .expect("an open call");
+            let op = format!("g1.{n}").parse().expect("an operation");
+            let asked = {
+                let store = store.clone();
+                tokio::spawn(async move { store.settle(op).await })
+            };
+            // It has reached the row and waits there.
+            let waiting = "SELECT count(*) FROM pg_stat_activity \
+                           WHERE usename = 'mitzo_services' AND wait_event_type = 'Lock'";
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while watch
+                .query_one(waiting, &[])
+                .await
+                .expect("counts")
+                .get::<_, i64>(0)
+                == 0
+            {
+                assert!(!asked.is_finished(), "answered while the call was open");
+                assert!(Instant::now() < deadline, "the answer never waited");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            if commits {
+                dying.batch_execute("COMMIT").await.expect("commits");
+            }
+            drop(dying);
+            let answer = asked.await.expect("ran").expect("the store answers");
+            assert_eq!(answer.ok, commits, "{answer:?}");
+            let kept = watch
+                .query(
+                    "SELECT 1 FROM services.handovers WHERE session = $1",
+                    &[&n.to_string()],
+                )
+                .await
+                .expect("reads");
+            assert_eq!(kept.len(), usize::from(commits));
+        }
+    }
+
     /// Refused for want of a right, and not for any other reason.
     fn assert_no_right(e: &tokio_postgres::Error) {
         assert_eq!(
@@ -1285,7 +1405,7 @@ mod pg_tests {
         let c2 = Cursor::At(Position::new(9, 1));
         store.apply(&alpha, c2).await.expect("applies");
         assert_eq!(store.cursor(&alpha).await.expect("reads"), Some(c2));
-        assert!(store.healthy().await);
+        assert_eq!(store.check().await, Ok(()));
         // A store from a newer build is refused, naming what it does not
         // know (application spec, section 3.5).
         admin
@@ -1340,7 +1460,7 @@ mod pg_tests {
             admin.batch_execute(gain).await.expect(gain);
             let err = store.migrate().await.expect_err(gain);
             assert!(err.contains("must have no right"), "{gain}: {err}");
-            assert!(!store.healthy().await, "{gain}");
+            assert!(store.check().await.is_err(), "{gain}");
             admin.batch_execute(lose).await.expect(lose);
         }
         let row = admin

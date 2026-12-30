@@ -97,7 +97,7 @@ fn is_loopback(host: &str) -> bool {
 /// `GET /health`: 200 while the process can do its work, and 503 while its
 /// store does not answer, with the same report either way.
 async fn health(State(state): State<AppState>) -> (StatusCode, Json<HealthReport>) {
-    let store = state.store.healthy().await;
+    let store = state.store.check().await.is_ok();
     let code = if store {
         StatusCode::OK
     } else {

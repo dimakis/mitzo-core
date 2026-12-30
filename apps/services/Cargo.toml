@@ -25,8 +25,10 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal
 tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
 
 [dev-dependencies]
-# The daemon's own checks of the tool table, and the kernel's result bound. An
-# application crate may depend on a kernel crate, never the reverse.
+# The real daemon, for the provider's tests (src/tests/provider.rs) and its own
+# checks of the tool table. An application crate may depend on a kernel crate,
+# never the reverse.
+mitzo-journal = { path = "../../crates/journal" }
 mitzo-kernel = { path = "../../crates/kernel" }
 mitzo-kerneld = { path = "../../crates/kerneld" }
 tempfile = "3"

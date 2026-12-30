@@ -25,20 +25,27 @@
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use mitzo_client_events::{Cursor, Name};
 use tokio_postgres::NoTls;
 use tokio_postgres::config::Host;
 
+use crate::operations::MemoryTables;
 use crate::{Diagnostic, DiagnosticSink};
 
 /// Every migration, in order. Each is idempotent and only goes forward.
-pub const MIGRATIONS: &[(&str, &str)] = &[(
-    "0001_feed_cursors",
-    include_str!("../migrations/0001_feed_cursors.sql"),
-)];
+pub const MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0001_feed_cursors",
+        include_str!("../migrations/0001_feed_cursors.sql"),
+    ),
+    (
+        "0002_tool_operations",
+        include_str!("../migrations/0002_tool_operations.sql"),
+    ),
+];
 
 /// The longest a connection attempt may take.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -242,11 +249,11 @@ impl Store {
         }
     }
 
-    /// Whether the store answers at all.
-    pub async fn healthy(&self) -> bool {
+    /// Whether the store answers at all, and if not, why.
+    pub async fn check(&self) -> Result<(), String> {
         match self {
-            Store::Postgres(pg) => pg.client().await.is_ok(),
-            Store::Memory(_) => true,
+            Store::Postgres(pg) => pg.client().await.map(|_| ()),
+            Store::Memory(_) => Ok(()),
         }
     }
 }
@@ -255,7 +262,7 @@ impl PgStore {
     /// One connection per call: the calls are rare (a cursor per applied
     /// page) and the store is local, so a held connection buys nothing and
     /// a server restart must not hold the process's threads.
-    async fn client(&self) -> Result<Arc<tokio_postgres::Client>, String> {
+    pub(crate) async fn client(&self) -> Result<Arc<tokio_postgres::Client>, String> {
         tokio::time::timeout(CONNECT_TIMEOUT, self.connect())
             .await
             .map_err(|_| format!("connect: no answer within {CONNECT_TIMEOUT:?}"))?
@@ -303,4 +310,13 @@ impl PgStore {
 pub struct MemoryStore {
     /// Service name to its cursor's text form.
     pub rows: Mutex<BTreeMap<String, String>>,
+    /// What the tool provider keeps.
+    tools: Mutex<MemoryTables>,
+}
+
+impl MemoryStore {
+    /// The tool provider's tables. Holding them is one transaction.
+    pub(crate) fn tools(&self) -> MutexGuard<'_, MemoryTables> {
+        self.tools.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
