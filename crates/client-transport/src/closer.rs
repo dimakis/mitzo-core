@@ -158,7 +158,7 @@ mod tests {
             theirs
         });
         let line = read_line(&mut BufReader::new(steps), 64).unwrap();
-        assert_eq!(line, Line::Line(b"{\"a\":1}".to_vec()));
+        assert_eq!(line, Line::Line(b"{\"a\":1}".to_vec().into()));
         drop(peer.join().unwrap());
     }
 

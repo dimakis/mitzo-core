@@ -1318,9 +1318,12 @@ item 7), in two steps:
    the owner accepts separately. Until then both are done at the Mac, and
    the application does not offer them.
 
-Of the first step, only the client schema and its types in the client
-transport are on main; nothing serves the method yet. Today only the local
-`mitzo-kerneld account` command writes the custodian's store [src].
+Of the first step, the daemon's and the custodian's side is built (pull
+request 224): `mitzo-kerneld` serves `account.add_key` on its client
+connection, to a caller with the owner's role, and the custodian stores the
+key [src]. The gateway's route and the application's screen are not built,
+so today the owner still adds a key with the local `mitzo-kerneld account`
+command.
 
 An earlier version of this section, written before the contract, proposed
 a method that could also replace a key, a method that removed one, and a
@@ -1378,6 +1381,8 @@ the application's and the gateway's to keep and to test:
    and an address together could send a session's content anywhere. An
    account's gateway address stays a start setting made at the machine
    (section 5.3).
+5. **Only the owner fills in the form.** No link and no agent's text may
+   prefill any part of it, the name and the kind included.
 
 **The test that matters** sends a marked value through the whole path,
 answered, refused and with its answer lost, and then searches the
@@ -1563,7 +1568,7 @@ listed; live runs are L1 and L2 only. The State column is as of
 | K2 | Custody: the custodian's record for each label, an owner command to enrol, list and remove, the hand-over to a relay at launch, and the two reads of section 5.7 (accounts; valid choices). Partly built: `account enrol`, `list` and `remove` (pull request 92). | Against a fake store: enrol, list, remove; the account read shows each state with its reason and never a secret; a session opened with a missing, expired or incompatible account is refused with the typed reason and starts no instance; a restart may name another account of an allowed kind | K1 | The backend's builder; the application's designer for the two reads |
 | K3 | The `chatgpt-oauth` kind, by the route section 5.3 settles on | At the stub: the bearer and the account-ID header from metadata, nothing from the agent; expiry enforced; then L2 only after the owner approves it | R2, K1 | Relay builder; the owner for L2 |
 | K4 | The enrolment run for a personal account (section 5.7): the vendor's sign-in driven by the custodian, reported as steps | With a scripted stand-in for the vendor's sign-in: the four steps are reported in order; a failed or abandoned sign-in stores nothing; the stored record has the declared kind and expiry; the secret is in no event | K2; for `chatgpt-oauth`, K3 | The backend's builder; the application's designer |
-| K5 | Adding an API key from the application (section 5.8): `account.add_key` on the client wire, the gateway's own route, and the custodian's side. The contract is accepted (kernel note, revision 24), and the client schema with its types in the client transport has landed (pull request 221). The daemon's and the custodian's side and the gateway's route remain. | The marked-value test of section 5.8: found in the custodian's store and nowhere else, whether the request was answered, refused or lost its answer; a label in use is refused and its key stays; a caller without the owner's role, and a request that names a provider address, are refused | K2 | The backend's builder; the application's designer |
+| K5 | Adding an API key from the application (section 5.8): `account.add_key` on the client wire, the gateway's own route, and the custodian's side. The contract is accepted (kernel note, revision 24), and the client schema with its types in the client transport has landed (pull request 221). The daemon's and the custodian's side is built (pull request 224). The gateway's route and the application's screen remain. | The marked-value test of section 5.8: found in the custodian's store and nowhere else, whether the request was answered, refused or lost its answer; a label in use is refused and its key stays; a caller without the owner's role, and a request that names a provider address, are refused | K2 | The backend's builder; the application's designer |
 
 Order. S1, S2, S3, S6, R1, R2, C1 and C3 are merged, and S4 and S5 are
 done or superseded. C2, the first decision point, is passed: Codex needs
@@ -1738,7 +1743,10 @@ Beyond the experiments of section 4.10:
 - Whether Codex holds an approval for as long as Claude Code's admitted
   hold. The longest wait tried is 95 seconds (section 9, item 10).
 - What Codex does when its context fills, with compaction off (section 6).
-- Section 5.8 is a proposal: none of it is built or reviewed.
+- Adding an API key (section 5.8) is tested from the client connection to
+  the custodian's store (pull request 224). The gateway's route and the
+  application's screen are not built, so their rules are not tested and
+  the marked-value test has not run through the whole path.
 - For Claude Code, the self-planted row passed under the profile; its
   variant with no restart (plant, then another call in the same instance)
   has not been run.

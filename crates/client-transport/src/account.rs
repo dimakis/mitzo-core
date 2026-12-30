@@ -3,20 +3,20 @@
 //! 24, section 4.3, rule `ENROL-key`): the owner adds an API key from a
 //! client.
 //!
-//! These are the types only. No server answers the method yet, so it is
-//! refused as an unknown one.
-//!
 //! It is not a command: it has no command ID, receipt, digest, record or
 //! event. **Nothing here says any of the value.** Its type prints as
-//! redacted, and a refusal has no free text, because the reader's own error
-//! messages quote what they could not read.
+//! redacted and is cleared when dropped, and a refusal has no free text. The
+//! params are read by hand, because the JSON reader's own error messages
+//! quote what they could not read.
 
 use std::collections::BTreeSet;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use zeroize::Zeroize;
 
+use crate::wipe::Wiped;
 use crate::wire::LABEL_MAX;
 
 /// The method's name.
@@ -53,9 +53,9 @@ impl ApiKeyKind {
     }
 }
 
-/// The key itself. It prints as redacted and has no way to be compared or
-/// displayed; [`expose`](Self::expose) is for the custodian's write and for
-/// a client's request.
+/// The key itself. It prints as redacted, is cleared when dropped and has no
+/// way to be compared or displayed; [`expose`](Self::expose) is for the
+/// custodian.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct KeyValue(String);
@@ -69,6 +69,12 @@ impl KeyValue {
     /// The value.
     pub fn expose(&self) -> &str {
         &self.0
+    }
+}
+
+impl Drop for KeyValue {
+    fn drop(&mut self) {
+        self.0.zeroize();
     }
 }
 
@@ -93,45 +99,46 @@ pub struct AddKeyParams {
 }
 
 impl AddKeyParams {
-    /// Reads a request's params. A refusal names the member at fault and
-    /// says nothing of what was in it.
+    /// Reads a request's params, and clears them. A refusal names the member
+    /// at fault and says nothing of what was in it.
     ///
     /// Whether the value's prefix contradicts its kind is the custodian's to
     /// check: it knows the prefixes.
     pub fn decode(params: Value) -> Result<Self, AddKeyRefusal> {
-        let Value::Object(mut o) = params else {
+        let params = Wiped::new(params);
+        let Value::Object(o) = &*params else {
             return Err(AddKeyRefusal::invalid(None));
         };
         let refused = |m| AddKeyRefusal::invalid(Some(m));
-        let label = match o.remove("label") {
-            Some(Value::String(s)) if is_account_label(&s) => s,
-            _ => return Err(refused(Member::Label)),
-        };
-        let kind = o
-            .remove("kind")
-            .and_then(|v| serde_json::from_value(v).ok())
+        let text = |name: &str| o.get(name).and_then(Value::as_str);
+        let label = text("label")
+            .filter(|s| is_account_label(s))
+            .ok_or_else(|| refused(Member::Label))?;
+        let kind = text("kind")
+            .and_then(|s| ApiKeyKind::ALL.into_iter().find(|k| k.as_str() == s))
             .ok_or_else(|| refused(Member::Kind))?;
-        let models = match o.remove("models") {
+        let models = match o.get("models") {
             None => None,
             Some(v) => Some(
-                serde_json::from_value::<Vec<String>>(v)
-                    .ok()
+                v.as_array()
+                    .and_then(|a| a.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
                     .filter(|m| are_models(m))
                     .ok_or_else(|| refused(Member::Models))?,
             ),
         };
-        let value = match o.remove("value") {
-            Some(Value::String(s)) if is_key_value(&s) => KeyValue(s),
-            _ => return Err(refused(Member::Value)),
-        };
-        if !o.is_empty() {
+        let value = text("value")
+            .filter(|s| is_key_value(s))
+            .ok_or_else(|| refused(Member::Value))?;
+        if o.keys()
+            .any(|k| !matches!(k.as_str(), "label" | "kind" | "models" | "value"))
+        {
             return Err(AddKeyRefusal::invalid(None));
         }
         Ok(Self {
-            label,
+            label: label.to_owned(),
             kind,
-            models,
-            value,
+            models: models.map(|m| m.into_iter().map(str::to_owned).collect()),
+            value: KeyValue::new(value),
         })
     }
 }
@@ -145,7 +152,7 @@ fn is_account_label(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-fn are_models(m: &[String]) -> bool {
+fn are_models(m: &[&str]) -> bool {
     (1..=MODELS_MAX).contains(&m.len())
         && m.iter()
             .all(|x| (1..=LABEL_MAX).contains(&x.chars().count()))

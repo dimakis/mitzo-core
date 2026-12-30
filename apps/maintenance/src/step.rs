@@ -379,6 +379,12 @@ impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
                         r.code.code()
                     )));
                 }
+                Err(ClientError::AddKey(r)) => {
+                    return Err(StepError::Protocol(format!(
+                        "a refusal to add a key, for a command: {:?}",
+                        r.code
+                    )));
+                }
                 Err(ClientError::Protocol(why)) => return Err(StepError::Protocol(why)),
                 Err(ClientError::Command(r)) => r.code,
             };

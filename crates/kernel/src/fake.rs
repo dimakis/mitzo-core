@@ -173,6 +173,14 @@ impl FakeHandle {
 pub struct FakeCustodian(FakeHandle);
 
 impl Custodian for FakeCustodian {
+    fn labels(&mut self) -> Result<BTreeSet<String>, StatusError> {
+        let i = self.0.inner();
+        if i.script.status_fails {
+            return Err(StatusError("helper did not answer".into()));
+        }
+        Ok(i.script.accounts.keys().cloned().collect())
+    }
+
     fn status(&mut self, label: &str) -> Result<Account, StatusError> {
         let i = self.0.inner();
         if i.script.status_fails {

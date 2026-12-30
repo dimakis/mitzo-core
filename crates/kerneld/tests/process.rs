@@ -391,3 +391,21 @@ fn account_enrol_refuses_a_value_it_would_cut_short() {
     assert!(text.contains("work\tanthropic-api-key\tUsable"), "{text}");
     assert!(!text.contains(value), "{text}");
 }
+
+/// The daemon that ships never writes a core dump: a key passes through its
+/// memory (kernel note revision 24, `ENROL-key`). Linux shows a running
+/// process's limits; the same call is tested on every host in
+/// `src/process.rs`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_running_daemon_can_write_no_core_dump() {
+    let dir = data_dir();
+    let served = Served::start(dir.path());
+    let limits = std::fs::read_to_string(format!("/proc/{}/limits", served.child.id())).unwrap();
+    let core = limits
+        .lines()
+        .find(|l| l.starts_with("Max core file size"))
+        .expect("a core limit");
+    let fields: Vec<&str> = core.split_whitespace().collect();
+    assert_eq!(&fields[4..6], ["0", "0"], "{core}");
+}
