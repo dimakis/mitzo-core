@@ -60,7 +60,12 @@ pub fn answer<S: Storage>(
         StateRequest::Accounts => {
             let r = k.read_accounts(caller).map_err(refusal)?;
             at(r, |v| {
-                Ok(StateAnswer::Accounts(v.into_iter().map(account).collect()))
+                Ok(StateAnswer::Accounts {
+                    accounts: v.into_iter().map(account).collect(),
+                    // The kernel answers from its last view. It asks the
+                    // custodian first once `account.add_key` is built.
+                    refreshed: false,
+                })
             })
         }
         StateRequest::Manifests => {
@@ -233,6 +238,10 @@ fn account(v: kread::AccountView) -> AccountView {
         reason: v.reason.map(upstream_reason),
         expiry: v.expiry,
         renews: v.renews,
+        // Not kept yet: the custodian records both once `account.add_key`
+        // is built.
+        added_at: None,
+        added_by: None,
     }
 }
 

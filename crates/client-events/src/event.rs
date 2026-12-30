@@ -186,6 +186,9 @@ closed_enum!(
         OpDeadline = "op_deadline",
         /// The turn reached its content limit (section 3.10).
         ContentLimit = "content_limit",
+        /// Revision 24: the turn's tool calls and their results passed the
+        /// tool limit (section 3.10).
+        ToolLimit = "tool_limit",
     }
 );
 
