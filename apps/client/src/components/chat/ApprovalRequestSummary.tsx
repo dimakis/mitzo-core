@@ -37,6 +37,8 @@ export function presentApproval(tool: string, args: unknown): Presentation {
     else complete = false;
   }
   facts.sort((a, b) => a.label.localeCompare(b.label));
+  // A long command is cut above, so the details below show it whole.
+  complete &&= facts.every((f) => f.value.length <= FOLDED_COMMAND);
   return { facts, reason, complete: complete && facts.some((f) => f.label === 'Command') };
 }
 
