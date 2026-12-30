@@ -18,6 +18,9 @@ pub enum Kind {
     N,
     /// Kernel-executed: a Mitzo tool, called in-band and run by a provider.
     K,
+    /// A write the session's relay holds (section 4.7.1). It is no tool, so
+    /// no row of the tool table has it.
+    R,
 }
 
 /// A tool's class in the version 1 policy (section 3.11).
@@ -36,6 +39,73 @@ pub enum Class {
     ReadOnly,
     /// K, effectful.
     Effectful,
+    /// R, one of the seven classes of section 4.7.2.
+    Write(WriteClass),
+}
+
+/// The class of a relay's write (section 4.7.2). A write the grammars refuse
+/// has none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteClass {
+    /// A push that only creates or updates branches.
+    Push,
+    /// A push that deletes a branch, and has no tag.
+    PushDelete,
+    /// A push with any command on a tag.
+    PushTag,
+    /// Opening a pull request.
+    PrOpen,
+    /// A write to the conversation or metadata of a pull request the agent
+    /// principal opened.
+    PrWrite,
+    /// A review of such a pull request that is no approval.
+    PrReview,
+    /// Either of the two on a pull request someone else opened.
+    PrOther,
+}
+
+impl WriteClass {
+    /// The class's name in the policy table.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Push => "R-push",
+            Self::PushDelete => "R-push-delete",
+            Self::PushTag => "R-push-tag",
+            Self::PrOpen => "R-pr-open",
+            Self::PrWrite => "R-pr-write",
+            Self::PrReview => "R-pr-review",
+            Self::PrOther => "R-pr-other",
+        }
+    }
+}
+
+/// What the installation's configuration holds about a repository's ruleset
+/// (section 4.7.2, `GRANT-ruleset`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckRecord {
+    /// No record.
+    Absent,
+    /// A record whose result is not a pass.
+    Failed,
+    /// A pass, for a repository with another numeric ID.
+    OtherRepository,
+    /// A pass, for another App.
+    OtherApp,
+    /// A pass, for this repository and this App.
+    Passed,
+}
+
+impl CheckRecord {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "none" => Some(Self::Absent),
+            "failed" => Some(Self::Failed),
+            "other_repository" => Some(Self::OtherRepository),
+            "other_app" => Some(Self::OtherApp),
+            "passed" => Some(Self::Passed),
+            _ => None,
+        }
+    }
 }
 
 /// One row of the manifest's tool table.
@@ -109,7 +179,33 @@ pub struct Config {
     /// the ordinary row T4; the note's manifests declare it off until an
     /// admission shows otherwise, and a scenario sets it off to test that.
     pub interrupt_stops_tools: bool,
+    /// The repositories a grant may write to, each with its check record
+    /// (section 4.7.2, `GRANT-ruleset`).
+    pub repositories: BTreeMap<String, CheckRecord>,
+    /// The manifest's expiry for a relay's write (row 9; section 4.7.5).
+    pub write_expiry: u64,
+    /// The hold the manifest's admission showed to work, which caps it.
+    pub admitted_hold: u64,
+    /// Relay's writes per session per hour (section 4.7.2).
+    pub writes_per_hour: usize,
+    /// The body of one push, in bytes, like the three below (section 4.7.2).
+    pub push_body: u64,
+    /// The body of one API write.
+    pub api_body: u64,
+    /// All of one session's held bodies.
+    pub held_session: u64,
+    /// All of the installation's held bodies.
+    pub held_installation: u64,
+    /// Commands in one push.
+    pub push_commands: usize,
+    /// How long after its launch a session's credential block expires, where
+    /// the judge's issuer refuses to renew it (section 4.7.4). `None`: it is
+    /// always renewed in time.
+    pub credential_life: Option<u64>,
 }
+
+const KIB: u64 = 1024;
+const MIB: u64 = 1024 * KIB;
 
 impl Default for Config {
     fn default() -> Self {
@@ -162,6 +258,16 @@ impl Default for Config {
             installation_events: Vec::new(),
             sizes: Sizes::default(),
             interrupt_stops_tools: true,
+            repositories: BTreeMap::from([("app".to_owned(), CheckRecord::Passed)]),
+            write_expiry: 150_000,
+            admitted_hold: 150_000,
+            writes_per_hour: 60,
+            push_body: 128 * MIB,
+            api_body: 256 * KIB,
+            held_session: 512 * MIB,
+            held_installation: 2_048 * MIB,
+            push_commands: 32,
+            credential_life: None,
         }
     }
 }
@@ -210,6 +316,12 @@ impl Config {
                     }
                     self.providers = names;
                 }
+                "write_expiry" => self.write_expiry = int(key, value)?,
+                "admitted_hold" => self.admitted_hold = int(key, value)?,
+                "writes_per_hour" => self.writes_per_hour = size(key, value)?,
+                "held_installation" => self.held_installation = int(key, value)?,
+                "credential_life" => self.credential_life = Some(int(key, value)?),
+                "repositories" => self.repositories = repositories(value)?,
                 other => return Err(format!("unknown config key '{other}'")),
             }
         }
@@ -222,6 +334,27 @@ impl Config {
             None => Ok(()),
         }
     }
+}
+
+/// The configured repositories: a table from a name to its check record.
+fn repositories(value: &Value) -> Result<BTreeMap<String, CheckRecord>, String> {
+    value
+        .as_table()
+        .ok_or("config key 'repositories' needs a table")?
+        .iter()
+        .map(|(name, record)| {
+            record
+                .as_str()
+                .and_then(CheckRecord::parse)
+                .map(|record| (name.clone(), record))
+                .ok_or_else(|| {
+                    format!(
+                        "the check record of '{name}' is passed, failed, \
+                         other_repository, other_app or none"
+                    )
+                })
+        })
+        .collect()
 }
 
 fn names(key: &str, value: &Value) -> Result<Vec<String>, String> {

@@ -1,0 +1,45 @@
+format = 1
+id = "clock-write-approval-at-its-expiry"
+row = "CLOCK-first"
+title = "An answer just before a write's expiry releases it, and one at that instant is stale"
+
+[[step]]
+action = "start"
+input = { mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 149999 }
+expect = {}
+
+[[step]]
+action = "approval.approve"
+input = { call = "w1" }
+expect = { reply = "ok", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "clock.advance"
+input = { ms = 150000, timers_late = true }
+expect = {}
+
+[[step]]
+action = "approval.approve"
+input = { call = "w2" }
+expect = { reply = "stale", sent = ["relay refuse w2 expired"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.denied w2 reason=expired"]] }

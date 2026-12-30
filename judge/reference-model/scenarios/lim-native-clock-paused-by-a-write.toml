@@ -1,0 +1,42 @@
+format = 1
+id = "lim-native-clock-paused-by-a-write"
+row = "LIM-native-pause"
+title = "The native deadline waits while a write of the session waits for the owner"
+
+[[step]]
+action = "config"
+input = { native_deadline = 10000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 20000 }
+expect = {}
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "running" }
+
+[[step]]
+action = "approval.reject"
+input = { call = "w1" }
+expect = { reply = "ok", sent = ["relay refuse w1 approver"] }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 10000 }
+expect = { sent = ["harness interrupt t1"] }

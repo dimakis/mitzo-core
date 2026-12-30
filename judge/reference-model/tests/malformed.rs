@@ -531,3 +531,114 @@ fn read_rules_name_configured_names() {
         "not_quiesced or membership_unknown",
     );
 }
+
+/// A write says what the relay parsed, and one thing only.
+#[test]
+fn a_relays_write_is_checked() {
+    let mut adapter = ModelAdapter::new();
+    for (input, why) in [
+        ("grant = \"app\"", "must be a table"),
+        ("grant = { app = \"admin\" }", "read or write"),
+        ("grant = { \"a b\" = \"read\" }", "not a repository's name"),
+    ] {
+        refused(step(&mut adapter, "start", input), why);
+    }
+    step(
+        &mut adapter,
+        "start",
+        "mode = \"auto\"\ngrant = { app = \"write\" }",
+    )
+    .expect("the session starts");
+    let push = "push = [\"create refs/heads/a\"]";
+    for (input, why) in [
+        (push.to_owned(), "needs input 'call'"),
+        ("call = \"w1\"".to_owned(), "at least one ref"),
+        (
+            "call = \"w1\"\npush = [\"create a\"]".to_owned(),
+            "a full ref",
+        ),
+        (
+            "call = \"w1\"\npush = [\"force refs/heads/a\"]".to_owned(),
+            "a full ref",
+        ),
+        (
+            "call = \"w1\"\npush = [\"create refs/heads/a\", \"delete refs/heads/a\"]".to_owned(),
+            "each once",
+        ),
+        (
+            format!("call = \"w1\"\noperation = \"comment\"\n{push}"),
+            "not both",
+        ),
+        (
+            "call = \"w1\"\noperation = \"delete_everything\"".to_owned(),
+            "no operation",
+        ),
+        (
+            "call = \"w1\"\noperation = \"open\"\nauthor = \"another\"".to_owned(),
+            "'author' goes with",
+        ),
+        (
+            format!("call = \"w1\"\nauthor = \"agent\"\n{push}"),
+            "'author' goes with",
+        ),
+        (
+            "call = \"w1\"\noperation = \"comment\"\nauthor = \"nobody\"".to_owned(),
+            "agent or another",
+        ),
+        (
+            format!("call = \"w1\"\nrepository = \"\"\n{push}"),
+            "not a repository's name",
+        ),
+        (
+            format!("call = \"w1\"\nrepo = \"app\"\n{push}"),
+            "no input 'repo'",
+        ),
+    ] {
+        refused(step(&mut adapter, "relay.write", &input), why);
+    }
+    // Its label is the relay's request ID: used once, and no tool call's.
+    let write = format!("call = \"w1\"\n{push}");
+    let held = step(&mut adapter, "relay.write", &write).expect("the write is held");
+    assert_eq!(reply(&held), "held");
+    refused(
+        step(&mut adapter, "relay.write", &write),
+        "is already in use",
+    );
+    for (action, input) in [
+        ("harness.report", "call = \"w1\"\ntool = \"Read\""),
+        ("harness.result", "call = \"w1\""),
+        ("harness.withdraw", "call = \"w1\""),
+        ("provider.result", "call = \"w1\""),
+        ("provider.violation", "call = \"w1\""),
+        (
+            "provider.query_answer",
+            "call = \"w1\"\nanswer = \"not_found\"",
+        ),
+    ] {
+        refused(step(&mut adapter, action, input), "a write of the relay's");
+    }
+}
+
+/// The configuration names check records, and a grant is the owner's.
+#[test]
+fn a_network_grant_is_the_owners() {
+    let mut adapter = ModelAdapter::new();
+    for (input, why) in [
+        ("repositories = [\"app\"]", "needs a table"),
+        (
+            "repositories = { app = \"ok\" }",
+            "the check record of 'app'",
+        ),
+    ] {
+        refused(step(&mut adapter, "config", input), why);
+    }
+    step(&mut adapter, "start", "mode = \"agent\"").expect("the session starts");
+    refused(
+        step(
+            &mut adapter,
+            "session.open",
+            "session = \"s2\"\ncaller = \"provider:mitzo\"\nopened_for = \"c1\"\ngrant = { app = \"read\" }",
+        ),
+        "only the owner's open",
+    );
+}

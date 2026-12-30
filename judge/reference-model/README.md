@@ -10,6 +10,7 @@ it, and the planted bugs they must catch.
 | `src/model.rs` | The model: a pure state machine with no I/O, no threads and no clock of its own |
 | `src/model/admission.rs` | Admitting a command (section 3.6): command IDs and receipts, what a message names, callers' credentials and connections |
 | `src/model/events.rs` | Events (section 3.12): reads and subscriptions, who may read, the closed lists, and what a client finds there that needs the owner |
+| `src/model/writes.rs` | The writes a session's relay holds (section 4.7): the write grammars, their classes, and rows W1 and W1a |
 | `src/model/rotation.rs` | Rotating the log (section 3.10), and the part of the day's budget a rotation carries |
 | `src/adapter.rs` | `ModelAdapter`, which drives the model through the runner's `Adapter` trait |
 | `src/config.rs` | The manifest's tool table and the limits of section 3.8, with defaults |
@@ -40,21 +41,25 @@ and `judge/table-rows.txt`, and `--allow-empty` goes from `run.sh`.
 
 Rows with an ID in the note keep it (`1` to `30`, `R0` to `R6`, `T1` to
 `T10a` with `T9b`, `S1` to `S11`, `F1` to `F7`, `B1` to `B5`, and the
-relay's write rows `W1` to `W8` with `W1a`, `W2a`, `W6a` and `W6b`). Every
-rule without a row number has the identifier section 3.13 gives it.
+relay's write rows `W1` to `W8` with `W1a`, `W2a`, `W2b`, `W6a` and `W6b`).
+Every rule without a row number has the identifier section 3.13 gives it.
 Revision 20 adopted the IDs this model had derived and added new ones, and
-revision 21 added more; the prefix names the rule's section: `CMD-` and
+revisions 21 and 22 added more; the prefix names the rule's section: `CMD-` and
 `ROLE-` for the command and role tables, `OPEN-`, `ORIGIN`, `INPUT-ID`,
 `STEER-`, `START-kind`, `SERVE` and `GRANT-ALL` (3.5), `ADM-` for admission
 (3.6), `UNK-` (3.7), `LIM-` (3.8), `GATE-`, `MODE-` and `CLOCK-` (3.9),
 `STO-` and `ROT-` (3.10), `POL-` (3.11), `EV-` and `READ-state` (3.12),
-`B-` and `ENROL` (4.3) and `HOLD-` (5).
+`B-` and `ENROL` (4.3), `W5-not-applied` (4.7.1), `GRAM-` and
+`GRANT-ruleset` (4.7.2), `BIND` (4.7.3), `RENEW` (4.7.4), `HELD-client`
+(4.7.5), `NPM` (4.7.6), `NI1` to `NI12` (4.7.7) and `HOLD-` (5).
 
-A row the note says must not be encoded yet is listed as `reserved`: only
-`S10` (until the boot identity is checked). No scenario may cite it, and the
-coverage report lists it apart. Revision 21 replaced revision 20's reserved
-`RELAY` with the write rows of section 4.7.1, which the model does not have
-yet, so they are pending. The `fresh` start kind, reserved in revision 19,
+A row that must not be encoded here is listed as `reserved`. No scenario may
+cite it, and the coverage report lists it apart. The note reserves `S10`
+(until the boot identity is checked). The others are rules of revision 22
+about bytes on the wire, a real client or a real App, which this model cannot
+show; `table-rows.txt` names who tests each (section 15.3). Of the relay's
+write rows the model has `W1` and `W1a`, and what becomes of an operation of
+kind R where another row ends it; the rest are pending. The `fresh` start kind, reserved in revision 19,
 is cited as `START-kind`.
 
 The test fails unless the uncovered rows are exactly the `PENDING` list in
@@ -79,17 +84,33 @@ content), `relay_profiles` (how many profiles a session's relay serves),
 of section 4.3: a budget count is written every N requests),
 `subscriber_buffer` (in events), `max_subscriptions` (live at once, for each
 caller), `installation_events` (the services that may read installation
-events), `providers` (the configured names, which act as providers and as services),
+events), the relay's settings below, `providers` (the configured names, which act as providers and as services),
 and `interrupt_stops_tools` (the manifest's capability, rows T4 and 30; on
 by default here so that most scenarios see the ordinary row T4, though the
 note's manifests declare it off until an admission shows otherwise).
-`start {mode, overrides, serves, turn, grant_expires}` opens a session,
+`start {mode, overrides, serves, turn, grant_expires, grant}` opens a session,
 releases its launch and submits turn `t1`. `grant_expires` is when the
 session's grant ends by itself, in milliseconds from now; without it the
-grant has no expiry.
+grant has no expiry. `grant` is what the session's network grant asks for, a
+table from a repository's name to `read` or `write`; without it the grant
+names no repository.
+
+For the relay's writes, `config` also sets `repositories` (a table from a
+repository's name to the check record its configuration entry holds,
+`GRANT-ruleset`: `passed`, for this repository's numeric ID and this App;
+`failed`; `other_repository` or `other_app`, a pass for another; `none`. By
+default `app` is `passed`. A repository it does not name has no entry),
+`write_expiry` (the manifest's expiry for a write's approval) and
+`admitted_hold`, which caps it, both 150 seconds by default,
+`writes_per_hour`, `held_installation` (the cap on all held bodies, in
+bytes) and `credential_life`: the judge's credential issuer gives each launch
+a block that expires that long after the launch and then refuses to renew it.
+Without it every block is renewed in time. The profile's caps are the note's:
+no key changes them.
 
 **Commands.** `session.open {session, mode, overrides, serves, caller,
-opened_for, args, grant_expires}`, `turn.submit {turn, caller, for_call,
+opened_for, args, grant_expires, grant}` (`grant` from the owner only),
+`turn.submit {turn, caller, for_call,
 start, seed, size, seed_size}`, `turn.steer {turn, steer, caller, for_call,
 instance, size}`, `turn.cancel {turn}`, `session.close`, `session.restart
 {instance, start, seed, seed_size}`, `grant.revoke`, `session.mode {mode}`,
@@ -227,6 +248,37 @@ rows 12 and 18),
 model request (row B1). The reply is `yes`, or `no` and the reason, for
 example `no daily_cap`.
 
+`relay.write {session, call, push, operation, author, repository, size,
+instance}`: a client in the session has sent the relay a write, and the relay
+has parsed it and has its body. `call` is the judge's label for the relay's
+request ID, and names the operation in every action that takes a `call` from
+the owner and in every observation. The step says what was asked and never
+its class, which is part of what is tested:
+
+| Input | Meaning |
+|---|---|
+| `push` | The commands of a push: `create`, `update` or `delete`, and a full ref, as `update refs/heads/topic`. An adapter makes the object IDs: the old one is all zeros for a `create`, the new one for a `delete`. The protected ref is `refs/heads/main` |
+| `operation` | An API write, instead of `push` (below) |
+| `author` | Who opened the pull request a comment, an edit or a review is for: the `agent` principal (the default) or `another` |
+| `repository` | The repository's name, `app` by default |
+| `size` | The body's length in bytes, 1 by default |
+| `instance` | The launch whose relay asks, by default the current one |
+
+The operations are the rows of section 4.7.2's table, and an adapter uses any
+request the capture lists for each: `open`; `comment`, `reply` (to a review
+comment), `resolve_thread`, `unresolve_thread`, `edit` (title or body),
+`mark_ready`; `review_comment` and `request_changes`. Refused by name:
+`merge`, `auto_merge`, `enqueue`, `ruleset`, `branch_protection`, `secret`,
+`variable` and `approve` (a review). On no list: `close`, `reopen`,
+`convert_to_draft`, `change_base`, `request_reviewers`, `assign`, `label`,
+`project`, `issue`, `release`, `workflow_run`, `repository_settings`,
+`collaborator`, `deploy_key` and `webhook`.
+
+The reply is what the client meets first: `held`, if the write is an
+operation (its body is held, for an instant or until the owner answers), or
+`no` and the reason, from row W1a or from the grammars. A refusal is counted
+as `write_refused_<reason>`.
+
 **Seams the judge owns** (section 7.1). `clock.advance {ms, timers_late}`
 (the clock starts at a midnight in the installation's time zone; with
 `timers_late = true` the time has passed and the kernel's own timers have
@@ -283,6 +335,8 @@ judge's witnesses received:
 | `harness prompt t1`, `harness interrupt t1` | A turn's prompt, and the interrupt for it |
 | `harness prompt t2 seed=sd1` | A first prompt with a `fresh` seed in front of it, in the same input |
 | `harness steer st1` | A steer written to the instance |
+| `relay release w1 binding=same` | `relay.release` for that write. An adapter compares the digest it carries with the wire binding the relay reported and `op.proposed` holds, and writes `same`, or `other` if either differs |
+| `relay refuse w1 <reason>` | The relay is told that a held write will not be sent: it deletes the body and refuses the client. The reason is a deny's |
 | `mitzo invoke c1`, `mitzo cancel c1`, `mitzo query c1` | An invoke, a request to cancel, and `provider.query`, to the provider named first |
 
 **Observation.** `observe.log` returns `{ steps = [[...], ...] }`: the
@@ -322,14 +376,22 @@ causes `left_over`, `stopped`, `kernel_restart` and `refused`, and on
 `op.reconciled` the field `outcome` (`completed` or `failed`).
 `not_applied`, which goes with a failure only, is written
 `not_applied=true` on `op.failed` and `op.reconciled`. `session.opening`
-carries `serves=` when the owner's open grants `deliver`, and, for a
-relaunch, the pending launch configuration it launched with (`start=`,
+carries `serves=` when the owner's open grants `deliver`, `grant=` when its
+network grant names a repository (`grant=app:write,docs:read`, by name, with
+the permission as the kernel reduced it), and, for a relaunch, the pending launch configuration it launched with (`start=`,
 `seed=` and `seed_origin=`); `resume` with nothing pending is the default
 and is left unwritten, and so is the mode on a relaunch, which is the
 session's. `session.restart_requested` carries the whole
 pending configuration after its patch. A result over the bound is recorded
 with `truncated=true length=<full length> digest=<digest>`, and a turn's
 content as `turn.content t1 size=<units recorded>`.
+
+A relay's write is proposed as `op.proposed w1 class=R-push repository=app
+refs=create:refs/heads/topic turn=t1`: its class, and what its canonical
+operation says of the target. A push has `refs=`, each command in order as
+`create:`, `update:` or `delete:` and the ref, or `move:` for a tag that is
+neither created nor deleted; an API write has `operation=` and, where there is
+one, `author=`. `turn=` is there if a turn was running.
 
 A rotation's records name things a scenario cannot know, so the adapter
 compares them and writes what it found:
@@ -353,16 +415,17 @@ writes about something that gave its reservation back, or goes over the
 store's bound, and if it writes an event type or a value that is on none of
 section 3.12's closed lists, lacks one the record needs, or has two that do
 not go together (a cancel's reason and cause, an unknown outcome's reason and
-where its effect may be, `not_applied` without a failure). The lists have the
-values for the kinds of operation the model has; those for kind R alone come with the relay's writes.
+where its effect may be, `not_applied` without a failure). The lists leave out
+the values that only a pending row of the relay's writes can write.
 
 ## Readings
 
 Revisions 20 and 21 settled the questions this model had left open against
 revision 19. The model follows the contract as it stood at revision 23, for
-every part it has. Revision 22 changed only the relay: its writes (kind R)
-and the renewal of its credentials. The model has neither yet; the new
-identifiers join `table-rows.txt` with them. Revision 23 settled reading 26:
+every part it has. Revision 22 changed only the relay: its writes (kind R),
+of which the model has the part said under "Row IDs", and the renewal of its
+credentials, which the relay's and the kernel's own tests cover (`RENEW`).
+Revision 23 settled reading 26:
 
 - **What takes authority away.** A revocation names only the session and the
   store generation, so within its generation it is never `stale`
@@ -625,3 +688,37 @@ the question is with the Mitzo Core seat for the note's next revision.
 41. **A recovery hold in the owner's list.** The judge's client works out
     cases (a) to (c) of section 5. Case (d), a result that was never
     delivered, comes with the `HOLD-` rows.
+42. **The order of row W1a's last two reasons.** Revision 21 lists
+    `gate_closed`, `too_large`, `limit` and `capacity` as an order; revision
+    22 adds `credential_expired` and `out_of_scope` after them and does not
+    say that they come last. The model takes them last, in that order. No
+    scenario has a write to which one of them and another reason both apply.
+43. **What an hour is.** "R operations per session per hour" does not say
+    whether the hour slides or starts anew. The model lets it slide. The
+    scenario makes its writes at one moment and the next one three hours
+    later (`w1a-writes-per-hour`).
+44. **Pending approvals and a write.** The limit on pending approvals is a
+    session's, and the note names it for row 1. The model applies it to a
+    write that would ask, as `limit`. No scenario encodes it.
+45. **Who applies the write grammars.** The relay parses a write and the
+    kernel records its class. Which of them decides the class, and which
+    says the grammar's refusal, the note leaves open. `relay.write` covers
+    both sides, so its answer is the same either way. Nor does the note say
+    which refusal comes first when the grammars and row W1a both refuse; no
+    scenario has such a write.
+46. **The relay of an earlier launch.** Row W1 wants the session's current
+    launch, and row W1a has no reason of its own for another. Its gate is
+    closed, so the model says `gate_closed`
+    (`w1a-relay-of-an-earlier-launch`).
+47. **When a held body is given back.** It is deleted when its operation
+    becomes terminal. The model stops counting it when the operation leaves
+    `proposed`, `awaiting_approval` and `dispatching`, so an unknown outcome
+    holds no body. No scenario fills a cap with one.
+48. **One write permission.** The note speaks of the permission a class
+    needs, and a real App has one for contents and one for pull requests.
+    The judge's grant has `write` for both.
+49. **A write released when the session stops.** Row W6's text has it
+    unknown in the stop's own step, unless the relay's final report is part
+    of it. That is what the model does. A change is proposed under which the
+    write waits for that report, so no scenario encodes a stop with a
+    released write, here or for rows W4 and W6.

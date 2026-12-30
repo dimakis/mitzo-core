@@ -16,8 +16,8 @@ use toml::{Table, Value};
 use crate::config::Config;
 use crate::fault::Fault;
 use crate::model::{
-    After, Caller, Effect, Envelope, GROUPS, Mode, Model, Page, Query, Sender, Standing,
-    StartChoice, StartKind, Via, WriteFault,
+    After, ApiWrite, Caller, Effect, Envelope, GROUPS, Grant, Mode, Model, Page, Permission, Query,
+    RefCommand, Request, Sender, Standing, StartChoice, StartKind, Via, Write, WriteFault,
 };
 use crate::reserve::{Sizes, Space};
 
@@ -263,6 +263,113 @@ fn expiry(step: &Step) -> Result<Option<u64>, AdapterError> {
         Some(_) => number(step, "grant_expires").map(Some),
     }
 }
+
+/// A repository's name, as the judge writes it.
+fn repository_name(step: &Step, name: &str) -> Result<String, AdapterError> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    if name.is_empty() || !name.chars().all(plain) {
+        return Err(bad(step, &format!("'{name}' is not a repository's name")));
+    }
+    Ok(name.to_owned())
+}
+
+/// The repositories the open asks for in its network grant.
+fn network_grant(step: &Step) -> Result<Grant, AdapterError> {
+    let table = match step.input.get("grant") {
+        None => return Ok(Grant::new()),
+        Some(Value::Table(table)) => table,
+        Some(_) => return Err(bad(step, "input 'grant' must be a table")),
+    };
+    table
+        .iter()
+        .map(|(name, permission)| {
+            let permission = permission
+                .as_str()
+                .and_then(Permission::parse)
+                .ok_or_else(|| bad(step, "a repository's permission is read or write"))?;
+            Ok((repository_name(step, name)?, permission))
+        })
+        .collect()
+}
+
+/// The write the session's relay asks about: a `push`, or the API write named
+/// in `operation`.
+fn relay_request(step: &Step) -> Result<Request, AdapterError> {
+    const INPUTS: &[&str] = &[
+        "session",
+        "instance",
+        "call",
+        "repository",
+        "size",
+        "push",
+        "operation",
+        "author",
+    ];
+    if let Some(other) = step.input.keys().find(|k| !INPUTS.contains(&k.as_str())) {
+        return Err(bad(step, &format!("a write has no input '{other}'")));
+    }
+    let author = opt_text(step, "author")?;
+    let own = match author {
+        None | Some("agent") => true,
+        Some("another") => false,
+        Some(_) => return Err(bad(step, "author is agent or another")),
+    };
+    let write = match opt_text(step, "operation")? {
+        Some(_) if step.input.contains_key("push") => {
+            return Err(bad(step, "a write is a push or an operation, not both"));
+        }
+        Some(name) => {
+            let api = ApiWrite::parse(name, own)
+                .ok_or_else(|| bad(step, &format!("there is no operation '{name}'")))?;
+            if author.is_some() && !api.has_author() {
+                return Err(bad(step, "'author' goes with a write to a pull request"));
+            }
+            Write::Api(api)
+        }
+        None => {
+            if author.is_some() {
+                return Err(bad(step, "'author' goes with a write to a pull request"));
+            }
+            Write::Push(push_commands(step)?)
+        }
+    };
+    Ok(Request {
+        repository: repository_name(step, text(step, "repository", Some("app"))?)?,
+        size: count(step, "size", 1)?,
+        write,
+    })
+}
+
+/// The commands of a push: `create`, `update` or `delete`, and a ref.
+fn push_commands(step: &Step) -> Result<Vec<RefCommand>, AdapterError> {
+    let commands = list(step, "push")?
+        .iter()
+        .map(|command| {
+            RefCommand::parse(command).ok_or_else(|| {
+                bad(
+                    step,
+                    &format!("'{command}' is not create, update or delete and a full ref"),
+                )
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let refs: BTreeSet<&str> = commands.iter().map(RefCommand::name).collect();
+    if commands.is_empty() || refs.len() < commands.len() {
+        return Err(bad(step, "a push names at least one ref, and each once"));
+    }
+    Ok(commands)
+}
+
+/// Messages about an operation from the harness or a provider, which never
+/// run a relay's write and do not know its request ID.
+const NOT_ABOUT_WRITES: &[&str] = &[
+    "harness.report",
+    "harness.result",
+    "harness.withdraw",
+    "provider.result",
+    "provider.violation",
+    "provider.query_answer",
+];
 
 /// The size of the seed the command supplies, in units of content.
 fn seed_size(step: &Step, choice: &StartChoice) -> Result<u64, AdapterError> {
@@ -944,6 +1051,12 @@ impl Adapter for ModelAdapter {
                 &format!("names session '{s}', which this generation does not have"),
             ));
         }
+        if NOT_ABOUT_WRITES.contains(&action)
+            && let Some(call) = opt_text(step, "call")?
+            && self.model().is_write(call)
+        {
+            return Err(bad(step, &format!("'{call}' is a write of the relay's")));
+        }
         let e = match action {
             // Owner commands.
             "session.open" => {
@@ -955,6 +1068,10 @@ impl Adapter for ModelAdapter {
                 let opened_for = opt_text(step, "opened_for")?.map(str::to_owned);
                 let config = args(step)?;
                 let grant_expires = expiry(step)?;
+                let grant = network_grant(step)?;
+                if !grant.is_empty() && caller != Caller::Owner {
+                    return Err(bad(step, "only the owner's open takes a 'grant'"));
+                }
                 let m = self.model();
                 // Session labels are the judge's handles for the sessions
                 // the kernel creates; a label already in use names another
@@ -971,6 +1088,7 @@ impl Adapter for ModelAdapter {
                     opened_for.as_deref(),
                     &config,
                     grant_expires,
+                    &grant,
                 )
             }
             "start" => {
@@ -981,6 +1099,7 @@ impl Adapter for ModelAdapter {
                 let serves = list(step, "serves")?;
                 let turn = text(step, "turn", Some("t1"))?.to_owned();
                 let grant_expires = expiry(step)?;
+                let grant = network_grant(step)?;
                 self.claim(step, Label::Session, &s, None)?;
                 self.claim(step, Label::Input, &turn, None)?;
                 let m = self.model();
@@ -995,6 +1114,7 @@ impl Adapter for ModelAdapter {
                     None,
                     "",
                     grant_expires,
+                    &grant,
                 );
                 if opened.reply.as_deref() != Some("ok") {
                     let reply = opened.reply.as_deref().unwrap_or("no reply");
@@ -1051,6 +1171,15 @@ impl Adapter for ModelAdapter {
                 self.model().rotate(old)
             }
             "relay.ask" => self.model().relay_ask(&s),
+            "relay.write" => {
+                let call = text(step, "call", None)?.to_owned();
+                let instance = opt_number(step, "instance")?;
+                let request = relay_request(step)?;
+                if self.model().used_call(&call) {
+                    return Err(bad(step, &format!("call label '{call}' is already in use")));
+                }
+                self.model().relay_write(&s, instance, &call, &request)
+            }
             "turn.cancel" => {
                 let turn = text(step, "turn", None)?.to_owned();
                 self.model().cancel(&s, &turn)
