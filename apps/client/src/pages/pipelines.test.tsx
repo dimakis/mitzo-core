@@ -295,6 +295,30 @@ describe('a run', () => {
     expect(await screen.findByRole('link', { name: 'Open Read request 12' })).toBeInTheDocument();
   });
 
+  it('a run opened straight from another starts with its own scroll position and folds', async () => {
+    views = [maintenance(), maintenance({ session: '5', name: 'Other run' })];
+    const move = (path: string) =>
+      act(async () => {
+        window.history.pushState({}, '', path);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+        await settle();
+      });
+    await openRun(...working().log);
+    const s = script('5');
+    await move('/pipelines/5');
+    await events(
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', prompt(TURN_2, 'Check the index', SERVICE)),
+    );
+    // Both are read by now, so the page goes from one to the other in one step.
+    const other = (await screen.findByText('Check the index')).closest('.chat-messages');
+    expect(other).not.toBeNull();
+    await move('/pipelines/4');
+    const first = (await screen.findByText('Reading it now.')).closest('.chat-messages');
+    expect(first).not.toBe(other);
+  });
+
   it('a chat is never shown as a run, though a service wrote in it first', async () => {
     // What the gateway answers for a chat the owner opened in the application.
     views = [wireView('1', { name: 'Reminder', name_source: 'first_input', last_activity_at: 9 })];
