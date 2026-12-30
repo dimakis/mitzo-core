@@ -1207,8 +1207,9 @@ The same for every kind:
 |---|---|---|---|---|
 | Enrolment refused: unknown kind, a value whose well-known prefix contradicts its kind, a missing or past expiry, a kind the provider does not accept | Does not start | The launch fails (row S4, launch failed), with the typed reason | Nothing: no instance starts | The owner enrols correctly |
 | The credential expires during a session | Refuses locally, in the provider's own error shape, telling the client not to retry; tells its host once per launch [src, pull request 33] | `relay.upstream_refused`, once per turn | An API error; the turn ends as the harness reports it | New value, restart the instance |
-| The provider refuses the credential (401) or the permission (403) | As built, passes the answer on; reports `credential_refused` or `permission_refused` [src, pull request 33]. **From revision 24 of the kernel note** (`RELAY-key-back`, section 4.3; not built), a 401 is answered with the relay's own text, and any other error that holds part of the credential, or that the relay cannot check, is replaced too, because a provider's error can quote the key | The same record | The relay's text for a 401; otherwise the provider's error, unless it was replaced | The owner |
-| The provider is rate-limited or overloaded | Passes the answer on; not a credential refusal [src] | None beyond the report | The harness's own retry | Time |
+| The provider refuses the credential (401) | Answers 401 itself, in the provider's error shape with a fixed text; nothing of the provider's answer is passed on (`RELAY-key-back`); reports `credential_refused` [src] | The same record | An API error | The owner |
+| The provider refuses the permission (403) | Passes the answer on unchanged once it has shown that it does not quote the credential; otherwise sends the same status with a fixed text (`RELAY-key-back`); reports `permission_refused` [src] | The same record | The provider's error, or the fixed text | The owner |
+| The provider is rate-limited or overloaded | The same as for a 403, but it is not a credential refusal [src] | None beyond the report | The harness's own retry | Time |
 
 **The harness sees a stand-in, always.** For every kind, the harness is
 given the relay's loopback address and the session's stand-in, by whatever
