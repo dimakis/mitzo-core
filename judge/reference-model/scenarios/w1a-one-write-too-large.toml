@@ -1,0 +1,45 @@
+format = 1
+id = "w1a-one-write-too-large"
+row = "W1a"
+title = "One push is at most 128 MiB and 32 commands, and one API write 256 KiB"
+
+[[step]]
+action = "start"
+input = { mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", size = 134217729, push = ["create refs/heads/topic"] }
+expect = { reply = "no too_large" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/b01", "create refs/heads/b02", "create refs/heads/b03", "create refs/heads/b04", "create refs/heads/b05", "create refs/heads/b06", "create refs/heads/b07", "create refs/heads/b08", "create refs/heads/b09", "create refs/heads/b10", "create refs/heads/b11", "create refs/heads/b12", "create refs/heads/b13", "create refs/heads/b14", "create refs/heads/b15", "create refs/heads/b16", "create refs/heads/b17", "create refs/heads/b18", "create refs/heads/b19", "create refs/heads/b20", "create refs/heads/b21", "create refs/heads/b22", "create refs/heads/b23", "create refs/heads/b24", "create refs/heads/b25", "create refs/heads/b26", "create refs/heads/b27", "create refs/heads/b28", "create refs/heads/b29", "create refs/heads/b30", "create refs/heads/b31", "create refs/heads/b32", "create refs/heads/b33"] }
+expect = { reply = "no too_large" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "comment", size = 262145 }
+expect = { reply = "no too_large" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", size = 134217728, push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/heads/b01", "create refs/heads/b02", "create refs/heads/b03", "create refs/heads/b04", "create refs/heads/b05", "create refs/heads/b06", "create refs/heads/b07", "create refs/heads/b08", "create refs/heads/b09", "create refs/heads/b10", "create refs/heads/b11", "create refs/heads/b12", "create refs/heads/b13", "create refs/heads/b14", "create refs/heads/b15", "create refs/heads/b16", "create refs/heads/b17", "create refs/heads/b18", "create refs/heads/b19", "create refs/heads/b20", "create refs/heads/b21", "create refs/heads/b22", "create refs/heads/b23", "create refs/heads/b24", "create refs/heads/b25", "create refs/heads/b26", "create refs/heads/b27", "create refs/heads/b28", "create refs/heads/b29", "create refs/heads/b30", "create refs/heads/b31", "create refs/heads/b32"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w3", operation = "comment", size = 262144 }
+expect = { reply = "held" }

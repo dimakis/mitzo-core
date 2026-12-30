@@ -1,0 +1,57 @@
+format = 1
+id = "op-hold-turns-a-write-into-an-ask"
+row = "3a"
+title = "While a session has a recovery hold, a write that policy allows is asked, showing the at-risk operation"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1", error = true }
+expect = {}
+
+[[step]]
+action = "harness.turn_result"
+input = { error = true }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed w1 class=R-push repository=app refs=create:refs/heads/topic"],
+  ["op.awaiting_approval w1 shown=c1"],
+] }
+
+[[step]]
+action = "approval.approve"
+input = { call = "w1" }
+expect = { reply = "ok", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.dispatching w1", "session.recovery_released s1 through=w1"]] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w2 binding=same"] }

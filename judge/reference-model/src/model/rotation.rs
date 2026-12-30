@@ -320,6 +320,13 @@ impl Model {
         })
     }
 
+    /// A planted bug: a relay's write is charged to the day like a model
+    /// request.
+    pub(super) fn spend_request(&mut self) {
+        self.day_budget.day = Some(self.now / DAY);
+        self.day_budget.count += 1;
+    }
+
     /// Step R1: the day's count resumes at its last written value plus N,
     /// and that value is written before any request is answered.
     pub(super) fn resume_day_count(&mut self) {

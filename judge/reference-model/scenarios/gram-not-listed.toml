@@ -1,0 +1,174 @@
+format = 1
+id = "gram-not-listed"
+row = "GRAM-not-listed"
+title = "A write that no grammar lists is refused in every mode, with no operation"
+
+[[step]]
+action = "start"
+input = { mode = "ask", grant = { app = "write" } }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2", mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "close" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "reopen" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "convert_to_draft" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "change_base" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "request_reviewers" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "assign" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "label" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "project" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "issue" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "release" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "workflow_run" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "repository_settings" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "collaborator" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "deploy_key" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "webhook" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", session = "s2", operation = "close" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", session = "s2", operation = "reopen" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", session = "s2", operation = "convert_to_draft" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", session = "s2", operation = "change_base" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", session = "s2", operation = "request_reviewers" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", session = "s2", operation = "assign" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", session = "s2", operation = "label" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", session = "s2", operation = "project" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", session = "s2", operation = "issue" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", session = "s2", operation = "release" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", session = "s2", operation = "workflow_run" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", session = "s2", operation = "repository_settings" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", session = "s2", operation = "collaborator" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", session = "s2", operation = "deploy_key" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", session = "s2", operation = "webhook" }
+expect = { reply = "no not_listed" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.counter"
+input = { name = "write_refused_not_listed" }
+expect = { count = 30 }
