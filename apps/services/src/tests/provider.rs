@@ -178,6 +178,16 @@ impl Kerneld {
         }
     }
 
+    /// Stops `services`, and waits until the kernel knows. The daemon tells it
+    /// before it forgets a connection. A call made sooner may be queued for
+    /// the old connection, and is then taken back as `cancelled` (row 29).
+    fn hears_it_stop(&self, services: &Services) {
+        services.stop();
+        wait_until("the kernel to hear that it stopped", || {
+            self.daemon.server().connection_count() == 0
+        });
+    }
+
     /// Runs `f` on the kernel's thread.
     fn drive<T: Send + 'static>(
         &self,
@@ -509,10 +519,7 @@ fn while_services_are_down_a_call_is_denied_and_the_turn_goes_on() {
     let saved = once_connected(&k, a, "handover_write", write.clone());
     assert!(saved.starts_with("Saved as revision 1."), "{saved}");
 
-    services.stop();
-    wait_until("the kernel to hear that it stopped", || {
-        k.daemon.server().connection_count() == 0
-    });
+    k.hears_it_stop(&services);
     k.call(a, "w2", "handover_write", write);
     assert_eq!(k.told("w2"), Err(DenyCode::ProviderUnavailable));
     assert!(k.turn_runs(a));
@@ -531,7 +538,7 @@ fn a_replaced_data_directory_gets_nothing_of_the_old_ones() {
     let secret = json!({"text": "the old one's"});
     once_connected(&old, first, "handover_write", secret);
     // The same directory's provider comes back as often as it likes.
-    services.stop();
+    old.hears_it_stop(&services);
     services.start();
     let read = once_connected(&old, first, "handover_read", json!({}));
     assert_eq!(read, "the old one's");
