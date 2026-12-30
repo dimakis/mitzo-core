@@ -1,0 +1,50 @@
+format = 1
+id = "sto-release-abandoned-session"
+row = "STO-release"
+title = "An abandoned session keeps space for one record only and gives back the rest"
+
+[[step]]
+action = "config"
+input = { result_bound = 1 }
+expect = { ok = true }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "containment.report"
+input = { result = "unavailable", reason = "not_quiesced" }
+expect = {}
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "u1" }
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { session = "s2", call = "d1", tool = "Read" }
+expect = { sent = ["harness deny d1 hook capacity"] }
+
+[[step]]
+action = "session.abandon"
+expect = { reply = "ok" }
+
+# More than the abandoned session's share of the further starts pays for.
+[[step]]
+action = "harness.report"
+input = { session = "s2", call = "d2", tool = "Read" }
+expect = { sent = ["harness allow d2 hook"] }

@@ -1,0 +1,67 @@
+format = 1
+id = "sto-reserve-reopen-pays-for-its-launch"
+row = "STO-reserve"
+title = "A submit that reopens a session pays for the launch as well as the turn"
+
+[[step]]
+action = "config"
+input = { relay_profiles = 2 }
+expect = { ok = true }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+# The turn's 11 records and its waiting record. The launch's 21: opening
+# and open; stopping; quiesced or unavailable; marker removal; the
+# containment journal's five; one credential for each of two profiles; one
+# violation; and four budget and four upstream refusals.
+[[step]]
+action = "storage.fill"
+input = { leave = { records = 33, receipts = 2, contents = 1 }, short = 1 }
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "capacity" }
+
+# Refused: no launch, and no turn is left waiting.
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "quiesced" }
+
+[[step]]
+action = "storage.fill"
+input = { leave = { records = 33, receipts = 2, contents = 1 } }
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t3" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.opening s1 instance=2", "turn.waiting t3 origin=owner"]] }

@@ -1,7 +1,7 @@
 format = 1
 id = "steer-refused"
 row = "T9"
-title = "A steer naming another turn is stale, one with no running turn is refused, and one past the limit is refused"
+title = "A steer naming another turn is stale, one while another is pending is refused, one past the limit is refused, and one with no running turn is refused"
 
 [[step]]
 action = "config"
@@ -19,10 +19,12 @@ expect = { reply = "ok", sent = ["harness steer st1"] }
 [[step]]
 action = "observe.log"
 
+# st1 is still pending, so the second steer is refused steer_pending (step 7)
+# before the limit (step 9) is looked at.
 [[step]]
 action = "turn.steer"
 input = { turn = "t1", steer = "st2" }
-expect = { reply = "limit" }
+expect = { reply = "steer_pending" }
 
 [[step]]
 action = "turn.steer"
@@ -38,6 +40,13 @@ expect = {}
 action = "harness.input"
 input = { input = "st1", event = "completed" }
 expect = {}
+
+# st1 has its outcome (taken), so nothing is pending, and the turn is at its
+# steer limit.
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st5" }
+expect = { reply = "limit" }
 
 [[step]]
 action = "harness.turn_result"

@@ -35,6 +35,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mitzo_client_events::{Hub, HubConfig, ReadRules, SourceError};
 use mitzo_client_transport::ids::GeneralId;
+use mitzo_client_transport::provider::ProviderService;
 use mitzo_client_transport::state::{StateRequest, StateResult};
 use mitzo_client_transport::wire::{
     CallerName, CommandParams, CommandRefusal, CommandResult, ReadRefusal as WireReadRefusal,
@@ -43,16 +44,17 @@ use mitzo_client_transport::wire::{
 use mitzo_client_transport::{Authenticated, Server, ServerConfig, Service};
 use mitzo_journal::{FailStop, FileStorage};
 use mitzo_kernel::admission::{Answer, Caller, Refusal};
-use mitzo_kernel::ids::{Position, SessionId};
+use mitzo_kernel::ids::{Position, ProviderName, SessionId};
 use mitzo_kernel::log::{DataDirLock, LockError};
 use mitzo_kernel::ports::{Backend, Custodian, RandomSource, StepObserver, Transport};
-use mitzo_kernel::record::Step;
+use mitzo_kernel::record::{Record, Step};
 use mitzo_kernel::{Config, Kernel, Ports, StartError, StartReport};
 
 use crate::convert;
 use crate::credentials;
 use crate::custodian::AccountStore;
 use crate::events::Mapper;
+use crate::providers::{Links, ProviderTransport, Providers};
 use crate::source::EventStore;
 use crate::state;
 
@@ -84,7 +86,8 @@ pub type DiagnosticSink = Arc<dyn Fn(Diagnostic) + Send + Sync>;
 pub struct Effects {
     /// Runs and contains sessions.
     pub backend: Box<dyn Backend + Send>,
-    /// Carries actions out of the send gates.
+    /// Carries actions out of the send gates to the harness. A provider's
+    /// go to its connection, which the daemon holds itself.
     pub transport: Box<dyn Transport + Send>,
     /// Draws input identifiers.
     pub random: Box<dyn RandomSource + Send>,
@@ -328,6 +331,9 @@ struct KernelService {
     creds: credentials::Store,
     owner: GeneralId,
     issued: Issued,
+    /// The providers `kerneld.json` names.
+    configured: BTreeSet<ProviderName>,
+    providers: Providers,
     diag: DiagnosticSink,
 }
 
@@ -364,6 +370,18 @@ impl Service for KernelService {
                 return None;
             }
         };
+        if let CallerName::Provider(name) = caller
+            && !self.configured.contains(&ProviderName::new(name.as_str()))
+        {
+            (self.diag)(Diagnostic {
+                stage: "authenticate",
+                code: "provider_not_configured",
+                session: None,
+                step: None,
+                detail: format!("kerneld.json providers does not name {name}"),
+            });
+            return None;
+        }
         let generation = self.kernel.generation();
         // Recorded before the transport records the connection's key, both
         // under the transport's connection lock: a removal the watch sees
@@ -418,6 +436,10 @@ impl Service for KernelService {
             cursor: self.store.cursor_at(seq),
             answer,
         })
+    }
+
+    fn providers(&self) -> Option<&dyn ProviderService> {
+        Some(&self.providers)
     }
 }
 
@@ -531,12 +553,21 @@ impl Daemon {
             ))
         })?;
         let issued: Issued = Arc::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let links = Links::default();
         let service = Arc::new(KernelService {
             kernel: kernel.clone(),
             store: Arc::clone(&store),
             creds: credentials::Store::new(&opts.data_dir),
             owner,
             issued: Arc::clone(&issued),
+            configured: opts.kernel.providers.clone(),
+            providers: Providers {
+                kernel: kernel.clone(),
+                links: links.clone(),
+                stopping: Arc::clone(&stop),
+                diag: Arc::clone(&diag),
+            },
             diag: Arc::clone(&diag),
         });
         let tdiag = Arc::clone(&diag);
@@ -555,7 +586,6 @@ impl Daemon {
             }),
         );
 
-        let stop = Arc::new(AtomicBool::new(false));
         let failing = Arc::new(AtomicBool::new(false));
         let kernel_ended = Arc::new(AtomicBool::new(false));
         let mut threads = Vec::new();
@@ -598,7 +628,11 @@ impl Daemon {
                 let ports = Ports {
                     backend: effects.backend,
                     observer: Box::new(observer),
-                    transport: effects.transport,
+                    transport: Box::new(ProviderTransport {
+                        harness: effects.transport,
+                        links,
+                        diag: Arc::clone(&diag),
+                    }),
                     random: effects.random,
                     custodian: effects.custodian,
                 };
@@ -898,20 +932,28 @@ fn publish(
                 // when it is written, not again at each start's replay.
                 let live = matches!(origin, Origin::Live);
                 for r in step.records.iter().filter(|_| live) {
-                    if let mitzo_kernel::record::Record::AdapterViolation {
+                    let (stage, session, detail) = match r {
+                        Record::AdapterViolation {
+                            session,
+                            instance,
+                            detail,
+                        } => (
+                            "harness",
+                            Some(session.0.to_string()),
+                            format!("instance {instance}: {detail}"),
+                        ),
+                        Record::ProviderViolation {
+                            provider, detail, ..
+                        } => ("provider", None, format!("{provider}: {detail}")),
+                        _ => continue,
+                    };
+                    diag(Diagnostic {
+                        stage,
+                        code: "protocol_violation",
                         session,
-                        instance,
+                        step: Some(pos.0),
                         detail,
-                    } = r
-                    {
-                        diag(Diagnostic {
-                            stage: "harness",
-                            code: "protocol_violation",
-                            session: Some(session.0.to_string()),
-                            step: Some(pos.0),
-                            detail: format!("instance {instance}: {detail}"),
-                        });
-                    }
+                    });
                 }
                 if failed {
                     continue;

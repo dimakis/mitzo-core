@@ -1,0 +1,102 @@
+format = 1
+id = "rot-count-belongs-to-its-day"
+row = "ROT-cap-history"
+title = "A count is carried with the day it was charged to, so the next day still starts at zero"
+
+[[step]]
+action = "config"
+input = { count_every = 3 }
+expect = { ok = true }
+
+[[step]]
+action = "budget.cap"
+input = { value = 4 }
+expect = { reply = "ok" }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "relay.ask"
+input = { session = "s1" }
+expect = { reply = "yes" }
+
+[[step]]
+action = "relay.ask"
+input = { session = "s1" }
+expect = { reply = "yes" }
+
+[[step]]
+action = "relay.ask"
+input = { session = "s1" }
+expect = { reply = "yes" }
+
+[[step]]
+action = "relay.ask"
+input = { session = "s1" }
+expect = { reply = "yes" }
+
+[[step]]
+action = "relay.ask"
+input = { session = "s1" }
+expect = { reply = "no daily_cap" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.close"
+input = { session = "s1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { session = "s1", result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }
+
+# One day. No request has run in it when the log rotates.
+[[step]]
+action = "clock.advance"
+input = { ms = 86400000 }
+expect = {}
+
+[[step]]
+action = "store.rotate"
+expect = { reply = "ok" }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2" }
+
+# Row B4: the first request of the new day.
+[[step]]
+action = "relay.ask"
+input = { session = "s2" }
+expect = { reply = "yes" }
+
+[[step]]
+action = "relay.ask"
+input = { session = "s2" }
+expect = { reply = "yes" }
+
+[[step]]
+action = "relay.ask"
+input = { session = "s2" }
+expect = { reply = "yes" }
+
+[[step]]
+action = "relay.ask"
+input = { session = "s2" }
+expect = { reply = "yes" }
+
+[[step]]
+action = "relay.ask"
+input = { session = "s2" }
+expect = { reply = "no daily_cap" }

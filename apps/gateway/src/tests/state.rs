@@ -148,37 +148,9 @@ fn expected(request: StateRequest) -> Value {
 }
 
 impl Rig {
-    async fn events_for(
-        &self,
-        cookie: &str,
-        after: &str,
-        session: &str,
-        last: Option<&str>,
-    ) -> Stream {
-        let mut req = Request::get(format!("/api/events?after={after}&session={session}"))
-            .header(header::COOKIE, cookie);
-        if let Some(l) = last {
-            req = req.header("last-event-id", l);
-        }
-        let r = router(self.app.clone())
-            .oneshot(req.body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        Stream {
-            status: r.status(),
-            body: r.into_body(),
-            buf: String::new(),
-        }
-    }
-
     fn state_reads(&self) -> Vec<(CallerName, StateRequest)> {
         self.service.state_reads.lock().unwrap().clone()
     }
-}
-
-fn session_of(e: &Sse) -> String {
-    let v: Value = serde_json::from_str(&e.data).unwrap();
-    v["session"].as_str().unwrap().to_owned()
 }
 
 /// Each read goes to the kernel under the owner's role, and its answer,
@@ -299,17 +271,18 @@ async fn an_answer_of_the_wrong_shape_is_not_passed_on() {
     assert_eq!(s, StatusCode::OK);
 }
 
+both!(an_unknown_events_query_member_is_refused);
 /// `/api/events` refuses a query member it does not know, after the login
 /// check: a misspelled `session` must not give every session's events.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_unknown_events_query_member_is_refused() {
-    let rig = Rig::new();
+async fn an_unknown_events_query_member_is_refused<R: TestRig>() {
+    let rig = R::start(Setup::default());
     let cookie = rig.sign_in().await;
-    rig.open_session("1");
+    let one = rig.open_session().await;
     for path in [
-        "/api/events?after=start&sesion=1",
-        "/api/events?after=start&session=1&groups=content",
+        format!("/api/events?after=start&sesion={one}"),
+        format!("/api/events?after=start&session={one}&groups=content"),
     ] {
+        let path = path.as_str();
         let (s, _, b) = rig.call(get(path, Some(&cookie))).await;
         assert_eq!(
             (s, gateway_code(&b)),
@@ -415,92 +388,75 @@ async fn an_unreachable_kernel_reads_no_state() {
     assert_eq!(gateway_code(&b), "kernel_unreachable");
 }
 
+both!(one_sessions_events_arrive_alone);
 /// `session=ID` relays only that session's events, from the log and live,
 /// and a reconnect from its last cursor passes over the others.
-#[tokio::test(flavor = "multi_thread")]
-async fn one_sessions_events_arrive_alone() {
-    let rig = Rig::new();
+async fn one_sessions_events_arrive_alone<R: TestRig>() {
+    let rig = R::start(Setup::default());
     let cookie = rig.sign_in().await;
-    rig.open_session("1");
-    rig.open_session("2");
-    let mut stream = rig.events_for(&cookie, "start", "1", None).await;
+    let one = rig.open_session().await;
+    let two = rig.open_session().await;
+    let opened = in_session(&rig.log(), &one).len();
+    let mut stream = rig.events_for(&cookie, "start", &one, None).await;
     assert_eq!(stream.status, StatusCode::OK);
-    let a = stream.next_kernel().await;
-    let b = stream.next_kernel().await;
-    assert_eq!(
-        [event_type(&a), event_type(&b)],
-        ["session.opening", "session.open"]
-    );
-    assert_eq!([session_of(&a), session_of(&b)], ["1", "1"]);
-    // Live: session 2's step is not sent; session 1's next one is.
-    rig.open_session("2");
-    rig.open_session("1");
-    let c = stream.next_kernel().await;
-    let d = stream.next_kernel().await;
-    assert_eq!([session_of(&c), session_of(&d)], ["1", "1"]);
-    let ones: Vec<_> = rig
-        .source
-        .all()
-        .iter()
-        .filter(|e| e.session.as_ref().map(|s| s.as_str()) == Some("1"))
-        .map(|e| Some(e.position.to_string()))
-        .collect();
-    assert_eq!(vec![a.id, b.id.clone(), c.id.clone(), d.id.clone()], ones);
-    // A reconnect from b gets c and d, and none of session 2's between.
+    let first = stream.next_kernels(opened).await;
+    assert_eq!(states_of(&first, &one), ["session.opening", "session.open"]);
+    assert!(first.iter().all(|e| session_of(e) == one));
+    // Live: the other session's step is not sent; this one's next one is.
+    rig.turn(&two, "Two").await;
+    rig.turn(&one, "One").await;
+    let log = rig.log();
+    let ones = in_session(&log, &one);
+    let live = stream.next_kernels(ones.len() - opened).await;
+    assert!(live.iter().all(|e| session_of(e) == one));
+    assert_eq!([ids_of(&first), ids_of(&live)].concat(), cursors(ones));
+    // A reconnect from the opening's last event gets what follows, and none
+    // of the other session's events between.
     drop(stream);
-    let mut again = rig.events_for(&cookie, "start", "1", b.id.as_deref()).await;
-    assert_eq!(again.next_kernel().await.id, c.id);
-    assert_eq!(again.next_kernel().await.id, d.id);
+    let last = first.last().unwrap().id.clone();
+    let mut again = rig
+        .events_for(&cookie, "start", &one, last.as_deref())
+        .await;
+    assert_eq!(ids_of(&again.next_kernels(live.len()).await), ids_of(&live));
 }
 
+both!(a_filtered_catch_up_reads_past_an_empty_page);
 /// The kernel examines a bounded number of events per read, so a filtered
 /// page can be empty below the head. The catch-up reads on past it, rather
 /// than taking it for the head and missing what follows.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_filtered_catch_up_reads_past_an_empty_page() {
-    let mut rig = Rig::with_config(
-        OWNER_SECRET,
-        HubConfig {
+async fn a_filtered_catch_up_reads_past_an_empty_page<R: TestRig>() {
+    let mut rig = R::start(Setup {
+        hub: HubConfig {
             max_scan: 2,
             ..HubConfig::default()
         },
-    );
+        ..Setup::default()
+    });
     let cookie = rig.sign_in().await;
     // With the gateway's live subscription stopped, only the stream's
     // catch-up can deliver the events.
-    rig.pump.take().unwrap().stop();
-    rig.open_session("1");
+    rig.stop_pump();
+    let one = rig.open_session().await;
+    let two = rig.open_session().await;
     for _ in 0..3 {
-        rig.open_session("2");
+        rig.turn(&two, "Two").await;
     }
-    rig.open_session("1");
-    let mut stream = rig.events_for(&cookie, "start", "1", None).await;
-    let got: Vec<_> = [
-        stream.next_kernel().await,
-        stream.next_kernel().await,
-        stream.next_kernel().await,
-        stream.next_kernel().await,
-    ]
-    .iter()
-    .map(|e| (session_of(e), e.id.clone()))
-    .collect();
-    let ones: Vec<_> = rig
-        .source
-        .all()
-        .iter()
-        .filter(|e| e.session.as_ref().map(|s| s.as_str()) == Some("1"))
-        .map(|e| ("1".to_owned(), Some(e.position.to_string())))
-        .collect();
-    assert_eq!(got, ones);
+    rig.turn(&one, "One").await;
+    let log = rig.log();
+    let ones = in_session(&log, &one);
+    let mut stream = rig.events_for(&cookie, "start", &one, None).await;
+    let got = stream.next_kernels(ones.len()).await;
+    assert!(got.iter().all(|e| session_of(e) == one));
+    assert_eq!(ids_of(&got), cursors(ones));
 }
 
+both!(a_filter_on_an_unknown_session_is_refused);
 /// A session the kernel does not know is its refusal, ending the stream; a
 /// session ID that does not parse is the gateway's.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_filter_on_an_unknown_session_is_refused() {
-    let rig = Rig::new();
+async fn a_filter_on_an_unknown_session_is_refused<R: TestRig>() {
+    let rig = R::start(Setup::default());
     let cookie = rig.sign_in().await;
-    rig.open_session("1");
+    rig.open_session().await;
     let mut stream = rig.events_for(&cookie, "start", "9", None).await;
     let end = stream.end().await;
     assert_eq!(end.event, "refused");
@@ -513,10 +469,10 @@ async fn a_filter_on_an_unknown_session_is_refused() {
 // ----- Each chat's name and the owner's last input -----
 
 /// Keeps a Needs-you index, with its chats, from the rig's kernel.
-fn follow_index(rig: &Rig, index: Arc<NeedsYou>, store: Arc<IndexStore>) -> AbortOnDrop {
+fn follow_index<R: TestRig>(rig: &R, index: Arc<NeedsYou>, store: Arc<IndexStore>) -> AbortOnDrop {
     AbortOnDrop(tokio::spawn(crate::needs_you::follow(
         index,
-        rig.app.kernel.clone(),
+        rig.app().kernel.clone(),
         store,
         Arc::new(NoPush),
         Arc::new(|_| {}),
@@ -552,11 +508,6 @@ fn input(rig: &Rig, s: &str, origin: Origin, prompt: &str) -> LoggedEvent {
         )
         .unwrap();
     rig.source.all().last().unwrap().clone()
-}
-
-/// The fake kernel answers as of `e`.
-fn answers_as_of(rig: &Rig, e: &LoggedEvent) {
-    *rig.service.state_cursor.lock().unwrap() = Some(Cursor::At(e.position));
 }
 
 async fn caught_up_to(index: &NeedsYou, e: &LoggedEvent) {
@@ -609,7 +560,7 @@ async fn sessions_carry_their_name_and_the_owners_last_input() {
     );
     let service = Origin::Service(Name::new("pipeline").unwrap());
     let last = input(&rig, "2", service, "Nightly run");
-    answers_as_of(&rig, &last);
+    rig.answers_as_of(&last);
 
     let (s, _, b) = rig.call(get("/api/sessions", Some(&cookie))).await;
     assert_eq!(s, StatusCode::OK, "{b}");
@@ -631,16 +582,16 @@ async fn sessions_carry_their_name_and_the_owners_last_input() {
     assert_eq!(b["result"]["session"]["last_input_at"], owner.at);
 }
 
+both!(an_index_behind_the_answer_is_refused);
 /// An index that has not reached the kernel's answer is refused, never
 /// answered with a name it cannot vouch for.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_index_behind_the_answer_is_refused() {
-    let rig = Rig::new();
+async fn an_index_behind_the_answer_is_refused<R: TestRig>() {
+    let rig = R::start(Setup::default());
     let cookie = rig.sign_in().await;
-    rig.open_session("1");
-    let e = input(&rig, "1", Origin::Owner, "Hello");
+    let one = rig.open_session().await;
+    let e = rig.turn(&one, "Hello").await;
     // No index is kept: it never reaches the answer's cursor.
-    answers_as_of(&rig, &e);
+    rig.answers_as_of(&e);
     let (s, _, b) = rig.call(get("/api/sessions", Some(&cookie))).await;
     assert_eq!(
         (s, gateway_code(&b)),
@@ -649,7 +600,7 @@ async fn an_index_behind_the_answer_is_refused() {
     );
     assert!(b.get("result").is_none());
     assert!(
-        rig.diags
+        rig.diags()
             .lock()
             .unwrap()
             .iter()
@@ -657,12 +608,12 @@ async fn an_index_behind_the_answer_is_refused() {
     );
 }
 
+both!(an_unreadable_index_is_not_written_over);
 /// A stored index that cannot be read at the start is not written over: its
 /// chats may hold names the log can no longer give. Once it can be read, the
 /// next write keeps them beside the new ones.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_unreadable_index_is_not_written_over() {
-    let rig = Rig::new();
+async fn an_unreadable_index_is_not_written_over<R: TestRig>() {
+    let rig = R::start(Setup::default());
     let store = Arc::new(IndexStore::memory());
     let older: Chats = serde_json::from_value(json!({
         "sessions": {"9": {"first_input": "Kept from before"}}
@@ -679,37 +630,36 @@ async fn an_unreadable_index_is_not_written_over() {
     store.set_unreadable(true);
     let index = Arc::new(NeedsYou::new());
     let _f = follow_index(&rig, index.clone(), store.clone());
-    rig.open_session("1");
+    let one = rig.open_session().await;
     // Naming a chat makes a write due; it is held back.
-    let first = input(&rig, "1", Origin::Owner, "First");
+    let first = rig.turn(&one, "First").await;
     caught_up_to(&index, &first).await;
     store.set_unreadable(false);
     let held = store.load().await.unwrap().unwrap();
     let nine = EvSessionId::new("9").unwrap();
-    let one = EvSessionId::new("1").unwrap();
+    let one = EvSessionId::new(one).unwrap();
     assert_eq!(held.chats.name(&nine).0, "Kept from before");
     assert_eq!(held.chats.name(&one).1, NameSource::Number, "not written");
     // Readable again: the next write reads it first and keeps its names.
-    rig.open_session("2");
-    let second = input(&rig, "2", Origin::Owner, "Second");
+    let two = rig.open_session().await;
+    let second = rig.turn(&two, "Second").await;
     caught_up_to(&index, &second).await;
     let written = store.load().await.unwrap().unwrap();
     assert_eq!(written.chats.name(&nine).0, "Kept from before");
     assert_eq!(written.chats.name(&one).0, "First");
     assert_eq!(
-        written.chats.name(&EvSessionId::new("2").unwrap()).0,
+        written.chats.name(&EvSessionId::new(two).unwrap()).0,
         "Second"
     );
 }
 
+both!(an_undecodable_index_is_rebuilt_keeping_what_decodes);
 /// A stored index that cannot be decoded will not change, so it is not
 /// waited for: the chats are kept if they decode, and the index is rebuilt
 /// from the log and written over it. A row that is not even JSON is rebuilt
 /// the same way.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_undecodable_index_is_rebuilt_keeping_what_decodes() {
-    let rig = Rig::new();
-    let one = EvSessionId::new("1").unwrap();
+async fn an_undecodable_index_is_rebuilt_keeping_what_decodes<R: TestRig>() {
+    let rig = R::start(Setup::default());
     let nine = EvSessionId::new("9").unwrap();
     let memory = |text: String| {
         Arc::new(IndexStore::Memory(
@@ -725,8 +675,9 @@ async fn an_undecodable_index_is_rebuilt_keeping_what_decodes() {
     let store = memory(bad_fold.to_string());
     let index = Arc::new(NeedsYou::new());
     let _f = follow_index(&rig, index.clone(), store.clone());
-    rig.open_session("1");
-    let first = input(&rig, "1", Origin::Owner, "First");
+    let one = rig.open_session().await;
+    let first = rig.turn(&one, "First").await;
+    let one = EvSessionId::new(one).unwrap();
     caught_up_to(&index, &first).await;
     let written = store.load().await.unwrap().expect("written over");
     assert_eq!(written.chats.name(&nine).0, "Kept from before");
@@ -793,53 +744,32 @@ async fn a_name_outlives_a_rotation_but_not_another_log() {
     assert_eq!(third.chats().name(&nine).1, NameSource::Number);
 }
 
-/// Turn `turn` of session `s` starts at once, with its own input.
-fn turn_input(rig: &Rig, s: &str, turn: u128) -> LoggedEvent {
-    rig.source
-        .commit(
-            &rig.hub,
-            vec![(
-                Some(EvSessionId::new(s).unwrap()),
-                Event::TurnStarted(TurnStarted {
-                    turn: TurnId::from_bits(turn),
-                    origin: Origin::Owner,
-                    from_steer: None,
-                    input_digest: digest(3),
-                    content: Some(InputContent {
-                        prompt: format!("Turn {turn}"),
-                        seed: None,
-                    }),
-                }),
-            )],
-        )
-        .unwrap();
-    rig.source.all().last().unwrap().clone()
-}
-
+both!(each_turn_start_reads_from_exactly_that_turn);
 /// Where each turn of a session starts (`GET /api/sessions/ID/turns`), from
 /// the index: oldest first, each with the cursor of the event before it, so
 /// that the session's events read after that cursor begin exactly at the
 /// turn (application spec, sections 3.3 and 4.5: a long chat opens at its
 /// end and pages backwards).
-#[tokio::test(flavor = "multi_thread")]
-async fn each_turn_start_reads_from_exactly_that_turn() {
-    let rig = Rig::new();
+async fn each_turn_start_reads_from_exactly_that_turn<R: TestRig>() {
+    let rig = R::start(Setup::default());
     let cookie = rig.sign_in().await;
     let _f = follow_index(
         &rig,
-        rig.app.needs_you.clone(),
+        rig.app().needs_you.clone(),
         Arc::new(IndexStore::memory()),
     );
-    rig.open_session("1");
-    let first = turn_input(&rig, "1", 1);
+    let one = rig.open_session().await;
+    let first = rig.turn(&one, "Turn 1").await;
     // Another session's events between this session's turns.
-    rig.open_session("2");
-    let second = turn_input(&rig, "1", 2);
-    turn_input(&rig, "2", 3);
-    let third = turn_input(&rig, "1", 4);
-    caught_up_to(&rig.app.needs_you, &third).await;
+    let two = rig.open_session().await;
+    let second = rig.turn(&one, "Turn 2").await;
+    rig.turn(&two, "Turn 3").await;
+    let third = rig.turn(&one, "Turn 4").await;
+    caught_up_to(&rig.app().needs_you, &third).await;
 
-    let (s, _, b) = rig.call(get("/api/sessions/1/turns", Some(&cookie))).await;
+    let (s, _, b) = rig
+        .call(get(&format!("/api/sessions/{one}/turns"), Some(&cookie)))
+        .await;
     assert_eq!(s, StatusCode::OK, "{b}");
     let turns = b["turns"].as_array().unwrap();
     let at: Vec<&str> = turns.iter().map(|t| t["at"].as_str().unwrap()).collect();
@@ -849,7 +779,7 @@ async fn each_turn_start_reads_from_exactly_that_turn() {
     // As of the index's cursor, which has read every turn.
     assert_eq!(b["cursor"], third.position.to_string());
     // Each `after` is the event just before its turn in the log, of any session.
-    let log = rig.source.all();
+    let log = rig.log();
     for (t, start) in turns.iter().zip(&starts) {
         let i = log
             .iter()
@@ -858,7 +788,7 @@ async fn each_turn_start_reads_from_exactly_that_turn() {
         assert_eq!(t["after"], log[i - 1].position.to_string(), "{t}");
         // The session's events after it begin with the turn itself.
         let mut stream = rig
-            .events_for(&cookie, t["after"].as_str().unwrap(), "1", None)
+            .events_for(&cookie, t["after"].as_str().unwrap(), &one, None)
             .await;
         assert_eq!(
             stream.next_kernel().await.id.as_deref(),
@@ -867,7 +797,9 @@ async fn each_turn_start_reads_from_exactly_that_turn() {
     }
 
     // A session with no input has none; another session's turns are its own.
-    let (s, _, b) = rig.call(get("/api/sessions/2/turns", Some(&cookie))).await;
+    let (s, _, b) = rig
+        .call(get(&format!("/api/sessions/{two}/turns"), Some(&cookie)))
+        .await;
     assert_eq!(s, StatusCode::OK, "{b}");
     assert_eq!(b["turns"].as_array().unwrap().len(), 1);
     let (s, _, b) = rig.call(get("/api/sessions/9/turns", Some(&cookie))).await;
@@ -877,11 +809,11 @@ async fn each_turn_start_reads_from_exactly_that_turn() {
     );
 }
 
+both!(turn_starts_need_a_login_and_a_session);
 /// The turn starts need a login, as every read; a malformed session is
 /// refused.
-#[tokio::test(flavor = "multi_thread")]
-async fn turn_starts_need_a_login_and_a_session() {
-    let rig = Rig::new();
+async fn turn_starts_need_a_login_and_a_session<R: TestRig>() {
+    let rig = R::start(Setup::default());
     let (s, _, b) = rig.call(get("/api/sessions/1/turns", None)).await;
     assert_eq!(
         (s, gateway_code(&b)),

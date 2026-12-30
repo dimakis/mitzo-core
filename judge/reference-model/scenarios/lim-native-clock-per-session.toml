@@ -1,0 +1,68 @@
+format = 1
+id = "lim-native-clock-per-session"
+row = "LIM-native-pause"
+title = "The native deadline's clock stops only while an approval of the same session is pending"
+
+[[step]]
+action = "config"
+input = { native_deadline = 10000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2", mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Bash" }
+expect = {}
+
+# Its own session waits for the owner.
+[[step]]
+action = "clock.advance"
+input = { ms = 20000 }
+expect = {}
+
+[[step]]
+action = "approval.reject"
+input = { call = "c2" }
+expect = { reply = "ok", sent = ["harness deny c2 hook approver"] }
+
+[[step]]
+action = "harness.report"
+input = { session = "s2", call = "c3", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "clock.advance"
+input = { ms = 9999 }
+expect = {}
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "running" }
+
+# An approval waits in the other session, and does not stop this clock.
+[[step]]
+action = "clock.advance"
+input = { ms = 1 }
+expect = { sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "cancelling" }
+
+[[step]]
+action = "observe.op"
+input = { call = "c3" }
+expect = { state = "awaiting_approval" }

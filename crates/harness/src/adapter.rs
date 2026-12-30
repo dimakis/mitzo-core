@@ -9,7 +9,7 @@
 use std::io::{Read, Write};
 use std::time::Duration;
 
-use crate::wire::{Command, Event};
+use crate::wire::{Command, Event, InputId};
 
 /// How the process ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +36,8 @@ pub enum Containment {
 pub struct Stopped {
     /// Its exit, if collected. `None`: it could not be reaped in the bound.
     pub exit: Option<ProcessExit>,
-    /// Whether it was still running when it was stopped.
+    /// Whether it was still running when it was stopped. With an exit code,
+    /// it ended by itself while it was being stopped.
     pub was_running: bool,
     pub containment: Containment,
 }
@@ -93,7 +94,8 @@ impl Default for Limits {
 /// Why a command was not sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SendError {
-    /// The instance has not finished starting.
+    /// The instance has not finished starting, or has not confirmed the
+    /// turn this command is for. Nothing was written.
     NotReady,
     /// A turn is running; a prompt now would be a steer.
     TurnRunning,
@@ -175,6 +177,29 @@ pub trait HarnessAdapter: std::fmt::Debug {
     }
     /// Write one command.
     fn send(&mut self, command: Command) -> Result<(), SendError>;
+    /// Start a turn with an input the kernel has already rendered into
+    /// frames (kernel-v1 section 2, "Turn ID": the kernel renders from its
+    /// recorded identifier, so a replay writes the same bytes). Written as
+    /// [`Command::Prompt`]'s frames are, and waits for the handshake as a
+    /// prompt does. By default refused [`SendError::Unsupported`]: the
+    /// kernel's driver needs it, so an adapter without it cannot run a
+    /// session.
+    fn prompt_rendered(&mut self, input: InputId, frames: Vec<String>) -> Result<(), SendError> {
+        let _ = (input, frames);
+        Err(SendError::Unsupported("rendered input"))
+    }
+    /// Deliver an already rendered input into the turn running here,
+    /// written as [`Command::Steer`]'s frames are. Refused
+    /// [`SendError::NoTurnRunning`], with nothing written, when no turn is
+    /// running (the kernel's steer names no turn: it steers the one
+    /// running). A turn counts as running from its prompt: an adapter whose
+    /// harness has not confirmed the turn yet waits, within a bound, and
+    /// refuses [`SendError::NotReady`] if no confirmation comes. By default
+    /// refused [`SendError::Unsupported`].
+    fn steer_rendered(&mut self, input: InputId, frames: Vec<String>) -> Result<(), SendError> {
+        let _ = (input, frames);
+        Err(SendError::Unsupported("rendered input"))
+    }
     /// The next event, waiting at most `limit`.
     fn next_event(&mut self, limit: Duration) -> Option<Event>;
     /// Close the harness's input. Nothing more is written.

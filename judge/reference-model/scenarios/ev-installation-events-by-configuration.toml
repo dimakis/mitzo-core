@@ -1,0 +1,36 @@
+format = 1
+id = "ev-installation-events-by-configuration"
+row = "EV-who-reads"
+title = "A service reads installation events only if configuration allows it"
+
+[[step]]
+action = "config"
+input = { providers = ["mitzo", "watch"], installation_events = ["watch"] }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "event.read"
+input = { after = "start", keep = "a" }
+
+[[step]]
+action = "budget.cap"
+input = { value = 5 }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "event.read"
+input = { caller = "service:watch", after = "a" }
+expect = { events = ["budget.cap value=5 unit=requests"] }
+
+[[step]]
+action = "event.read"
+input = { caller = "service:mitzo", after = "a" }
+expect = { events = [] }

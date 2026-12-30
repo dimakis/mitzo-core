@@ -1,0 +1,71 @@
+format = 1
+id = "cmd-steer-with-no-current-turn"
+row = "CMD-steer"
+title = "A steer to an open session with no current turn is refused no_running_turn, whatever turn it names; it is stale when another turn is current, a waiting one included"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok", sent = ["harness prompt t2"] }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "a" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+# t2 has ended and nothing is current: naming the older turn is not stale.
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "a" }
+expect = { reply = "no_running_turn" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "session.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t3" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+# t3 is waiting for the launch: it is the current turn, but not running.
+[[step]]
+action = "turn.steer"
+input = { turn = "t2", steer = "a" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t3", steer = "a" }
+expect = { reply = "no_running_turn" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }

@@ -162,6 +162,9 @@ impl Supervised for Fake {
     fn stopped_exit(s: &Option<ProcessExit>) -> Option<ProcessExit> {
         *s
     }
+
+    /// This fake reports only its exit.
+    fn mark_was_running(_: &mut Option<ProcessExit>) {}
 }
 
 fn config() -> Config {
@@ -436,14 +439,27 @@ fn a_write_past_its_deadline_is_a_violation() {
     assert_eq!(d.execute(Out::Say("y".into())), Err(ToyError::Violated));
 }
 
+/// Input that refuses every write. Not a pipe with its reader dropped: a
+/// child another test is starting can hold a copy of that reader for a moment,
+/// and the write then succeeds.
+struct Broken;
+
+impl Write for Broken {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 #[test]
 fn a_failed_write_closes_the_input() {
-    let (in_r, in_w) = io::pipe().unwrap();
-    drop(in_r);
     let (out_r, _out_w) = io::pipe().unwrap();
     let mut d = Driver::new(
         ToyProtocol::default(),
-        Box::new(in_w),
+        Box::new(Broken),
         Box::new(out_r),
         Fake::default(),
         config(),
@@ -589,6 +605,85 @@ fn a_spawned_child_round_trips_and_exits() {
     assert_eq!(s.exit, Some(ProcessExit::Code(0)));
     assert!(!s.was_running);
     assert_eq!(s.containment, Containment::NotContained);
+}
+
+/// Input whose process ends, with code 0, when it is closed.
+struct EndsProcess(Fake);
+
+impl Write for EndsProcess {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for EndsProcess {
+    fn drop(&mut self) {
+        self.0.exit_with(ProcessExit::Code(0));
+    }
+}
+
+/// A process whose stop first waits for it to end by itself, so what it finds
+/// does not depend on timing.
+#[derive(Debug)]
+struct StopsLate(Fake);
+
+impl Process for StopsLate {
+    fn pid(&self) -> Option<i32> {
+        self.0.pid()
+    }
+
+    fn exit(&mut self, limit: Duration) -> Option<ProcessExit> {
+        self.0.exit(limit)
+    }
+
+    fn stop(mut self: Box<Self>) -> Stopped {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut exit = None;
+        while exit.is_none() && Instant::now() < deadline {
+            exit = self.0.exit(Duration::from_millis(5));
+        }
+        Stopped {
+            exit,
+            was_running: exit.is_none(),
+            containment: Containment::NotContained,
+        }
+    }
+}
+
+fn ending_on_close(fake: &Fake) -> Driver<ToyProtocol, Box<dyn Process>> {
+    Driver::new(
+        ToyProtocol::default(),
+        Box::new(EndsProcess(fake.clone())),
+        Box::new(io::empty()),
+        Box::new(StopsLate(fake.clone())) as Box<dyn Process>,
+        config(),
+    )
+}
+
+#[test]
+fn a_process_that_ends_as_stop_closes_its_input_was_running() {
+    let s = ending_on_close(&Fake::default()).stop().unwrap();
+    assert!(s.was_running);
+    assert_eq!(s.exit, Some(ProcessExit::Code(0)));
+}
+
+#[test]
+fn a_process_that_ended_before_stop_was_not_running() {
+    // Noticed only by the stop.
+    let fake = Fake::default();
+    let mut d = ending_on_close(&fake);
+    fake.exit_with(ProcessExit::Code(3));
+    assert!(!d.stop().unwrap().was_running);
+    // Noticed earlier and held, not yet reported.
+    let fake = Fake::default();
+    let mut d = ending_on_close(&fake);
+    fake.exit_with(ProcessExit::Code(3));
+    d.exit_seen = Some((ProcessExit::Code(3), Instant::now()));
+    assert!(!d.stop().unwrap().was_running);
 }
 
 #[test]

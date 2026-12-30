@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use mitzo_codex_adapter::{CodexAdapter, Config, Handshake, Phase, ThreadOpen};
 use mitzo_harness::{
-    Command, Containment, Event, GateRoute, HarnessAdapter, InputId, InputPart, Origin,
-    ProcessExit, SendError, Transport,
+    Command, Containment, ContentKind, Event, GateRoute, HarnessAdapter, InputId, InputPart,
+    InputState, Origin, ProcessExit, SendError, Transport,
 };
 use serde_json::{Value, json};
 
@@ -22,6 +22,10 @@ struct Fake {
 }
 
 fn spawn(name: &str, script: &[Value]) -> Fake {
+    spawn_with(name, script, Config::default())
+}
+
+fn spawn_with(name: &str, script: &[Value], config: Config) -> Fake {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fake-codex");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{name}.json"));
@@ -33,7 +37,7 @@ fn spawn(name: &str, script: &[Value]) -> Fake {
     let a = CodexAdapter::new(
         Handshake::new(ThreadOpen::Start),
         Transport::spawn(cmd).unwrap(),
-        Config::default(),
+        config,
     );
     Fake { a, log }
 }
@@ -216,6 +220,7 @@ fn a_plain_turn_then_end_of_input() {
         vec![
             Event::TurnAnnounced,
             Event::Content {
+                kind: ContentKind::Output,
                 text: "hello back".into()
             },
             Event::TurnResult {
@@ -474,6 +479,7 @@ fn a_failed_model_request() {
     f.a.execute(prompt("in-1", "go")).unwrap();
     let ev = f.until(result);
     assert!(ev.contains(&Event::Content {
+        kind: ContentKind::Output,
         text: "Codex reported an error: stub: refused".into()
     }));
     assert_eq!(
@@ -494,6 +500,9 @@ fn output_that_is_not_json_is_a_violation_and_stops_writes() {
         &with_turn(vec![
             json!({"raw": "this is not json"}),
             turn_completed("completed"),
+            // `stop` closes the input first. A fake that ended there could be
+            // gone before `stop` looks at whether it was running.
+            json!({"hang": true}),
         ]),
     );
     f.ready();
@@ -670,4 +679,173 @@ fn a_turn_codex_began_is_reported() {
             is_error: false
         }]
     );
+}
+
+/// The kernel's driver writes inputs it has already rendered: each frame
+/// becomes one text item, verbatim, under the input's ID; a steer goes into
+/// the running turn and is refused, with nothing written, when none runs.
+#[test]
+fn rendered_inputs_are_written_frame_for_frame() {
+    let mut f = spawn(
+        "rendered",
+        &with_turn(vec![
+            json!({"expect": "turn/steer"}),
+            json!({"send": {"id": "$id", "result": {"turnId": "t-1"}}}),
+            turn_completed("completed"),
+        ]),
+    );
+    f.ready();
+    let a: &mut dyn HarnessAdapter = &mut f.a;
+    assert_eq!(
+        a.steer_rendered(input("early"), vec!["too soon".into()]),
+        Err(SendError::NoTurnRunning)
+    );
+    assert!(matches!(
+        a.prompt_rendered(input("in-1"), vec![]),
+        Err(SendError::InvalidInput(_))
+    ));
+    a.prompt_rendered(input("in-1"), vec!["frame one".into(), "frame two".into()])
+        .unwrap();
+    f.until(|e| *e == Event::TurnAnnounced);
+    let a: &mut dyn HarnessAdapter = &mut f.a;
+    assert!(matches!(
+        a.prompt_rendered(input("in-2"), vec!["x".into()]),
+        Err(SendError::TurnRunning)
+    ));
+    a.steer_rendered(input("st-1"), vec!["steered".into()])
+        .unwrap();
+    f.until(result);
+    let start = f.wrote(|v| v["method"] == "turn/start");
+    assert_eq!(start["params"]["clientUserMessageId"], "in-1");
+    assert_eq!(
+        start["params"]["input"],
+        json!([
+            {"type": "text", "text": "frame one"},
+            {"type": "text", "text": "frame two"}
+        ])
+    );
+    let steer = f.wrote(|v| v["method"] == "turn/steer");
+    assert_eq!(steer["params"]["expectedTurnId"], "t-1");
+    assert_eq!(steer["params"]["clientUserMessageId"], "st-1");
+    assert_eq!(steer["params"]["input"][0]["text"], "steered");
+    assert!(
+        !f.lines()
+            .iter()
+            .any(|v| v["params"]["clientUserMessageId"] == "early")
+    );
+}
+
+/// Between `turn/start` and its answer the turn has no Codex ID. A steer or
+/// an interrupt sent then waits for the answer; it is not refused as if no
+/// turn ran, and the events read meanwhile are kept, in order.
+#[test]
+fn a_steer_or_interrupt_right_after_the_prompt_waits_for_the_turn() {
+    type Write = fn(&mut dyn HarnessAdapter) -> Result<(), SendError>;
+    let cases: [(&str, &str, Write); 3] = [
+        ("rendered-steer", "turn/steer", |a| {
+            a.steer_rendered(input("st-1"), vec!["steered".into()])
+        }),
+        ("steer", "turn/steer", |a| {
+            a.send(Command::Steer {
+                input: input("st-1"),
+                turn: input("in-1"),
+                parts: vec![InputPart {
+                    origin: Origin::Owner,
+                    text: "steered".into(),
+                }],
+            })
+        }),
+        ("interrupt", "turn/interrupt", |a| {
+            a.send(Command::Interrupt {
+                turn: input("in-1"),
+            })
+        }),
+    ];
+    for (name, method, write) in cases {
+        let mut script = handshake_as("untrusted");
+        script.extend([
+            json!({"expect": "turn/start"}),
+            json!({"sleep_ms": 100}),
+            json!({"send": {"id": "$id", "result": {"turn": turn("t-1", "inProgress")}}}),
+            note(
+                "turn/started",
+                json!({"threadId": THREAD, "turn": turn("t-1", "inProgress")}),
+            ),
+            json!({"expect": method}),
+            json!({"send": {"id": "$id", "result":
+                if method == "turn/steer" { json!({"turnId": "t-1"}) } else { json!({}) }}}),
+            turn_completed("completed"),
+        ]);
+        let mut f = spawn(&format!("starting-{name}"), &script);
+        f.ready();
+        f.a.prompt_rendered(input("in-1"), vec!["go".into()])
+            .unwrap();
+        assert!(f.a.status().turn_starting, "{name}");
+        write(&mut f.a).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let written = f.wrote(|v| v["method"] == method);
+        let of = if method == "turn/steer" {
+            "expectedTurnId"
+        } else {
+            "turnId"
+        };
+        assert_eq!(written["params"][of], "t-1", "{name}");
+        let seen = f.until(result);
+        let at = |e: &Event| seen.iter().position(|x| x == e);
+        let announced = at(&Event::TurnAnnounced);
+        assert!(announced.is_some(), "{name}: {seen:#?}");
+        assert!(announced < seen.iter().position(result), "{name}");
+    }
+}
+
+/// Codex refuses the `turn/start`: the waiting steer then has no turn, is
+/// refused as such, and is not written.
+#[test]
+fn a_steer_waiting_on_a_refused_turn_has_no_turn() {
+    let mut script = handshake_as("untrusted");
+    script.extend([
+        json!({"expect": "turn/start"}),
+        json!({"sleep_ms": 100}),
+        json!({"send": {"id": "$id", "error": {"code": -32600, "message": "no"}}}),
+    ]);
+    let mut f = spawn("starting-refused", &script);
+    f.ready();
+    f.a.prompt_rendered(input("in-1"), vec!["go".into()])
+        .unwrap();
+    assert_eq!(
+        f.a.steer_rendered(input("st-1"), vec!["steered".into()]),
+        Err(SendError::NoTurnRunning)
+    );
+    f.until(|e| {
+        *e == Event::Input {
+            input: input("in-1"),
+            state: InputState::Refused,
+        }
+    });
+    assert!(!f.lines().iter().any(|v| v["method"] == "turn/steer"));
+}
+
+/// Codex never answers the `turn/start`: the wait has a bound, and the
+/// refusal does not claim that no turn runs.
+#[test]
+fn a_steer_waits_for_the_turn_only_so_long() {
+    let mut script = handshake_as("untrusted");
+    script.push(json!({"expect": "turn/start"}));
+    let mut f = spawn_with(
+        "starting-unanswered",
+        &script,
+        Config {
+            turn_start_wait: Duration::from_millis(200),
+            ..Config::default()
+        },
+    );
+    f.ready();
+    f.a.prompt_rendered(input("in-1"), vec!["go".into()])
+        .unwrap();
+    let from = Instant::now();
+    assert_eq!(
+        f.a.steer_rendered(input("st-1"), vec!["steered".into()]),
+        Err(SendError::NotReady)
+    );
+    assert!(from.elapsed() >= Duration::from_millis(200));
+    assert!(!f.lines().iter().any(|v| v["method"] == "turn/steer"));
 }

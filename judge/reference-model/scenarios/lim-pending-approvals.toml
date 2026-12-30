@@ -1,0 +1,57 @@
+format = 1
+id = "lim-pending-approvals"
+row = "LIM-approvals"
+title = "A session at its limit of pending approvals gets no other; what needs no approval and other sessions go on"
+
+[[step]]
+action = "config"
+input = { max_pending_approvals = 1 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2", mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Bash" }
+expect = { sent = ["harness deny c2 hook limit"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Read" }
+expect = { sent = ["harness allow c3 hook"] }
+
+# The limit is the session's.
+[[step]]
+action = "harness.report"
+input = { session = "s2", call = "c4", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c4" }
+expect = { state = "awaiting_approval" }
+
+[[step]]
+action = "approval.reject"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["harness deny c1 hook approver"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c5", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c5" }
+expect = { state = "awaiting_approval" }

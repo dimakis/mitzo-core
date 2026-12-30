@@ -11,10 +11,12 @@
 //! | `[fake:sleep:MS]` | one `Bash` call that runs for MS milliseconds |
 //! | `[fake:fail]` | a failed model request: a synthetic assistant message with `error`, then a `success` result with `is_error` |
 //! | `[fake:retry]` | a `system/api_retry`, then a text reply |
+//! | `[fake:compact]` | a `system/compact_boundary` (the Agent SDK's shape; not recorded from 2.1.322), then a text reply |
 //! | `[fake:garbage]` | a line that is not JSON on standard output, then a text reply |
 //! | `[fake:exit:N]` | exits with code N mid-turn |
 //! | `[fake:then-exit:N]` | a text reply and its result, then exits with code N at once |
 //! | `[fake:hang]` | never answers the turn, and ignores the end of its input: only a kill ends it |
+//! | `[fake:then-hang]` | a text reply and its result, then hangs as `[fake:hang]` does |
 //!
 //! Before a tool runs it calls the first `PreToolUse` hook registered in
 //! `initialize`, then asks `can_use_tool` when started with
@@ -296,6 +298,20 @@ impl Fake {
         }
     }
 
+    /// A hung process ignores the end of its input too: only a kill ends it.
+    /// Exiting on EOF raced the host's stop, which closes input before it
+    /// kills, so the stop sometimes saw exit 0 instead of the kill it is
+    /// tested to send.
+    fn hang(&mut self) -> ! {
+        loop {
+            if let Input::Eof = self.input(None) {
+                loop {
+                    std::thread::sleep(Duration::from_secs(3600));
+                }
+            }
+        }
+    }
+
     fn turn(&mut self, prompt: &str, uuid: Option<String>) {
         self.interrupted = false;
         emit(&self.init());
@@ -303,17 +319,7 @@ impl Fake {
             std::process::exit(code.parse().unwrap_or(3));
         }
         if prompt.contains("[fake:hang]") {
-            // A hung process ignores the end of its input too: only a kill
-            // ends it. Exiting on EOF raced the host's stop, which closes
-            // input before it kills, so the stop sometimes saw exit 0
-            // instead of the kill it is tested to send.
-            loop {
-                if let Input::Eof = self.input(None) {
-                    loop {
-                        std::thread::sleep(Duration::from_secs(3600));
-                    }
-                }
-            }
+            self.hang();
         }
         if prompt.contains("[fake:fail]") {
             let mut a = self.assistant(
@@ -333,6 +339,12 @@ impl Fake {
                 "error": "overloaded", "session_id": SESSION, "uuid": u}),
             );
         }
+        if prompt.contains("[fake:compact]") {
+            let u = self.id("uuid");
+            emit(&json!({"type": "system", "subtype": "compact_boundary",
+                "session_id": SESSION, "uuid": u,
+                "compact_metadata": {"trigger": "auto", "pre_tokens": 1000}}));
+        }
         if prompt.contains("[fake:garbage]") {
             let mut out = std::io::stdout().lock();
             let _ = writeln!(out, "this line is not JSON");
@@ -348,6 +360,9 @@ impl Fake {
         if let Some(code) = marker_arg(prompt, "[fake:then-exit:") {
             // The turn's last lines are written; exit straight after them.
             std::process::exit(code.parse().unwrap_or(3));
+        }
+        if prompt.contains("[fake:then-hang]") {
+            self.hang();
         }
     }
 

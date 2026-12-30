@@ -1,0 +1,56 @@
+format = 1
+id = "f4-quiesced-write-kept"
+row = "F4"
+title = "Quiescence recorded though the flush failed: clients are told kernel.failing {storage}; the record stands and the next start removes the markers"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "stopping" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "kept" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = { reply = "storage_failed" }
+
+# Point 5: connected clients are told kernel.failing {storage}, a notice on
+# the connection from memory; unavailable {storage} is never a state.
+[[step]]
+action = "observe.notices"
+expect = { notices = ["kernel.failing reason=storage"] }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["session.quiesced s1"] }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "session.cleaned_up s1"] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "quiesced" }

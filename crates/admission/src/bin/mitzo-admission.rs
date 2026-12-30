@@ -30,7 +30,10 @@ use mitzo_admission::{Basis, Fixture, HarnessUnderTest, Isolation, RunVerdict, T
 use mitzo_harness::{HarnessKind, InBandTool, ToolFunction};
 use serde_json::json;
 
-const MODEL: &str = "claude-haiku-5-5";
+/// The model the harness is launched with: the installer's default, because
+/// the deployed manifest's digest covers the model and the harness may act
+/// differently by model (side requests, context size). A stub answers as it.
+const MODEL: &str = "claude-opus-5-5";
 
 struct Args {
     harness: HarnessKind,
@@ -301,5 +304,18 @@ fn main() -> ExitCode {
         RunVerdict::KnownGapsOnly => ExitCode::SUCCESS,
         RunVerdict::NotAdmissionEvidence if all_pass => ExitCode::SUCCESS,
         _ => ExitCode::from(1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MODEL;
+
+    /// The suites run the model that a default installation deploys.
+    #[test]
+    fn the_model_is_the_installers_default() {
+        let installer = include_str!("../../../../scripts/app-install/app-install.sh");
+        let line = format!("DEFAULT_MODEL=\"{MODEL}\"");
+        assert!(installer.lines().any(|l| l == line), "no line {line}");
     }
 }

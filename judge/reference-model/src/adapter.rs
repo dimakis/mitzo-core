@@ -8,23 +8,76 @@
 //! value, so `expect = {}` means "no reply and nothing sent". `observe.*`
 //! actions read the model's state or its log.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mitzo_judge_runner::{Adapter, AdapterError, Observation, Scenario, Step};
 use toml::{Table, Value};
 
 use crate::config::Config;
 use crate::fault::Fault;
-use crate::model::{Caller, Effect, Mode, Model, Via};
+use crate::model::{
+    After, Caller, Effect, Envelope, GROUPS, Mode, Model, Page, Query, Sender, Standing,
+    StartChoice, StartKind, Via, WriteFault,
+};
+use crate::reserve::{Sizes, Space};
 
 /// Drives the reference model, optionally with planted faults.
 #[derive(Debug)]
 pub struct ModelAdapter {
     name: String,
     faults: BTreeSet<Fault>,
+    sizes: Sizes,
     config: Config,
     model: Option<Model>,
     configurable: bool,
+    /// What the judge's clients have sent under a command ID, so that the
+    /// same command sent again is the same message, and the session label it
+    /// was sent with.
+    messages: BTreeMap<MessageKey, (Named, String)>,
+    /// The message that last used each label while the label was free: the one
+    /// that made what the label names, if anything did. `None` is a message
+    /// without a command ID.
+    labels: BTreeMap<(Label, String), Option<MessageKey>>,
+    /// The cursors the judge's clients have kept, by the scenario's names.
+    cursors: BTreeMap<String, Kept>,
+}
+
+/// A cursor a client kept from an answer, and the revision each session had
+/// on the last event about it in that answer.
+#[derive(Debug, Clone, Default)]
+struct Kept {
+    cursor: usize,
+    revisions: BTreeMap<String, u64>,
+}
+
+/// A command's scope, its ID and its canonical input.
+type MessageKey = (Option<String>, String, String);
+
+/// What a message named when it was first sent: a client that sends it again
+/// sends the same bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Named {
+    generation: u64,
+    revision: Option<u64>,
+    policy: Option<u64>,
+    instance: Option<u32>,
+}
+
+/// What a label in a scenario names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Label {
+    Session,
+    /// A turn or a steer.
+    Input,
+}
+
+/// A command's message, as the judge's client sends it.
+struct Message {
+    envelope: Envelope,
+    named: Named,
+    /// The same command was sent before under this ID.
+    repeat: bool,
+    key: Option<MessageKey>,
 }
 
 impl ModelAdapter {
@@ -33,9 +86,13 @@ impl ModelAdapter {
         Self {
             name: "reference-model".to_owned(),
             faults: BTreeSet::new(),
+            sizes: Sizes::default(),
             config: Config::default(),
             model: None,
             configurable: true,
+            messages: BTreeMap::new(),
+            labels: BTreeMap::new(),
+            cursors: BTreeMap::new(),
         }
     }
 
@@ -44,6 +101,15 @@ impl ModelAdapter {
         let mut adapter = Self::new();
         adapter.name = format!("reference-model with {fault:?}");
         adapter.faults.insert(fault);
+        adapter
+    }
+
+    /// The correct model with other maximum record sizes, to show that no
+    /// scenario depends on them.
+    pub fn with_sizes(sizes: Sizes) -> Self {
+        let mut adapter = Self::new();
+        adapter.name = format!("reference-model with {sizes:?}");
+        adapter.sizes = sizes;
         adapter
     }
 
@@ -123,6 +189,43 @@ fn list(step: &Step, key: &str) -> Result<Vec<String>, AdapterError> {
     }
 }
 
+fn count(step: &Step, key: &str, default: u64) -> Result<u64, AdapterError> {
+    match step.input.get(key) {
+        None => Ok(default),
+        Some(_) => number(step, key),
+    }
+}
+
+/// An amount of the store's space: a table of `records`, `receipts`,
+/// `results` and `contents`.
+fn space(step: &Step, key: &str) -> Result<Space, AdapterError> {
+    let mut space = Space::default();
+    let table = match step.input.get(key) {
+        None => return Ok(space),
+        Some(Value::Table(table)) => table,
+        Some(_) => return Err(bad(step, &format!("input '{key}' must be a table"))),
+    };
+    for (name, value) in table {
+        let amount = value
+            .as_integer()
+            .and_then(|v| u64::try_from(v).ok())
+            .ok_or_else(|| bad(step, &format!("'{name}' must be a non-negative integer")))?;
+        match name.as_str() {
+            "records" => space.records = amount,
+            "receipts" => space.receipts = amount,
+            "results" => space.results = amount,
+            "contents" => space.contents = amount,
+            _ => {
+                return Err(bad(
+                    step,
+                    &format!("'{name}' is not records, receipts, results or contents"),
+                ));
+            }
+        }
+    }
+    Ok(space)
+}
+
 /// Canonical arguments: the input table `args`, rendered with sorted keys.
 fn args(step: &Step) -> Result<String, AdapterError> {
     match step.input.get("args") {
@@ -138,7 +241,158 @@ fn args(step: &Step) -> Result<String, AdapterError> {
 
 fn caller(step: &Step) -> Result<Caller, AdapterError> {
     Caller::parse(text(step, "caller", Some("owner"))?)
-        .ok_or_else(|| bad(step, "caller is owner or provider:<name>"))
+        .ok_or_else(|| bad(step, "caller is owner, provider:<name> or service:<name>"))
+}
+
+/// What a restart or a submit sets for the next launch: `start` and `seed`.
+fn start_choice(step: &Step) -> Result<StartChoice, AdapterError> {
+    let start = opt_text(step, "start")?
+        .map(|kind| StartKind::parse(kind).ok_or_else(|| bad(step, "start is resume or fresh")))
+        .transpose()?;
+    let seed = opt_text(step, "seed")?.map(str::to_owned);
+    Ok(StartChoice { start, seed })
+}
+
+/// When the session's grant ends by itself, in milliseconds from now.
+fn expiry(step: &Step) -> Result<Option<u64>, AdapterError> {
+    match step.input.get("grant_expires") {
+        None => Ok(None),
+        Some(_) => number(step, "grant_expires").map(Some),
+    }
+}
+
+/// The size of the seed the command supplies, in units of content.
+fn seed_size(step: &Step, choice: &StartChoice) -> Result<u64, AdapterError> {
+    if step.input.contains_key("seed_size") && choice.seed.is_none() {
+        return Err(bad(step, "'seed_size' goes with a seed"));
+    }
+    count(step, "seed_size", 0)
+}
+
+/// Commands only the owner may send (section 3.5, "Which role may send
+/// what"); from any other role they are refused `forbidden` at step 3.
+const OWNER_ONLY: &[&str] = &[
+    "turn.cancel",
+    "session.close",
+    "session.restart",
+    "grant.revoke",
+    "session.mode",
+    "session.overrides",
+    "session.budget",
+    "session.retry",
+    "session.abandon",
+    "budget.cap",
+    "approval.approve",
+    "approval.reject",
+    "op.acknowledge",
+];
+
+/// Commands that name a session. From the owner they must name one the
+/// scenario opened: no code in the closed list answers a session that does
+/// not exist, so naming one is a malformed scenario. A provider or a service
+/// is refused `forbidden` there instead, whether or not it exists.
+const NAMES_SESSION: &[&str] = &[
+    "turn.submit",
+    "turn.steer",
+    "turn.cancel",
+    "session.close",
+    "session.restart",
+    "grant.revoke",
+    "session.mode",
+    "session.overrides",
+    "session.budget",
+    "session.retry",
+    "session.abandon",
+];
+
+/// Commands that name the session revision they expect (section 3.6, step
+/// 6). A restart names it too, unless it names an instance. A revocation and
+/// a change of mode or overrides are left out: the README's readings say why.
+const NAMES_REVISION: &[&str] = &[
+    "turn.submit",
+    "session.close",
+    "session.restart",
+    "session.budget",
+    "session.retry",
+    "session.abandon",
+];
+
+/// Whether the action is a command: it may carry a command ID, and comes on
+/// a client's connection.
+fn is_command(action: &str) -> bool {
+    OWNER_ONLY.contains(&action) || NAMES_SESSION.contains(&action) || action == "session.open"
+}
+
+/// Whether the action reads events: it comes on a client's connection, and is
+/// no command.
+fn is_read(action: &str) -> bool {
+    matches!(action, "event.read" | "event.subscribe")
+}
+
+/// The owner's local commands on credentials. With a `connection` they are
+/// messages on the wire.
+const CREDENTIALS: &[&str] = &["credential.add", "credential.remove"];
+
+/// The steps besides a command that take a `connection`.
+const TAKES_CONNECTION: &[&str] = &[
+    "client.connect",
+    "client.disconnect",
+    "credential.add",
+    "credential.remove",
+    "event.read",
+    "event.subscribe",
+];
+
+/// What a read or a subscribe takes from the inputs below.
+const OF_A_READ: &[&str] = &["connection", "malformed"];
+
+/// The members of an event a scenario may ask to see beside its record.
+const MEMBERS: &[&str] = &["epoch", "at", "command", "content", "launch"];
+
+/// Inputs only a command takes.
+const OF_A_MESSAGE: &[&str] = &[
+    "id",
+    "connection",
+    "malformed",
+    "for_owner",
+    "stale",
+    "seen",
+    "policy",
+];
+
+/// Whether the command names a generation of the store before the current
+/// one, as a command first sent before a rotation does (section 3.6, step 6).
+/// Only the owner's, and with nothing that step 2 could refuse first.
+fn old_generation(step: &Step, who: &Caller) -> Result<bool, AdapterError> {
+    if !flag(step, "old_generation", false)? {
+        return Ok(false);
+    }
+    let action = step.action.as_str();
+    let command = OWNER_ONLY.contains(&action)
+        || matches!(
+            action,
+            "session.open" | "turn.submit" | "turn.steer" | "store.rotate"
+        );
+    if !command || *who != Caller::Owner {
+        return Err(bad(step, "only an owner's command takes 'old_generation'"));
+    }
+    if let Some(key) = [
+        "opened_for",
+        "overrides",
+        "serves",
+        "tools",
+        "start",
+        "seed",
+    ]
+    .iter()
+    .find(|key| step.input.contains_key(**key))
+    {
+        return Err(bad(
+            step,
+            &format!("'old_generation' does not go with '{key}'"),
+        ));
+    }
+    Ok(true)
 }
 
 fn strings(items: Vec<String>) -> Value {
@@ -172,46 +426,506 @@ fn one(key: &str, value: Value) -> Observation {
     Value::Table(table)
 }
 
+impl ModelAdapter {
+    /// The message a command arrives in: its ID and scope, its canonical
+    /// payload, and what it names. The same command sent again under the
+    /// same ID names what it named the first time, and its labels are those
+    /// it had then: the last value says whether it is such a repeat.
+    fn message(&mut self, step: &Step, s: &str) -> Result<Message, AdapterError> {
+        let action = step.action.as_str();
+        let id = opt_text(step, "id")?.map(str::to_owned);
+        let scope = match action {
+            "session.open" | "budget.cap" | "grant.revoke" => None,
+            "approval.approve" | "approval.reject" | "op.acknowledge" => {
+                self.model().op_session(text(step, "call", None)?)
+            }
+            _ => Some(s.to_owned()),
+        };
+        let restart_names_instance =
+            action == "session.restart" && step.input.contains_key("instance");
+        let names_revision = NAMES_REVISION.contains(&action) && !restart_names_instance;
+        let old_revision = flag(step, "stale", false)?;
+        if old_revision && !names_revision {
+            return Err(bad(step, "'stale' is for a command that names a revision"));
+        }
+        let seen = match opt_text(step, "seen")? {
+            None => None,
+            Some(_) if !names_revision || old_revision => {
+                return Err(bad(
+                    step,
+                    "'seen' is for a command that names a revision, and says which",
+                ));
+            }
+            Some(name) => Some(
+                self.cursors
+                    .get(name)
+                    .and_then(|kept| kept.revisions.get(s))
+                    .copied()
+                    .ok_or_else(|| bad(step, "'seen' names a read with an event of the session"))?,
+            ),
+        };
+        let old_policy = match opt_text(step, "policy")? {
+            None => None,
+            Some(_) if !matches!(action, "turn.submit" | "turn.steer") => {
+                return Err(bad(
+                    step,
+                    "only a submit or a steer names a policy revision",
+                ));
+            }
+            Some("current") => Some(false),
+            Some("before") => Some(true),
+            Some(_) => return Err(bad(step, "policy is current or before")),
+        };
+        let before = |old: bool, revision: u64| revision.saturating_sub(u64::from(old));
+        let m = self.model();
+        let now = Named {
+            generation: m.generation(),
+            revision: m
+                .session_revision(s)
+                .filter(|_| names_revision)
+                .map(|r| seen.unwrap_or(before(old_revision, r))),
+            policy: old_policy
+                .and_then(|old| m.policy_revision(s).map(|revision| before(old, revision))),
+            instance: match opt_number(step, "instance")? {
+                None if action == "turn.steer" => m.newest_instance(s),
+                named => named,
+            },
+        };
+        let mut input = step.input.clone();
+        for key in ["id", "connection", "caller", "session", "seen"] {
+            input.remove(key);
+        }
+        // An open names no session: its label is the judge's handle for the
+        // one it makes.
+        let names = if action == "session.open" { "" } else { s };
+        let input = format!("{action} {names} {input:?}");
+        let key = id.clone().map(|id| (scope.clone(), id, input.clone()));
+        let earlier = key.as_ref().and_then(|key| self.messages.get(key)).cloned();
+        if earlier.as_ref().is_some_and(|(_, label)| label != s) {
+            return Err(bad(step, "the same open has the label it had before"));
+        }
+        let repeat = earlier.is_some();
+        let named = earlier.map_or(now, |(named, _)| named);
+        if let Some(key) = &key {
+            self.messages.insert(key.clone(), (named, s.to_owned()));
+        }
+        let envelope = Envelope {
+            scope,
+            id,
+            payload: format!("{input} {named:?}"),
+            session: Some(s.to_owned()),
+            revision: named.revision,
+            policy: named.policy,
+        };
+        Ok(Message {
+            envelope,
+            named,
+            repeat,
+            key,
+        })
+    }
+
+    /// A label names one thing. The step may use one already in use only if
+    /// it is the message that made it, sent again.
+    fn claim(
+        &mut self,
+        step: &Step,
+        kind: Label,
+        label: &str,
+        message: Option<&MessageKey>,
+    ) -> Result<(), AdapterError> {
+        let m = self.model();
+        let (used, what) = match kind {
+            Label::Session => (m.used_session(label), "session"),
+            Label::Input => (m.knows_input(label), "input"),
+        };
+        let place = (kind, label.to_owned());
+        if !used {
+            self.labels.insert(place, message.cloned());
+            return Ok(());
+        }
+        let maker = self.labels.get(&place).and_then(Option::as_ref);
+        if message.is_some() && maker == message {
+            return Ok(());
+        }
+        Err(bad(
+            step,
+            &format!("{what} label '{label}' is already in use"),
+        ))
+    }
+
+    /// Who sent the step: the caller its connection authenticated as, or the
+    /// one it names in `caller`, on a connection the scenario leaves out.
+    fn sender(&mut self, step: &Step) -> Result<Sender, AdapterError> {
+        let action = step.action.as_str();
+        let on_the_wire = is_command(action) || CREDENTIALS.contains(&action) || is_read(action);
+        if !on_the_wire || !step.input.contains_key("connection") {
+            return caller(step).map(Sender::Caller);
+        }
+        if step.input.contains_key("caller") {
+            return Err(bad(step, "a connection says who the caller is"));
+        }
+        let name = text(step, "connection", None)?;
+        self.model()
+            .sender(name)
+            .ok_or_else(|| bad(step, &format!("there is no connection '{name}'")))
+    }
+
+    /// Step 1: the answer to a message from a connection that is closed or
+    /// did not authenticate, whatever the message says.
+    fn not_authenticated(&mut self, sender: &Sender) -> Option<Effect> {
+        match sender {
+            Sender::Closed => Some(Effect {
+                reply: Some("disconnected".to_owned()),
+                sent: Vec::new(),
+            }),
+            Sender::Unauthenticated => Some(self.model().unauthenticated()),
+            Sender::Caller(_) => None,
+        }
+    }
+
+    /// Step 2 for the commands with a schema rule of their own: whether what
+    /// the command carries fits the schema for this caller.
+    fn fits(&mut self, step: &Step, s: &str, who: &Caller) -> Result<bool, AdapterError> {
+        Ok(match step.action.as_str() {
+            "session.open" => {
+                let overrides = list(step, "overrides")?;
+                let serves = list(step, "serves")?;
+                let opened_for = opt_text(step, "opened_for")?;
+                self.model().open_fits(who, &overrides, &serves, opened_for)
+            }
+            "session.overrides" => {
+                let tools = list(step, "tools")?;
+                self.model().overrides_valid(&tools)
+            }
+            "turn.submit" | "session.restart" => {
+                let choice = start_choice(step)?;
+                let instance = match step.action.as_str() {
+                    "session.restart" => opt_number(step, "instance")?,
+                    _ => None,
+                };
+                self.model().choice_fits(s, who, instance, &choice)
+            }
+            _ => true,
+        })
+    }
+
+    /// Steps 1 to 3 of admission (section 3.6), as far as they do not depend
+    /// on the operation the command names: the answer, if they refuse it.
+    fn refused_first(
+        &mut self,
+        step: &Step,
+        s: &str,
+        sender: &Sender,
+        envelope: &Envelope,
+    ) -> Result<Option<Effect>, AdapterError> {
+        let action = step.action.as_str();
+        let connection = opt_text(step, "connection")?.map(str::to_owned);
+        let malformed = flag(step, "malformed", false)?;
+        let other_owner = match opt_text(step, "for_owner")? {
+            None => false,
+            Some("another") => true,
+            Some(_) => return Err(bad(step, "for_owner is another")),
+        };
+        let Sender::Caller(who) = sender else {
+            return Ok(self.not_authenticated(sender));
+        };
+        let fits = self.fits(step, s, who)?;
+        let m = self.model();
+        let invalid = malformed || !fits || envelope.id.as_ref().is_some_and(|id| !m.id_fits(id));
+        let forbidden = other_owner || !m.may_send(who, action);
+        if invalid && !(forbidden && m.role_before_schema()) {
+            return Ok(Some(m.invalid(connection.as_deref())));
+        }
+        if forbidden {
+            return Ok(Some(match m.receipt_before_role() {
+                Some(receipt) => receipt,
+                None => m.forbidden(),
+            }));
+        }
+        Ok(None)
+    }
+}
+
+/// The members the step asks to see.
+fn show(step: &Step) -> Result<Vec<String>, AdapterError> {
+    let show = list(step, "show")?;
+    match show.iter().find(|x| !MEMBERS.contains(&x.as_str())) {
+        Some(other) => Err(bad(step, &format!("an event has no member '{other}'"))),
+        None => Ok(show),
+    }
+}
+
+impl ModelAdapter {
+    /// What a read or a subscribe asks for.
+    fn query(&self, step: &Step) -> Result<Query, AdapterError> {
+        let after = match text(step, "after", None)? {
+            "start" => After::Start,
+            "head" => After::Head,
+            "ahead" => After::Ahead,
+            name => After::At(
+                self.cursors
+                    .get(name)
+                    .ok_or_else(|| bad(step, &format!("no answer was kept as '{name}'")))?
+                    .cursor,
+            ),
+        };
+        let groups = list(step, "groups")?;
+        if let Some(other) = groups.iter().find(|g| !GROUPS.contains(&g.as_str())) {
+            return Err(bad(step, &format!("there is no group '{other}'")));
+        }
+        Ok(Query {
+            after,
+            session: opt_text(step, "session")?.map(str::to_owned),
+            groups,
+        })
+    }
+
+    /// Keep an answer's cursor under the name in `keep`.
+    fn keep(&mut self, step: &Step, page: &Page) -> Result<(), AdapterError> {
+        let Some(name) = opt_text(step, "keep")? else {
+            return Ok(());
+        };
+        if matches!(name, "start" | "head" | "ahead") {
+            return Err(bad(step, &format!("'{name}' is a place, not a name")));
+        }
+        // The schema gives a cursor to these two refusals only.
+        if let Some(code) = page.refused
+            && !matches!(code, "cursor_ahead" | "history_rotated")
+        {
+            return Err(bad(step, &format!("a refusal '{code}' carries no cursor")));
+        }
+        let mut kept = Kept {
+            cursor: page.cursor,
+            ..Kept::default()
+        };
+        for (session, revision) in page.events.iter().filter_map(|e| e.revision()) {
+            kept.revisions.insert(session.to_owned(), revision);
+        }
+        self.cursors.insert(name.to_owned(), kept);
+        Ok(())
+    }
+
+    /// `event.read` and `event.subscribe`.
+    fn read(&mut self, step: &Step, sender: &Sender) -> Result<Observation, AdapterError> {
+        // The scenario's own mistakes come first, whatever the answer.
+        let query = self.query(step)?;
+        let members = show(step)?;
+        let malformed = flag(step, "malformed", false)?;
+        let subscribes = step.action == "event.subscribe";
+        let label = if subscribes {
+            text(step, "subscription", None)?.to_owned()
+        } else {
+            String::new()
+        };
+        if subscribes && self.model().knows_subscription(&label) {
+            return Err(bad(step, "the subscription label is already in use"));
+        }
+        if (malformed || !matches!(sender, Sender::Caller(_))) && step.input.contains_key("keep") {
+            return Err(bad(step, "the answer carries no cursor to keep"));
+        }
+        let Sender::Caller(who) = sender else {
+            let told = self.not_authenticated(sender);
+            return Ok(effect(told.unwrap_or_default()));
+        };
+        if malformed {
+            return Ok(effect(self.model().invalid(None)));
+        }
+        if subscribes {
+            let connection = opt_text(step, "connection")?.map(str::to_owned);
+            let page = self
+                .model()
+                .subscribe(&label, who, connection.as_deref(), query);
+            self.keep(step, &page)?;
+            let reply = page.refused.unwrap_or("ok");
+            return Ok(one("reply", Value::String(reply.to_owned())));
+        }
+        let page = self.model().read_events(who, &query);
+        self.keep(step, &page)?;
+        if let Some(code) = page.refused {
+            return Ok(one("reply", Value::String(code.to_owned())));
+        }
+        let model = self.model();
+        let events = page
+            .events
+            .iter()
+            .map(|event| model.render_event(event, who, &members))
+            .collect();
+        Ok(one("events", strings(events)))
+    }
+
+    /// The label of a subscription the scenario made.
+    fn subscription(&mut self, step: &Step) -> Result<String, AdapterError> {
+        let label = text(step, "subscription", None)?.to_owned();
+        if !self.model().knows_subscription(&label) {
+            return Err(bad(step, &format!("there is no subscription '{label}'")));
+        }
+        Ok(label)
+    }
+
+    /// What a subscription's client was delivered; with `read_on`, followed
+    /// by what it reads from where it resumes.
+    fn delivered(&mut self, step: &Step) -> Result<Observation, AdapterError> {
+        let label = self.subscription(step)?;
+        let members = show(step)?;
+        let mut events = self.model().take_delivered(&label, &members);
+        if flag(step, "read_on", false)? {
+            events.extend(self.model().read_on(&label, &members));
+        }
+        Ok(one("events", strings(events)))
+    }
+
+    /// How a subscription stands, as its client was told.
+    fn standing(&mut self, step: &Step) -> Result<Observation, AdapterError> {
+        let label = self.subscription(step)?;
+        let model = self.model();
+        if !model.subscriber_reads(&label) {
+            return Err(bad(step, "its client is not reading, so it has not heard"));
+        }
+        let (standing, _) = model.subscription(&label).expect("it is known");
+        let mut table = Table::new();
+        let state = match standing {
+            Standing::Live => "live",
+            Standing::Gone => "gone",
+            Standing::Ended(reason) => {
+                table.insert("reason".to_owned(), Value::String(reason.to_owned()));
+                "ended"
+            }
+        };
+        table.insert("state".to_owned(), Value::String(state.to_owned()));
+        Ok(Value::Table(table))
+    }
+}
+
 impl Adapter for ModelAdapter {
     fn name(&self) -> &str {
         &self.name
     }
 
     fn begin(&mut self, _scenario: &Scenario) -> Result<(), AdapterError> {
-        self.config = Config::default();
+        self.config = Config {
+            sizes: self.sizes,
+            ..Config::default()
+        };
         self.model = None;
         self.configurable = true;
+        self.messages.clear();
+        self.labels.clear();
+        self.cursors.clear();
         Ok(())
     }
 
     fn step(&mut self, step: &Step) -> Result<Observation, AdapterError> {
         let s = text(step, "session", Some("s1"))?.to_owned();
         let provider = text(step, "provider", Some("mitzo"))?.to_owned();
-        let e = match step.action.as_str() {
-            "config" => {
-                if !self.configurable {
-                    return Err(bad(step, "config must come before every other step"));
-                }
-                self.config
-                    .apply(&step.input)
-                    .map_err(|why| bad(step, &why))?;
-                return Ok(one("ok", Value::Boolean(true)));
+        let action = step.action.as_str();
+        if action == "config" {
+            // Before anything makes the model.
+            if !self.configurable {
+                return Err(bad(step, "config must come before every other step"));
             }
+            self.config
+                .apply(&step.input)
+                .map_err(|why| bad(step, &why))?;
+            return Ok(one("ok", Value::Boolean(true)));
+        }
+        if (action.starts_with("observe.") || is_read(action)) && self.model().timers_late() {
+            return Err(bad(
+                step,
+                "the timers are late: only the next step shows what fell due",
+            ));
+        }
+        self.model().set_envelope(None);
+        let sender = self.sender(step)?;
+        // A caller authenticates as a configured name (section 3.6, step 1);
+        // the scenario cannot name any other.
+        if let Sender::Caller(who) = &sender
+            && who
+                .name()
+                .is_some_and(|n| !self.config.providers.iter().any(|p| p == n))
+        {
+            return Err(bad(step, "the caller is not a configured name"));
+        }
+        let mut named = Named::default();
+        let mut repeat = false;
+        let mut key = None;
+        if is_command(action) {
+            let message = self.message(step, &s)?;
+            (named, repeat, key) = (message.named, message.repeat, message.key);
+            self.model().set_envelope(Some(message.envelope.clone()));
+            if let Some(refused) = self.refused_first(step, &s, &sender, &message.envelope)? {
+                return Ok(effect(refused));
+            }
+        } else if let Some(key) = OF_A_MESSAGE
+            .iter()
+            .filter(|key| **key != "connection" || !TAKES_CONNECTION.contains(&action))
+            .filter(|key| !(is_read(action) && OF_A_READ.contains(key)))
+            .find(|key| step.input.contains_key(**key))
+        {
+            return Err(bad(step, &format!("only a command takes '{key}'")));
+        } else if CREDENTIALS.contains(&action)
+            && let Some(connection) = opt_text(step, "connection")?
+        {
+            // Local commands: nothing on the wire makes, reads or changes a
+            // credential, so there is no such message (step 2), once the
+            // connection has authenticated (step 1).
+            let refused = match self.not_authenticated(&sender) {
+                Some(refused) => refused,
+                None => self.model().invalid(Some(connection)),
+            };
+            return Ok(effect(refused));
+        }
+        if is_read(action) {
+            return self.read(step, &sender);
+        }
+        let Sender::Caller(who) = sender else {
+            return Err(bad(step, "only a command's caller can be refused"));
+        };
+        // Sent again after a rotation, it names the generation it was for.
+        let old = old_generation(step, &who)?
+            || (repeat && named.generation != self.model().generation());
+        if old
+            && action != "store.rotate"
+            && let Some(stale) = self.model().old_generation()
+        {
+            return Ok(effect(stale));
+        }
+        if NAMES_SESSION.contains(&action)
+            && who == Caller::Owner
+            && !self.model().knows_session(&s)
+        {
+            return Err(bad(
+                step,
+                &format!("names session '{s}', which this generation does not have"),
+            ));
+        }
+        let e = match action {
             // Owner commands.
             "session.open" => {
                 let mode = Mode::parse(text(step, "mode", Some("agent"))?)
                     .ok_or_else(|| bad(step, "mode is ask, agent or auto"))?;
                 let overrides = list(step, "overrides")?;
-                let caller = caller(step)?;
+                let serves = list(step, "serves")?;
+                let caller = who.clone();
                 let opened_for = opt_text(step, "opened_for")?.map(str::to_owned);
                 let config = args(step)?;
+                let grant_expires = expiry(step)?;
+                let m = self.model();
+                // Session labels are the judge's handles for the sessions
+                // the kernel creates; a label already in use names another
+                // session, except in rule 3's repeat, which opens nothing.
+                if !m.is_repeat_open(&caller, opened_for.as_deref(), &config) {
+                    self.claim(step, Label::Session, &s, key.as_ref())?;
+                }
                 self.model().open(
                     &s,
                     mode,
                     &overrides,
+                    &serves,
                     &caller,
                     opened_for.as_deref(),
                     &config,
+                    grant_expires,
                 )
             }
             "start" => {
@@ -219,32 +933,57 @@ impl Adapter for ModelAdapter {
                 let mode = Mode::parse(text(step, "mode", Some("agent"))?)
                     .ok_or_else(|| bad(step, "mode is ask, agent or auto"))?;
                 let overrides = list(step, "overrides")?;
+                let serves = list(step, "serves")?;
                 let turn = text(step, "turn", Some("t1"))?.to_owned();
+                let grant_expires = expiry(step)?;
+                self.claim(step, Label::Session, &s, None)?;
+                self.claim(step, Label::Input, &turn, None)?;
                 let m = self.model();
-                m.open(&s, mode, &overrides, &Caller::Owner, None, "");
+                // The preamble needs the session: a refused open is a
+                // malformed scenario (`session.open` is for testing one).
+                let opened = m.open(
+                    &s,
+                    mode,
+                    &overrides,
+                    &serves,
+                    &Caller::Owner,
+                    None,
+                    "",
+                    grant_expires,
+                );
+                if opened.reply.as_deref() != Some("ok") {
+                    let reply = opened.reply.as_deref().unwrap_or("no reply");
+                    return Err(bad(step, &format!("the open was not admitted: {reply}")));
+                }
                 m.launch(&s, true);
-                m.submit(&s, &turn, &Caller::Owner, None, None)
+                m.submit(&s, &turn, &Caller::Owner, None, &StartChoice::default(), 0)
             }
             "turn.submit" => {
                 let turn = text(step, "turn", None)?.to_owned();
-                let caller = caller(step)?;
                 let for_call = opt_text(step, "for_call")?.map(str::to_owned);
-                let stale = flag(step, "stale", false)?;
-                let m = self.model();
-                let revision = if stale {
-                    m.session_revision(&s).map(|r| r.saturating_sub(1))
-                } else {
-                    None
-                };
-                m.submit(&s, &turn, &caller, for_call.as_deref(), revision)
+                let choice = start_choice(step)?;
+                // The prompt and the seed are each bounded by a turn's
+                // content limit (section 3.8).
+                let size = count(step, "size", 0)?.max(seed_size(step, &choice)?);
+                self.claim(step, Label::Input, &turn, key.as_ref())?;
+                self.model()
+                    .submit(&s, &turn, &who, for_call.as_deref(), &choice, size)
             }
             "turn.steer" => {
                 let turn = text(step, "turn", None)?.to_owned();
                 let label = text(step, "steer", None)?.to_owned();
-                let caller = caller(step)?;
                 let for_call = opt_text(step, "for_call")?.map(str::to_owned);
-                self.model()
-                    .steer(&s, &turn, &label, &caller, for_call.as_deref())
+                let size = count(step, "size", 0)?;
+                self.claim(step, Label::Input, &label, key.as_ref())?;
+                self.model().steer(
+                    &s,
+                    &turn,
+                    &label,
+                    &who,
+                    for_call.as_deref(),
+                    named.instance,
+                    size,
+                )
             }
             "session.retry" => self.model().retry(&s),
             "session.abandon" => self.model().abandon(&s),
@@ -252,12 +991,31 @@ impl Adapter for ModelAdapter {
                 let value = number(step, "value")?;
                 self.model().set_budget(&s, value)
             }
+            "budget.cap" => {
+                let cap = match step.input.get("value") {
+                    None => None,
+                    Some(_) => Some(number(step, "value")?),
+                };
+                self.model().set_cap(cap)
+            }
+            "store.rotate" => {
+                // Daemon-local: no client role reaches it.
+                if who != Caller::Owner {
+                    return Err(bad(step, "the rotation command is not on the client wire"));
+                }
+                self.model().rotate(old)
+            }
+            "relay.ask" => self.model().relay_ask(&s),
             "turn.cancel" => {
                 let turn = text(step, "turn", None)?.to_owned();
                 self.model().cancel(&s, &turn)
             }
             "session.close" => self.model().close(&s),
-            "session.restart" => self.model().restart(&s),
+            "session.restart" => {
+                let choice = start_choice(step)?;
+                let size = seed_size(step, &choice)?;
+                self.model().restart(&s, named.instance, &choice, size)
+            }
             "grant.revoke" => self.model().revoke(&s),
             "session.mode" => {
                 let mode = Mode::parse(text(step, "mode", None)?)
@@ -280,6 +1038,37 @@ impl Adapter for ModelAdapter {
                 let call = text(step, "call", None)?.to_owned();
                 self.model().acknowledge(&call)
             }
+            // Callers' credentials and their connections (section 3.6).
+            "credential.add" | "credential.remove" => {
+                let credential = text(step, "credential", None)?.to_owned();
+                let known = self.model().knows_credential(&credential);
+                if step.action == "credential.add" {
+                    if known {
+                        return Err(bad(step, "the credential label is already in use"));
+                    }
+                    self.model().credential_add(&credential, &who)
+                } else {
+                    if !known {
+                        return Err(bad(step, "there is no such credential"));
+                    }
+                    self.model().credential_remove(&credential)
+                }
+            }
+            "client.connect" => {
+                let connection = text(step, "connection", None)?.to_owned();
+                let credential = text(step, "credential", None)?.to_owned();
+                if self.model().sender(&connection).is_some() {
+                    return Err(bad(step, "the connection label is already in use"));
+                }
+                self.model().client_connect(&connection, &credential)
+            }
+            "client.disconnect" => {
+                let connection = text(step, "connection", None)?.to_owned();
+                if self.model().sender(&connection).is_none() {
+                    return Err(bad(step, "there is no such connection"));
+                }
+                self.model().client_disconnect(&connection)
+            }
             // Seams.
             "launch.ready" => self.model().launch(&s, true),
             "launch.failed" => self.model().launch(&s, false),
@@ -290,7 +1079,10 @@ impl Adapter for ModelAdapter {
                     "unavailable" => false,
                     _ => return Err(bad(step, "result is quiesced or unavailable")),
                 };
-                let reason = text(step, "reason", Some("scan_failed"))?.to_owned();
+                let reason = text(step, "reason", Some("not_quiesced"))?.to_owned();
+                if !matches!(reason.as_str(), "not_quiesced" | "membership_unknown") {
+                    return Err(bad(step, "reason is not_quiesced or membership_unknown"));
+                }
                 let cleanup_fails = match step.input.get("cleanup_fails") {
                     None => 0,
                     Some(_) => number(step, "cleanup_fails")?,
@@ -299,9 +1091,53 @@ impl Adapter for ModelAdapter {
                     .containment(&s, quiesced, &reason, cleanup_fails)
             }
             "relay.fail" => self.model().relay_fail(&s),
+            "storage.fail_write" => {
+                let kind = WriteFault::parse(text(step, "kind", None)?)
+                    .ok_or_else(|| bad(step, "kind is absent, torn, kept or ack_lost"))?;
+                let pass = match step.input.get("after") {
+                    None => 0,
+                    Some(_) => u32::try_from(number(step, "after")?)
+                        .map_err(|_| bad(step, "'after' is too large"))?,
+                };
+                self.model().arm_write_fault(pass, kind)
+            }
+            "storage.fail_read" => self.model().fail_read(),
+            "kernel.stop" => self.model().stop_kernel(),
+            "rules.change" => {
+                let names = list(step, "installation_events")?;
+                if names.iter().any(|n| !self.config.providers.contains(n)) {
+                    return Err(bad(step, "the rules name a configured name"));
+                }
+                self.model().change_rules(&names)
+            }
+            "subscriber.reading" => {
+                let label = self.subscription(step)?;
+                let reading = flag(step, "reading", true)?;
+                self.model().subscriber_reading(&label, reading)
+            }
+            "storage.fill" => {
+                let leave = space(step, "leave")?;
+                let short = count(step, "short", 0)?;
+                if short > leave.units(&self.config) {
+                    return Err(bad(step, "'short' is more than 'leave'"));
+                }
+                self.model().fill(leave, short)
+            }
+            "kernel.restart" => {
+                let raise = space(step, "raise")?;
+                let unavailable = list(step, "unavailable")?;
+                let self_test = flag(step, "self_test", true)?;
+                let corrupt = flag(step, "corrupt", false)?;
+                self.model()
+                    .kernel_restart(&unavailable, self_test, corrupt, raise)
+            }
             "clock.advance" => {
                 let ms = number(step, "ms")?;
-                self.model().advance(ms)
+                if flag(step, "timers_late", false)? {
+                    self.model().advance_late(ms)
+                } else {
+                    self.model().advance(ms)
+                }
             }
             // The scripted harness.
             "harness.report" => {
@@ -310,6 +1146,12 @@ impl Adapter for ModelAdapter {
                 let via = Via::parse(text(step, "via", Some("hook"))?)
                     .ok_or_else(|| bad(step, "via is hook, permission or inband"))?;
                 let instance = opt_number(step, "instance")?;
+                if self.model().earlier_call(&call) {
+                    return Err(bad(
+                        step,
+                        &format!("call label '{call}' names an earlier generation's operation"),
+                    ));
+                }
                 let args = args(step)?;
                 // A file edit is outside the write roots when its arguments
                 // say so with the boolean `outside = true`.
@@ -327,7 +1169,16 @@ impl Adapter for ModelAdapter {
                 let error = flag(step, "error", false)?;
                 let digest = text(step, "digest", Some("d"))?.to_owned();
                 let instance = opt_number(step, "instance")?;
-                self.model().result(&s, instance, &call, error, &digest)
+                let size = count(step, "size", 0)?;
+                self.model()
+                    .result(&s, instance, &call, error, &digest, size)
+            }
+            "harness.content" => {
+                let size = number(step, "size")?;
+                if !self.model().has_turn(&s) {
+                    return Err(bad(step, "content belongs to a turn, and there is none"));
+                }
+                self.model().content(&s, size)
             }
             "harness.withdraw" => {
                 let call = text(step, "call", None)?.to_owned();
@@ -344,11 +1195,11 @@ impl Adapter for ModelAdapter {
                 let event = text(step, "event", None)?.to_owned();
                 if !matches!(
                     event.as_str(),
-                    "queued" | "started" | "completed" | "cancelled"
+                    "queued" | "started" | "completed" | "cancelled" | "refused"
                 ) {
                     return Err(bad(
                         step,
-                        "event is queued, started, completed or cancelled",
+                        "event is queued, started, completed, cancelled or refused",
                     ));
                 }
                 self.model().input_event(&s, &input, &event)
@@ -359,6 +1210,10 @@ impl Adapter for ModelAdapter {
             }
             "harness.exit" => self.model().harness_exit(&s),
             "harness.violation" => self.model().harness_violation(&s),
+            "harness.unknown" => {
+                let display_only = flag(step, "display_only", false)?;
+                self.model().harness_unknown(&s, display_only)
+            }
             "harness.reading" => {
                 let reading = flag(step, "reading", true)?;
                 self.model().harness_reading(&s, reading)
@@ -369,15 +1224,20 @@ impl Adapter for ModelAdapter {
                 let ok = flag(step, "ok", true)?;
                 let not_applied = flag(step, "not_applied", false)?;
                 let digest = text(step, "digest", Some("d"))?.to_owned();
+                let size = count(step, "size", 0)?;
                 self.model()
-                    .provider_result(&provider, &call, ok, not_applied, &digest)
+                    .provider_result(&provider, &call, ok, not_applied, &digest, size)
             }
             "provider.violation" => {
                 let call = opt_text(step, "call")?.map(str::to_owned);
                 self.model().provider_violation(&provider, call.as_deref())
             }
             "provider.disconnect" => self.model().provider_disconnect(&provider),
-            "provider.connect" => self.model().provider_connect(&provider),
+            "provider.connect" => {
+                let own = format!("provider:{provider}");
+                let credential = text(step, "credential", Some(&own))?.to_owned();
+                self.model().provider_connect(&provider, &credential)
+            }
             "provider.reading" => {
                 let reading = flag(step, "reading", true)?;
                 self.model().provider_reading(&provider, reading)
@@ -396,6 +1256,15 @@ impl Adapter for ModelAdapter {
                 let steps = steps.into_iter().map(strings).collect();
                 return Ok(one("steps", Value::Array(steps)));
             }
+            "observe.records" => {
+                let mut records: Vec<String> =
+                    self.model().take_log().into_iter().flatten().collect();
+                records.sort();
+                return Ok(one("records", strings(records)));
+            }
+            "observe.receipts" => {
+                return Ok(one("receipts", strings(self.model().take_receipts())));
+            }
             "observe.op" => {
                 let call = text(step, "call", None)?;
                 let state = self.model().op_state(call).map_or("none", |s| s.name());
@@ -404,6 +1273,13 @@ impl Adapter for ModelAdapter {
             "observe.session" => {
                 let state = self.model().session_state(&s).map_or("none", |x| x.name());
                 return Ok(one("state", Value::String(state.to_owned())));
+            }
+            "observe.session_id" => {
+                let new = self
+                    .model()
+                    .session_id_new(&s)
+                    .ok_or_else(|| bad(step, &format!("this generation has no session '{s}'")))?;
+                return Ok(one("new", Value::Boolean(new)));
             }
             "observe.turn" => {
                 let turn = text(step, "turn", None)?.to_owned();
@@ -430,6 +1306,21 @@ impl Adapter for ModelAdapter {
                     .map_or("none", |x| x.name());
                 return Ok(one("state", Value::String(state.to_owned())));
             }
+            "observe.delivered" => return self.delivered(step),
+            "observe.subscription" => return self.standing(step),
+            "observe.needs_owner" => {
+                let needs = self
+                    .model()
+                    .needs_owner()
+                    .map_err(|code| bad(step, &format!("the read was refused {code}")))?;
+                return Ok(one("needs", strings(needs)));
+            }
+            "observe.outside_lists" => {
+                return Ok(one("events", strings(self.model().outside_lists())));
+            }
+            "observe.notices" => {
+                return Ok(one("notices", strings(self.model().take_notices())));
+            }
             "observe.counter" => {
                 let name = text(step, "name", None)?.to_owned();
                 let count = i64::try_from(self.model().counter(&name)).unwrap_or(i64::MAX);
@@ -444,8 +1335,27 @@ impl Adapter for ModelAdapter {
         Ok(effect(e))
     }
 
+    /// The correct model writes no record that nothing paid for and never
+    /// goes over the store's bound (section 3.10): the formula is checked
+    /// against everything the scenarios make the model write. It also writes
+    /// no event type and no value that is on no closed list (section 3.12).
     fn end(&mut self) -> Result<(), AdapterError> {
-        self.model = None;
+        let Some(model) = self.model.take() else {
+            return Ok(());
+        };
+        if self.faults.is_empty() && !model.unpaid().is_empty() {
+            return Err(AdapterError::Failed(format!(
+                "nothing paid for: {}",
+                model.unpaid().join("; ")
+            )));
+        }
+        let outside = model.outside_lists();
+        if self.faults.is_empty() && !outside.is_empty() {
+            return Err(AdapterError::Failed(format!(
+                "on no closed list: {}",
+                outside.join("; ")
+            )));
+        }
         Ok(())
     }
 }

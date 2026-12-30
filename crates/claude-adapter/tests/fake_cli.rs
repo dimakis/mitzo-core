@@ -304,6 +304,15 @@ fn a_failed_model_request_and_a_retry() {
     let ev = until(&mut a, ended);
     assert!(ev.iter().any(|e| matches!(e, Event::ApiRetry { .. })));
     assert_eq!(outcome(&ev), TurnOutcome::Completed);
+    // A compaction is reported in its turn, and the turn still completes.
+    a.submit(UserContent::text("[fake:compact]")).unwrap();
+    let ev = until(&mut a, ended);
+    assert!(
+        ev.iter()
+            .any(|e| matches!(e, Event::Compacted { turn: Some(_), .. })),
+        "{ev:?}"
+    );
+    assert_eq!(outcome(&ev), TurnOutcome::Completed);
     // The last turn succeeded, so end of input exits 0.
     a.close_input();
     until(&mut a, |e| *e == Event::Exited(ProcessExit::Code(0)));
@@ -345,7 +354,10 @@ fn permission_mode_changes() {
 #[test]
 fn output_that_is_not_json_is_a_violation_and_stops_writes() {
     let mut a = start(false, Initialize::default());
-    a.submit(UserContent::text("[fake:garbage]")).unwrap();
+    // `stop` closes the input first. A fake that ended there could be gone
+    // before `stop` looks at whether it was running.
+    a.submit(UserContent::text("[fake:garbage] [fake:then-hang]"))
+        .unwrap();
     let ev = until(&mut a, |e| matches!(e, Event::ProtocolViolation(_)));
     assert!(matches!(
         ev.last(),
@@ -391,6 +403,10 @@ fn a_hung_process_is_stopped_within_bounds() {
     a.submit(UserContent::text("[fake:hang]")).unwrap();
     until(&mut a, |e| matches!(e, Event::SessionInit { .. }));
     assert_eq!(a.next_event(Duration::from_millis(200)), None);
+    // Hung means end of input does not end it either: only the kill does.
+    // (Without this wait the outcome raced stop's own close of input.)
+    a.close_input();
+    assert_eq!(a.next_event(Duration::from_millis(300)), None);
     let t = Instant::now();
     let stopped = a.stop().unwrap();
     assert!(t.elapsed() < Duration::from_secs(5));
