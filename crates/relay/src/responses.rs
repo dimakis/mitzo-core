@@ -464,6 +464,49 @@ mod tests {
     }
 
     #[test]
+    fn a_namespace_passes_on_a_call_and_nowhere_else() {
+        for (item, passes) in [
+            (
+                r#"{"type":"function_call","call_id":"c","name":"f","arguments":"{}""#,
+                true,
+            ),
+            (
+                r#"{"type":"custom_tool_call","call_id":"c","name":"f","input":"x""#,
+                true,
+            ),
+            (
+                r#"{"type":"function_call_output","call_id":"c","output":"x""#,
+                false,
+            ),
+            (
+                r#"{"type":"custom_tool_call_output","call_id":"c","output":"x""#,
+                false,
+            ),
+            (r#"{"type":"message","role":"user","content":"x""#, false),
+            (r#"{"type":"reasoning","summary":[]"#, false),
+            (
+                r#"{"type":"additional_tools","role":"developer","tools":[]"#,
+                false,
+            ),
+        ] {
+            let body = |member: &str| {
+                format!(r#"{{"model":"gpt-test","store":false,"input":[{item}{member}}}]}}"#)
+            };
+            assert_eq!(check(&codex(), &body("")), Ok(()), "{item}");
+            let expected = if passes {
+                Ok(())
+            } else {
+                refused(BodyRefusal::FieldNotAllowed, Some("namespace"))
+            };
+            assert_eq!(
+                check(&codex(), &body(r#","namespace":"n""#)),
+                expected,
+                "{item}"
+            );
+        }
+    }
+
+    #[test]
     fn a_request_without_store_false_is_refused() {
         // The provider stores a response by default, so `store` must be
         // present and false, with or without the profile.
