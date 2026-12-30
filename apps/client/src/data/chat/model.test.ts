@@ -361,6 +361,26 @@ describe('sessions read from the gateway', () => {
     chats = chatsFromList([read], 'c1.40.0');
     expect(asked('owner', TURN_1)).toBe(false);
     expect(asked('service:maintenance', TURN_2)).toBe(false);
+    // So is one the gateway says he has written in.
+    const written = parseSessionRead(wireView('7', { name: 'Mine', name_source: 'title', last_input_at: 4 }))!;
+    chats = chatsFromList([written], 'c1.40.0');
+    expect(asked('service:maintenance', TURN_1)).toBe(false);
+  });
+
+  it('asks of a session first seen as it opens, though its first input is empty', () => {
+    // An empty input names nothing, so its name gives no reason to read it.
+    const s = script('7');
+    const reads = new Set<string>();
+    applyEvents(
+      EMPTY_CHATS,
+      [
+        asEvent(s.ev('session.opening', opening())),
+        asEvent(s.ev('session.open', { instance: 1 })),
+        asEvent(s.ev('turn.started', prompt(TURN_1, '', 'service:maintenance'))),
+      ],
+      reads,
+    );
+    expect([...reads]).toEqual(['7']);
   });
 
   it('a read older than an event already folded is stale and changes nothing', () => {

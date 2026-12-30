@@ -138,8 +138,10 @@ export interface ChatSession {
   openedAt: number;
   /** When the session's latest event was written. */
   lastAt: number;
-  /** When the owner last wrote to it, for the list's order. */
+  /** When the owner last wrote to it, or opened it, for the list's order. */
   lastOwnerInputAt: number;
+  /** The owner has written in it, as far as this client knows: then it is a chat, not a run. */
+  ownerWrote?: boolean;
   /** Its latest input, whoever wrote it, or turn's end; 0 if neither is known. */
   lastActivityAt: number;
   /**
@@ -326,6 +328,7 @@ function inputArrived(s: ChatSession, origin: string, at: number) {
   s.lastActivityAt = Math.max(s.lastActivityAt, at);
   if (origin !== 'owner') return;
   s.lastOwnerInputAt = at;
+  s.ownerWrote = true;
   delete s.run;
 }
 
@@ -420,7 +423,7 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number, comman
       }
       // A service wrote in a session not known as a run, and the owner has
       // not: only the gateway can tell which it is, so read it again, once.
-      if (origin !== 'owner' && !s.run && s.lastOwnerInputAt === 0 && !s.runAsked) {
+      if (origin !== 'owner' && !s.run && !s.ownerWrote && !s.runAsked) {
         s.runAsked = true;
         d.needsRead = true;
       }
@@ -793,6 +796,7 @@ export function applyRead(
     nameSource: read.nameSource,
     // These only move forward (the gateway's index, and live events).
     lastOwnerInputAt: Math.max(base.lastOwnerInputAt, read.lastInputAt ?? 0),
+    ownerWrote: base.ownerWrote || read.lastInputAt !== undefined,
     lastActivityAt: Math.max(base.lastActivityAt, read.lastActivityAt ?? 0),
     run: read.run,
     lastCursor: cursor,
