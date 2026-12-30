@@ -45,8 +45,8 @@
 //!   (`openai-api-key`, sent as `authorization: Bearer`) and
 //!   [`CredentialKind::GithubAppToken`] (`github-app-token`, a GitHub App
 //!   installation token for the network relay, sent on git as
-//!   `authorization: Basic` with user `x-access-token`; no model provider
-//!   accepts it). Which kinds a provider accepts is a separate check when the
+//!   `authorization: Basic` with user `x-access-token` and to GitHub's API
+//!   as `authorization: Bearer`; no model provider accepts it). Which kinds a provider accepts is a separate check when the
 //!   relay starts ([`Provider::credential_kinds`]). The relay **never infers
 //!   the kind from the token's text**. The prototype did, and a mis-pasted
 //!   value was sent as the wrong kind.

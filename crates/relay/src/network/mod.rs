@@ -26,25 +26,37 @@
 //!   and refused with `writes_not_enabled`: version 1 forwards no effect
 //!   until the relay's rows for held effects exist (r20 gap N1). git shows
 //!   the refusal as a remote error.
-//! - **Headers are an allowlist** ([`github::GIT_HEADERS`]); the relay
+//! - **The GitHub API is the reads `gh` 2.104 makes** ([`github_api`]):
+//!   listed REST paths with `GET`, and listed GraphQL documents, each known
+//!   by the SHA-256 of its text and checked against the types of its
+//!   variables. An unlisted document is refused, never parsed. Every read
+//!   but the one of GitHub's own schema names a repository the grant holds,
+//!   by name or by number; one that names a pull request by node ID is sent
+//!   only after the relay has asked GitHub which repository it is in.
+//! - **Redirects are followed by the relay** ([`redirect`]), for run
+//!   and job logs only: as a `GET` without the credential, at most three
+//!   hops, to listed hosts. Every other upstream 3xx is replaced with 502.
+//! - **Headers are an allowlist** ([`github::GIT_HEADERS`]); for git the relay
 //!   consumes the framing, authentication, cookie, forwarding and
-//!   hop-by-hop headers and refuses every other header with 403.
+//!   hop-by-hop headers and refuses every other header with 403. The API
+//!   gets [`github_api::API_HEADERS`]; `gh` sends others, which are dropped.
 //! - **The credential stays in the relay.** The profile's credential
 //!   ([`crate::CredentialKind::GithubAppToken`]) is sent upstream as git
-//!   expects it, `authorization: Basic` with user `x-access-token`, and is
-//!   never shown to the session. Its declared expiry is checked before
-//!   every forward.
+//!   expects it, `authorization: Basic` with user `x-access-token`, or to
+//!   the API as `authorization: Bearer`, and is never shown to the session.
+//!   Its declared expiry is checked before every forward.
 //! - **One request for each tunnel**, answered with `connection: close`; a
-//!   client reconnects for the next one. Redirects are not followed yet
-//!   (an upstream 3xx is replaced with 502).
+//!   client reconnects for the next one.
 //! - **Reads do not ask the host** and spend no model budget (r20 gap N5).
 //!   Each is written to the access log, without query or body.
 //!
-//! Not built yet: the GitHub API and npm profiles, following redirects,
-//! re-enrolling the credential, and held effects (r20 gaps N1 to N10).
+//! Not built yet: the npm profile, re-enrolling the credential, and held
+//! effects (r20 gaps N1 to N10).
 
 pub mod ca;
 pub mod github;
+pub mod github_api;
+pub mod redirect;
 
 pub use ca::{CaError, SessionCa};
 
@@ -56,6 +68,7 @@ use crate::server::Limits;
 use crate::standin::StandIn;
 use crate::upstream::{self, Upstream};
 use base64::Engine;
+use github_api::{API_HOST, Target};
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
@@ -65,7 +78,15 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 /// The hosts the network relay accepts a `CONNECT` for.
-pub const PROFILE_HOSTS: &[&str] = &["github.com"];
+///
+/// The hosts a redirect leads to are not here: the relay follows it itself.
+pub const PROFILE_HOSTS: &[&str] = &[GIT_HOST, API_HOST];
+
+/// Where git's requests go.
+const GIT_HOST: &str = "github.com";
+
+/// What the relay calls itself to GitHub's API, which requires a name.
+const USER_AGENT: &str = "mitzo-relay";
 
 /// The names the session authority may vouch for.
 pub const AUTHORITY_DOMAINS: &[&str] = &["github.com"];
@@ -73,15 +94,64 @@ pub const AUTHORITY_DOMAINS: &[&str] = &["github.com"];
 /// How long a session authority is valid by default.
 pub const DEFAULT_CA_LIFETIME: Duration = Duration::from_secs(30 * 24 * 3600);
 
+/// A repository the session's grant names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrantedRepository {
+    /// Compared case-insensitively, as GitHub does.
+    pub owner: String,
+    /// Compared case-insensitively.
+    pub name: String,
+    /// GitHub's number for it, which a rename does not change. The API's
+    /// next-page links and the relay's own node lookups name it this way.
+    pub id: u64,
+}
+
+impl GrantedRepository {
+    pub fn new(owner: &str, name: &str, id: u64) -> Self {
+        GrantedRepository {
+            owner: owner.to_string(),
+            name: name.to_string(),
+            id,
+        }
+    }
+
+    fn is_named(&self, owner: &str, name: &str) -> bool {
+        self.owner.eq_ignore_ascii_case(owner) && self.name.eq_ignore_ascii_case(name)
+    }
+}
+
 /// The GitHub profile: the repositories the session's grant names, the
-/// credential, and where `github.com` is.
+/// credential, and where GitHub is.
 pub struct GithubProfile {
-    /// `(owner, repository)` pairs, compared case-insensitively.
-    pub repositories: Vec<(String, String)>,
+    pub repositories: Vec<GrantedRepository>,
     /// A [`CredentialKind::GithubAppToken`].
     pub credential: Credential,
     /// `github.com`, over verified TLS.
     pub git: Upstream,
+    /// `api.github.com`, over verified TLS.
+    pub api: Upstream,
+    /// The hosts the relay follows a redirect to, each over verified TLS.
+    /// Only hosts of [`redirect::redirect_hosts`] are accepted.
+    pub redirects: Vec<Upstream>,
+}
+
+impl GithubProfile {
+    /// The real GitHub, verified against the `webpki-roots` store.
+    pub fn public(
+        repositories: Vec<GrantedRepository>,
+        credential: Credential,
+    ) -> Result<Self, rustls::Error> {
+        let git = Upstream::public_host(GIT_HOST)?;
+        Ok(GithubProfile {
+            repositories,
+            credential,
+            api: git.sibling(API_HOST)?,
+            redirects: redirect::redirect_hosts()
+                .map(|h| git.sibling(&h))
+                .collect::<Result<_, _>>()?,
+            git,
+        })
+    }
 }
 
 impl std::fmt::Debug for GithubProfile {
@@ -90,6 +160,8 @@ impl std::fmt::Debug for GithubProfile {
             .field("repositories", &self.repositories)
             .field("credential", &self.credential)
             .field("git", &self.git)
+            .field("api", &self.api)
+            .field("redirects", &self.redirects.len())
             .finish()
     }
 }
@@ -172,7 +244,8 @@ impl NetworkRelay {
     /// Bind on `127.0.0.1` and an ephemeral port, and make the session
     /// authority. Refuses an invalid name, a credential that is not a
     /// GitHub App token or has expired, an empty or malformed repository
-    /// list, and a git upstream that is not `github.com`.
+    /// list, an upstream that is not the GitHub host it stands for, and a
+    /// redirect host that is not listed.
     pub fn bind(config: NetworkConfig, log: Arc<dyn AccessLog>) -> io::Result<NetworkRelay> {
         if !name_ok(&config.name) {
             return Err(invalid("relay_name_invalid"));
@@ -193,12 +266,21 @@ impl NetworkRelay {
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         };
         if g.repositories.is_empty()
-            || !g.repositories.iter().all(|(o, r)| repo_ok(o) && repo_ok(r))
+            || !g
+                .repositories
+                .iter()
+                .all(|r| repo_ok(&r.owner) && repo_ok(&r.name) && r.id != 0)
         {
             return Err(invalid("repositories_invalid"));
         }
-        if g.git.host() != "github.com" || g.git.port() != 443 || !g.git.prefix().is_empty() {
+        let is =
+            |u: &Upstream, host: &str| u.host() == host && u.port() == 443 && u.prefix().is_empty();
+        if !is(&g.git, GIT_HOST) || !is(&g.api, API_HOST) {
             return Err(invalid("upstream_not_github"));
+        }
+        let listed: Vec<String> = redirect::redirect_hosts().collect();
+        if !g.redirects.iter().all(|u| listed.iter().any(|h| is(u, h))) {
+            return Err(invalid("redirect_host_not_listed"));
         }
         if config.limits.max_connections == 0 {
             return Err(invalid("max_connections_zero"));
@@ -354,8 +436,43 @@ fn reason(status: u16) -> &'static str {
 /// `connection: close`. `extra` adds header lines.
 fn plain(w: &mut dyn Write, rec: &mut AccessRecord, status: u16, outcome: Outcome, extra: &[&str]) {
     let body = format!("mitzo-relay refused the request: {}\n", outcome.code());
+    refuse(
+        w,
+        rec,
+        status,
+        outcome,
+        "text/plain; charset=utf-8",
+        &body,
+        extra,
+    );
+}
+
+/// Send a refusal in the shape of GitHub's API, whose `message` `gh` prints.
+fn api_refusal(w: &mut dyn Write, rec: &mut AccessRecord, status: u16, outcome: Outcome) {
+    let hint = match outcome {
+        // An agent can act on this one: `gh` makes a document for `--json`.
+        Outcome::NotAllowlisted if rec.path == GRAPHQL => {
+            " (this GraphQL document is not in the relay's list; `gh api repos/OWNER/REPO/pulls/N` and the other listed REST routes give the same facts)"
+        }
+        _ => "",
+    };
+    let message = format!("mitzo-relay refused the request: {}{hint}", outcome.code());
+    let body = serde_json::json!({ "message": message }).to_string();
+    let json = "application/json; charset=utf-8";
+    refuse(w, rec, status, outcome, json, &body, &[]);
+}
+
+fn refuse(
+    w: &mut dyn Write,
+    rec: &mut AccessRecord,
+    status: u16,
+    outcome: Outcome,
+    content_type: &str,
+    body: &str,
+    extra: &[&str],
+) {
     let mut resp = format!(
-        "HTTP/1.1 {status} {}\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n",
+        "HTTP/1.1 {status} {}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n",
         reason(status),
         body.len()
     );
@@ -364,7 +481,7 @@ fn plain(w: &mut dyn Write, rec: &mut AccessRecord, status: u16, outcome: Outcom
         resp.push_str("\r\n");
     }
     resp.push_str("\r\n");
-    resp.push_str(&body);
+    resp.push_str(body);
     rec.status = status;
     rec.outcome = outcome;
     if w.write_all(resp.as_bytes()).and_then(|_| w.flush()).is_ok() {
@@ -583,18 +700,35 @@ fn serve_tunnel(
         plain(tls, rec, 403, Outcome::NotOriginForm, &[]);
         return;
     }
+    if host == API_HOST {
+        let answer = serve_api(&mut reader, shared, &head, rec, started);
+        drop(reader);
+        match answer {
+            Ok((opened, redirects)) => {
+                // With no host to follow it to, a redirect is refused.
+                let hosts: &[Upstream] = if redirects {
+                    &cfg.github.redirects
+                } else {
+                    &[]
+                };
+                let deadline = started + limits.request_deadline;
+                let fwd = redirect::follow(tls, opened, hosts, limits, deadline);
+                api_forwarded(tls, rec, fwd);
+            }
+            Err(Refused::With(status, outcome)) => api_refusal(tls, rec, status, outcome),
+            Err(Refused::Upstream(fwd)) => api_forwarded(tls, rec, fwd),
+            Err(Refused::ClientGone) => rec.outcome = Outcome::ClientError,
+        }
+        return;
+    }
     let Some(req) = github::classify(&head.method, &head.target) else {
         drop(reader);
         plain(tls, rec, 403, Outcome::NotAllowlisted, &[]);
         return;
     };
     rec.path = req.route.label();
-    let granted = cfg
-        .github
-        .repositories
-        .iter()
-        .any(|(o, r)| o.eq_ignore_ascii_case(&req.owner) && r.eq_ignore_ascii_case(&req.repo));
-    if !granted {
+    let mut repositories = cfg.github.repositories.iter();
+    if !repositories.any(|r| r.is_named(&req.owner, &req.repo)) {
         drop(reader);
         plain(tls, rec, 403, Outcome::RepositoryNotGranted, &[]);
         return;
@@ -621,49 +755,19 @@ fn serve_tunnel(
         plain(tls, rec, 400, Outcome::BadRequest, &[]);
         return;
     }
-    let framing = match http::framing(&head, limits.max_request_body) {
-        Ok(f) => f,
-        Err(e) => {
-            drop(reader);
-            read_error(tls, rec, e, true);
-            return;
-        }
-    };
-    let mut expects = head.all("expect");
-    match (expects.next(), expects.next()) {
-        (None, _) => {}
-        (Some(v), None) if v.eq_ignore_ascii_case("100-continue") => {
-            if reader
-                .get_mut()
-                .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
-                .is_err()
-            {
-                rec.outcome = Outcome::ClientError;
-                return;
-            }
-        }
-        _ => {
-            drop(reader);
-            plain(tls, rec, 400, Outcome::BadRequest, &[]);
-            return;
-        }
-    }
-    let body = match http::read_body(&mut reader, framing, limits.max_request_body) {
-        Ok(b) => b,
-        Err(e) => {
-            drop(reader);
-            read_error(tls, rec, e, true);
-            return;
-        }
-    };
-    rec.request_bytes += body.len() as u64;
-    // One request for each tunnel: nothing may follow it.
-    let pipelined = !reader.buffer().is_empty();
+    let body = receive_body(&mut reader, &head, limits.max_request_body, rec);
     drop(reader);
-    if pipelined {
-        plain(tls, rec, 400, Outcome::BadRequest, &[]);
-        return;
-    }
+    let body = match body {
+        Ok(b) => b,
+        Err(Refused::With(status, outcome)) => {
+            plain(tls, rec, status, outcome, &[]);
+            return;
+        }
+        Err(_) => {
+            rec.outcome = Outcome::ClientError;
+            return;
+        }
+    };
     let cred = &cfg.github.credential;
     if cred.is_expired(cfg.clock.now()) {
         plain(tls, rec, 503, Outcome::CredentialExpired, &[]);
@@ -679,6 +783,208 @@ fn serve_tunnel(
         rec.outcome = fwd.outcome;
         rec.response_bytes = fwd.response_bytes;
     }
+}
+
+/// The log's name for a GraphQL request whose document is not listed.
+const GRAPHQL: &str = "api:graphql";
+
+/// Why a request is not forwarded.
+enum Refused {
+    /// Answer with this status and reason.
+    With(u16, Outcome),
+    /// The upstream gave no usable answer.
+    Upstream(upstream::Forwarded),
+    /// There is no client left to answer.
+    ClientGone,
+}
+
+impl From<ReadError> for Refused {
+    /// For a body: its head has been read.
+    fn from(e: ReadError) -> Self {
+        match e {
+            ReadError::Malformed => Refused::With(400, Outcome::BadRequest),
+            ReadError::TooLarge => Refused::With(413, Outcome::RequestTooLarge),
+            ReadError::Timeout => Refused::With(408, Outcome::ClientTimeout),
+            ReadError::Io => Refused::ClientGone,
+        }
+    }
+}
+
+/// Read the one request's body, first telling a client that asked to go on.
+fn receive_body(
+    reader: &mut BufReader<&mut Tls>,
+    head: &http::RequestHead,
+    max: usize,
+    rec: &mut AccessRecord,
+) -> Result<Vec<u8>, Refused> {
+    let framing = http::framing(head, max)?;
+    let mut expects = head.all("expect");
+    match (expects.next(), expects.next()) {
+        (None, _) => {}
+        (Some(v), None) if v.eq_ignore_ascii_case("100-continue") => {
+            let go_on = reader.get_mut().write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+            if go_on.is_err() {
+                return Err(Refused::ClientGone);
+            }
+        }
+        _ => return Err(Refused::With(400, Outcome::BadRequest)),
+    }
+    let body = http::read_body(reader, framing, max)?;
+    rec.request_bytes += body.len() as u64;
+    // One request for each tunnel: nothing may follow it.
+    if !reader.buffer().is_empty() {
+        return Err(Refused::With(400, Outcome::BadRequest));
+    }
+    Ok(body)
+}
+
+/// Check a request to the API against its grammar and the grant, and send
+/// it. Gives the opened response, and whether to follow a redirect.
+fn serve_api(
+    reader: &mut BufReader<&mut Tls>,
+    shared: &Shared,
+    head: &http::RequestHead,
+    rec: &mut AccessRecord,
+    started: Instant,
+) -> Result<(upstream::Opened, bool), Refused> {
+    let github = &shared.config.github;
+    let refused = |outcome| match outcome {
+        Outcome::BadRequest => Refused::With(400, outcome),
+        _ => Refused::With(403, outcome),
+    };
+    let graphql = head.target == "/graphql" && head.method == "POST";
+    // Dropped like any unlisted header, it would change what the body says.
+    if head.all("content-encoding").next().is_some() {
+        return Err(Refused::With(400, Outcome::BadRequest));
+    }
+    let (read, body) = if graphql {
+        rec.path = GRAPHQL;
+        if !github_api::json_body(head) {
+            return Err(Refused::With(400, Outcome::BadRequest));
+        }
+        let body = receive_body(reader, head, github_api::MAX_API_BODY, rec)?;
+        (github_api::classify_graphql(&body).map_err(refused)?, body)
+    } else {
+        let read = github_api::classify_rest(&head.method, &head.target).map_err(refused)?;
+        // A read has no body.
+        (read, receive_body(reader, head, 0, rec)?)
+    };
+    rec.path = read.label;
+    if github.credential.is_expired(shared.config.clock.now()) {
+        return Err(Refused::With(503, Outcome::CredentialExpired));
+    }
+    let mut repositories = github.repositories.iter();
+    let granted = match read.target {
+        Target::Schema => true,
+        Target::Name(owner, name) => repositories.any(|r| r.is_named(&owner, &name)),
+        Target::Number(id) => repositories.any(|r| r.id == id),
+        Target::Node(node) => {
+            let id = repository_of_node(shared, &node, started)?;
+            repositories.any(|r| Some(r.id) == id)
+        }
+    };
+    if !granted {
+        return Err(refused(Outcome::RepositoryNotGranted));
+    }
+    let listed = head
+        .headers
+        .iter()
+        .filter(|(n, _)| github_api::API_HEADERS.contains(&n.as_str()))
+        .map(|(n, v)| (n.as_str(), v.as_str()));
+    let request = api_request_head(&head.method, &head.target, listed, github, body.len());
+    let opened = send_to_api(shared, request, &body, started)?;
+    Ok((opened, read.redirects))
+}
+
+fn send_to_api(
+    shared: &Shared,
+    request: Zeroizing<Vec<u8>>,
+    body: &[u8],
+    started: Instant,
+) -> Result<upstream::Opened, Refused> {
+    let limits = &shared.config.limits;
+    let deadline = started + limits.request_deadline;
+    upstream::open_response(request, body, &shared.config.github.api, limits, deadline)
+        .map_err(Refused::Upstream)
+}
+
+/// Ask GitHub which repository a pull request's node ID is in. `None` if it
+/// is not a pull request the credential can see. A read like any other, so
+/// it has a record of its own in the access log.
+fn repository_of_node(shared: &Shared, id: &str, started: Instant) -> Result<Option<u64>, Refused> {
+    const MAX_ANSWER: usize = 64 * 1024;
+    let limits = &shared.config.limits;
+    let query = serde_json::json!({
+        "query": github_api::RESOLVE_NODE,
+        "variables": { "id": id },
+    });
+    let body = query.to_string().into_bytes();
+    let mut rec = AccessRecord::new();
+    rec.method = "POST";
+    rec.path = "api:node-repository";
+    let headers = [
+        ("accept", "application/json"),
+        ("content-type", "application/json"),
+    ];
+    let github = &shared.config.github;
+    let request = api_request_head("POST", "/graphql", headers.into_iter(), github, body.len());
+    let answer = send_to_api(shared, request, &body, started).and_then(|opened| {
+        let status = opened.status;
+        rec.upstream_status = Some(status);
+        let deadline = started + limits.request_deadline;
+        let answer = match status {
+            200 => opened.into_body(MAX_ANSWER, limits, deadline),
+            _ => None,
+        };
+        answer.ok_or_else(|| {
+            Refused::Upstream(upstream::unsent(502, Some(status), Outcome::UpstreamError))
+        })
+    });
+    rec.outcome = match &answer {
+        Ok(_) => Outcome::Forwarded,
+        Err(Refused::Upstream(f)) => f.outcome,
+        Err(_) => Outcome::UpstreamError,
+    };
+    shared.log.record(&shared.config.name, &rec);
+    answer.map(|a| github_api::resolved_repository(&a))
+}
+
+/// Record a forwarded API request, or refuse it if nothing has been sent.
+fn api_forwarded(w: &mut dyn Write, rec: &mut AccessRecord, fwd: upstream::Forwarded) {
+    rec.upstream_status = fwd.upstream_status;
+    if fwd.response_bytes == 0 && fwd.outcome != Outcome::Forwarded {
+        api_refusal(w, rec, fwd.status_to_agent, fwd.outcome);
+    } else {
+        rec.status = fwd.status_to_agent;
+        rec.outcome = fwd.outcome;
+        rec.response_bytes = fwd.response_bytes;
+    }
+}
+
+/// The upstream request head for the API: `headers`, the relay's own
+/// framing and name, and the credential. Zeroed when dropped.
+fn api_request_head<'a>(
+    method: &str,
+    target: &str,
+    headers: impl Iterator<Item = (&'a str, &'a str)>,
+    github: &GithubProfile,
+    body_len: usize,
+) -> Zeroizing<Vec<u8>> {
+    let mut out = Zeroizing::new(Vec::with_capacity(1024));
+    out.extend_from_slice(
+        format!("{method} {target} HTTP/1.1\r\nhost: {API_HOST}\r\nuser-agent: {USER_AGENT}\r\n")
+            .as_bytes(),
+    );
+    for (n, v) in headers {
+        out.extend_from_slice(format!("{n}: {v}\r\n").as_bytes());
+    }
+    out.extend_from_slice(b"authorization: Bearer ");
+    out.extend_from_slice(github.credential.secret().as_bytes());
+    out.extend_from_slice(
+        format!("\r\naccept-encoding: identity\r\ncontent-length: {body_len}\r\nconnection: close\r\n\r\n")
+            .as_bytes(),
+    );
+    out
 }
 
 /// Refuse a push in git's own terms: the reference advertisement carries an
