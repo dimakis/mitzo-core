@@ -30,11 +30,12 @@ of the design as section 4.
 2e4f6ef0, which this document was written against; and revision 21,
 accepted on 2026-12-14 and amended on 2026-12-17, which replaces it. The
 note is kept in the owner's private workspace, and its public copy is
-`docs/kernel.md`, now of revision 23. Revision 22 added the
-network writes, and revision 23 changed what a revocation and a change of
-mode name. A
+`docs/kernel.md`, now of revision 24. Revision 22 added the
+network writes, revision 23 changed what a revocation and a change of
+mode name, and revision 24 gave tool calls a size limit of their own and
+lets an API key be added from any device. A
 citation here by section number is to that copy: the revisions
-number their sections alike, and where revisions 21 to 23 changed a rule the
+number their sections alike, and where revisions 21 to 24 changed a rule the
 copy marks it with that revision and governs (section 13). Where this document
 says what the kernel does, the note governs. The orchestration
 proposal (`docs/orchestration.md`, pull request 28). Three studies of the
@@ -930,6 +931,11 @@ all day. They are separated here.
 application adds no timer and holds no pending card in memory.
 
 - It appears in Needs you and in its chat, from the same event.
+- **The whole call can be opened from the card**, at any size up to the
+  kernel's call limit (256 KiB; kernel 3.8 and 3.12, revision 24). A long
+  one may be folded, and the card says how long it is. If the application
+  does not have all of it, or cannot show it, the card says so and offers
+  Reject and not Approve.
 - **Approve**, **Reject**, and where the operation is a shell command in
   Agent mode, **Switch this chat to Auto**: a mode change, after which the
   kernel revalidates the waiting approval under the new mode.
@@ -1273,12 +1279,13 @@ reported it, and where the proposal changes, this section changes with it.
   owner needs; completed; failed, with a reason) and never holds the
   secret.
 - **An API key can be added anywhere, the phone included**, by the
-  owner's decision (`docs/harnesses.md`, section 9, item 7). How the
-  application handles it is a proposal still to be reviewed
-  (`docs/harnesses.md`, section 5.8): the key goes straight to the
-  custodian, and the application never stores it, logs it or shows it
+  owner's decision (`docs/harnesses.md`, section 9, item 7). Revision 24
+  of the kernel note has the call (kernel 4.3), and `docs/harnesses.md`,
+  section 5.8, says what the application does: the key goes straight to
+  the custodian, and the application never stores it, logs it or shows it
   back. Until that slice is built, a key is entered at the owner's
-  machine.
+  machine. Replacing and removing a key from any device is decided too,
+  and waits for a later revision; until then both are done at the machine.
 - **For a chat, the harness, the account and the model are chosen when it
   is opened.** Version 1 of the kernel does not change the model
   mid-session.
@@ -2300,7 +2307,7 @@ says where this document follows it.
      by revision and commit, and by section where it needs one, until the
      public copy of the note exists. That copy has landed (pull request
      58, `docs/kernel.md`), and it is now the copy
-     of revision 23, which this document cites by section.
+     of revision 24, which this document cites by section.
 
   Three more were decided in revision 20 of the kernel design note:
 
@@ -2343,7 +2350,9 @@ says where this document follows it.
   9c485aec, was amended on 2026-12-17, and supersedes revision 20.
   Revision 22, accepted on 2026-12-26, adds the network writes.
   Revision 23, accepted on 2026-12-30, changes what a revocation and a
-  change of mode name, and `docs/kernel.md` is now its reviewed copy. The decision
+  change of mode name. Revision 24, accepted the same day, gives tool calls
+  and their results limits of their own and lets an API key be added from
+  any device, and `docs/kernel.md` is now its reviewed copy. The decision
   on the knowledge store's upkeep (section 12.2) is one of its options.
   This document was written against revision 20. Its citations by
   section number still find the same sections, and where revision 21
@@ -2352,7 +2361,9 @@ says where this document follows it.
   (kernel section 3.5), not by configuration, and approval expiry is set
   per tool (kernel section 3.8). A pass over this document against
   revisions 21 and 22 has not been made. For revision 23, only the
-  passages that say what a command names were checked (section 3.2).
+  passages that say what a command names were checked (section 3.2). For
+  revision 24, only the passages on approval cards (section 4.3) and on
+  adding an API key (section 4.9) were.
 - **That a seat's decisions and incidents become updates on its work item**
   is this document's reading of "the ledgers must work". The owner asked
   that they work, not how they are stored.

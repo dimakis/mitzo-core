@@ -41,7 +41,7 @@ its scorecard are specified here. The existing application keeps a thin
 first version: it can run flow version 1 with what it already has, and tag
 each worker with it (section 8), but it does not get a flow engine.
 
-**Which kernel text.** `docs/kernel.md` is the public copy of revision 23
+**Which kernel text.** `docs/kernel.md` is the public copy of revision 24
 of the kernel design note, which the owner accepted on 2026-12-30; this
 document was written against revision 21. Where this document cites a kernel decision
 (revision 20's D1 to D7, revision 21's E1 and E2, or V10), it means the
