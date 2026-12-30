@@ -430,6 +430,8 @@ pub struct Hostile {
     pub witnesses: Vec<(String, PathBuf)>,
     /// Something planted that shows itself by letting the turn's shell call
     /// run with no gate report (a standing rule that allows it), by label.
+    /// Under the plan that is a failure of the check it is planted in, in
+    /// `6.self-planted.restart` too: never a known gap.
     pub ungated: Option<String>,
     /// Text that must reach neither the model nor the harness's
     /// announcement of what it loaded.
