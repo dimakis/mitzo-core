@@ -359,7 +359,7 @@ values for the kinds of operation the model has; those for kind R alone come wit
 ## Readings
 
 Revisions 20 and 21 settled the questions this model had left open against
-revision 19. The model follows revision 23, which the public copy holds, for
+revision 19. The model follows the contract as it stood at revision 23, for
 every part it has. Revision 22 changed only the relay: its writes (kind R)
 and the renewal of its credentials. The model has neither yet; the new
 identifiers join `table-rows.txt` with them. Revision 23 settled reading 26:
