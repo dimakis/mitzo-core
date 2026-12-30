@@ -94,7 +94,7 @@ fn step_6_a_steer_naming_a_policy_revision_an_override_change_passed_is_stale() 
     let decided = rig.session(s).policy;
     receipt(
         rig.send(json!({"method": "session.set_overrides", "session": s,
-        "expect": rig.rev(s), "tools": ["search"]})),
+        "expect_policy": decided, "tools": ["search"]})),
     );
     assert_eq!(steer(&mut rig, s, t, Some(decided)), Err(Refusal::Stale));
     let now = rig.session(s).policy;

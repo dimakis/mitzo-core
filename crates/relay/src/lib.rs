@@ -45,8 +45,8 @@
 //!   (`openai-api-key`, sent as `authorization: Bearer`) and
 //!   [`CredentialKind::GithubAppToken`] (`github-app-token`, a GitHub App
 //!   installation token for the network relay, sent on git as
-//!   `authorization: Basic` with user `x-access-token`; no model provider
-//!   accepts it). Which kinds a provider accepts is a separate check when the
+//!   `authorization: Basic` with user `x-access-token` and to GitHub's API
+//!   as `authorization: Bearer`; no model provider accepts it). Which kinds a provider accepts is a separate check when the
 //!   relay starts ([`Provider::credential_kinds`]). The relay **never infers
 //!   the kind from the token's text**. The prototype did, and a mis-pasted
 //!   value was sent as the wrong kind.
@@ -367,7 +367,8 @@
 //! - A no is refused with its reason: 429 for `session_budget` and
 //!   `daily_cap`, 503 for `gate_closed` and `capacity`.
 //! - A host that does not answer in time ([`DEFAULT_ANSWER_TIMEOUT`], for a
-//!   host over pipes) gets the request refused with 503 `host_unanswered`;
+//!   host over pipes and for the kernel) gets the request refused with 503
+//!   `host_unanswered`. The time is each ask's own, however many wait;
 //!   a yes that comes later is reported as not forwarded, so the host's
 //!   count runs ahead of what ran, never behind. A host that has gone gets
 //!   503 `host_unavailable`.

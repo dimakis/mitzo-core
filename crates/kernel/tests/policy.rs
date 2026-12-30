@@ -264,10 +264,9 @@ fn pol_override_of_a_native_or_always_asks_tool_is_refused_at_set_overrides() {
     let (mut rig, s, _) = ready(Mode::Agent);
     let policy = rig.session(s).policy;
     for tool in ["Bash", "publish", "open_session"] {
-        let rev = rig.rev(s);
         assert_eq!(
             rig.send(
-                json!({"method": "session.set_overrides", "session": s, "expect": rev,
+                json!({"method": "session.set_overrides", "session": s, "expect_policy": policy,
                 "tools": [tool]})
             ),
             Err(Refusal::Invalid),
@@ -283,9 +282,9 @@ fn an_override_change_is_recorded_and_a_pending_approval_is_revalidated_under_it
     let (mut rig, s, _) = ready(Mode::Agent);
     let op = call(&mut rig, s, "k_effectful");
     assert_eq!(said(&rig, op), Said::Ask);
-    let rev = rig.rev(s);
+    let policy = rig.session(s).policy;
     receipt(rig.send(
-        json!({"method": "session.set_overrides", "session": s, "expect": rev,
+        json!({"method": "session.set_overrides", "session": s, "expect_policy": policy,
         "tools": ["post"]}),
     ));
     let changed = rig.events.steps().last().unwrap().1.records.clone();
@@ -808,8 +807,7 @@ fn rule_4_a_provider_opens_only_for_an_operation_and_the_owner_never_names_one()
 #[test]
 fn rule_5_the_opening_operations_session_must_still_hold_its_grant() {
     let (mut rig, s, op, child) = approved_open(Mode::Auto);
-    let rev = rig.rev(s);
-    receipt(rig.send(json!({"method": "session.revoke", "session": s, "expect": rev})));
+    receipt(rig.send(json!({"method": "session.revoke", "session": s})));
     // Row 14: the operation stays dispatching at its provider.
     assert_eq!(rig.op_state(op), OpState::Dispatching);
     assert_eq!(
@@ -988,7 +986,7 @@ fn an_override_change_from_a_caller_that_may_not_send_it_tells_nothing_about_the
                 rig.send_as(
                     &service,
                     json!({"method": "session.set_overrides", "session": session,
-                        "expect": 1, "tools": tools})
+                        "expect_policy": 1, "tools": tools})
                 ),
                 Err(Refusal::Forbidden),
                 "session {session}, {tools}"

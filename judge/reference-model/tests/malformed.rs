@@ -436,6 +436,12 @@ fn a_revision_seen_comes_from_a_read() {
     step(&mut adapter, "event.read", read).expect("a read");
     let read = "after = \"head\"\nkeep = \"empty\"";
     step(&mut adapter, "event.read", read).expect("a read with nothing in it");
+    step(&mut adapter, "session.mode", "mode = \"auto\"").expect("a policy change");
+    let read = "after = \"start\"\nkeep = \"changed\"";
+    step(&mut adapter, "event.read", read).expect("a read that tells the policy revision");
+    step(&mut adapter, "grant.revoke", "").expect("the revocation");
+    let read = "after = \"start\"\nkeep = \"revoked\"";
+    step(&mut adapter, "event.read", read).expect("a read that ends with the revocation");
     for (action, input, why) in [
         (
             "session.close",
@@ -463,6 +469,28 @@ fn a_revision_seen_comes_from_a_read() {
             "mode = \"auto\"\nseen = \"a\"",
             "does not tell the session's policy revision",
         ),
+        // The revocation moved the policy revision that read had told.
+        (
+            "session.mode",
+            "mode = \"ask\"\nseen = \"revoked\"",
+            "does not tell the session's policy revision",
+        ),
+        (
+            "session.overrides",
+            "tools = []\nseen = \"revoked\"",
+            "does not tell the session's policy revision",
+        ),
+        // `seen` and `policy` both say which policy revision it names.
+        (
+            "session.mode",
+            "mode = \"ask\"\nseen = \"changed\"\npolicy = \"current\"",
+            "and says which",
+        ),
+        (
+            "session.overrides",
+            "tools = []\nseen = \"changed\"\npolicy = \"current\"",
+            "and says which",
+        ),
         (
             "harness.exit",
             "seen = \"a\"",
@@ -471,6 +499,10 @@ fn a_revision_seen_comes_from_a_read() {
     ] {
         refused(step(&mut adapter, action, input), why);
     }
+    // Without `policy`, the same message is well formed.
+    let seen = "mode = \"ask\"\nseen = \"changed\"";
+    let answer = step(&mut adapter, "session.mode", seen).expect("a well-formed change");
+    assert_eq!(reply(&answer), "stale");
 }
 
 #[test]

@@ -62,11 +62,13 @@ use mitzo_kernel::ids::{ProviderName, ToolName};
 use mitzo_kernel::policy::{Mark, ToolSpec, ToolTable};
 use mitzo_kernel::ports::{Capabilities, CredentialBlock, CredentialProfile, Manifest};
 use mitzo_kernel::record::Digest;
-use mitzo_launcher::{Program, RESERVED_ENV, RelaySetup};
+use mitzo_launcher::{Program, RESERVED_ENV};
 use mitzo_relay::{
     BaseUrl, Credential, CredentialKind, EnrolError, RelayConfig, RequestPolicy, Upstream,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::relay_host::RelayBuild;
 
 /// The harness kind an open names for Claude Code (section 4.6).
 pub const HARNESS: &str = "claude-code";
@@ -131,9 +133,33 @@ pub struct HarnessSection {
     /// Mitzo's own tools, each run by a provider (sections 3.2 and 3.11).
     #[serde(default)]
     pub mitzo_tools: Vec<MitzoTool>,
-    /// Standing instructions, appended to the system prompt.
+    /// Standing instructions, appended to the system prompt of every
+    /// session. A session's own ([`session_instructions`]) come after them.
     #[serde(default)]
     pub instructions: Option<String>,
+}
+
+/// The one line a chat with a working copy has in its instructions (MVP 1
+/// line 3.3c, the owner's decision 12 of 2026-12-22): the model reads the
+/// repository's instruction files itself, inside its sandbox. Nothing loads
+/// them for it: the plan passes no setting sources (admission suite 6), and
+/// the application never reads a working copy.
+///
+/// The client opens such a chat with the digest of this text, so the two
+/// have to agree. `apps/client` has the text too, and its tests compare it
+/// with this file.
+pub const WORKING_COPY_INSTRUCTIONS: &str =
+    include_str!("working-copy-instructions.txt").trim_ascii_end();
+
+/// The texts a session can be opened with, by the digest its `session.open`
+/// names: the kernel's log has the digest, and the launcher gives the
+/// harness the text (`docs/kernel.md`, section 4.6, "Session
+/// instructions"). An open with any other digest gets none of them.
+pub fn session_instructions() -> BTreeMap<Digest, &'static str> {
+    BTreeMap::from([(
+        Digest::of(WORKING_COPY_INSTRUCTIONS.as_bytes()),
+        WORKING_COPY_INSTRUCTIONS,
+    )])
 }
 
 /// One of Mitzo's own tools: a row of the manifest's tool table, and what
@@ -278,9 +304,12 @@ pub struct RelaySection {
     /// verified against. Absent: the public roots.
     #[serde(default)]
     pub ca_pem: Option<PathBuf>,
-    /// The relay's own per-launch request budget. The kernel-hosted budget
-    /// (section 4.3) replaces it when the relay port is built.
-    pub budget: u64,
+    /// Read and not used, so that a `kerneld.json` written for an earlier
+    /// build still loads: it was the relay's own request budget for one
+    /// launch. The kernel now answers every ask, from the session's budget
+    /// and the daily cap (section 4.3).
+    #[serde(default)]
+    pub budget: Option<u64>,
 }
 
 /// Everything built from the section at start.
@@ -292,8 +321,8 @@ pub struct Prepared {
     pub program: Program,
     /// The `claude-code` manifest.
     pub manifest: Manifest,
-    /// Each launch's relay.
-    pub relay: RelaySetup,
+    /// Each launch's relay, but for the host it asks.
+    pub relay: RelayBuild,
 }
 
 impl std::fmt::Debug for Prepared {
@@ -324,8 +353,20 @@ pub fn check_digest(program: &Path, expected: &str) -> Result<(), String> {
     }
 }
 
-/// The plan, with placeholder directories and relay.
+/// The plan, with placeholder directories and relay, for a session with no
+/// instructions of its own.
 pub fn plan(h: &HarnessSection, provider_deadline_ms: u64) -> Result<LaunchPlan, String> {
+    plan_with(h, provider_deadline_ms, None)
+}
+
+/// [`plan`] for a session whose own instructions are `session`. They follow
+/// the installation's in the one argument the admitted plan has for
+/// instructions; nothing else of the plan depends on them.
+fn plan_with(
+    h: &HarnessSection,
+    provider_deadline_ms: u64,
+    session: Option<&str>,
+) -> Result<LaunchPlan, String> {
     let cc = ClaudeCode::new(h.digest.clone())?;
     let at = |d: &str| PathBuf::from(format!("{PLACEHOLDER}/{d}"));
     let inputs = LaunchInputs {
@@ -345,15 +386,29 @@ pub fn plan(h: &HarnessSection, provider_deadline_ms: u64) -> Result<LaunchPlan,
         tools: h.tools.clone(),
         in_band: h.mitzo_tools.iter().map(MitzoTool::in_band).collect(),
         in_band_timeout: in_band_timeout(provider_deadline_ms),
-        instructions: h.instructions.clone(),
+        instructions: match (h.instructions.as_deref(), session) {
+            (Some(all), Some(own)) => Some(format!("{all}\n\n{own}")),
+            (all, own) => all.or(own).map(str::to_owned),
+        },
         login_mode: LoginMode::Key,
     };
     cc.plan(&inputs).map_err(|e| format!("launch plan: {e:?}"))
 }
 
-/// What the launcher runs: the plan's argv, and its environment without
-/// what the launcher sets per launch.
-pub fn program(plan: &LaunchPlan, h: &HarnessSection) -> Result<Program, String> {
+/// What the launcher runs: the plan's argv, the argv of the same plan with
+/// each of [`session_instructions`], and its environment without what the
+/// launcher sets per launch.
+pub fn program(
+    plan: &LaunchPlan,
+    h: &HarnessSection,
+    provider_deadline_ms: u64,
+) -> Result<Program, String> {
+    let argv_for = session_instructions()
+        .into_iter()
+        .map(|(digest, text)| {
+            plan_with(h, provider_deadline_ms, Some(text)).map(|p| (digest, p.argv))
+        })
+        .collect::<Result<BTreeMap<_, _>, _>>()?;
     let env: Vec<(String, String)> = plan
         .env
         .iter()
@@ -363,6 +418,7 @@ pub fn program(plan: &LaunchPlan, h: &HarnessSection) -> Result<Program, String>
     let leaked = plan
         .argv
         .iter()
+        .chain(argv_for.values().flatten())
         .chain(env.iter().flat_map(|(k, v)| [k, v]))
         .any(|s| s.contains(PLACEHOLDER));
     if leaked {
@@ -370,6 +426,7 @@ pub fn program(plan: &LaunchPlan, h: &HarnessSection) -> Result<Program, String>
     }
     Ok(Program {
         argv: plan.argv.clone(),
+        argv_for,
         env,
         exec_roots: h.exec_roots.clone(),
         read_roots: h.read_roots.clone(),
@@ -405,7 +462,10 @@ pub fn tool_table(plan: &LaunchPlan, mitzo_tools: &[MitzoTool]) -> Result<ToolTa
     Ok(table)
 }
 
-/// The `claude-code` manifest.
+/// The `claude-code` manifest. A session's own instructions are not in it:
+/// they are a launch parameter with a digest of their own, which
+/// `session.opening` records beside this one (section 4.6), and the plan's
+/// arguments fix how they are delivered.
 pub fn manifest(plan: &LaunchPlan, h: &HarnessSection) -> Result<Manifest, String> {
     let mut document = serde_json::json!({
         "harness": HARNESS,
@@ -534,8 +594,10 @@ pub fn upstream(r: &RelaySection) -> Result<Upstream, String> {
     }
 }
 
-/// The relay setup: the issued model credential, the upstream, Claude
-/// Code's request policy for the installation's model, and the budget.
+/// The relay setup: the issued model credential, the upstream and Claude
+/// Code's request policy for the installation's model. The caller names the
+/// host the relay asks: in the daemon, the kernel
+/// ([`relay_host`](crate::relay_host)).
 ///
 /// It runs on each launch's worker before anything of the launch starts, so
 /// it also checks, for every launch, that the harness binary is still the
@@ -543,21 +605,20 @@ pub fn upstream(r: &RelaySection) -> Result<Upstream, String> {
 /// reinstall) fails the launch instead of running under a manifest that
 /// names another build. A replacement between this check and the exec is
 /// not caught; that window is the launcher's to close.
-pub fn relay_setup(r: &RelaySection, h: &HarnessSection) -> Result<RelaySetup, String> {
+pub fn relay_setup(r: &RelaySection, h: &HarnessSection) -> Result<RelayBuild, String> {
     let upstream = upstream(r)?;
     let policy =
         RequestPolicy::new(&[h.model.as_str()]).apply(&mitzo_relay::policy::CLAUDE_CODE_2_1_322);
-    let budget = r.budget;
     let (program, digest) = (h.program.clone(), h.digest.clone());
-    Ok(Arc::new(move |name, stand_in, blocks| {
+    Ok(Arc::new(move |name, stand_in, blocks, host| {
         check_digest(&program, &digest)?;
         let credential = model_credential(blocks, SystemTime::now())?;
-        Ok(RelayConfig::new(
+        Ok(RelayConfig::with_host(
             name,
             stand_in,
             credential,
             upstream.clone(),
-            budget,
+            host,
             policy.clone(),
         ))
     }))
@@ -627,7 +688,7 @@ pub fn prepare(
     check_digest(&s.harness.program, &s.harness.digest)?;
     let plan = plan(&s.harness, provider_deadline_ms)?;
     Ok(Prepared {
-        program: program(&plan, &s.harness)?,
+        program: program(&plan, &s.harness, provider_deadline_ms)?,
         manifest: manifest(&plan, &s.harness)?,
         relay: relay_setup(&s.relay, &s.harness)?,
         plan,
@@ -651,6 +712,7 @@ mod mac {
     use super::{LauncherSection, Prepared};
     use crate::custodian::FileCustodian;
     use crate::daemon::{Diagnostic, DiagnosticSink, Effects, EffectsFactory, KernelHandle};
+    use crate::relay_host::kernel_hosted;
     use crate::sink::HarnessSink;
 
     /// The launcher's reporter: the program's pipes go to the driver; the
@@ -725,7 +787,7 @@ mod mac {
                 gate: section.gate.clone(),
                 records,
                 program: prepared.program,
-                relay: prepared.relay,
+                relay: kernel_hosted(prepared.relay, Arc::clone(&sink)),
                 ready_timeout: Duration::from_millis(section.ready_timeout_ms),
                 stderr_limit: section.stderr_limit,
                 end_policy: mitzo_containment::terminate::EndPolicy::default(),
@@ -750,8 +812,26 @@ mod mac {
 mod tests {
     use super::*;
     use mitzo_kernel::ports::Secret;
+    use mitzo_relay::HostLink;
+    use mitzo_relay::control::LocalBudget;
 
     const PROVIDER_DEADLINE_MS: u64 = 60_000;
+
+    /// A `kerneld.json` written for an earlier build named a budget for the
+    /// relay. It still loads, and `serve` says the number is not used.
+    #[test]
+    fn a_relay_section_loads_with_or_without_the_old_budget() {
+        for (text, budget) in [
+            (r#"{"base_url": "https://api.anthropic.com"}"#, None),
+            (
+                r#"{"base_url": "https://api.anthropic.com", "budget": 1000}"#,
+                Some(1000),
+            ),
+        ] {
+            let r: RelaySection = serde_json::from_str(text).unwrap();
+            assert_eq!(r.budget, budget);
+        }
+    }
 
     fn harness(program: &Path, digest: &str) -> HarnessSection {
         HarnessSection {
@@ -779,7 +859,7 @@ mod tests {
         let (_dir, p, d) = fake_program();
         let h = harness(&p, &d);
         let plan = plan(&h, PROVIDER_DEADLINE_MS).unwrap();
-        let prog = program(&plan, &h).unwrap();
+        let prog = program(&plan, &h, PROVIDER_DEADLINE_MS).unwrap();
         assert_eq!(prog.argv, plan.argv);
         assert!(
             prog.argv
@@ -791,6 +871,48 @@ mod tests {
             assert_ne!(k, "CLAUDE_CONFIG_DIR");
         }
         mitzo_launcher::check_program(&prog).unwrap();
+    }
+
+    /// The value of `--append-system-prompt`, the last one if it came twice,
+    /// and `argv` without the flag.
+    fn told(argv: &[String]) -> (Option<String>, Vec<String>) {
+        let mut rest = argv.to_vec();
+        let mut text = None;
+        while let Some(at) = rest.iter().position(|a| a == "--append-system-prompt") {
+            rest.remove(at);
+            text = Some(rest.remove(at));
+        }
+        (text, rest)
+    }
+
+    /// MVP 1 line 3.3c: the digest a chat with a working copy is opened with
+    /// adds the one line to its harness's instructions, the digest of no
+    /// instructions does not, and nothing else of the launch differs.
+    #[test]
+    fn a_chat_with_a_working_copy_is_told_to_read_the_repositorys_instructions() {
+        let (_dir, p, d) = fake_program();
+        let line = WORKING_COPY_INSTRUCTIONS;
+        assert!(line.contains("AGENTS.md") && line.contains("CLAUDE.md"));
+        assert_eq!(line.lines().count(), 1, "one line: {line:?}");
+        let with_copy = Digest::of(line.as_bytes());
+
+        let mut h = harness(&p, &d);
+        for (standing, both) in [
+            (None, line.to_owned()),
+            (Some("Be brief."), format!("Be brief.\n\n{line}")),
+        ] {
+            h.instructions = standing.map(str::to_owned);
+            let plan = plan(&h, PROVIDER_DEADLINE_MS).unwrap();
+            let prog = program(&plan, &h, PROVIDER_DEADLINE_MS).unwrap();
+            let (plain, known) = prog.argv_with(&Digest::of(b""));
+            assert!(known);
+            let (text, rest) = told(plain);
+            assert_eq!(text.as_deref(), standing);
+            let (argv, known) = prog.argv_with(&with_copy);
+            assert!(known);
+            assert_eq!(told(argv), (Some(both), rest));
+            mitzo_launcher::check_program(&prog).unwrap();
+        }
     }
 
     #[test]
@@ -1099,14 +1221,15 @@ mod tests {
         let relay = RelaySection {
             base_url: "https://api.anthropic.com".into(),
             ca_pem: None,
-            budget: 1,
+            budget: None,
         };
         let setup = relay_setup(&relay, &harness(&p, &d)).unwrap();
         let blocks = [block(CredentialProfile::Model, "anthropic-api-key", VALUE)];
         let stand_in = || mitzo_relay::StandIn::generate().unwrap();
-        assert!(setup("s1-i1", stand_in(), &blocks).is_ok());
+        let host = || HostLink::embedded(Arc::new(LocalBudget::new(0)));
+        assert!(setup("s1-i1", stand_in(), &blocks, host()).is_ok());
         std::fs::write(&p, b"another build").unwrap();
-        let refused = setup("s1-i2", stand_in(), &blocks)
+        let refused = setup("s1-i2", stand_in(), &blocks, host())
             .err()
             .unwrap_or_default();
         assert!(refused.contains("not the configured"), "{refused}");
@@ -1174,7 +1297,7 @@ mod tests {
             relay: RelaySection {
                 base_url: "https://api.anthropic.com".into(),
                 ca_pem: None,
-                budget: 10,
+                budget: None,
             },
             ready_timeout_ms: 1,
             stderr_limit: 1,

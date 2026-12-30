@@ -452,9 +452,10 @@ diagnostics at the end of every scenario.
 
 Revisions 20 and 21 settled the questions this model had left open against
 revision 19. The model follows revision 23, which the public copy holds, for
-every part it has. Revision 22 changed only the relay: its writes (kind R)
-and the renewal of its credentials. The model has neither yet; the new
-identifiers join `table-rows.txt` with them. Revision 23 settled reading 26:
+every part it has. Revision 22 changed only the relay: its writes (kind R),
+of which the model has the part said under "Row IDs", and the renewal of its
+credentials, which the relay's and the kernel's own tests cover (`RENEW`).
+Revision 23 settled reading 26:
 
 - **What takes authority away.** A revocation names only the session and the
   store generation, so within its generation it is never `stale`
