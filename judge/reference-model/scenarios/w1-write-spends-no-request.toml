@@ -1,0 +1,31 @@
+format = 1
+id = "w1-write-spends-no-request"
+row = "W1"
+title = "A write is not a model request, so it spends nothing of the daily cap"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "budget.cap"
+input = { value = 1 }
+expect = { reply = "ok" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "relay.ask"
+expect = { reply = "yes" }
+
+[[step]]
+action = "relay.ask"
+expect = { reply = "no daily_cap" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w2 binding=same"] }

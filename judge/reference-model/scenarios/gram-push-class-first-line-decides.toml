@@ -1,0 +1,78 @@
+format = 1
+id = "gram-push-class-first-line-decides"
+row = "GRAM-push-class"
+title = "A push has one class, from the first line that applies to any of its commands"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "observe.log"
+
+# A refused ref refuses the whole push, whatever else is in it.
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic", "update refs/heads/main"] }
+expect = { reply = "no refused_ref" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic", "create refs/notes/n"] }
+expect = { reply = "no refused_ref" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/tags/v1", "delete refs/heads/main"] }
+expect = { reply = "no refused_ref" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/tags/v1", "create refs/pull/7/head"] }
+expect = { reply = "no refused_ref" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.counter"
+input = { name = "write_refused_refused_ref" }
+expect = { count = 4 }
+
+# Then a tag, before the deletion of a branch.
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["delete refs/heads/old", "create refs/tags/v1"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed w1 class=R-push-tag repository=app refs=delete:refs/heads/old,create:refs/tags/v1 turn=t1"],
+  ["op.awaiting_approval w1"],
+] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["update refs/heads/topic", "delete refs/heads/old"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed w2 class=R-push-delete repository=app refs=update:refs/heads/topic,delete:refs/heads/old turn=t1"],
+  ["op.awaiting_approval w2"],
+] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w3", push = ["update refs/heads/topic", "create refs/heads/next"] }
+expect = { reply = "held", sent = ["relay release w3 binding=same"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed w3 class=R-push repository=app refs=update:refs/heads/topic,create:refs/heads/next turn=t1"],
+  ["op.dispatching w3"],
+] }

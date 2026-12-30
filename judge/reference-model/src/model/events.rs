@@ -1014,9 +1014,9 @@ const TYPES: &[&str] = &[
     "adapter.protocol_violation",
 ];
 
-/// The closed lists of reasons, for the kinds of operation the model has (N
-/// and K). A value for kind R alone is not on a list here: it comes with the
-/// relay's writes. An `op.outcome_unknown` is checked by [`on_the_lists`],
+/// The closed lists of reasons, for the kinds of operation the model has. A
+/// value that only a row of the relay's writes that is not modelled yet can
+/// write is not on a list here. An `op.outcome_unknown` is checked by [`on_the_lists`],
 /// because its reason and its place go together.
 const LISTS: &[(&str, &str, &[&str])] = &[
     (
@@ -1149,6 +1149,8 @@ const UNKNOWN: &[(&str, &[&str])] = &[
             "kernel_restart",
         ],
     ),
+    // Kind R (rows W6 and W8).
+    ("remote", &["session_stopped", "kernel_restart"]),
 ];
 
 /// Whether an event's type and its values are all on the closed lists.
