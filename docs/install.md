@@ -139,8 +139,9 @@ Paste the anthropic-oauth value for personal (not shown), then Return:
 enrolled personal (anthropic-oauth)
 ```
 
-To enrol again later (an expired credential cannot be refreshed): `S stop`,
-`S enrol personal`, `S start`.
+To sign in again later (an expired credential cannot be refreshed), run
+`S enrol personal` again. The running kernel takes the new value; a chat that
+is already open uses it from its agent's next restart.
 
 ## 5. The certificate, and trusting it on the phone
 

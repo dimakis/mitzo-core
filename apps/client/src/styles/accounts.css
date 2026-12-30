@@ -1,0 +1,122 @@
+/* Accounts and usage (docs/app.md section 4.9): the chat list's frame. */
+
+.accounts-page section + section {
+  margin-top: var(--space-4);
+}
+
+/* One column no wider than the page: a long chat name is cut, never its count. */
+.accounts-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.accounts-item {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--workspace-line);
+  border-radius: var(--radius-panel);
+}
+
+.accounts-detail {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+}
+
+.accounts-problem {
+  margin: 0;
+  color: var(--color-danger);
+  font-size: var(--text-sm);
+}
+
+.accounts-problem a {
+  color: var(--color-accent);
+}
+
+.accounts-cap,
+.accounts-cap label {
+  display: grid;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.accounts-cap input {
+  min-height: var(--control-height);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--workspace-line);
+  border-radius: var(--radius-control);
+  background: var(--color-bg);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.accounts-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.accounts-actions > button {
+  min-height: var(--control-height);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--workspace-line);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+}
+
+.accounts-actions > button:disabled {
+  opacity: 0.5;
+}
+
+.accounts-signin {
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.accounts-signin summary {
+  min-height: var(--control-height);
+  line-height: var(--control-height);
+  cursor: pointer;
+}
+
+.accounts-signin p {
+  margin: 0 0 var(--space-2);
+}
+
+/* A command is copied whole: it wraps, and never widens the page. */
+.accounts-signin pre {
+  margin: 0 0 var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-control);
+  background: var(--color-code-bg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.accounts-chat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--control-height);
+}
+
+.accounts-chat a {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--color-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.accounts-chat .accounts-detail {
+  flex: none;
+}
