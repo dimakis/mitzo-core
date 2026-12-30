@@ -1053,6 +1053,18 @@ fn a_saved_key_the_kernel_cannot_look_up_is_usable_from_the_next_read() {
     let l = accounts(&c);
     assert!(!l.refreshed);
     assert!(l.accounts.iter().all(|a| a.label != "phone"));
+    // The kernel says which account it could not look up, and no more.
+    {
+        let diags = run.diags.lock().unwrap();
+        let said = format!("{diags:?}");
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.code == "custodian_unavailable" && d.detail.contains("phone")),
+            "{said}"
+        );
+        assert!(!said.contains(KEY), "{said}");
+    }
 
     run.backend.script(|sc| {
         sc.status_fails = false;

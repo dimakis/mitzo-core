@@ -87,8 +87,9 @@ pub enum AddError {
     Kind,
     /// The relay would refuse the value at every launch.
     Value,
-    /// There is an account under the label. It is unchanged.
-    LabelInUse,
+    /// There is an account under the label. It is unchanged. With an error,
+    /// the new key's unfinished file could not be removed.
+    LabelInUse(Option<AccountError>),
     /// Nothing was saved.
     NotSaved(AccountError),
     /// It may have been saved: it is in place, and that may not outlast a
@@ -240,23 +241,29 @@ impl AccountStore {
         self.sweep().map_err(AddError::NotSaved)?;
         // Before the key is written anywhere; the rename below decides.
         match fs::symlink_metadata(self.path(label)) {
-            Ok(_) => return Err(AddError::LabelInUse),
+            Ok(_) => return Err(AddError::LabelInUse(None)),
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
             Err(err) => return Err(AddError::NotSaved(AccountError::Io("look up", err))),
         }
         let new = self
             .write_new(label, e, now, AddedBy::Client)
             .map_err(AddError::NotSaved)?;
-        if let Err(err) = rename_new(&new, &self.path(label)) {
-            let in_use = err.kind() == io::ErrorKind::AlreadyExists;
-            let why = self.unwritten("rename", &new, err);
-            return Err(if in_use {
-                AddError::LabelInUse
-            } else {
-                AddError::NotSaved(why)
-            });
-        }
+        self.place(&new, label)?;
         self.flush().map_err(AddError::Unknown)
+    }
+
+    /// Puts the unfinished file `new` in place under `label`, unless there
+    /// is an account there already.
+    fn place(&self, new: &Path, label: &str) -> Result<(), AddError> {
+        let Err(err) = rename_new(new, &self.path(label)) else {
+            return Ok(());
+        };
+        let in_use = err.kind() == io::ErrorKind::AlreadyExists;
+        Err(match self.unwritten("rename", new, err) {
+            why @ AccountError::Leftover(..) if in_use => AddError::LabelInUse(Some(why)),
+            _ if in_use => AddError::LabelInUse(None),
+            why => AddError::NotSaved(why),
+        })
     }
 
     /// Removes the credential under `label`.
@@ -576,6 +583,35 @@ mod tests {
         FileCustodian::new(dir, Arc::new(move || now))
     }
 
+    /// Another writer put an account under the label after the first look.
+    /// The label is in use, and an unfinished file that stays behind is not
+    /// passed over in silence: it may hold the credential.
+    #[test]
+    fn a_label_taken_at_the_last_moment_is_in_use_and_a_leftover_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::new(dir.path());
+        let key = enrolment("anthropic-api-key", None);
+        store.add("phone", &key, 7).unwrap();
+        let before = fs::read(store.path("phone")).unwrap();
+        let new = store.dir.join(format!(".phone{UNFINISHED}"));
+
+        fs::write(&new, "").unwrap();
+        let e = store.place(&new, "phone").unwrap_err();
+        assert!(matches!(e, AddError::LabelInUse(None)), "{e:?}");
+        assert!(!new.exists());
+
+        // A directory, which removing a file does not remove.
+        fs::create_dir(&new).unwrap();
+        let e = store.place(&new, "phone").unwrap_err();
+        let AddError::LabelInUse(Some(why)) = e else {
+            panic!("{e:?}");
+        };
+        let why = why.to_string();
+        assert!(why.contains("could not be removed"), "{why}");
+        assert!(!why.contains("phone"), "{why}");
+        assert_eq!(fs::read(store.path("phone")).unwrap(), before);
+    }
+
     #[test]
     fn enrol_status_issue_remove() {
         let dir = tempfile::tempdir().unwrap();
@@ -740,12 +776,12 @@ mod tests {
         second.value = KeyValue::new("sk-ant-api03-another-test-value");
         assert!(matches!(
             store.add("phone", &second, 8),
-            Err(AddError::LabelInUse)
+            Err(AddError::LabelInUse(None))
         ));
         fs::write(dir.path().join(DIR).join("broken.json"), "{").unwrap();
         assert!(matches!(
             store.add("broken", &key, 8),
-            Err(AddError::LabelInUse)
+            Err(AddError::LabelInUse(None))
         ));
         let block = c
             .issue(&request("phone", CredentialProfile::Model))

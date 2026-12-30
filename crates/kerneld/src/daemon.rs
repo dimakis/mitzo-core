@@ -455,8 +455,10 @@ impl Service for KernelService {
     /// `account.add_key` (section 4.3, `ENROL-key`). The store is written
     /// here, on the connection's own thread, so the kernel never waits for
     /// the disk; then the kernel refreshes its view of the label. The write
-    /// alone decides the answer. What is reported names neither the label
-    /// nor anything else of the params.
+    /// alone decides the answer. No diagnostic, here or in the kernel, holds
+    /// the value. One about the write names none of the params; once the key
+    /// is saved, the label names an account, and the kernel may say which
+    /// account it could not look up.
     fn add_key(&self, params: AddKeyParams) -> Result<AddKeyResult, AddKeyRefusal> {
         let AddKeyParams {
             label,
@@ -487,8 +489,15 @@ impl Service for KernelService {
             Err(AddError::Label) => return Err(AddKeyRefusal::invalid(Some(Member::Label))),
             Err(AddError::Kind) => return Err(AddKeyRefusal::invalid(Some(Member::Kind))),
             Err(AddError::Value) => return Err(AddKeyRefusal::invalid(Some(Member::Value))),
-            Err(AddError::LabelInUse) => {
+            Err(AddError::LabelInUse(None)) => {
                 return Err(AddKeyRefusal::bare(AddKeyRefusalCode::LabelInUse));
+            }
+            Err(AddError::LabelInUse(Some(e))) => {
+                return failed(
+                    AddKeyRefusalCode::LabelInUse,
+                    "unfinished_file_left",
+                    e.to_string(),
+                );
             }
             Err(AddError::NotSaved(e)) => {
                 return failed(

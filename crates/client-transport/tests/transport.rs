@@ -720,9 +720,6 @@ fn current_state_reads_answer_with_a_cursor_and_refuse_as_reads() {
     assert_eq!(refusal_code(&v), "invalid", "an unknown method");
 }
 
-/// After a rotation, a cursor before the current generation reaches the
-/// client as `history_rotated` with `first_cursor`, for a read and a
-/// subscription (kernel note revision 21; decision E3).
 /// Kernel note revision 24, `ENROL-key`: the owner adds a key, once under
 /// a label. Its bytes reach the service as they were sent.
 #[test]
@@ -841,6 +838,9 @@ fn a_key_from_anyone_else_or_malformed_goes_nowhere() {
     }
 }
 
+/// After a rotation, a cursor before the current generation reaches the
+/// client as `history_rotated` with `first_cursor`, for a read and a
+/// subscription (kernel note revision 21; decision E3).
 #[test]
 fn a_cursor_before_a_rotation_is_refused_history_rotated() {
     let rig = Rig::new();
