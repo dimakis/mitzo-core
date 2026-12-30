@@ -14,7 +14,7 @@ use crate::ports::{
     RandomUnavailable, Secret, SelfTestReport, StatusError, StepObserver, Transport,
 };
 use crate::record::UpstreamReason;
-use crate::record::{LaunchParams, Step};
+use crate::record::{Digest, LaunchParams, Step};
 
 /// A call the kernel made on the backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +97,7 @@ struct Inner {
     next_port: u32,
     handed: Vec<(SessionId, InstanceNo, Vec<CredentialBlock>)>,
     roots: Vec<(SessionId, InstanceNo, BTreeSet<String>)>,
+    instructions: Vec<(SessionId, InstanceNo, Digest)>,
     before_issue: IssueHook,
 }
 
@@ -147,6 +148,11 @@ impl FakeHandle {
     /// The grant write roots handed to each launch, in order.
     pub fn launch_roots(&self) -> Vec<(SessionId, InstanceNo, BTreeSet<String>)> {
         self.inner().roots.clone()
+    }
+
+    /// The instructions digest handed to each launch, in order.
+    pub fn launch_instructions(&self) -> Vec<(SessionId, InstanceNo, Digest)> {
+        self.inner().instructions.clone()
     }
 
     /// Run `f` once, as the next `credential.issue` is answered.
@@ -288,11 +294,13 @@ impl Backend for FakeBackend {
         _: &LaunchParams,
         credentials: &[CredentialBlock],
         write_roots: &BTreeSet<String>,
+        instructions: Digest,
     ) {
         let mut i = self.0.inner();
         i.calls.push(BackendCall::Launch(session, instance));
         i.handed.push((session, instance, credentials.to_vec()));
         i.roots.push((session, instance, write_roots.clone()));
+        i.instructions.push((session, instance, instructions));
     }
 
     fn stop(&mut self, session: SessionId, instance: InstanceNo) {

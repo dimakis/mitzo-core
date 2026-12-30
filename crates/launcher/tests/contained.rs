@@ -26,7 +26,7 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::path::{Path, PathBuf};
@@ -40,8 +40,9 @@ mod mac {
     use mitzo_kernel::ports::{
         Backend, ContainOutcome, CredentialBlock, CredentialProfile, Secret,
     };
+    use mitzo_kernel::record::Digest;
     use mitzo_launcher::{
-        Diagnostic, Launcher, LauncherConfig, Program, RelaySetup, Reporter, SessionIo,
+        Diagnostic, Launcher, LauncherConfig, Program, RelaySetup, Reporter, SessionIo, launch_name,
     };
     use mitzo_relay::{Credential, CredentialKind, RelayConfig, RequestPolicy};
     use mitzo_session_harness::{STUB_CREDENTIAL, StubUpstream, messages_responder};
@@ -55,6 +56,15 @@ mod mac {
     /// starting directory. Only a file: no harness loads it as instructions
     /// here (see the crate documentation).
     const REPO_FILE: &str = "AGENTS.md";
+
+    /// Instructions the rig's program can deliver: a session opened with
+    /// their digest gets them as its last argument.
+    const TOLD: &str = "read the file first";
+
+    /// The digest of no instructions.
+    fn no_text() -> Digest {
+        Digest::of(b"")
+    }
 
     /// The blocks the kernel passes to a launch: one model credential, the
     /// stub upstream's.
@@ -168,7 +178,7 @@ mod mac {
             // working copy says (read by a path relative to the starting
             // directory, as a shell command or tool path would be), and
             // whether it can write there and in the session's own work
-            // directory.
+            // directory, and what it was told.
             "cwd" => {
                 let cwd = std::env::current_dir()
                     .map(|p| p.display().to_string())
@@ -178,7 +188,8 @@ mod mac {
                     .unwrap_or_else(|_| "none".into());
                 let wrote = std::fs::write("witness", "x").is_ok();
                 let own = std::fs::write(Path::new(arg(1)).join("own-witness"), "x").is_ok();
-                println!("cwd={cwd} file={file} wrote={wrote} own={own}");
+                let told = arg(2) == TOLD;
+                println!("cwd={cwd} file={file} wrote={wrote} own={own} told={told}");
                 let _flush = std::io::stdout().flush();
                 let mut line = String::new();
                 let _rest = std::io::stdin().lock().read_line(&mut line);
@@ -276,7 +287,7 @@ mod mac {
         let stub =
             Arc::new(StubUpstream::start(messages_responder(REPLY)).map_err(|e| e.to_string())?);
         let upstream = stub.upstream().map_err(|e| e.to_string())?;
-        let relay: RelaySetup = Arc::new(move |name, stand_in, blocks| {
+        let relay: RelaySetup = Arc::new(move |session, instance, stand_in, blocks| {
             if relay_fails {
                 return Err("relay refused by the test".into());
             }
@@ -293,7 +304,7 @@ mod mac {
             )
             .map_err(|e| e.to_string())?;
             Ok(RelayConfig::new(
-                name,
+                &launch_name(session, instance),
                 stand_in,
                 credential,
                 upstream.clone(),
@@ -303,6 +314,8 @@ mod mac {
         });
         let mut argv = vec![exe().display().to_string(), "--helper".into()];
         argv.extend(helper.iter().map(|s| s.to_string()));
+        let mut told = argv.clone();
+        told.push(TOLD.into());
         let records = root.join("kernel-journal");
         std::fs::create_dir_all(&records).map_err(|e| e.to_string())?;
         let cfg = LauncherConfig {
@@ -311,6 +324,7 @@ mod mac {
             records: vec![records],
             program: Program {
                 argv,
+                argv_for: BTreeMap::from([(Digest::of(TOLD.as_bytes()), told)]),
                 env: Vec::new(),
                 exec_roots: vec!["/bin".into(), "/usr/bin".into()],
                 read_roots: Vec::new(),
@@ -409,7 +423,7 @@ mod mac {
         r.self_test()?;
         let params = r.launcher.reserve(S, I, &[]).map_err(|e| e.0)?;
         r.launcher
-            .launch(S, I, &params, &issued(), &BTreeSet::new());
+            .launch(S, I, &params, &issued(), &BTreeSet::new(), no_text());
         let io = match r.next()? {
             Report::Launched(_, _, io) => io,
             other => return Err(format!("expected launched, got {other:?}")),
@@ -449,7 +463,7 @@ mod mac {
         let params = r.launcher.reserve(S, I, &[]).map_err(|e| e.0)?;
         let port = params.reservation.clone().ok_or("no reservation")?;
         r.launcher
-            .launch(S, I, &params, &issued(), &BTreeSet::new());
+            .launch(S, I, &params, &issued(), &BTreeSet::new(), no_text());
         let io = match r.next()? {
             Report::Launched(s, i, io) if (s, i) == (S, I) => io,
             other => return Err(format!("expected launched, got {other:?}")),
@@ -509,8 +523,14 @@ mod mac {
         let mut r = rig(root, gate, &["write", &g, &o], false)?;
         r.self_test()?;
         let params = r.launcher.reserve(S, I, &[]).map_err(|e| e.0)?;
-        r.launcher
-            .launch(S, I, &params, &issued(), &BTreeSet::from([g.clone()]));
+        r.launcher.launch(
+            S,
+            I,
+            &params,
+            &issued(),
+            &BTreeSet::from([g.clone()]),
+            no_text(),
+        );
         let io = match r.next()? {
             Report::Launched(_, _, io) => io,
             other => return Err(format!("expected launched, got {other:?}")),
@@ -537,7 +557,8 @@ mod mac {
         let i2 = InstanceNo(2);
         let params2 = r.launcher.reserve(S, i2, &[]).map_err(|e| e.0)?;
         let unresolved = BTreeSet::from([link.display().to_string()]);
-        r.launcher.launch(S, i2, &params2, &issued(), &unresolved);
+        r.launcher
+            .launch(S, i2, &params2, &issued(), &unresolved, no_text());
         match r.next()? {
             Report::Failed(s, i, why) if (s, i) == (S, i2) && why.contains("not resolved") => {}
             other => {
@@ -556,12 +577,13 @@ mod mac {
         Ok(format!("{g} writable, {o} not, a symlinked root refused"))
     }
 
-    /// One launch of the `cwd` helper with `roots` granted: its line, after
-    /// the launch is stopped quiesced, cleaned up and released.
-    fn cwd_launch(r: &mut Rig, i: InstanceNo, roots: &[&str]) -> Outcome {
+    /// One launch of the `cwd` helper with `roots` granted and the
+    /// instructions `told` names: its line, after the launch is stopped
+    /// quiesced, cleaned up and released.
+    fn cwd_launch(r: &mut Rig, i: InstanceNo, roots: &[&str], told: Digest) -> Outcome {
         let params = r.launcher.reserve(S, i, &[]).map_err(|e| e.0)?;
         let roots: BTreeSet<String> = roots.iter().map(|s| s.to_string()).collect();
-        r.launcher.launch(S, i, &params, &issued(), &roots);
+        r.launcher.launch(S, i, &params, &issued(), &roots, told);
         let io = match r.next()? {
             Report::Launched(s, n, io) if (s, n) == (S, i) => io,
             other => return Err(format!("expected launched, got {other:?}")),
@@ -586,7 +608,8 @@ mod mac {
     /// profile. The roots are unchanged: the session's own work
     /// directory stays writable. With no working copy among the roots, or
     /// several, it starts in its own work directory, and several are
-    /// reported.
+    /// reported. It is given the instructions whose digest its open named,
+    /// and none otherwise; a digest with no text is reported.
     fn working_copy(root: &Path, gate: &Path) -> Outcome {
         let resolve = |p: &Path| {
             std::fs::canonicalize(p)
@@ -620,8 +643,13 @@ mod mac {
         let mut r = rig(root, gate, &["cwd", &work], false)?;
         r.self_test()?;
 
-        let line = cwd_launch(&mut r, I, &[copy.as_str(), exchange.as_str()])?;
-        let expect = format!("cwd={copy} file=file-of-copy wrote=true own=true");
+        let line = cwd_launch(
+            &mut r,
+            I,
+            &[copy.as_str(), exchange.as_str()],
+            Digest::of(TOLD.as_bytes()),
+        )?;
+        let expect = format!("cwd={copy} file=file-of-copy wrote=true own=true told=true");
         if line != expect {
             return Err(format!(
                 "working copy: session said {line:?}, expected {expect:?}"
@@ -631,8 +659,8 @@ mod mac {
             return Err("the program did not write in the working copy it started in".into());
         }
 
-        let line = cwd_launch(&mut r, InstanceNo(2), &[exchange.as_str()])?;
-        let expect = format!("cwd={work} file=none wrote=true own=true");
+        let line = cwd_launch(&mut r, InstanceNo(2), &[exchange.as_str()], no_text())?;
+        let expect = format!("cwd={work} file=none wrote=true own=true told=false");
         if line != expect {
             return Err(format!(
                 "no working copy: session said {line:?}, expected {expect:?}"
@@ -640,13 +668,18 @@ mod mac {
         }
         if r.diagnostics()
             .iter()
-            .any(|d| d.code == "workspace_undecided")
+            .any(|d| d.code == "workspace_undecided" || d.code == "instructions_unknown")
         {
-            return Err(format!("undecided too early: {:?}", r.diagnostics()));
+            return Err(format!("reported too early: {:?}", r.diagnostics()));
         }
 
-        let line = cwd_launch(&mut r, InstanceNo(3), &[copy.as_str(), second.as_str()])?;
-        let expect = format!("cwd={work} file=none wrote=true own=true");
+        let line = cwd_launch(
+            &mut r,
+            InstanceNo(3),
+            &[copy.as_str(), second.as_str()],
+            Digest::of(b"a text this installation does not have"),
+        )?;
+        let expect = format!("cwd={work} file=none wrote=true own=true told=false");
         if line != expect {
             return Err(format!(
                 "two working copies: session said {line:?}, expected {expect:?}"
@@ -659,6 +692,16 @@ mod mac {
         {
             return Err(format!(
                 "two working copies not reported: {:?}",
+                r.diagnostics()
+            ));
+        }
+        if !r
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "instructions_unknown" && d.session == Some(S))
+        {
+            return Err(format!(
+                "unknown instructions not reported: {:?}",
                 r.diagnostics()
             ));
         }
@@ -679,7 +722,7 @@ mod mac {
         let i2 = InstanceNo(2);
         let params2 = r.launcher.reserve(S, i2, &[]).map_err(|e| e.0)?;
         r.launcher
-            .launch(S, i2, &params2, &issued(), &BTreeSet::new());
+            .launch(S, i2, &params2, &issued(), &BTreeSet::new(), no_text());
         match r.next()? {
             Report::Failed(s, i, why)
                 if (s, i) == (S, i2) && why.contains("refused by the test") => {}
@@ -717,7 +760,7 @@ mod mac {
             r.self_test()?;
             params = r.launcher.reserve(S, I, &[]).map_err(|e| e.0)?;
             r.launcher
-                .launch(S, I, &params, &issued(), &BTreeSet::new());
+                .launch(S, I, &params, &issued(), &BTreeSet::new(), no_text());
             let io = match r.next()? {
                 Report::Launched(_, _, io) => io,
                 other => return Err(format!("expected launched, got {other:?}")),

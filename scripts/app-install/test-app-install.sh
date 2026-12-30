@@ -397,6 +397,11 @@ fi
 expect_refused "enrol refuses input that is not a terminal" "Terminal window" run "$h" enrol personal </dev/null
 expect_refused "enrol refuses a bad label" "LABEL" run "$h" enrol 'Bad Label'
 expect_refused "enrol refuses an unknown kind" "--kind" run "$h" enrol personal --kind password
+# Every kind the kernel takes: the app shows this command for each of them.
+for k in anthropic-oauth anthropic-api-key openai-api-key; do
+  expect_refused "enrol takes the kind $k, and then asks for a terminal" "Terminal window" \
+    run "$h" enrol personal --kind "$k" </dev/null
+done
 
 # --- plists, start, stop -----------------------------------------------------
 

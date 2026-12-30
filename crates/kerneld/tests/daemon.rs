@@ -951,7 +951,7 @@ fn a_session_read_names_the_newest_event_as_its_cursor() {
         .command(&CommandParams {
             command: Command::SetMode {
                 session,
-                expect: r.session.session_revision,
+                expect_policy: policy,
                 mode: Mode::Ask,
             },
             ..open_cmd("mode-1", generation)

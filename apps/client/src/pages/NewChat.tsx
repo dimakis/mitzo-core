@@ -8,9 +8,18 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Icon } from '../components/chat/Icon';
+import { capReached, capText, requests } from '../data/accounts/describe';
+import { useAccounts } from '../data/accounts/store';
 import { describeRefusal } from '../data/refusals';
 import { kindName, MISSING_CAPABILITY, pickerChoices, type Capability } from '../data/open/picker';
-import { DEFAULT_BUDGET, NO_INSTRUCTIONS, useOpen, type Mode, type Source } from '../data/open/store';
+import {
+  DEFAULT_BUDGET,
+  WORKING_COPY_INSTRUCTIONS,
+  instructionsDigest,
+  useOpen,
+  type Mode,
+  type Source,
+} from '../data/open/store';
 import type { Refusal } from '../data/gateway';
 import { useSession } from '../data/store';
 import '../styles/chat-shared.css';
@@ -46,6 +55,23 @@ function RefusalLine({ refusal, stage }: { refusal: Refusal; stage?: string }) {
     <>
       <strong>{what}</strong> {d.text} {d.next}
     </>
+  );
+}
+
+/** The day's count beside the budget: a new chat spends from both. */
+function DayLine() {
+  const day = useAccounts((s) => s.day);
+  const follow = useAccounts((s) => s.follow);
+  useEffect(() => follow(), [follow]);
+  return (
+    <p className="new-chat-option-detail">
+      {day.value && `Today: ${requests(day.value.count)}. ${capText(day.value)} `}
+      {day.value &&
+        capReached(day.value) &&
+        'The cap is reached: this chat’s requests are refused until the next day, or until you raise it. '}
+      {day.refusal && `Couldn’t read today’s usage. ${describeRefusal(day.refusal).text} `}
+      <Link to="/accounts">Accounts and usage</Link>
+    </p>
   );
 }
 
@@ -290,10 +316,13 @@ export function NewChat() {
               onChange={(e) => setBudget(e.target.value)}
             />
           </label>
+          <DayLine />
         </fieldset>
 
         <p className="new-chat-option-detail">
-          No knowledge publication is attached yet: this chat opens without standing instructions.
+          {repository
+            ? "This chat is told to read its repository's AGENTS.md and CLAUDE.md first. No knowledge publication is attached yet."
+            : 'No knowledge publication is attached yet: this chat opens without standing instructions.'}
         </p>
 
         {attempt?.state === 'refused' && attempt.refusal && (
@@ -320,9 +349,15 @@ export function NewChat() {
         <details className="new-chat-details">
           <summary>Details</summary>
           <dl>
+            {repository && (
+              <>
+                <dt>Instructions</dt>
+                <dd>{WORKING_COPY_INSTRUCTIONS.text}</dd>
+              </>
+            )}
             <dt>Instructions digest</dt>
             <dd>
-              <code>{NO_INSTRUCTIONS}</code>
+              <code>{instructionsDigest(repository !== '')}</code>
             </dd>
             {attempt?.copy && (
               <>

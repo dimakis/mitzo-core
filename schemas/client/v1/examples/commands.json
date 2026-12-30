@@ -88,7 +88,7 @@
       "command": {
         "method": "session.set_mode",
         "session": "1",
-        "expect": 3,
+        "expect_policy": 3,
         "mode": "auto"
       }
     },
@@ -99,7 +99,7 @@
       "command": {
         "method": "session.set_overrides",
         "session": "1",
-        "expect": 3,
+        "expect_policy": 3,
         "tools": []
       }
     },
@@ -119,8 +119,7 @@
       "generation": 1,
       "command": {
         "method": "session.revoke",
-        "session": "1",
-        "expect": 3
+        "session": "1"
       }
     },
     {
@@ -453,6 +452,60 @@
           "instance": 1,
           "text": "t",
           "expect_policy": null
+        }
+      }
+    },
+    {
+      "why": "a revocation names only the session",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "session.revoke",
+          "session": "1",
+          "expect": 3
+        }
+      }
+    },
+    {
+      "why": "a mode change names the policy revision",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "session.set_mode",
+          "session": "1",
+          "mode": "ask"
+        }
+      }
+    },
+    {
+      "why": "a mode change names the policy revision, not the session revision",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "session.set_mode",
+          "session": "1",
+          "expect": 3,
+          "mode": "ask"
+        }
+      }
+    },
+    {
+      "why": "an override change names the policy revision, not the session revision",
+      "params": {
+        "id": "c-1",
+        "owner": "owner",
+        "generation": 1,
+        "command": {
+          "method": "session.set_overrides",
+          "session": "1",
+          "expect": 3,
+          "tools": []
         }
       }
     },

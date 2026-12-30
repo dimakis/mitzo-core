@@ -13,7 +13,7 @@ use mitzo_kernel::op::{
 use mitzo_kernel::ports::{
     Capabilities, ContainOutcome, Dest, HarnessAction, HarnessEvent, ProviderMsg,
 };
-use mitzo_kernel::record::{ContentKind, StartKind, StopCause};
+use mitzo_kernel::record::{ContentKind, Digest, StartKind, StopCause};
 use mitzo_kernel::state::SessionState;
 use mitzo_kernel::{Answer, Caller, Record, Refusal};
 use serde_json::json;
@@ -136,6 +136,22 @@ fn every_launch_hands_the_backend_the_grants_write_roots() {
     );
 }
 
+/// Section 4.6: every launch hands the backend the digest the open named,
+/// so a reopened session has the instructions it started with.
+#[test]
+fn every_launch_hands_the_backend_the_opens_instructions_digest() {
+    let mut rig = Rig::new();
+    let s = rig.open_ready();
+    let digest = Digest::of(b"instructions");
+    assert_eq!(rig.session(s).instructions, digest, "as the open named it");
+    quiesce(&mut rig, s);
+    receipt(submit(&mut rig, s, json!({"prompt": "again"})));
+    assert_eq!(
+        rig.backend.launch_instructions(),
+        vec![(s, InstanceNo(1), digest), (s, InstanceNo(2), digest)]
+    );
+}
+
 #[test]
 fn row_s8_a_submit_reopens_a_quiesced_session_with_resume_and_the_turn_waits() {
     let mut rig = Rig::new();
@@ -249,7 +265,7 @@ fn row_s8_refuses_by_the_code_table() {
     let mut rig = Rig::new();
     let s = rig.open_ready();
     quiesce(&mut rig, s);
-    receipt(rig.send(json!({"method": "session.revoke", "session": s, "expect": rig.rev(s)})));
+    receipt(rig.send(json!({"method": "session.revoke", "session": s})));
     assert_eq!(
         submit(&mut rig, s, json!({"prompt": "x"})),
         Err(Refusal::Revoked)

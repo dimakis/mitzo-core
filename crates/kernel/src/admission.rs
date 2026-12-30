@@ -10,7 +10,8 @@
 //! 4. duplicate: same ID and canonical payload in its scope returns the
 //!    original receipt;
 //! 5. mismatch: same ID, different payload, refused;
-//! 6. stale: the store generation or session revision it names is not current;
+//! 6. stale: the store generation it names is not current, or the session
+//!    revision, policy revision, turn or instance it names is not;
 //! 7. no effect: the answer is computed from state and nothing is written;
 //!    the command table's state refusals (`busy`, `closed`, ...) are decided
 //!    here too;
@@ -60,7 +61,7 @@ pub struct CommandEnvelope {
 }
 
 /// The commands. Session commands name the session revision they expect
-/// (section 2).
+/// (section 2), except where a variant says otherwise.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", deny_unknown_fields)]
 pub enum Command {
@@ -117,23 +118,26 @@ pub enum Command {
         /// A configured name.
         name: ProviderName,
     },
-    /// A mode change (section 3.9).
+    /// A mode change (section 3.9). Revision 23: it names the policy
+    /// revision in place of the session revision, so turns do not make it
+    /// stale, and an old one cannot loosen permissions again.
     #[serde(rename = "session.set_mode")]
     SetMode {
         /// The session.
         session: SessionId,
-        /// The revision the caller expects.
-        expect: SessionRevision,
+        /// The policy revision the caller expects.
+        expect_policy: PolicyRevision,
         /// The new mode.
         mode: Mode,
     },
-    /// A change to the grant's named-tool overrides (section 3.11).
+    /// A change to the grant's named-tool overrides (section 3.11). It
+    /// names the policy revision, as a mode change does (revision 23).
     #[serde(rename = "session.set_overrides")]
     SetOverrides {
         /// The session.
         session: SessionId,
-        /// The revision the caller expects.
-        expect: SessionRevision,
+        /// The policy revision the caller expects.
+        expect_policy: PolicyRevision,
         /// The full new list.
         tools: BTreeSet<ToolName>,
     },
@@ -145,13 +149,14 @@ pub enum Command {
         /// The revision the caller expects.
         expect: SessionRevision,
     },
-    /// Revoke the session's grant.
+    /// Revoke the session's grant. Revision 23: it names only the session,
+    /// so nothing the session does makes it stale. A session has one grant
+    /// and nothing gives it back, so an old revocation can only end the
+    /// grant it was written for.
     #[serde(rename = "session.revoke")]
     Revoke {
         /// The session.
         session: SessionId,
-        /// The revision the caller expects.
-        expect: SessionRevision,
     },
     /// Restart the instance.
     #[serde(rename = "session.restart")]
@@ -355,10 +360,7 @@ impl Command {
     /// The session revision it expects, if it names one (section 2).
     pub fn expected(&self) -> Option<SessionRevision> {
         match self {
-            Self::SetMode { expect, .. }
-            | Self::SetOverrides { expect, .. }
-            | Self::Close { expect, .. }
-            | Self::Revoke { expect, .. }
+            Self::Close { expect, .. }
             | Self::RetryContainment { expect, .. }
             | Self::Abandon { expect, .. }
             | Self::SetSessionBudget { expect, .. }
@@ -368,12 +370,16 @@ impl Command {
         }
     }
 
-    /// Revision 21 (section 3.6, step 6, from the rooms design): the policy
-    /// revision a submit or a steer optionally names. A mode change makes a
-    /// new policy revision and does not move the session revision, so a
-    /// sender whose decision depended on the mode names this.
+    /// The policy revision it expects, if it names one (section 3.6, step
+    /// 6). A change of mode or of the overrides always does (revision 23). A
+    /// submit or a steer may (revision 21, from the rooms design): a mode
+    /// change makes a new policy revision and does not move the session
+    /// revision, so a sender whose decision depended on the mode names this.
     pub fn expected_policy(&self) -> Option<PolicyRevision> {
         match self {
+            Self::SetMode { expect_policy, .. } | Self::SetOverrides { expect_policy, .. } => {
+                Some(*expect_policy)
+            }
             Self::SubmitTurn { expect_policy, .. } | Self::SteerTurn { expect_policy, .. } => {
                 *expect_policy
             }
