@@ -116,6 +116,9 @@ impl Backend for RelayBackend {
     ) -> Result<LaunchParams, BackendError> {
         self.inner.reserve(s, i, quarantined)
     }
+    fn largest_launch(&self) -> LaunchParams {
+        self.inner.largest_launch()
+    }
     fn unreserve(&mut self, p: &LaunchParams) {
         self.inner.unreserve(p)
     }

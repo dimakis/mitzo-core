@@ -20,10 +20,12 @@ use crate::op::{
 };
 use crate::policy::{Decision, PolicyView, ToolSpec};
 use crate::ports::{
-    Capabilities, Delivery, DenyCode, Dest, HarnessAction, HarnessEvent, Outbound, ProviderAction,
-    ProviderMsg,
+    Capabilities, Delivery, DenyCode, Dest, HarnessAction, HarnessEvent, Outbound, Oversize,
+    ProviderAction, ProviderMsg,
 };
-use crate::record::{Digest, PendingSeed, Receipt, Record, Setter, StartKind, StopCause};
+use crate::record::{
+    Digest, Opener, PendingSeed, Receipt, Record, SessionConfig, Setter, StartKind, StopCause,
+};
 use crate::state::{Operation, SessionState};
 
 /// What a row that removes operations' reasons to be sent must do after its
@@ -365,8 +367,7 @@ impl<S: Storage> Kernel<S> {
                 _ => None,
             };
             let reason = match cancelled {
-                Some(TurnCancelCause::Limit) => TurnEndReason::Limit,
-                Some(_) => TurnEndReason::Cancelled,
+                Some(cause) => cause.end_reason(),
                 None => match cause {
                     StopCause::Revoked
                     | StopCause::GrantExpired
@@ -1397,6 +1398,7 @@ impl<S: Storage> Kernel<S> {
                 DenyCode::NoRunningTurn => "no_running_turn",
                 DenyCode::StaleInstance => "stale_instance",
                 DenyCode::UnknownTool => "unknown_tool",
+                DenyCode::TooLarge { .. } => "too_large",
                 DenyCode::Limit => "limit",
                 DenyCode::Capacity => "capacity",
                 _ => "other",
@@ -1438,6 +1440,32 @@ impl<S: Storage> Kernel<S> {
             self.deny_1a(sid, report, call, DenyCode::NoRunningTurn);
             return Ok(());
         };
+        let op = OpId {
+            generation: self.log.generation().0,
+            n: self.state.next_op,
+        };
+        let canonical = crate::op::canonical_call(tool, args).to_string();
+        let proposed = Record::OpProposed {
+            op,
+            session: sid,
+            instance,
+            turn,
+            op_kind: spec.kind(),
+            tool: tool.clone(),
+            tool_call: call.to_owned(),
+            args: args.clone(),
+            digest: Digest::of(canonical.as_bytes()),
+            // Section 3.12: what a client is shown in place of the
+            // arguments, encoded as the operation's digest encodes them.
+            args_digest: Digest::of(args.to_string().as_bytes()),
+            class: spec.effect(),
+            policy: s.policy,
+            held: Some(spec.held()),
+        };
+        if let Some(code) = self.too_large(op, spec, args, canonical.len() as u64, &proposed) {
+            self.deny_1a(sid, report, call, code);
+            return Ok(());
+        }
         let in_flight = self
             .state
             .session_ops(sid)
@@ -1468,34 +1496,6 @@ impl<S: Storage> Kernel<S> {
             self.deny_1a(sid, report, call, DenyCode::Limit);
             return Ok(());
         }
-        let op = OpId {
-            generation: self.log.generation().0,
-            n: self.state.next_op,
-        };
-        let canonical = crate::op::canonical_call(tool, args);
-        let digest = Digest::of(canonical.to_string().as_bytes());
-        let proposed = Record::OpProposed {
-            op,
-            session: sid,
-            instance,
-            turn,
-            op_kind: spec.kind(),
-            tool: tool.clone(),
-            tool_call: call.to_owned(),
-            args: args.clone(),
-            digest,
-            // Section 3.12: what a client is shown in place of the
-            // arguments, encoded as the operation's digest encodes them.
-            args_digest: Digest::of(args.to_string().as_bytes()),
-            class: spec.effect(),
-            policy: s.policy,
-            held: Some(spec.held()),
-        };
-        // Section 3.8: record sizes are limits.
-        if proposed.encoded_len() > proposed.bound(&self.cfg.reserve) {
-            self.deny_1a(sid, report, call, DenyCode::Limit);
-            return Ok(());
-        }
         // Row 1's guard: the storage reserve holds (trace F7).
         if !self.fits(std::slice::from_ref(&proposed), 0) {
             self.deny_1a(sid, report, call, DenyCode::Capacity);
@@ -1514,14 +1514,72 @@ impl<S: Storage> Kernel<S> {
         if spec.kind() == OpKind::K {
             self.inband_open.insert(op);
         }
-        // Sections 3.10 and 3.12: the call counts against its turn's content
+        // Section 3.10 (revision 24): the call counts against its turn's tool
         // limit. One that passes it cancels the turn (row T4, cause
-        // `content_limit`), and row 10 cancels the proposal in that step,
+        // `tool_limit`), and row 10 cancels the proposal in that step,
         // before policy decides it.
-        if self.content_check(sid, turn, now)? {
+        if self.tool_check(sid, turn, now)? {
             return Ok(());
         }
         self.decide(op, now)
+    }
+
+    /// Row 1a's `too_large` (`LIM-call-size`, revision 24): whether a new
+    /// call, whose canonical operation is `size` bytes, is too large to be
+    /// recorded as `proposed`. Never asked at replay.
+    fn too_large(
+        &self,
+        op: OpId,
+        spec: &ToolSpec,
+        args: &serde_json::Value,
+        size: u64,
+        proposed: &Record,
+    ) -> Option<DenyCode> {
+        let over =
+            |what, size, limit| (size > limit).then_some(DenyCode::TooLarge { what, size, limit });
+        let record_bound = self.cfg.reserve.record_bound;
+        // The canonical operation: the tool's name and its arguments.
+        over(Oversize::Call, size, self.cfg.reserve.call_limit)
+            // The rest of the record keeps a control record's bound.
+            .or_else(|| {
+                let rest = proposed.encoded_len().saturating_sub(size);
+                over(Oversize::Record, rest, record_bound)
+            })
+            // The arguments of a call that opens a session are written again
+            // in the child's `session.opening`, a control record.
+            .or_else(|| {
+                let opening = self.opening_len(op, spec, args)?;
+                over(Oversize::Opening, opening, record_bound)
+            })
+    }
+
+    /// For a tool that opens a session: the size of the `session.opening`
+    /// that `args` would make, with the backend's launch parameters at their
+    /// largest. `None` for any other tool, and for arguments that are not a
+    /// configuration, which match no open (section 3.5, rule 1).
+    fn opening_len(&self, op: OpId, spec: &ToolSpec, args: &serde_json::Value) -> Option<u64> {
+        if !spec.opens_session() {
+            return None;
+        }
+        let config: SessionConfig = serde_json::from_value(args.clone()).ok()?;
+        let launch = self.backend.largest_launch();
+        let opening = Record::SessionOpening {
+            session: SessionId(u64::MAX),
+            instance: InstanceNo(1),
+            backend: self.backend.kind().to_owned(),
+            manifest: Digest::of(b""),
+            launch_digest: launch.digest(),
+            launch,
+            instructions: config.instructions,
+            opener: Some(Opener::Provider {
+                name: spec.provider()?.clone(),
+                operation: op,
+            }),
+            config: Some(Box::new(config)),
+            launched: None,
+            serves: Vec::new(),
+        };
+        Some(opening.encoded_len())
     }
 
     /// Rows 2 to 5: policy is evaluated when the proposal is recorded, and
@@ -2030,9 +2088,9 @@ impl<S: Storage> Kernel<S> {
                 if let Some(g) = self.gates.get_mut(&sid) {
                     g.finished(op);
                 }
-                // Sections 3.10 and 3.12: the result counts against the
-                // turn's content limit.
-                self.content_check(sid, o.turn, now).map(|_| ())
+                // Section 3.10: the result counts against the turn's tool
+                // limit.
+                self.tool_check(sid, o.turn, now).map(|_| ())
             }
             // Row 20: an identical repeat is nothing; anything else is a
             // violation, recorded once for the instance.
@@ -2250,11 +2308,7 @@ impl<S: Storage> Kernel<S> {
                 let mut records = vec![Record::TurnEnded {
                     session: sid,
                     turn,
-                    reason: if cause == TurnCancelCause::Limit {
-                        TurnEndReason::Limit
-                    } else {
-                        TurnEndReason::Cancelled
-                    },
+                    reason: cause.end_reason(),
                 }];
                 let s = &self.state.sessions[&sid];
                 // The steer table: a cancelled turn with a steer left over ends
@@ -2571,9 +2625,9 @@ impl<S: Storage> Kernel<S> {
                     );
                     self.pump(sid, None);
                 }
-                // Sections 3.10 and 3.12: the result counts against the
-                // turn's content limit.
-                self.content_check(sid, o.turn, now)?;
+                // Section 3.10: the result counts against the turn's tool
+                // limit.
+                self.tool_check(sid, o.turn, now)?;
             }
             // Row 18: on any connection, in any epoch.
             OpState::OutcomeUnknown { .. } => {
@@ -2587,7 +2641,7 @@ impl<S: Storage> Kernel<S> {
                     }],
                     now,
                 )?;
-                self.content_check(sid, o.turn, now)?;
+                self.tool_check(sid, o.turn, now)?;
             }
             // Row 20: an identical repeat is nothing; a contradiction is the
             // provider's violation, and its connection is dropped.
@@ -2935,11 +2989,7 @@ impl<S: Storage> Kernel<S> {
                 let ended = Record::TurnEnded {
                     session: sid,
                     turn,
-                    reason: if cause == TurnCancelCause::Limit {
-                        TurnEndReason::Limit
-                    } else {
-                        TurnEndReason::Cancelled
-                    },
+                    reason: cause.end_reason(),
                 };
                 // Row T6, with row 16a for native operations with no result,
                 // then row S4.

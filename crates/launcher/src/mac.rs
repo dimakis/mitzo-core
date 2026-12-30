@@ -74,6 +74,29 @@ impl Dirs {
     }
 }
 
+/// What a launch's `session.opening` records.
+fn launch_params(
+    dirs: &Dirs,
+    session: SessionId,
+    instance: InstanceNo,
+    reservation: String,
+) -> LaunchParams {
+    let name = launch_name(session, instance);
+    let work = dirs.session(session).join("work");
+    LaunchParams {
+        values: BTreeMap::from([
+            ("backend".to_owned(), KIND.to_owned()),
+            ("launch".to_owned(), name.clone()),
+            (
+                LaunchParams::WORK_DIR.to_owned(),
+                work.display().to_string(),
+            ),
+        ]),
+        reservation: Some(reservation),
+        marker_dir: Some(dirs.markers.join(&name).display().to_string()),
+    }
+}
+
 /// A running launch.
 struct Live {
     session: Session,
@@ -908,20 +931,16 @@ impl Backend for Launcher {
         };
         let res = reservation(port);
         lock(&inner.reserved).insert(res.clone(), listener);
-        let name = launch_name(session, instance);
-        let values = BTreeMap::from([
-            ("backend".to_owned(), KIND.to_owned()),
-            ("launch".to_owned(), name.clone()),
-            (
-                "work_dir".to_owned(),
-                dir.join("work").display().to_string(),
-            ),
-        ]);
-        Ok(LaunchParams {
-            values,
-            reservation: Some(res),
-            marker_dir: Some(inner.dirs.markers.join(&name).display().to_string()),
-        })
+        Ok(launch_params(&inner.dirs, session, instance, res))
+    }
+
+    fn largest_launch(&self) -> LaunchParams {
+        launch_params(
+            &self.inner.dirs,
+            SessionId(u64::MAX),
+            InstanceNo(1),
+            reservation(u16::MAX),
+        )
     }
 
     fn unreserve(&mut self, params: &LaunchParams) {
@@ -1110,5 +1129,32 @@ impl Backend for Launcher {
                 .0;
         }
         lock(&inner.reserved).clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Section 3.8 (`LIM-call-size`): no first launch of a session records
+    /// longer parameters than the largest the launcher tells the kernel of.
+    #[test]
+    fn no_new_sessions_parameters_are_longer_than_the_largest() {
+        let root = PathBuf::from("/var/launcher");
+        let dirs = Dirs {
+            journal: root.join("journal"),
+            markers: root.join("markers"),
+            logs: root.join("logs"),
+            sessions: root.join("sessions"),
+            root,
+        };
+        let len = |session, port| {
+            let p = launch_params(&dirs, SessionId(session), InstanceNo(1), reservation(port));
+            serde_json::to_vec(&p).expect("encodes").len()
+        };
+        let largest = len(u64::MAX, u16::MAX);
+        for (session, port) in [(1, 1_024), (999, 9_999), (u64::MAX - 1, 49_152)] {
+            assert!(len(session, port) <= largest);
+        }
     }
 }

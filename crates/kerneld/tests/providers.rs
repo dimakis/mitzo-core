@@ -31,11 +31,11 @@ use mitzo_journal::sim::{SimStorage, WriteFault};
 use mitzo_journal::{FailStop, FileStorage, Store as JournalStore};
 use mitzo_kernel::fake::{FakeBackend, FakeRandom, FakeTransport, TransportHandle};
 use mitzo_kernel::ids::{InstanceNo, OwnerId, ProviderName, SessionId, ToolName};
-use mitzo_kernel::op::TurnState;
+use mitzo_kernel::op::{TurnState, canonical_call};
 use mitzo_kernel::policy::{Mark, ToolSpec};
 use mitzo_kernel::ports::{
     Account, Capabilities, DenyCode, Dest, HarnessAction, HarnessEvent, Manifest, Outbound,
-    Transport,
+    Oversize, Transport,
 };
 use mitzo_kernel::record::Digest as KDigest;
 use mitzo_kernel::reserve::ReserveConfig;
@@ -605,25 +605,35 @@ fn a_result_that_cannot_be_recorded_is_not_answered() {
     rig.watchdog.at("the test's end");
 }
 
-/// Section 3.8: a call is recorded whole, so one that does not fit its record
-/// is denied. Nothing of it is recorded or sent, and the turn goes on.
+/// Section 3.8 (`LIM-call-size`, revision 24): a call is recorded and sent
+/// whole, so one over the call limit is denied. Nothing of it is recorded or
+/// sent, and the turn goes on.
 #[test]
-fn a_call_that_does_not_fit_its_record_is_denied_and_the_turn_goes_on() {
+fn a_call_over_the_call_limit_is_denied_and_the_turn_goes_on() {
     let rig = Rig::new();
     let (c, requests) = rig.provider();
     let sid = rig.session("a");
-    let post = |call: &str, len: usize| {
-        let args = json!({"text": "x".repeat(len)});
-        rig.harness(sid, vec![in_band(call, "post", args)]);
+    let limit = ReserveConfig::default().call_limit;
+    let empty = canonical_call(&ToolName::new("post"), &json!({"text": ""}));
+    let post = |call: &str, size: u64| {
+        let args = json!({"text": "x".repeat(size as usize - empty.to_string().len())});
+        rig.harness(sid, vec![in_band(call, "post", args.clone())]);
+        args
     };
-    post("k1", 1_400);
-    c.provider_result(&done(next_invoke(&requests).op)).unwrap();
+    let args = post("k1", limit);
+    let sent = next_invoke(&requests);
+    assert_eq!(sent.args, args, "sent whole");
+    c.provider_result(&done(sent.op)).unwrap();
     let recorded = rig.op_events().len();
 
-    post("k2", 2_048);
+    post("k2", limit + 1);
     let denied = HarnessAction::InBandNotRun {
         call: "k2".into(),
-        reason: DenyCode::Limit,
+        reason: DenyCode::TooLarge {
+            what: Oversize::Call,
+            size: limit + 1,
+            limit,
+        },
     };
     assert_eq!(rig.told().last(), Some(&denied));
     assert_eq!(rig.op_events().len(), recorded);
@@ -1182,16 +1192,21 @@ impl Claude {
     }
 }
 
-/// The whole path of a Mitzo tool, from `kerneld.json`'s table to the
-/// provider and back, over the driver that real sessions have. The kernel,
-/// the log and the provider hear one name, the configured one.
-#[test]
-fn a_configured_tool_is_called_from_a_harness_and_answered_by_its_provider() {
-    let h = harness_section();
+/// A daemon with the driver that real sessions have, the stub provider, and
+/// an open session with a running turn.
+struct Real {
+    claude: Claude,
+    sid: SessionId,
+    provider: Client,
+    requests: ProviderRequests,
+    rig: Rig,
+}
+
+fn real(h: &HarnessSection) -> Real {
     session::check_mitzo_tools(&h.mitzo_tools, &BTreeSet::from([mitzo()])).unwrap();
-    let plan = session::plan(&h, 60_000).unwrap();
+    let plan = session::plan(h, 60_000).unwrap();
     let mut kernel = config();
-    let manifest = session::manifest(&plan, &h).unwrap();
+    let manifest = session::manifest(&plan, h).unwrap();
     kernel
         .manifests
         .insert(session::HARNESS.to_owned(), manifest);
@@ -1206,7 +1221,7 @@ fn a_configured_tool_is_called_from_a_harness_and_answered_by_its_provider() {
         })
     });
     let driver = driver.recv().unwrap();
-    let (c, requests) = rig.provider();
+    let (provider, requests) = rig.provider();
 
     // The launch, its handshake and a turn.
     let sid = rig.open("a", None);
@@ -1224,6 +1239,28 @@ fn a_configured_tool_is_called_from_a_harness_and_answered_by_its_provider() {
     }
     rig.submit("a", sid);
     claude.hear(|v| (v["type"] == "user").then_some(()));
+    Real {
+        claude,
+        sid,
+        provider,
+        requests,
+        rig,
+    }
+}
+
+/// The whole path of a Mitzo tool, from `kerneld.json`'s table to the
+/// provider and back, over the driver that real sessions have. The kernel,
+/// the log and the provider hear one name, the configured one.
+#[test]
+fn a_configured_tool_is_called_from_a_harness_and_answered_by_its_provider() {
+    let h = harness_section();
+    let Real {
+        mut claude,
+        sid,
+        provider: c,
+        requests,
+        rig,
+    } = real(&h);
 
     // What the model is told of the tool is what was configured.
     claude.say(Claude::mcp(
@@ -1268,4 +1305,206 @@ fn a_configured_tool_is_called_from_a_harness_and_answered_by_its_provider() {
     assert_eq!(rig.op_events().len(), 3, "one operation, from its proposal");
     assert_eq!(requests.recv_timeout(QUIET), None);
     assert!(rig.turn_runs(sid));
+}
+
+/// Arguments `{member: "www…"}`, with `more`, whose canonical operation is
+/// exactly `size` bytes, and its digest, computed here from the arguments
+/// alone.
+fn sized_args(tool: &str, member: &str, more: &Value, size: u64) -> (Value, String) {
+    let args = |n: usize| {
+        let mut a = more.clone();
+        a[member] = json!("w".repeat(n));
+        a
+    };
+    let canonical = |a: &Value| json!({"tool": tool, "args": a}).to_string();
+    let args = args(size as usize - canonical(&args(0)).len());
+    assert_eq!(canonical(&args).len() as u64, size);
+    let digest = KDigest::of(args.to_string().as_bytes());
+    (
+        args,
+        serde_json::to_value(digest)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .into(),
+    )
+}
+
+/// The owner reads the approval of the newest call from the events, with all
+/// of its arguments, and approves it.
+fn owner_reads_the_whole_call_and_approves(rig: &Rig, sid: SessionId, args: &Value, digest: &str) {
+    let deadline = Instant::now() + WAIT;
+    let (call, asked) = loop {
+        let mut events = rig.op_events();
+        if let Some((kind, asked)) = events.pop()
+            && kind == "op.awaiting_approval"
+        {
+            break (events.pop().expect("its proposal"), asked);
+        }
+        assert!(Instant::now() < deadline, "the owner was not asked");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(call.0, "op.proposed");
+    assert_eq!(call.1["content"]["arguments"], *args, "read whole");
+    assert!(
+        call.1["arguments_digest"]
+            .as_str()
+            .unwrap()
+            .ends_with(digest)
+    );
+    rig.command(
+        format!("approve-{}", asked["approval"].as_str().unwrap()),
+        Command::Approve {
+            session: WireSession(sid.0),
+            op: serde_json::from_value(asked["op"].clone()).unwrap(),
+            approval: serde_json::from_value(asked["approval"].clone()).unwrap(),
+        },
+    );
+}
+
+/// Section 17.5 of the kernel note (revision 24), for a native write and
+/// for a Mitzo tool, through the real daemon and driver with a stub harness
+/// and a stub provider. A call exactly at the call limit is admitted,
+/// recorded, read whole by the owner, approved and run with the same bytes.
+/// One byte more is denied `too_large` with both sizes, records nothing,
+/// and the turn goes on.
+#[test]
+fn a_call_at_the_call_limit_runs_with_the_same_bytes_and_one_byte_more_is_too_large() {
+    let mut h = harness_section();
+    h.tools = serde_json::from_value(json!(["read", "write"])).unwrap();
+    h.mitzo_tools[0].always_asks = true;
+    let Real {
+        mut claude,
+        sid,
+        provider,
+        requests,
+        rig,
+    } = real(&h);
+    let limit = ReserveConfig::default().call_limit;
+    let too_large = |text: &str| {
+        assert!(text.contains("too_large: "), "{text}");
+        let sizes = format!("{} bytes and the limit is {limit} bytes", limit + 1);
+        assert!(text.contains(&sizes), "{text}");
+        assert!(text.contains("Split the work"), "{text}");
+    };
+
+    // In Ask mode the owner is asked about every write.
+    let expect_policy = rig.drive(move |k, _| k.state().sessions[&sid].policy.0);
+    let ask = Command::SetMode {
+        session: WireSession(sid.0),
+        expect_policy,
+        mode: Mode::Ask,
+    };
+    rig.command("ask".into(), ask);
+
+    // Native: a file in the workspace.
+    let path = json!({"file_path": "/workspace/file"});
+    let (args, digest) = sized_args("Write", "content", &path, limit);
+    let request = |call: &str, args: &Value| {
+        json!({"type": "control_request", "request_id": format!("hook-{call}"), "request": {
+            "subtype": "hook_callback", "callback_id": "mitzo-gate", "tool_use_id": call,
+            "input": {"hook_event_name": "PreToolUse", "tool_name": "Write",
+                "tool_input": args, "tool_use_id": call}}})
+    };
+    claude.say(request("toolu_1", &args));
+    owner_reads_the_whole_call_and_approves(&rig, sid, &args, &digest);
+    let answer = claude.answer("hook-toolu_1")["hookSpecificOutput"].clone();
+    assert_eq!(answer["permissionDecision"], json!("allow"));
+    assert_eq!(answer.get("updatedInput"), None, "the harness runs its own");
+    let recorded = rig.op_events().len();
+    assert_eq!(rig.op_events().pop().unwrap().0, "op.dispatching");
+
+    let (over, _) = sized_args("Write", "content", &path, limit + 1);
+    claude.say(request("toolu_2", &over));
+    let answer = claude.answer("hook-toolu_2")["hookSpecificOutput"].clone();
+    assert_eq!(answer["permissionDecision"], json!("deny"));
+    too_large(answer["permissionDecisionReason"].as_str().unwrap());
+    assert_eq!(rig.op_events().len(), recorded);
+
+    // The Mitzo tool, in band.
+    let (args, digest) = sized_args("work_update", "note", &json!({}), limit);
+    claude.call("toolu_3", "work_update", &args);
+    owner_reads_the_whole_call_and_approves(&rig, sid, &args, &digest);
+    let sent = next_invoke(&requests);
+    assert_eq!((sent.tool.as_str(), &sent.args), ("work_update", &args));
+    provider.provider_result(&done(sent.op)).unwrap();
+    assert_eq!(claude.result("toolu_3")["isError"], json!(false));
+    let recorded = rig.op_events().len();
+
+    let (over, _) = sized_args("work_update", "note", &json!({}), limit + 1);
+    claude.call("toolu_4", "work_update", &over);
+    let refused = claude.result("toolu_4");
+    assert_eq!(refused["isError"], json!(true));
+    too_large(refused["content"][0]["text"].as_str().unwrap());
+    assert_eq!(rig.op_events().len(), recorded);
+    assert_eq!(requests.recv_timeout(QUIET), None);
+    assert!(rig.turn_runs(sid));
+}
+
+/// Sections 3.8 and 3.12: the kernel refuses to start when a page, a
+/// buffer, a client's line or the harness's channel cannot carry the
+/// largest event or call.
+#[test]
+fn a_daemon_whose_channels_cannot_carry_a_call_at_the_limit_does_not_start() {
+    let try_start = |hub: HubConfig, call_limit: u64| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut kernel = config();
+        kernel.reserve.call_limit = call_limit;
+        let opts = Options {
+            data_dir: dir.path().to_owned(),
+            kernel,
+            hub,
+            server: ServerConfig::default(),
+            tick: TICK,
+            credential_poll: TICK,
+            latch: FailStop::isolated(),
+            clock: system_clock(),
+            diagnostics: Arc::new(|_| {}),
+        };
+        let effects = Box::new(|_| {
+            let (backend, handle) = FakeBackend::new();
+            Effects {
+                backend: Box::new(backend),
+                transport: Box::new(FakeTransport::new().0),
+                random: Box::new(FakeRandom::default()),
+                custodian: Box::new(handle.custodian()),
+            }
+        });
+        Daemon::start_unattached(opts, effects)
+            .map(drop)
+            .map_err(|e| e.to_string())
+    };
+    let ok = HubConfig::default();
+    let limit = ReserveConfig::default().call_limit;
+    assert_eq!(try_start(ok, limit), Ok(()));
+    let refused = |hub, call_limit, why: &str| {
+        let e = try_start(hub, call_limit).unwrap_err();
+        assert!(e.contains(why), "{e}");
+    };
+    let page = HubConfig {
+        max_page_bytes: 1 << 20,
+        ..ok
+    };
+    refused(page, limit, "a page or a delivery");
+    let buffer = HubConfig {
+        subscriber_bytes: 1 << 20,
+        ..ok
+    };
+    refused(buffer, limit, "a subscriber's buffer");
+    refused(ok, 8 << 20, "a page or a delivery");
+    let line = HubConfig {
+        max_page_bytes: 64 << 20,
+        ..ok
+    };
+    refused(line, limit, "a client reads lines");
+
+    let reserve = |call_limit| ReserveConfig {
+        call_limit,
+        ..ReserveConfig::default()
+    };
+    let line = mitzo_harness::adapter::Limits::default().max_line;
+    assert_eq!(session::harness_carries(line, &reserve(limit)), Ok(()));
+    let e = session::harness_carries(line, &reserve(4 << 20)).unwrap_err();
+    assert!(e.contains("the harness's channel"), "{e}");
 }

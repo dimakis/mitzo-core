@@ -151,8 +151,8 @@ pub enum StartError {
     /// storage. Every earlier session's processes were ended.
     Recovery(String),
     /// The configuration is refused before anything is read or ended: a
-    /// per-tool approval expiry names a tool no admitted manifest has
-    /// (section 3.8).
+    /// per-tool approval expiry names a tool no admitted manifest has, or
+    /// the journal cannot carry a call at the call limit (section 3.8).
     Config(String),
     /// Section 3.10: this start cannot pay for its own recovery pass. Every
     /// earlier session's processes were ended; raise the bound.
@@ -312,6 +312,20 @@ impl<S: Storage + Clone> Kernel<S> {
         }
         // Section 3.10: every charge includes a step's framing for this owner.
         cfg.reserve.step_framing = Step::framing(&cfg.owner);
+        // Section 3.8 (`LIM-call-size`): the journal must be able to carry a
+        // call at the call limit.
+        let largest_call = cfg
+            .reserve
+            .call_limit
+            .saturating_add(cfg.reserve.record_bound)
+            .saturating_add(cfg.reserve.step_framing);
+        if largest_call > u64::from(mitzo_journal::MAX_PAYLOAD) {
+            return Err(StartError::Config(format!(
+                "the call limit of {} bytes makes a record of up to {largest_call} bytes, and the journal carries {}",
+                cfg.reserve.call_limit,
+                mitzo_journal::MAX_PAYLOAD
+            )));
+        }
         // Step R0: the lock is held (the caller took it); read the log.
         let (log, replayed) = match KernelLog::open(storage, latch, cfg.capacity) {
             Ok(x) => x,

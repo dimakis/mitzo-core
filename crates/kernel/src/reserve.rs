@@ -41,8 +41,19 @@ pub struct ReserveConfig {
     /// The largest result recorded for an operation (section 3.10, bounded
     /// records).
     pub result_bound: u64,
-    /// The content limit of one turn.
+    /// The content limit of one turn (`LIM-content`): its input, seed and
+    /// steers, and the output, usage and compaction its harness streams. Set
+    /// aside in full when the turn is admitted.
     pub content_limit: u64,
+    /// The call limit (`LIM-call-size`, revision 24): the largest canonical
+    /// operation of a tool call, in bytes. No allowance contains it
+    /// (`STO-call`): `op.proposed` is paid from free space at its real size.
+    pub call_limit: u64,
+    /// The tool limit of one turn (`LIM-tool-content`, revision 24): its
+    /// tool calls and results, each at the size its record is charged. Not
+    /// set aside: a call is paid from free space and a result by its
+    /// operation.
+    pub tool_limit: u64,
     /// Query answers recorded for one operation (row 28).
     pub query_answers: u64,
     /// Containment retries for one session (row S7).
@@ -73,6 +84,8 @@ impl Default for ReserveConfig {
             record_bound: 2048,
             result_bound: 64 * 1024,
             content_limit: 1 << 20,
+            call_limit: 256 * 1024,
+            tool_limit: 16 << 20,
             query_answers: 3,
             containment_retries: 3,
             budget_reasons: 4,
