@@ -1,0 +1,53 @@
+format = 1
+id = "w1a-held-bodies-of-a-session"
+row = "W1a"
+title = "A session's held bodies are at most 512 MiB, and one is given back when its operation ends"
+
+[[step]]
+action = "start"
+input = { mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2", mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", size = 134217728, push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", size = 134217728, push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w3", size = 134217728, push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w4", size = 134217728, push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w5", size = 1, push = ["create refs/heads/topic"] }
+expect = { reply = "no too_large" }
+
+# The cap is each session's own.
+[[step]]
+action = "relay.write"
+input = { call = "w6", session = "s2", size = 1, push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "approval.reject"
+input = { call = "w1" }
+expect = { reply = "ok", sent = ["relay refuse w1 approver"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w5", size = 134217728, push = ["create refs/heads/topic"] }
+expect = { reply = "held" }

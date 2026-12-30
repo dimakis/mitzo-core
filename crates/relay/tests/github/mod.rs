@@ -342,6 +342,21 @@ pub fn tunnel(
     sni: &str,
     request: &[u8],
 ) -> String {
+    let mut tls = open_tunnel(relay, stand_in, target, sni);
+    if tls.write_all(request).is_err() {
+        return String::new();
+    }
+    let mut out = Vec::new();
+    let _ = tls.read_to_end(&mut out);
+    String::from_utf8_lossy(&out).to_string()
+}
+
+/// A client's TLS connection through the relay.
+pub type ClientTls = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
+
+/// CONNECT to `target` through the relay at `relay`, ready to speak TLS
+/// with SNI `sni`.
+pub fn open_tunnel(relay: SocketAddr, stand_in: &StandIn, target: &str, sni: &str) -> ClientTls {
     let mut s = TcpStream::connect(relay).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     write!(s, "CONNECT {target} HTTP/1.1\r\n{}\r\n", auth(stand_in)).unwrap();
@@ -368,13 +383,7 @@ pub fn tunnel(
         ServerName::try_from(sni.to_string()).unwrap(),
     )
     .unwrap();
-    let mut tls = rustls::StreamOwned::new(conn, s);
-    if tls.write_all(request).is_err() {
-        return String::new();
-    }
-    let mut out = Vec::new();
-    let _ = tls.read_to_end(&mut out);
-    String::from_utf8_lossy(&out).to_string()
+    rustls::StreamOwned::new(conn, s)
 }
 
 fn page_info(more: bool) -> Value {

@@ -1,0 +1,60 @@
+format = 1
+id = "bind-kernel-denial-releases-no-hold"
+row = "BIND-kernel"
+title = "An approval that fails the check at dispatch releases nothing of the recovery hold it showed"
+
+[[step]]
+action = "config"
+input = { credential_life = 100000 }
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1", error = true }
+expect = {}
+
+[[step]]
+action = "harness.turn_result"
+input = { error = true }
+expect = {}
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 45000 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "approval.approve"
+input = { call = "w1" }
+expect = { reply = "ok", sent = ["relay refuse w1 credential_expired"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.denied w1 reason=credential_expired"],
+] }
+
+[[step]]
+action = "observe.hold"
+expect = { shown = ["c1"] }

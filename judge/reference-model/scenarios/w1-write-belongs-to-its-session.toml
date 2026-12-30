@@ -1,0 +1,43 @@
+format = 1
+id = "w1-write-belongs-to-its-session"
+row = "W1"
+title = "A write becomes an operation with its canonical form, whether or not a turn is running"
+
+[[step]]
+action = "start"
+input = { mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed w1 class=R-push repository=app refs=create:refs/heads/topic turn=t1"],
+  ["op.awaiting_approval w1"],
+] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+# No turn runs now, and none is needed.
+[[step]]
+action = "relay.write"
+input = { call = "w2", operation = "comment" }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed w2 class=R-pr-write repository=app operation=comment author=agent"],
+  ["op.awaiting_approval w2"],
+] }
