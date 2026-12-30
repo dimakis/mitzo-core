@@ -91,7 +91,8 @@ export function Run() {
         </p>
       )}
       {transcript ? (
-        <Transcript session={session} items={transcript.items} />
+        // A run's scroll position and folds are its own, as a chat's are.
+        <Transcript key={session} session={session} items={transcript.items} />
       ) : (
         <p className="chat-empty" role="status">
           {run || !listed ? 'Loading this run…' : 'Loading this run, or it does not exist…'}
