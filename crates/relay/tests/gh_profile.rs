@@ -21,10 +21,13 @@ use mitzo_relay::network::{
     GithubProfile, GrantedRepository, NetworkConfig, NetworkHandle, NetworkRelay, github_api,
 };
 use mitzo_relay::{
-    AccessLog, AccessRecord, Clock, Credential, CredentialKind, MemoryLog, StandIn, Upstream,
+    AccessLog, AccessRecord, Clock, Credential, CredentialKind, Limits, MemoryLog, StandIn,
+    Upstream,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -78,6 +81,14 @@ impl Relay {
     }
 
     fn at(answer: impl Fn(&Seen) -> Answer + Send + Sync + 'static, now: SystemTime) -> Relay {
+        Self::within(answer, now, Limits::default())
+    }
+
+    fn within(
+        answer: impl Fn(&Seen) -> Answer + Send + Sync + 'static,
+        now: SystemTime,
+        limits: Limits,
+    ) -> Relay {
         let listed = [RUN_LOG_HOST, JOB_LOG_HOST, ARCHIVE_HOST];
         let mut names = vec![API, "github.com", UNLISTED_HOST];
         names.extend(listed);
@@ -86,6 +97,7 @@ impl Relay {
         let log = Arc::new(MemoryLog::default());
         let mut config = NetworkConfig::new("gh-test", stand_in.clone(), profile(&stub, &listed));
         config.clock = Arc::new(FixedClock(now));
+        config.limits = limits;
         let handle = NetworkRelay::bind(config, log.clone() as Arc<dyn AccessLog>)
             .unwrap()
             .spawn()
@@ -551,6 +563,121 @@ fn an_unlisted_graphql_document_is_refused() {
         assert!(refused(&response, status, code), "{what}: {response}");
     }
     assert!(relay.stub.seen().is_empty(), "{:?}", relay.stub.seen());
+}
+
+/// Send the rest of a request that has been refused already, then read the
+/// answer: a client that sends everything before it reads anything.
+fn send_rest(mut client: impl Read + Write, rest: &[u8]) -> String {
+    for part in rest.chunks(16 * 1024) {
+        client
+            .write_all(part)
+            .and_then(|()| client.flush())
+            .expect("the relay still takes the request");
+    }
+    let mut out = Vec::new();
+    client.read_to_end(&mut out).expect("a clean end");
+    String::from_utf8_lossy(&out).to_string()
+}
+
+/// A refusal sent before the request was read reaches a client that is
+/// still sending it.
+#[test]
+fn a_refusal_reaches_a_client_that_is_still_sending() {
+    let relay = Relay::start();
+    let addr = relay.handle.local_addr();
+    let body = vec![b' '; github_api::MAX_API_BODY + 1];
+
+    // Inside a tunnel: a body over the limit, refused from its length.
+    let mut tls = open_tunnel(addr, &relay.stand_in, &format!("{API}:443"), API);
+    let head = format!(
+        "POST /graphql HTTP/1.1\r\nhost: {API}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
+        body.len()
+    );
+    tls.write_all(head.as_bytes()).unwrap();
+    tls.write_all(&body[..1024]).unwrap();
+    tls.flush().unwrap();
+    // A record is written once its refusal has gone.
+    assert_eq!(relay.records(1).len(), 1);
+    std::thread::sleep(Duration::from_millis(50));
+    let response = send_rest(tls, &body[1024..]);
+    assert!(
+        refused(&response, 413, "request_too_large"),
+        "in a tunnel: {response}"
+    );
+
+    // Before one: not a CONNECT.
+    let mut plain = TcpStream::connect(addr).unwrap();
+    let head = format!(
+        "POST / HTTP/1.1\r\nhost: {API}\r\ncontent-length: {}\r\n\r\n",
+        body.len()
+    );
+    plain.write_all(head.as_bytes()).unwrap();
+    assert_eq!(relay.records(2).len(), 2);
+    std::thread::sleep(Duration::from_millis(50));
+    let response = send_rest(plain, &body);
+    assert!(
+        response.starts_with("HTTP/1.1 405 "),
+        "before a tunnel: {response}"
+    );
+    assert!(relay.stub.seen().is_empty());
+}
+
+/// A relay that serves one connection at a time.
+fn single() -> Relay {
+    let limits = Limits {
+        max_connections: 1,
+        ..Limits::default()
+    };
+    Relay::within(github, SystemTime::now(), limits)
+}
+
+/// A busy relay answers before it has read anything, and the client still
+/// gets the answer.
+#[test]
+fn a_busy_refusal_reaches_a_client_that_is_still_sending() {
+    let relay = single();
+    let addr = relay.handle.local_addr();
+    let mut held = TcpStream::connect(addr).unwrap();
+    held.write_all(b"CONNECT ").unwrap();
+    let mut second = TcpStream::connect(addr).unwrap();
+    second.write_all(b"CONNECT ").unwrap();
+    assert_eq!(relay.records(1).len(), 1);
+    std::thread::sleep(Duration::from_millis(50));
+    let response = send_rest(second, &vec![b'x'; 64 * 1024]);
+    assert!(
+        response.starts_with("HTTP/1.1 503 ") && response.contains("busy"),
+        "{response}"
+    );
+}
+
+/// Reading what a refused client still sends ends after a second, however
+/// slowly it comes, so the client cannot keep its connection's place.
+#[test]
+fn a_refused_client_cannot_hold_its_place_by_sending_slowly() {
+    let relay = single();
+    let mut slow = TcpStream::connect(relay.handle.local_addr()).unwrap();
+    slow.write_all(b"POST / HTTP/1.1\r\ncontent-length: 1000000\r\n\r\n")
+        .unwrap();
+    assert_eq!(relay.records(1).len(), 1);
+    let refused_at = Instant::now();
+    let sender = std::thread::spawn(move || {
+        while refused_at.elapsed() < Duration::from_secs(8) {
+            if slow.write_all(b"x").is_err() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    });
+    assert!(sender.join().unwrap(), "the relay kept the connection");
+    assert!(
+        refused_at.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        refused_at.elapsed()
+    );
+    // Its place is free again.
+    let response = relay.get("/no-such-route");
+    assert!(refused(&response, 403, "not_allowlisted"), "{response}");
 }
 
 /// The message of an API refusal.

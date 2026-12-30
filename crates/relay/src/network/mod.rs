@@ -46,7 +46,9 @@
 //!   the API as `authorization: Bearer`, and is never shown to the session.
 //!   Its declared expiry is checked before every forward.
 //! - **One request for each tunnel**, answered with `connection: close`; a
-//!   client reconnects for the next one.
+//!   client reconnects for the next one. A connection is closed as the model
+//!   relay closes one: what the client still sends is read for at most one
+//!   second, so a refusal sent before the request was read is not lost.
 //! - **Reads do not ask the host** and spend no model budget (r20 gap N5).
 //!   Each is written to the access log, without query or body.
 //!
@@ -64,7 +66,7 @@ use crate::credential::{Clock, Credential, CredentialKind, SystemClock};
 use crate::http::{self, DeadlineReader, ReadError};
 use crate::log::{AccessLog, AccessRecord, Outcome, method_label};
 use crate::policy;
-use crate::server::Limits;
+use crate::server::{BusyClosers, Limits, close_gracefully};
 use crate::standin::StandIn;
 use crate::upstream::{self, Upstream};
 use base64::Engine;
@@ -223,6 +225,7 @@ struct Shared {
     ca: SessionCa,
     log: Arc<dyn AccessLog>,
     active: AtomicUsize,
+    busy_closers: BusyClosers,
     stop: AtomicBool,
 }
 
@@ -295,6 +298,7 @@ impl NetworkRelay {
                 ca,
                 log,
                 active: AtomicUsize::new(0),
+                busy_closers: BusyClosers::default(),
                 stop: AtomicBool::new(false),
             }),
         })
@@ -341,6 +345,7 @@ impl NetworkRelay {
                 plain(&mut sock, &mut rec, 503, Outcome::Busy, &[]);
                 shared.log.record(&shared.config.name, &rec);
                 drop(guard);
+                shared.busy_closers.close(sock);
                 continue;
             }
             let spawned = std::thread::Builder::new()
@@ -349,6 +354,7 @@ impl NetworkRelay {
                     let _guard = guard;
                     let rec = handle(&mut sock, &shared);
                     shared.log.record(&shared.config.name, &rec);
+                    close_gracefully(sock);
                 });
             if spawned.is_err() {
                 std::thread::sleep(Duration::from_millis(20));
