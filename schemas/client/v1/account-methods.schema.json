@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dimakis/mitzo-core/schemas/client/v1/account-methods.schema.json",
+  "title": "Mitzo kernel client account methods, version 1",
+  "description": "account.add_key: the owner adds an API key from a client (kernel note revision 24, section 4.3, rule ENROL-key). It is not a command: it has no command ID, no receipt, no digest and no event, because each of those is kept in the log. It adds and nothing else: it never replaces or removes a credential. The JSON-RPC 2.0 envelope is the transport's.",
+  "$defs": {
+    "account_label": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$",
+      "description": "The name the account is chosen by."
+    },
+    "api_key_kind": {
+      "enum": [
+        "anthropic-api-key",
+        "openai-api-key"
+      ],
+      "description": "The credential kinds a client may add. A subscription's token and the GitHub App are enrolled at the Mac."
+    },
+    "account.add_key.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/account_label"
+        },
+        "kind": {
+          "$ref": "#/$defs/api_key_kind"
+        },
+        "models": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "command.schema.json#/$defs/label"
+          },
+          "description": "The models the owner says the key allows. Informational. Absent: none named."
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^[!-~]+$",
+          "description": "The key. Secret: it is handed to the custodian and to nothing else. It is in no log, diagnostic, error text or event, and no method returns it, any part of it, its length or a digest of it. One whose known prefix contradicts kind is refused invalid."
+        }
+      },
+      "required": [
+        "kind",
+        "label",
+        "value"
+      ],
+      "description": "From the owner only."
+    },
+    "account.add_key.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ready": {
+          "type": "boolean",
+          "description": "True: the kernel's view of the accounts holds it, and a session opened now can use it. False: the key is saved, and is usable once the view has been refreshed, which the kernel tries at the next accounts.list and at its next start."
+        }
+      },
+      "required": [
+        "ready"
+      ],
+      "description": "The key is saved: the custodian's write is durable."
+    },
+    "refusal": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Why no key was added, carried as the JSON-RPC error's data. The list is closed. It has no free text, so that nothing can repeat any of the value. Before a connection authenticates, the call gets the caller refusal of caller.schema.json instead.",
+      "properties": {
+        "code": {
+          "enum": [
+            "invalid",
+            "forbidden",
+            "label_in_use",
+            "store_failed",
+            "store_unknown"
+          ],
+          "description": "invalid: the params do not fit this schema, or the value's prefix contradicts its kind. forbidden: the caller is not the owner. label_in_use: there is an account under the label, and it is unchanged. store_failed: the custodian says it wrote nothing. store_unknown: it is not known whether the key was saved; read accounts.list before trying again."
+        },
+        "member": {
+          "enum": [
+            "label",
+            "kind",
+            "models",
+            "value"
+          ],
+          "description": "Which member was refused. Only with invalid, and absent there when it is not one member."
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "if": {
+        "properties": {
+          "code": {
+            "const": "invalid"
+          }
+        }
+      },
+      "else": {
+        "not": {
+          "required": [
+            "member"
+          ]
+        }
+      }
+    }
+  }
+}
