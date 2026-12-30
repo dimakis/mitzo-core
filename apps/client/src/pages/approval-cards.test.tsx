@@ -415,7 +415,7 @@ describe('the approval card', () => {
     expect(commands[0].command).toEqual({
       method: 'session.set_mode',
       session: '1',
-      expect: 6,
+      expect_policy: 1,
       mode: 'auto',
     });
     // The kernel revalidates the waiting approval under Auto and dispatches it.
