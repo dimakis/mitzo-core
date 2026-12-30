@@ -30,9 +30,11 @@ of the design as section 4.
 2e4f6ef0, which this document was written against; and revision 21,
 accepted on 2026-12-14 and amended on 2026-12-17, which replaces it. The
 note is kept in the owner's private workspace, and its public copy is
-`docs/kernel.md`, now of revision 22, which adds the network writes. A
+`docs/kernel.md`, now of revision 23. Revision 22 added the
+network writes, and revision 23 changed what a revocation and a change of
+mode name. A
 citation here by section number is to that copy: the revisions
-number their sections alike, and where revision 21 or 22 changed a rule the
+number their sections alike, and where revisions 21 to 23 changed a rule the
 copy marks it with that revision and governs (section 13). Where this document
 says what the kernel does, the note governs. The orchestration
 proposal (`docs/orchestration.md`, pull request 28). Three studies of the
@@ -145,7 +147,9 @@ client's disconnection changes a session, and a grant is not a login.
 The application sends the kernel's commands and adds none of its own.
 
 - **A command is made on the device.** The device gives it a command ID and
-  names the session revision it expects. The gateway forwards it unchanged
+  names the revision the kernel asks for: the session revision for most
+  commands, and the policy revision for a change of mode or of the
+  named-tool overrides (kernel 3.6, step 6). The gateway forwards it unchanged
   under the owner's role and returns the kernel's receipt. A retry is the
   same command with the same ID, from the device's outbox, so a phone that
   loses its connection mid-send cannot send twice. Two things are
@@ -487,6 +491,11 @@ service is cut over to it (section 9, slices 28 to 30).
   names the revision in its answer. It is allowed in every mode.
 - **If no publication can be verified**, opening a session says so, and the
   owner chooses whether to open without it. It is never silently empty.
+- **A chat with a working copy is told to read its repository's
+  `AGENTS.md` and `CLAUDE.md` first**, in one fixed line of its
+  instructions (`crates/kerneld/src/working-copy-instructions.txt`). The
+  model reads the files itself, inside its sandbox: nothing loads them for
+  it, and the application does not read the working copy.
 
 Saving drafts and capturing notes into the knowledge store are writes, are
 not in the prototype, and are named in section 8's order. Where knowledge
@@ -2300,7 +2309,7 @@ says where this document follows it.
      by revision and commit, and by section where it needs one, until the
      public copy of the note exists. That copy has landed (pull request
      58, `docs/kernel.md`), and it is now the copy
-     of revision 22, which this document cites by section.
+     of revision 23, which this document cites by section.
 
   Three more were decided in revision 20 of the kernel design note:
 
@@ -2341,8 +2350,9 @@ says where this document follows it.
 - **Revision 21 of the kernel design note has landed, and so has its
   public copy.** It merged in the owner's private workspace at commit
   9c485aec, was amended on 2026-12-17, and supersedes revision 20.
-  Revision 22, accepted on 2026-12-26, adds the network writes, and
-  `docs/kernel.md` is now its reviewed copy. The decision
+  Revision 22, accepted on 2026-12-26, adds the network writes.
+  Revision 23, accepted on 2026-12-30, changes what a revocation and a
+  change of mode name, and `docs/kernel.md` is now its reviewed copy. The decision
   on the knowledge store's upkeep (section 12.2) is one of its options.
   This document was written against revision 20. Its citations by
   section number still find the same sections, and where revision 21
@@ -2350,7 +2360,8 @@ says where this document follows it.
   a service's sessions are now named by the owner's recorded grants
   (kernel section 3.5), not by configuration, and approval expiry is set
   per tool (kernel section 3.8). A pass over this document against
-  revisions 21 and 22 has not been made.
+  revisions 21 and 22 has not been made. For revision 23, only the
+  passages that say what a command names were checked (section 3.2).
 - **That a seat's decisions and incidents become updates on its work item**
   is this document's reading of "the ledgers must work". The owner asked
   that they work, not how they are stored.

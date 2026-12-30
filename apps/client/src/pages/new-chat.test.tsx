@@ -19,7 +19,7 @@ import {
   type Wire,
 } from '../data/chat/test-fixtures';
 import { MISSING_CAPABILITY } from '../data/open/picker';
-import { NO_INSTRUCTIONS, useOpen } from '../data/open/store';
+import { NO_INSTRUCTIONS, WORKING_COPY_INSTRUCTIONS, useOpen } from '../data/open/store';
 import { ACCOUNTS, CLAUDE, CODEX, json, opened } from '../data/open/test-fixtures';
 import { describeRefusal } from '../data/refusals';
 import { useSession } from '../data/store';
@@ -31,6 +31,8 @@ interface Call {
 
 let calls: Call[];
 let manifests: unknown[];
+/** The kernel's count for the day, and its cap. */
+let day: Record<string, number>;
 let commandAnswer: () => Response;
 
 /** The gateway's outbox and holds. */
@@ -38,6 +40,7 @@ let outbox: FakeOutbox;
 
 beforeEach(() => {
   calls = [];
+  day = { day_count: 12 };
   manifests = [CLAUDE, CODEX];
   commandAnswer = () => opened('7');
   outbox = new FakeOutbox();
@@ -64,6 +67,10 @@ beforeEach(() => {
           return json(200, { repository: 'project', path: `/copies/project--${String(body?.request)}` });
         case '/api/command':
           return commandAnswer();
+        case '/api/installation':
+          return json(200, { result: { cursor: 'start', installation: day } });
+        case '/api/sessions?live_only=true':
+          return json(200, { result: { cursor: 'start', sessions: [] } });
         case '/api/sessions':
           // The chat list's read: no sessions yet, followed from the start.
           return json(200, { result: { cursor: 'start', sessions: [] } });
@@ -123,6 +130,23 @@ async function stream(...events: Wire[]) {
 }
 
 describe('the new-chat sheet', () => {
+  it('shows the day’s usage beside the budget, and says when the cap is reached', async () => {
+    day = { day_count: 12, daily_cap: 2000 };
+    const form = await sheet();
+    expect(within(form).getByLabelText('Model requests')).toHaveValue(1000);
+    expect(
+      await within(form).findByText(/Today: 12 model requests\. Daily cap: 2,000 model requests\./),
+    ).not.toHaveTextContent('The cap is reached');
+    expect(within(form).getByRole('link', { name: 'Accounts and usage' })).toHaveAttribute(
+      'href',
+      '/accounts',
+    );
+    cleanup();
+    FakeSource.opened = [];
+    day = { day_count: 2000, daily_cap: 2000 };
+    expect(await within(await sheet()).findByText(/The cap is reached/)).toBeVisible();
+  });
+
   it('offers exactly the manifests’ choices, and an unusable account disabled with its reason', async () => {
     const form = await sheet();
     const harness = await within(form).findByRole('group', { name: 'Harness' });
@@ -177,6 +201,20 @@ describe('the new-chat sheet', () => {
     expect(outside.textContent).not.toMatch(/sha256:|id-\d|\/copies\//);
   });
 
+  it("says that a chat on a repository is told to read the repository's instructions", async () => {
+    const form = await sheet();
+    await within(form).findByRole('group', { name: 'Harness' });
+    expect(form).toHaveTextContent('this chat opens without standing instructions');
+    expect(within(form).queryByText(WORKING_COPY_INSTRUCTIONS.text)).toBeNull();
+
+    await userEvent.selectOptions(within(form).getByRole('combobox'), 'project');
+    expect(form).toHaveTextContent("told to read its repository's AGENTS.md and CLAUDE.md first");
+    expect(form).not.toHaveTextContent('opens without standing instructions');
+    const details = within(form).getByText(WORKING_COPY_INSTRUCTIONS.text).closest('details');
+    expect(details).toHaveTextContent(WORKING_COPY_INSTRUCTIONS.digest);
+    expect(details).not.toHaveTextContent(NO_INSTRUCTIONS);
+  });
+
   it('opens a chat on a repository with its own working copy, and goes to it', async () => {
     const form = await sheet();
     await within(form).findByRole('group', { name: 'Harness' });
@@ -198,7 +236,7 @@ describe('the new-chat sheet', () => {
           model: 'model-large',
           mode: 'agent',
           budget: 1000,
-          instructions: NO_INSTRUCTIONS,
+          instructions: WORKING_COPY_INSTRUCTIONS.digest,
           write_roots: [`/copies/project--${String(copy?.body?.request)}`],
         },
       },

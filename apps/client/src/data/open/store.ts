@@ -16,11 +16,31 @@ import type { AccountView, Capability, ManifestView } from './picker';
 
 /**
  * The digest of empty session instructions. Knowledge (section 3.7, slice
- * 17) is not attached yet, so a chat opens without standing instructions,
- * and the sheet says so.
+ * 17) is not attached yet, so a chat without a working copy opens without
+ * instructions, and the sheet says so.
  */
 export const NO_INSTRUCTIONS =
   'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+
+/**
+ * What a chat with a working copy is told: one fixed line, so that it
+ * follows its repository's instructions (docs/mvp.md line 3.3c). The open
+ * carries the digest only. The daemon has the text
+ * (crates/kerneld/src/working-copy-instructions.txt) and gives it to the
+ * harness; a test compares the two, and the digest with the text.
+ */
+export const WORKING_COPY_INSTRUCTIONS = {
+  text:
+    'Before anything else, read AGENTS.md at the root of your working copy, the directory you ' +
+    'start in, and CLAUDE.md beside it if there is one, and follow what they say about working ' +
+    'in this repository.',
+  digest: 'sha256:df0f9bc4dfe9d1f9868e61e9ad1adc63a9a6633586a3bc5e497ada1fa50ba057',
+} as const;
+
+/** The digest of the instructions a chat opens with, with or without a working copy. */
+export function instructionsDigest(workingCopy: boolean): string {
+  return workingCopy ? WORKING_COPY_INSTRUCTIONS.digest : NO_INSTRUCTIONS;
+}
 
 /** The budget a new chat is offered, in requests. The owner changes it on the sheet. */
 export const DEFAULT_BUDGET = 1000;
@@ -279,7 +299,7 @@ export function createOpenStore(deps: OpenDeps = {}) {
               harness: c.harness,
               account: c.account,
               model: c.model,
-              instructions: NO_INSTRUCTIONS,
+              instructions: instructionsDigest(copy !== undefined),
               mode: c.mode,
               budget: c.budget,
               ...(copy ? { write_roots: [copy.path] } : {}),
