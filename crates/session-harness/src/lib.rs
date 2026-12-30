@@ -62,7 +62,7 @@ use mitzo_containment::profile::AgentProfile;
 use mitzo_containment::terminate::EndPolicy;
 pub use mitzo_harness::{RelayDelivery, RelayEndpoint};
 use mitzo_relay::{
-    AccessLog, AccessRecord, Credential, CredentialKind, MemoryLog, Relay, RelayConfig,
+    AccessLog, AccessRecord, Credential, CredentialKind, MemoryLog, Provider, Relay, RelayConfig,
     RelayHandle, RequestPolicy, StandIn,
 };
 
@@ -405,8 +405,14 @@ impl Plumbing {
             .map_err(|e| HarnessError::Setup("stub upstream", e.to_string()))?;
         let stand_in = StandIn::generate()
             .map_err(|_| HarnessError::Setup("stand-in", "random generation failed".into()))?;
+        // The provider's own kind of key: a relay refuses one its provider
+        // does not take.
+        let kind = match policy.provider {
+            Provider::AnthropicMessages => CredentialKind::AnthropicApiKey,
+            Provider::OpenAiChat | Provider::OpenAiResponses => CredentialKind::OpenAiApiKey,
+        };
         let credential = Credential::enrol(
-            CredentialKind::AnthropicApiKey,
+            kind,
             STUB_CREDENTIAL.as_bytes(),
             None,
             std::time::SystemTime::now(),
@@ -1493,13 +1499,19 @@ mod tests {
         );
     }
 
-    /// One plain HTTP/1.1 request to the relay; returns (status, body).
+    /// One Messages request to the relay; returns (status, body).
     fn post(port: u16, key: &str, body: &str) -> (u16, String) {
+        let headers = format!("x-api-key: {key}\r\nanthropic-version: 2023-06-01\r\n");
+        post_to(port, "/v1/messages", &headers, body)
+    }
+
+    /// One plain HTTP/1.1 request to the relay; returns (status, body).
+    fn post_to(port: u16, path: &str, headers: &str, body: &str) -> (u16, String) {
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         write!(
             s,
-            "POST /v1/messages HTTP/1.1\r\nhost: 127.0.0.1\r\nx-api-key: {key}\r\nanthropic-version: 2023-06-01\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            "POST {path} HTTP/1.1\r\nhost: 127.0.0.1\r\n{headers}content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         )
         .unwrap();
@@ -1563,6 +1575,46 @@ mod tests {
         assert_eq!(r.header("x-api-key"), vec![STUB_CREDENTIAL]);
         assert!(!r.headers.iter().any(|(_, v)| v.contains(&key)));
         assert_eq!(log.len(), 3);
+    }
+
+    #[test]
+    fn relay_for_an_openai_policy_holds_an_openai_key() {
+        let (responder, _) = script_responder(
+            mitzo_harness::ModelApi::OpenAiResponses,
+            ModelScript::new(Reply::text("stub-reply")),
+        )
+        .unwrap();
+        let p = Plumbing::start(
+            "plumbing-openai",
+            RequestPolicy::for_provider(Provider::OpenAiResponses, &["stub-model"]),
+            4,
+            responder,
+        )
+        .unwrap();
+        let key = p.stand_in().expose().to_string();
+        let msg = r#"{"model":"stub-model","stream":true,"store":false,"input":[{"role":"user","content":[{"type":"input_text","text":"hi"}]}]}"#;
+        let send = |key: &str| {
+            let headers = format!("authorization: Bearer {key}\r\n");
+            post_to(p.relay_port(), "/v1/responses", &headers, msg)
+        };
+        let (status, body) = send(&key);
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("stub-reply"), "{body}");
+        // A wrong stand-in is refused.
+        assert_eq!(send("wrong").0, 401);
+        let (upstream, forwarded, _) = p.stop();
+        assert_eq!(forwarded, 1);
+        assert_eq!(upstream.len(), 1);
+        let r = &upstream[0];
+        assert_eq!(r.path(), "/v1/responses");
+        // The relay's credential goes out as OpenAI takes it, and the
+        // session's stand-in does not.
+        assert_eq!(
+            r.header("authorization"),
+            vec![format!("Bearer {STUB_CREDENTIAL}")]
+        );
+        assert!(r.header("x-api-key").is_empty());
+        assert!(!r.headers.iter().any(|(_, v)| v.contains(&key)));
     }
 
     #[cfg(not(target_os = "macos"))]

@@ -32,13 +32,13 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use mitzo_client_events::Name;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::closer::Closer;
 use crate::ids::{OpId, SessionId};
 use crate::rpc::{self, BadRequest, Request, RequestId};
 use crate::state;
@@ -339,7 +339,7 @@ impl LinkState {
 #[derive(Debug)]
 struct LinkInner {
     connection: u64,
-    control: UnixStream,
+    closer: Arc<Closer>,
     state: Mutex<LinkState>,
     changed: Condvar,
 }
@@ -349,11 +349,11 @@ struct LinkInner {
 pub struct ProviderLink(Arc<LinkInner>);
 
 impl ProviderLink {
-    /// A link to `connection`, which `control` closes.
-    pub(crate) fn new(connection: u64, control: UnixStream) -> Self {
+    /// A link to `connection`, which `closer` closes.
+    pub(crate) fn new(connection: u64, closer: Arc<Closer>) -> Self {
         Self(Arc::new(LinkInner {
             connection,
-            control,
+            closer,
             state: Mutex::default(),
             changed: Condvar::new(),
         }))
@@ -412,11 +412,7 @@ impl ProviderLink {
     pub fn close(&self) -> io::Result<()> {
         self.state().closed = true;
         self.0.changed.notify_all();
-        match self.0.control.shutdown(std::net::Shutdown::Both) {
-            // The peer closed it first.
-            Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(()),
-            r => r,
-        }
+        self.0.closer.close()
     }
 
     /// The next request to write; `None` once the link is closed.
@@ -449,6 +445,8 @@ impl ProviderLink {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixStream;
+
     use serde_json::json;
 
     use super::*;
@@ -565,7 +563,7 @@ mod tests {
     #[test]
     fn a_link_takes_one_invoke_until_it_is_written() {
         let (ours, _theirs) = UnixStream::pair().unwrap();
-        let l = ProviderLink::new(1, ours);
+        let l = ProviderLink::new(1, Arc::new(Closer::new(ours)));
         assert!(l.ready_for_invoke());
         assert!(l.try_send(invoke(1)));
         assert!(!l.try_send(invoke(2)));
@@ -590,7 +588,7 @@ mod tests {
     #[test]
     fn cancels_and_queries_are_bounded() {
         let (ours, _theirs) = UnixStream::pair().unwrap();
-        let l = ProviderLink::new(1, ours);
+        let l = ProviderLink::new(1, Arc::new(Closer::new(ours)));
         for n in 0..LINK_QUEUE {
             assert!(l.try_send(ProviderRequest::Query(op(n as u64))));
         }

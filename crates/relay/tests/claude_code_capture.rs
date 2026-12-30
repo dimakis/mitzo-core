@@ -40,7 +40,10 @@
 //! - `autocompact`: a turn that reports a nearly full context, then a resumed
 //!   turn. It does not compact, because that needs
 //!   `CLAUDE_CODE_AUTO_COMPACT_WINDOW`; the admission suites' `5.compaction`
-//!   sets it.
+//!   sets it;
+//! - `tool-search`: a turn that loads a deferred tool with Claude Code's own
+//!   `ToolSearch`, then a resumed turn and `/compact` with the result in the
+//!   conversation.
 
 mod common;
 
@@ -347,6 +350,14 @@ fn scenarios(
         let second = env.print(MODEL, &["--resume", &sid, "Say done."]);
         vec![first, second]
     });
+    record("tool-search".into(), "tool-search", &mut || {
+        let prompt = format!("{TOOL_SEARCH_MARKER}: load the tool.");
+        let first = env.print(MODEL, &[&prompt]);
+        let sid = session_id(&first);
+        let second = env.print(MODEL, &["--resume", &sid, "Say done."]);
+        let third = env.print(MODEL, &["--resume", &sid, "/compact"]);
+        vec![first, second, third]
+    });
     out
 }
 
@@ -554,6 +565,7 @@ fn capture_and_prove_the_claude_code_profile() {
         "compact",
         "image",
         "autocompact",
+        "tool-search",
     ];
     let report = serde_json::json!({
         "runs": runs_json(&captured),
@@ -565,6 +577,14 @@ fn capture_and_prove_the_claude_code_profile() {
     let text = serde_json::to_string_pretty(&report).unwrap();
     std::fs::write(out_dir.join("claude-code-capture.json"), &text).unwrap();
     println!("{text}");
+    // Otherwise the scenario did not load a tool, and phase 2 shows nothing
+    // about it.
+    assert!(
+        of(&|s| s.group == "tool-search")
+            .block_types
+            .contains("tool_reference"),
+        "the tool-search scenario sent no tool_reference"
+    );
     // The recorded shape that `tests/claude_code_profile.rs` checks on every
     // run must still cover what this binary sends.
     let fixture: Value =

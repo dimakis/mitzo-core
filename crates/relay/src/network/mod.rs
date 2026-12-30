@@ -782,4 +782,58 @@ mod tests {
         }
         assert!(!proxy_authenticated(&head_with("x-other", "1"), &si));
     }
+
+    /// Only the one canonical encoding of the right password is accepted:
+    /// an upgrade of the decoder must not make it more lenient.
+    #[test]
+    fn proxy_authentication_takes_only_canonical_base64() {
+        let si = StandIn::generate().unwrap();
+        let accepts = |b64: &str| {
+            proxy_authenticated(
+                &head_with("proxy-authorization", &format!("Basic {b64}")),
+                &si,
+            )
+        };
+        // A user name that leaves one byte over, so the encoding ends in "==".
+        let mut user = String::from("m");
+        while (user.len() + 1 + si.expose().len()) % 3 != 1 {
+            user.push('m');
+        }
+        let good =
+            base64::engine::general_purpose::STANDARD.encode(format!("{user}:{}", si.expose()));
+        assert!(accepts(&good));
+        let body = good.strip_suffix("==").expect("two padding characters");
+
+        // Padding left out, short, or too long.
+        for bad in [body.to_owned(), format!("{body}="), format!("{good}=")] {
+            assert!(!accepts(&bad), "padding");
+        }
+        // The last symbol carries four unused bits, which must be zero.
+        const SYMBOLS: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let (rest, last) = body.split_at(body.len() - 1);
+        let value = SYMBOLS
+            .iter()
+            .position(|s| *s == last.as_bytes()[0])
+            .expect("a base64 symbol");
+        assert_eq!(value % 16, 0);
+        for unused in 1..16 {
+            let symbol = char::from(SYMBOLS[value + unused]);
+            assert!(!accepts(&format!("{rest}{symbol}==")), "trailing bits");
+        }
+        // Bytes outside the alphabet, inside and after the encoding.
+        let (a, b) = good.split_at(8);
+        for bad in [
+            format!("{a} {b}"),
+            format!("{a}\t{b}"),
+            format!("{a}\n{b}"),
+            format!("{a}={b}"),
+            format!("{a}-{b}"),
+            format!("{a}_{b}"),
+            format!("{good}{good}"),
+            format!("{good}!"),
+        ] {
+            assert!(!accepts(&bad), "a byte outside the alphabet");
+        }
+    }
 }

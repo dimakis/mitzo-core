@@ -17,6 +17,8 @@
 //! every device with push, and says what APNs answered. It reads no content
 //! and needs no kernel.
 
+mod listener;
+
 use std::io::BufRead;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -238,8 +240,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
     }
     app.working_copies = cfg.working_copies;
     let app = Arc::new(app);
-    let service = router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
-    let handle = axum_server::Handle::new();
+    let handle = listener::Handle::new();
     let shutdown = handle.clone();
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
@@ -247,23 +248,15 @@ async fn serve(cfg: Config) -> Result<(), String> {
         }
     });
     eprintln!("mitzo-gateway: listening on {}", cfg.listen);
-    let served = match cfg.tls {
-        Some(tls) => {
-            let rustls = axum_server::tls_rustls::RustlsConfig::from_pem_file(&tls.cert, &tls.key)
+    let tls = match &cfg.tls {
+        Some(files) => Some(
+            listener::load_tls(files)
                 .await
-                .map_err(|e| format!("tls: {e}"))?;
-            axum_server::bind_rustls(cfg.listen, rustls)
-                .handle(handle)
-                .serve(service)
-                .await
-        }
-        None => {
-            axum_server::bind(cfg.listen)
-                .handle(handle)
-                .serve(service)
-                .await
-        }
+                .map_err(|e| format!("tls: {e}"))?,
+        ),
+        None => None,
     };
+    let served = listener::serve(cfg.listen, tls, handle, router(app)).await;
     if let Some(feed) = feed {
         // Blocking: it waits out the grace and joins the feed's threads.
         tokio::task::spawn_blocking(move || {
