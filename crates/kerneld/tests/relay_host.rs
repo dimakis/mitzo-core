@@ -126,6 +126,7 @@ impl Backend for RelayBackend {
         p: &LaunchParams,
         credentials: &[CredentialBlock],
         roots: &BTreeSet<String>,
+        instructions: KDigest,
     ) {
         let stand_in = StandIn::generate().unwrap();
         let config = (self.setup)(s, i, stand_in.clone(), credentials).expect("the relay is built");
@@ -133,7 +134,7 @@ impl Backend for RelayBackend {
             .and_then(Relay::spawn)
             .expect("the relay runs");
         *self.launched.lock().unwrap() = Some((relay, stand_in));
-        self.inner.launch(s, i, p, credentials, roots)
+        self.inner.launch(s, i, p, credentials, roots, instructions)
     }
     fn stop(&mut self, s: SessionId, i: InstanceNo) {
         self.inner.stop(s, i)
