@@ -22,6 +22,7 @@
 //!   `mitzo-client-events`.
 //! - [`client`]: the client library.
 //! - [`provider`]: what a provider's connection carries besides commands.
+//! - [`account`]: `account.add_key`'s types; no server answers it yet.
 //!
 //! # Going away changes nothing
 //!
@@ -36,6 +37,7 @@
 //! A provider's connection is the exception: a tool call still waiting to be
 //! sent on it is cancelled (row 29).
 
+pub mod account;
 pub mod client;
 mod closer;
 pub mod frame;
