@@ -5666,7 +5666,7 @@ covers sections 3.2 to 3.12.
 | V20 | Revision 22's three questions, npm install scripts, and revision 22 as a whole | **Decided and accepted** by the owner, 2026-12-26, in these words: "1.c 2. B 3. A I want npm install scripts. Accept r22". G1 (c): a network prototype follows the policy table in full, which replaces "every write asks" in decision 4 of the MVP plan. G2 (b): tags, as their own class, always asking. G3 (a): 600 seconds and at most 540, capped at the admitted hold. **npm install scripts run**, which replaces the first half of D5 (scripts off, with a named list). The seat that coordinates the builders reads this as every package, with the hosts still a closed list; he has not confirmed that reading in words this author has seen. Section 15.7. |
 | V21 | What a revocation and a policy change name | **Decided** by the owner, 2026-12-28, in these words: "Yes on all your recommendations". (1) A revocation of a session's grant names only the session and the store generation, and is decided by the session's state alone. (2) A change of mode, or of the grant's named-tool overrides, names the policy revision in place of the session revision, and is `stale` only when that has moved. The check is kept because such a change can loosen permissions. Section 16. **Revision 23 as a whole: accepted** by the owner, 2026-12-30, in these words: "Yes. I accept r23". Section 16.7. |
 | V22 | Where an API key can be added | **Decided** by the owner, 2026-12-28, in these words: "We should be able to add api keys anywhere". This replaces the last part of D9 (API keys enrolled at the Mac). **How it is done is not the owner's wording:** that the key is write-only, goes straight to the custodian, and is never stored elsewhere, logged, journaled or shown back was a proposal, and section 4.3 (`ENROL-key`) is this note's text for it. That text was accepted with revision 24 (V23). |
-| V23 | Revision 24's three questions, and revision 24 as a whole | **Decided and accepted** by the owner, 2026-12-30, in three answers. To one recommendation for each question: "yes to all". Later, to the same three: "1. I don't want to be hamstrung, what ever file size is optimal they allows us to use the system without restraint in the most efficient manner. 2. 16mb. 3. yes, all three". To a proposal to do the key changes in two steps: "Yea split it". **J1 (a):** one tool call is at most 256 KiB, a setting that can be raised without a new revision. **J2 (a):** one turn's tool calls and results have a limit of their own, 16 MiB. **J3 (b), in two steps:** adding, replacing and removing a key are all to work from any device. This revision has adding only. Replacing and removing follow in a revision of their own, whose text the owner accepts separately; until then they stay at the Mac. Section 17.9 has the exchange, and what it did not cover. |
+| V23 | Revision 24's three questions, and revision 24 as a whole | **Decided and accepted** by the owner, 2026-12-30, in three answers. To one recommendation for each question: "yes to all". Later, to the same three: "1. I don't want to be hamstrung, what ever file size is optimal they allows us to use the system without restraint in the most efficient manner. 2. 16mb. 3. yes, all three". To a proposal to do the key changes in two steps: "Yea split it". **J1 (a):** one tool call is at most 256 KiB to start with, a setting that can be raised without a new revision. The number was recommended twice and is not one the owner named (section 17.9). **J2 (a):** one turn's tool calls and results have a limit of their own, 16 MiB. **J3 (b), in two steps:** adding, replacing and removing a key are all to work from any device. This revision has adding only. Replacing and removing follow in a revision of their own, whose text the owner accepts separately; until then they stay at the Mac. Section 17.9 has the exchange, and what it did not cover. |
 | K15 | Choosing a model account is shown as authorising disclosure | **Decided** by the owner, 2026-12-10: yes, as narrowed. Choosing an account consents to disclosing what the session can read when it opens; widening that asks again. |
 
 ## 9. Not verified
@@ -6495,7 +6495,7 @@ sources were read at `fee425b`.
 ### 17.1 Questions for the owner
 
 **All three were decided on 2026-12-30** (decision V23): J1 (a), as a
-setting; J2 (a); and J3 (b), in two steps. This revision has adding only,
+starting number that is a setting (section 17.9 says how the owner put it); J2 (a); and J3 (b), in two steps. This revision has adding only,
 and replacing and removing follow in a revision of their own. The table is
 as it was asked.
 
@@ -6653,6 +6653,14 @@ changed with them: section 3.8 now says that the call limit is a setting.
   ever gets in your way". The choice offered was "yes, split it", or
   "adding only" if that was all the owner meant.
 - **The third reply**: "Yea split it".
+
+**J1: how 256 KiB was decided.** The owner said "yes to all" to a message
+that recommended 256 KB. The second reply names no number: it says what the
+size is for. The owner was then told twice that 256 KB is the starting
+number, a setting to be raised if it gets in the way; the third reply was
+about the split and did not object. So 256 KiB as the starting number is a
+reading of the second reply, and not a number the owner repeated. If it gets
+in the way, it is raised, which is what the owner asked for.
 
 So J3 is (b), and this revision carries the first half of it. The questions
 said KB and MB; the limits are 256 KiB and 16 MiB.
