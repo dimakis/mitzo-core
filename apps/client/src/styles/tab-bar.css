@@ -1,9 +1,12 @@
 /* The phone's tabs (docs/app.md section 4.1). */
 
+/* Four tabs and a two-digit count fit in one row at 360px, in the system
+   font; a wider font or larger text wraps instead of running off the side. */
 .tab-bar {
   display: flex;
-  gap: 4px;
-  padding: 0 16px 8px;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 0 12px 8px;
   border-bottom: 1px solid var(--color-border);
 }
 
@@ -11,12 +14,14 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 12px;
+  padding: 8px;
   min-height: 44px;
   border-radius: 999px;
   color: var(--color-muted);
   text-decoration: none;
+  font-size: 0.9375rem;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .tab-bar-tab.active {

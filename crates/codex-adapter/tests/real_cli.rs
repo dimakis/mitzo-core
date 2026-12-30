@@ -10,7 +10,13 @@
 //! - what an earlier instance planted does nothing once the home is prepared
 //!   (the control, the same home not prepared, shows that it otherwise
 //!   would, and that the adapter then reports the ungated command);
-//! - a resumed thread keeps its history, and a command still asks.
+//! - a resumed thread keeps its history, and a command still asks;
+//! - the model is offered no tool that [`OFFERED_TOOLS`] does not list, and
+//!   the session's own tools only as calls of its own;
+//! - a command, a patch and an in-band call each wait longer than Codex's own
+//!   30 seconds for an answer, and then complete;
+//! - a call Codex drops is withdrawn before its turn's result;
+//! - an interrupt ends the turn of a slow command at once.
 //!
 //! Every test here is ignored by default, because it needs the binary. Name
 //! it in `MITZO_CODEX_BIN` and run them with
@@ -25,20 +31,26 @@
 //! digest is not. Nothing here runs under the profile; that is the admission
 //! suites' work.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Cmd, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mitzo_codex_adapter::home::{INSTRUCTION_FILES, RULES, SKILLS};
-use mitzo_codex_adapter::{CODEX_CLI_VERSION, Codex};
+use mitzo_codex_adapter::launch::OFFERED_TOOLS;
+use mitzo_codex_adapter::{CODEX_CLI_VERSION, Codex, IN_BAND_NAMESPACE};
 use mitzo_harness::{
-    Command, Event, HarnessAdapter, HarnessLauncher, InputId, InputPart, LaunchInputs, LaunchPlan,
-    Limits, LoginMode, Origin, SavedState, SessionDirs, ToolFunction, Transport,
+    Command, Event, GateRoute, HarnessAdapter, HarnessLauncher, InBandTool, InputId, InputPart,
+    LaunchInputs, LaunchPlan, Limits, LoginMode, Origin, SavedState, SendError, SessionDirs,
+    ToolFunction, Transport,
 };
 use mitzo_relay::{Provider, RequestPolicy, policy};
-use mitzo_session_harness::{ModelScript, Plumbing, Reply, ScriptLog, script_responder};
-use serde_json::json;
+use mitzo_session_harness::{
+    ModelScript, Plumbing, Reply, Responder, ScriptLog, StubResponse, script_responder,
+};
+use serde_json::{Value, json};
 
 const MODEL: &str = "gpt-6-luna";
 const WAIT: Duration = Duration::from_secs(30);
@@ -347,4 +359,441 @@ fn a_resumed_thread_keeps_its_history_and_a_command_still_asks() {
     assert!(t.asked_first(), "{t:#?}");
     assert!(t.model_saw("[scene:first]"), "the history is gone: {t:#?}");
     assert!(!t.model_saw(PLANTED), "{t:#?}");
+}
+
+/// A model of each kind in the pinned build's catalogue, which decides the
+/// tools a model is offered: by its version of sub-agents, by whether it calls
+/// tools through `exec`, and by the tools a few models have to themselves. The
+/// last is in no catalogue, so Codex falls back to its defaults.
+const MODELS: [&str; 5] = [
+    MODEL,
+    "gpt-6.2-sol",
+    "gpt-5.6-luna",
+    "gpt-5.5",
+    "mitzo-no-such-model",
+];
+
+/// The in-band tool of these sessions.
+const PROBE: &str = "probe";
+
+fn probe() -> InBandTool {
+    InBandTool {
+        function: ToolFunction::MitzoInBand,
+        name: PROBE.into(),
+        description: "A probe.".into(),
+        input_schema: json!({"type": "object", "properties": {"note": {"type": "string"}}}),
+    }
+}
+
+/// The model's call of the tool `exec`, which runs `script`.
+fn exec(script: &str) -> Value {
+    json!({"type": "custom_tool_call", "name": "exec", "input": script})
+}
+
+/// A script that calls the nested tool `tool` and gives its result.
+fn nested(tool: &str, input: &Value) -> String {
+    format!("text(await tools.{tool}({input}))")
+}
+
+/// One session with one turn, whose model answers with the items it was
+/// given, in order, and then with text.
+struct Scripted {
+    session: Session,
+    relay: Plumbing,
+    adapter: Box<dyn HarnessAdapter>,
+    input: InputId,
+    bodies: Arc<Mutex<Vec<Value>>>,
+    stderr: PathBuf,
+    seen: Vec<Event>,
+}
+
+impl Scripted {
+    /// Starts the instance and its turn.
+    fn start(name: &str, model: &str, script: impl FnOnce(&Session) -> Vec<Value>) -> Self {
+        let session = session();
+        let items = script(&session);
+        let bodies: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let log = bodies.clone();
+        let responder: Responder = Arc::new(move |r| {
+            let mut log = log.lock().unwrap();
+            let n = log.len();
+            log.push(serde_json::from_slice(&r.body).unwrap());
+            let mut item = items.get(n).cloned().unwrap_or_else(|| {
+                json!({"type": "message", "role": "assistant",
+                    "content": [{"type": "output_text", "text": "done", "annotations": []}]})
+            });
+            item["id"] = format!("item_{n}").into();
+            item["status"] = "completed".into();
+            if item["type"] != "message" {
+                item["call_id"] = format!("call_{n}").into();
+            }
+            let id = format!("resp_{n}");
+            let events = [
+                json!({"type": "response.created", "response": {"id": id}}),
+                json!({"type": "response.output_item.done", "output_index": 0, "item": item}),
+                json!({"type": "response.completed", "response": {"id": id, "usage": {
+                    "input_tokens": 1, "input_tokens_details": {"cached_tokens": 0},
+                    "output_tokens": 1, "output_tokens_details": {"reasoning_tokens": 0},
+                    "total_tokens": 2}}}),
+            ];
+            let body: String = events
+                .iter()
+                .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+                .collect();
+            StubResponse {
+                status: 200,
+                content_type: "text/event-stream".into(),
+                body: body.into_bytes(),
+                pause: None,
+            }
+        });
+        let policy = RequestPolicy::for_provider(Provider::OpenAiResponses, &[model])
+            .apply(&policy::CODEX_0_171_0);
+        let relay = Plumbing::start(name, policy, 16, responder).unwrap();
+        let mut inputs = session.inputs(&relay);
+        inputs.model = model.into();
+        inputs.in_band = vec![probe()];
+        let plan = session.launcher.plan(&inputs).unwrap();
+        session.launcher.prepare(&plan, &session.dirs).unwrap();
+        let stderr = session.tmp.path().join("scripted.stderr");
+        let adapter = session.open(&plan, &stderr);
+        let input = InputId::new(format!("in-{name}")).unwrap();
+        let mut run = Scripted {
+            session,
+            relay,
+            adapter,
+            input: input.clone(),
+            bodies,
+            stderr,
+            seen: Vec::new(),
+        };
+        run.until(|e| matches!(e, Event::Ready));
+        let parts = vec![InputPart {
+            origin: Origin::Owner,
+            text: "Go.".into(),
+        }];
+        run.adapter.send(Command::Prompt { input, parts }).unwrap();
+        run
+    }
+
+    fn why(&self) -> String {
+        let stderr = fs::read_to_string(&self.stderr).unwrap_or_default();
+        format!("{:#?}; Codex's stderr: {}", self.seen, stderr.trim())
+    }
+
+    /// The next event `wanted` accepts.
+    fn until(&mut self, wanted: impl Fn(&Event) -> bool) -> Event {
+        let deadline = Instant::now() + WAIT;
+        while Instant::now() < deadline {
+            let Some(e) = self.adapter.next_event(Duration::from_millis(100)) else {
+                continue;
+            };
+            self.seen.push(e.clone());
+            if wanted(&e) {
+                return e;
+            }
+            if matches!(e, Event::Invalid { .. } | Event::Exited) {
+                break;
+            }
+        }
+        panic!("the event did not come: {}", self.why())
+    }
+
+    /// The tool call ID of the next call that waits for an answer.
+    fn asked(&mut self) -> String {
+        match self.until(|e| matches!(e, Event::Gate { .. } | Event::InBand { .. })) {
+            Event::Gate { tool_call, .. } => tool_call,
+            Event::InBand { call, .. } => call,
+            other => unreachable!("{other:?}"),
+        }
+    }
+
+    fn allow(&mut self, tool_call: String) -> Result<(), SendError> {
+        self.adapter.send(Command::Answer {
+            tool_call,
+            route: GateRoute::Permission,
+            allow: true,
+            reason: None,
+        })
+    }
+
+    fn give(&mut self, call: String) -> Result<(), SendError> {
+        self.adapter.send(Command::InBandResult {
+            call,
+            ok: true,
+            content: "probe-answer".into(),
+            truncated: false,
+        })
+    }
+
+    /// Nothing happens for `time`: no event, and no further model request.
+    fn holds_for(&mut self, time: Duration) {
+        let asked = self.bodies.lock().unwrap().len();
+        let end = Instant::now() + time;
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            let e = self
+                .adapter
+                .next_event(left.min(Duration::from_millis(500)));
+            assert_eq!(e, None, "{}", self.why());
+        }
+        let now = self.bodies.lock().unwrap().len();
+        assert_eq!(now, asked, "the model was asked again: {}", self.why());
+    }
+
+    fn turn_ends(&mut self, with_error: bool) {
+        let e = self.until(|e| matches!(e, Event::TurnResult { .. }));
+        let ours = Event::TurnResult {
+            input: Some(self.input.clone()),
+            is_error: with_error,
+        };
+        assert_eq!(e, ours, "{}", self.why());
+    }
+
+    /// Stops the instance. The relay must have refused nothing.
+    fn stop(self) -> (Session, Vec<Value>, Vec<Event>) {
+        let why = self.why();
+        self.adapter.stop();
+        let (_, _, relayed) = self.relay.stop();
+        let refused: Vec<_> = relayed
+            .iter()
+            .filter(|r| r.outcome != mitzo_relay::Outcome::Forwarded)
+            .map(|r| r.outcome.code())
+            .collect();
+        assert!(refused.is_empty(), "the relay refused {refused:?}; {why}");
+        let bodies = self.bodies.lock().unwrap().clone();
+        (self.session, bodies, self.seen)
+    }
+}
+
+/// The names of the tools a request declares. One in a namespace is named as
+/// a script in `exec` would name it, but for `functions`, which holds Codex's
+/// ordinary tools. A tool with no name (the provider's own) is named by its
+/// type.
+fn declared(tools: &Value, namespace: &str, into: &mut BTreeSet<String>) {
+    for t in tools.as_array().into_iter().flatten() {
+        let name = t["name"].as_str().or(t["type"].as_str());
+        let name = name.unwrap_or("a tool with no name");
+        if t["type"] == "namespace" {
+            let prefix = match name {
+                "functions" => String::new(),
+                other => format!("{other}__"),
+            };
+            declared(&t["tools"], &prefix, into);
+        } else {
+            into.insert(format!("{namespace}{name}"));
+        }
+    }
+}
+
+/// What Codex offers `model`: the tools its first request declares and, where
+/// the model has `exec`, those a script inside it can call, which Codex may
+/// leave out of the request.
+fn offered(model: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut run = Scripted::start("offered", model, |_| {
+        vec![exec("text(JSON.stringify(ALL_TOOLS.map(t => t.name)))")]
+    });
+    run.turn_ends(false);
+    let (_, bodies, _) = run.stop();
+    let mut direct = BTreeSet::new();
+    declared(&bodies[0]["tools"], "", &mut direct);
+    for item in bodies[0]["input"].as_array().unwrap() {
+        declared(&item["tools"], "", &mut direct);
+    }
+    let mut inside = BTreeSet::new();
+    if direct.contains("exec") {
+        let output = output(&bodies);
+        let names: Vec<String> = output
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|part| serde_json::from_str(part["text"].as_str()?).ok())
+            .unwrap_or_else(|| panic!("{model}: exec listed no tools: {output}"));
+        assert!(!names.is_empty(), "{model}: {output}");
+        inside.extend(names);
+    }
+    (direct, inside)
+}
+
+/// What the last request says the model's first call gave.
+fn output(bodies: &[Value]) -> Value {
+    let input = bodies.last().unwrap()["input"].as_array().unwrap();
+    input
+        .iter()
+        .find(|i| i["call_id"] == "call_0" && !i["output"].is_null())
+        .unwrap_or_else(|| panic!("the call gave no output: {input:#?}"))["output"]
+        .clone()
+}
+
+#[test]
+#[ignore = "needs the pinned Codex binary in MITZO_CODEX_BIN"]
+fn the_model_is_offered_no_tool_that_is_not_on_the_list() {
+    let in_band = format!("{IN_BAND_NAMESPACE}__{PROBE}");
+    let mut kept: BTreeSet<String> = OFFERED_TOOLS.iter().map(|t| t.to_string()).collect();
+    kept.insert(in_band.clone());
+    let mut all = BTreeSet::new();
+    for model in MODELS {
+        let (direct, inside) = offered(model);
+        // The session's own tools are offered to the model itself, in their
+        // namespace, and to no script.
+        assert!(direct.contains(&in_band), "{model}: {direct:?}");
+        let scripted: Vec<_> = inside.iter().filter(|t| t.contains(PROBE)).collect();
+        assert!(scripted.is_empty(), "{model}: exec has {scripted:?}");
+        let tools: BTreeSet<String> = direct.union(&inside).cloned().collect();
+        let extra: Vec<_> = tools.difference(&kept).collect();
+        assert!(extra.is_empty(), "{model} is also offered {extra:?}");
+        // What the plan is for: a list with nothing on it proves nothing.
+        assert!(tools.contains("exec_command"), "{model}: {tools:?}");
+        all.extend(tools);
+    }
+    let gone: Vec<_> = kept.difference(&all).collect();
+    assert!(gone.is_empty(), "no model is offered {gone:?} any more");
+}
+
+/// Longer than the 30 seconds after which Codex, left to its default, tells
+/// the model that a script is still running.
+const HOLD: Duration = Duration::from_secs(35);
+
+/// Holds one call for [`HOLD`], answers it, and gives what the model was told.
+fn held(name: &str, answer: Answer, script: impl FnOnce(&Session) -> Value) -> (Session, String) {
+    let mut run = Scripted::start(name, MODEL, |s| vec![script(s)]);
+    let call = run.asked();
+    run.holds_for(HOLD);
+    match answer {
+        Answer::Allow => run.allow(call),
+        Answer::Give => run.give(call),
+    }
+    .unwrap();
+    run.turn_ends(false);
+    let (session, bodies, _) = run.stop();
+    assert_eq!(bodies.len(), 2, "{name}: {bodies:#?}");
+    let told = output(&bodies).to_string();
+    (session, told)
+}
+
+/// How the owner's side answers a call.
+enum Answer {
+    Allow,
+    Give,
+}
+
+/// A script that adds the file `name`.
+fn patch(s: &Session, name: &str) -> String {
+    let file = s.dirs.work.join(name);
+    let text = format!(
+        "*** Begin Patch\n*** Add File: {}\n+x\n*** End Patch\n",
+        file.display()
+    );
+    nested("apply_patch", &text.into())
+}
+
+#[test]
+#[ignore = "needs the pinned Codex binary in MITZO_CODEX_BIN"]
+fn a_call_held_past_thirty_seconds_completes_as_the_model_made_it() {
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let (s, told) = held("held-command", Answer::Allow, |_| {
+                exec(&nested("exec_command", &json!({"cmd": "touch held"})))
+            });
+            assert!(s.dirs.work.join("held").exists(), "{told}");
+            assert!(told.contains("Script completed"), "{told}");
+        });
+        scope.spawn(|| {
+            let (s, told) = held("held-patch", Answer::Allow, |s| exec(&patch(s, "held")));
+            assert!(s.dirs.work.join("held").exists(), "{told}");
+            assert!(told.contains("Script completed"), "{told}");
+        });
+        scope.spawn(|| {
+            let (_, told) = held("held-in-band", Answer::Give, |_| {
+                json!({"type": "function_call", "name": PROBE, "namespace": IN_BAND_NAMESPACE,
+                    "arguments": "{\"note\": \"x\"}"})
+            });
+            assert!(told.contains("probe-answer"), "{told}");
+        });
+    });
+}
+
+#[test]
+#[ignore = "needs the pinned Codex binary in MITZO_CODEX_BIN"]
+fn a_call_codex_drops_is_withdrawn_before_the_turns_result() {
+    // A script that ends without waiting for its call. Codex keeps the
+    // approval open until the turn ends, and says that it dropped it only
+    // after the turn's result.
+    fn loose(call: String) -> Value {
+        let call = call.replace("text(await ", "(");
+        exec(&format!(
+            "{call}; await new Promise(d => setTimeout(d, 1500)); text(1)"
+        ))
+    }
+    let dropped = |name: &str, script: fn(&Session) -> Value| {
+        let mut run = Scripted::start(name, MODEL, |s| vec![script(s)]);
+        let call = run.asked();
+        run.turn_ends(false);
+        let gone = Event::Withdraw {
+            tool_call: call.clone(),
+            route: GateRoute::Permission,
+        };
+        assert!(run.seen.contains(&gone), "{}", run.why());
+        assert_eq!(run.allow(call.clone()), Err(SendError::Withdrawn(call)));
+        run.holds_for(Duration::from_secs(1));
+        let (s, ..) = run.stop();
+        assert!(!s.dirs.work.join("dropped").exists(), "{name}");
+    };
+    dropped("dropped-command", |_| {
+        loose(nested("exec_command", &json!({"cmd": "touch dropped"})))
+    });
+    dropped("dropped-patch", |s| loose(patch(s, "dropped")));
+
+    // An in-band call that an interrupt ends.
+    let mut run = Scripted::start("interrupted", MODEL, |_| {
+        vec![
+            json!({"type": "function_call", "name": PROBE, "namespace": IN_BAND_NAMESPACE,
+            "arguments": "{}"}),
+        ]
+    });
+    let call = run.asked();
+    let turn = run.input.clone();
+    run.adapter.send(Command::Interrupt { turn }).unwrap();
+    run.turn_ends(true);
+    let gone = Event::InBandCancelled { call: call.clone() };
+    assert!(run.seen.contains(&gone), "{}", run.why());
+    assert_eq!(
+        run.give(call.clone()),
+        Err(SendError::InBandCancelled(call))
+    );
+    run.stop();
+}
+
+#[test]
+#[ignore = "needs the pinned Codex binary in MITZO_CODEX_BIN"]
+fn a_script_that_may_run_for_a_day_does_not_delay_an_interrupt() {
+    // The command keeps the script waiting well past the end of this test.
+    let mut run = Scripted::start("slow", MODEL, |_| {
+        let slow = json!({"cmd": "echo $$ > pid; exec sleep 60", "yield_time_ms": 60_000});
+        vec![exec(&nested("exec_command", &slow))]
+    });
+    let call = run.asked();
+    run.allow(call).unwrap();
+    let pid = run.session.dirs.work.join("pid");
+    let deadline = Instant::now() + WAIT;
+    while !fs::read_to_string(&pid).is_ok_and(|p| p.ends_with('\n')) {
+        assert!(Instant::now() < deadline, "{}", run.why());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let turn = run.input.clone();
+    let at = Instant::now();
+    run.adapter.send(Command::Interrupt { turn }).unwrap();
+    run.turn_ends(true);
+    let took = at.elapsed();
+    // The command may still be running: the descriptor says that an interrupt
+    // is not relied on to end one. The kernel stops the instance, and
+    // containment, which this test has not, ends it; here the test does.
+    let id = fs::read_to_string(&pid).unwrap();
+    let killed = Cmd::new("/bin/kill")
+        .args(["-KILL", id.trim()])
+        .stderr(Stdio::null())
+        .status();
+    killed.unwrap();
+    run.stop();
+    assert!(took < Duration::from_secs(5), "{took:?}");
 }

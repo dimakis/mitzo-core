@@ -25,6 +25,7 @@ const PATHS = {
   needsYou: 'M4 4h16v16H4ZM4 14h5l2 3h2l2-3h5',
   chats: 'M4 4h16v12H9l-5 4Z',
   work: 'm4 6 2 2 4-4m3 2h7M4 14l2 2 4-4m3 2h7m-7 6h7',
+  agents: 'M8 4h8v6H8ZM4 16h6v5H4Zm10 0h6v5h-6ZM12 10v3M7 16v-3h10v3',
   panel: 'M3 4h18v16H3ZM9 4v16',
   panelLeft: 'M3 4h18v16H3ZM9 4v16m4-12 3 4-3 4',
   panelLeftClose: 'M3 4h18v16H3ZM9 4v16m7-12-3 4 3 4',

@@ -1,43 +1,27 @@
 // The chat list on a phone, as today's SessionList shows it. Chats that need
 // the owner come first, then the others by when he last wrote; closed chats
-// sit behind "Show closed" (docs/app.md section 4.4). Each row's state is the
-// kernel's, in words.
+// sit behind "Show closed" (docs/app.md section 4.4). A service's background
+// runs are not chats: the Pipelines tab lists them.
 
-import { memo, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Icon } from '../components/chat/Icon';
-import { activity, SessionStatus } from '../components/SessionStatus';
+import { SessionRow } from '../components/SessionRow';
 import { MitzoBrand } from '../components/shell';
 import { TabBar } from '../components/TabBar';
 import { streamText } from '../data/chat/describe';
-import { groupChats } from '../data/chat/lists';
-import { chatName, type ChatSession } from '../data/chat/model';
+import { groupChats, lastWritten } from '../data/chat/lists';
+import type { ChatSession } from '../data/chat/model';
 import { useChat } from '../data/chat/store';
 import { describeRefusal } from '../data/refusals';
 import { useSession } from '../data/store';
 import '../styles/chat-shared.css';
 import '../styles/chat-list.css';
 
-const SessionRow = memo(function SessionRow({ chat, now }: { chat: ChatSession; now: number }) {
-  const name = chatName(chat);
-  const state = activity(chat);
-  return (
-    <Link
-      to={`/chats/${encodeURIComponent(chat.view.session)}`}
-      className="session-item"
-      data-activity={state}
-      aria-label={`Open ${name}`}
-    >
-      {state === 'working' && (
-        <span className="session-status-dot" role="status" aria-label="Session active" />
-      )}
-      <div className="session-item-content">
-        <div className="session-item-summary">{name}</div>
-        <SessionStatus chat={chat} now={now} />
-      </div>
-    </Link>
-  );
-});
+function ChatRow({ chat, now }: { chat: ChatSession; now: number }) {
+  const to = `/chats/${encodeURIComponent(chat.view.session)}`;
+  return <SessionRow chat={chat} now={now} to={to} at={lastWritten(chat)} />;
+}
 
 export function Chats() {
   const sessions = useChat((s) => s.sessions);
@@ -79,6 +63,7 @@ export function Chats() {
                   Signed in as {auth.device} until {new Date(auth.expiresAt).toLocaleString()}.
                 </p>
               )}
+              <Link to="/accounts">Accounts and usage</Link>
               <Link to="/devices">Devices</Link>
               <button type="button" onClick={() => void signOut()}>
                 Sign out
@@ -104,7 +89,7 @@ export function Chats() {
             <p className="conversation-list-caption">Needs you</p>
             <div className="session-list">
               {groups.needsYou.map((c) => (
-                <SessionRow key={c.view.session} chat={c} now={now} />
+                <ChatRow key={c.view.session} chat={c} now={now} />
               ))}
             </div>
           </section>
@@ -114,7 +99,7 @@ export function Chats() {
             <p className="conversation-list-caption">Recent conversations</p>
             <div className="session-list">
               {groups.others.map((c) => (
-                <SessionRow key={c.view.session} chat={c} now={now} />
+                <ChatRow key={c.view.session} chat={c} now={now} />
               ))}
             </div>
           </section>
@@ -130,7 +115,7 @@ export function Chats() {
               <p className="conversation-list-caption">Closed</p>
               <div className="session-list">
                 {groups.closed.map((c) => (
-                  <SessionRow key={c.view.session} chat={c} now={now} />
+                  <ChatRow key={c.view.session} chat={c} now={now} />
                 ))}
               </div>
             </section>

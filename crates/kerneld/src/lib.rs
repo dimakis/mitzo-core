@@ -12,6 +12,7 @@
 //! - [`source`]: the events as the hub reads them.
 //! - [`convert`]: wire commands to the kernel's, and answers back.
 //! - [`nolauncher`]: the backend of this build, which launches nothing.
+//! - [`relay_host`]: the kernel as the host each session's relay asks.
 //! - `providers`: the connections that carry provider operations.
 
 pub mod admin;
@@ -22,6 +23,7 @@ pub mod daemon;
 pub mod events;
 pub mod nolauncher;
 mod providers;
+pub mod relay_host;
 pub mod session;
 pub mod sink;
 pub mod source;

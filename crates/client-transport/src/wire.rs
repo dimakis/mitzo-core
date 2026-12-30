@@ -303,23 +303,25 @@ pub enum Command {
         /// The `restart` grant.
         restart: bool,
     },
-    /// A mode change.
+    /// A mode change. It names the policy revision, not the session
+    /// revision (kernel note revision 23).
     #[serde(rename = "session.set_mode")]
     SetMode {
         /// The session.
         session: SessionId,
-        /// The revision expected.
-        expect: u64,
+        /// The policy revision expected.
+        expect_policy: u64,
         /// The new mode.
         mode: Mode,
     },
-    /// A change to the named-tool overrides; the full new list.
+    /// A change to the named-tool overrides; the full new list. It names
+    /// the policy revision, as a mode change does.
     #[serde(rename = "session.set_overrides")]
     SetOverrides {
         /// The session.
         session: SessionId,
-        /// The revision expected.
-        expect: u64,
+        /// The policy revision expected.
+        expect_policy: u64,
         /// The tools.
         tools: Vec<String>,
     },
@@ -331,13 +333,12 @@ pub enum Command {
         /// The revision expected.
         expect: u64,
     },
-    /// Revoke the session's grant.
+    /// Revoke the session's grant. It names only the session (kernel note
+    /// revision 23).
     #[serde(rename = "session.revoke")]
     Revoke {
         /// The session.
         session: SessionId,
-        /// The revision expected.
-        expect: u64,
     },
     /// Restart the instance.
     #[serde(rename = "session.restart")]
@@ -1115,7 +1116,11 @@ mod tests {
             json!({"method": "session.close", "session": "s-1", "expect": 3}),
             json!({"method": "session.close", "session": "1", "expect": 3, "x": 1}),
             json!({"method": "session.close", "session": "1", "expect": -1}),
-            json!({"method": "session.set_overrides", "session": "1", "expect": 1, "tools": ["a", "a"]}),
+            json!({"method": "session.set_overrides", "session": "1", "expect_policy": 1, "tools": ["a", "a"]}),
+            json!({"method": "session.set_overrides", "session": "1", "expect": 1, "tools": ["a"]}),
+            json!({"method": "session.set_mode", "session": "1", "expect": 1, "mode": "ask"}),
+            json!({"method": "session.set_mode", "session": "1", "mode": "ask"}),
+            json!({"method": "session.revoke", "session": "1", "expect": 1}),
             json!({"method": "nope"}),
         ] {
             assert!(parse(c.clone()).is_err(), "{c}");

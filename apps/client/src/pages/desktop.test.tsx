@@ -134,6 +134,9 @@ describe('in a wide window', () => {
     expect(window.location.pathname).toBe('/work');
     expect(current(await nav())).toEqual(['Work']);
     expect(screen.queryByRole('region', { name: 'Conversations' })).toBeNull();
+    await userEvent.click(within(await nav()).getByRole('link', { name: 'Pipelines' }));
+    expect(window.location.pathname).toBe('/pipelines');
+    expect(current(await nav())).toEqual(['Pipelines']);
   });
 
   it('the navigation counts what needs the owner', async () => {

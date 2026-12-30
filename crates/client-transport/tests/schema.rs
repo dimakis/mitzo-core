@@ -13,7 +13,9 @@ use mitzo_client_transport::wire::{
     SessionConfig, StartKind,
 };
 use mitzo_kernel::admission::{Command as K, Refusal};
-use mitzo_kernel::ids::{InstanceNo, SessionId as KSession, SessionRevision, ToolName};
+use mitzo_kernel::ids::{
+    InstanceNo, PolicyRevision, SessionId as KSession, SessionRevision, ToolName,
+};
 use mitzo_kernel::op::{ApprovalId as KApproval, OpId as KOp};
 use serde_json::{Value, json};
 
@@ -82,22 +84,19 @@ fn kernel_commands() -> Vec<K> {
         },
         K::SetMode {
             session: s,
-            expect: r,
+            expect_policy: PolicyRevision(2),
             mode: mitzo_kernel::record::Mode::Ask,
         },
         K::SetOverrides {
             session: s,
-            expect: r,
+            expect_policy: PolicyRevision(2),
             tools: [ToolName::new("t")].into(),
         },
         K::Close {
             session: s,
             expect: r,
         },
-        K::Revoke {
-            session: s,
-            expect: r,
-        },
+        K::Revoke { session: s },
         K::Restart {
             session: s,
             expect: Some(r),
@@ -250,22 +249,19 @@ fn wire_commands() -> Vec<Command> {
         },
         Command::SetMode {
             session: s,
-            expect: 2,
+            expect_policy: 2,
             mode: Mode::Ask,
         },
         Command::SetOverrides {
             session: s,
-            expect: 2,
+            expect_policy: 2,
             tools: vec!["t".into()],
         },
         Command::Close {
             session: s,
             expect: 2,
         },
-        Command::Revoke {
-            session: s,
-            expect: 2,
-        },
+        Command::Revoke { session: s },
         Command::Restart {
             session: s,
             expect: Some(2),

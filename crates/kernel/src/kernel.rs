@@ -761,9 +761,11 @@ impl<S: Storage> Kernel<S> {
             if env.command.expected().is_some_and(|e| e != s.revision) {
                 return Err(Refusal::Stale);
             }
-            // Revision 21: a submit or a steer may name the policy revision
-            // it was decided under; a mode or override change since makes it
-            // stale, though the session revision did not move.
+            // A change of mode or of the overrides names the policy revision
+            // (revision 23), and a submit or a steer may (revision 21). A
+            // policy change since makes it stale, though the session revision
+            // did not move; a turn does not. A revocation names neither, so
+            // only the store generation above can make it stale.
             if env.command.expected_policy().is_some_and(|p| p != s.policy) {
                 return Err(Refusal::Stale);
             }
@@ -1707,6 +1709,7 @@ impl<S: Storage> Kernel<S> {
         let label = s.account.clone();
         let model = s.model.clone();
         let write_roots = s.write_roots.clone();
+        let instructions = s.instructions;
         let manifest = self.cfg.manifests.get(&s.harness).cloned();
         let view_kind = self.accounts.get(&label).map(|a| a.kind.clone());
         // Version 1 relays serve one profile, the model account. The
@@ -1779,8 +1782,14 @@ impl<S: Storage> Kernel<S> {
         // (the one write path), and the blocks are dropped here unpassed.
         match self.commit(records, now) {
             Ok(_) => {
-                self.backend
-                    .launch(session, instance, params, &blocks, &write_roots);
+                self.backend.launch(
+                    session,
+                    instance,
+                    params,
+                    &blocks,
+                    &write_roots,
+                    instructions,
+                );
                 Ok(())
             }
             Err(Refusal::StorageFailed) => Err(Refusal::StorageFailed),

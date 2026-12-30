@@ -231,18 +231,18 @@ fn control_route(r: policy::Route) -> control::Route {
     }
 }
 
-/// What the host is told became of a forwarded request.
+/// What the host is told of a request whose credential the upstream refused.
+fn refused_outcome(status: u16) -> Option<control::Outcome> {
+    UpstreamRefusal::from_status(status).map(|reason| control::Outcome::UpstreamRefused {
+        reason,
+        upstream_status: status,
+        reset_at: None,
+    })
+}
+
+/// What the host is told became of any other forwarded request.
 fn report_outcome(fwd: &upstream::Forwarded) -> control::Outcome {
     use control::Outcome as C;
-    if let Some(s) = fwd.upstream_status
-        && let Some(reason) = UpstreamRefusal::from_status(s)
-    {
-        return C::UpstreamRefused {
-            reason,
-            upstream_status: s,
-            reset_at: None,
-        };
-    }
     match (fwd.outcome, fwd.upstream_status) {
         (Outcome::Forwarded, Some(s)) => C::Completed { upstream_status: s },
         (Outcome::UpstreamTimeout, _) => C::UpstreamTimeout,
@@ -509,6 +509,9 @@ impl RelayHandle {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        // The final report waits for asks in progress, and an ask may be
+        // waiting for a host that is itself waiting for this relay to stop.
+        self.shared.config.host.0.closing();
         self.shared.finish();
     }
 }
@@ -800,6 +803,7 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
         return rec;
     }
 
+    let mut reported = false;
     let fwd = upstream::forward(
         sock,
         &head,
@@ -809,9 +813,21 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
         &cfg.credential,
         limits,
         started,
+        // A refused credential is reported before the agent sees any of the
+        // refusal. The agent ends its turn on it, and the session may then
+        // stop, and this relay with it: a report made after the response
+        // could come after the final report, and be lost.
+        |status| {
+            if let Some(outcome) = refused_outcome(status) {
+                shared.report(id, outcome);
+                reported = true;
+            }
+        },
     );
     rec.upstream_status = fwd.upstream_status;
-    shared.report(id, report_outcome(&fwd));
+    if !reported {
+        shared.report(id, report_outcome(&fwd));
+    }
     if fwd.response_bytes == 0 && fwd.outcome != Outcome::Forwarded {
         // Nothing reached the agent yet, so it can still get a clean refusal.
         refuse(p, sock, &mut rec, fwd.status_to_agent, fwd.outcome);

@@ -20,6 +20,7 @@ const SCREENS: { label: string; icon: IconName; to: string; paths: RegExp }[] = 
   { label: 'Needs you', icon: 'needsYou', to: '/needs-you', paths: /^\/needs-you$/ },
   { label: 'Chats', icon: 'chats', to: '/', paths: /^\/($|new$|chats\/)/ },
   { label: 'Work', icon: 'work', to: '/work', paths: /^\/work($|\/)/ },
+  { label: 'Pipelines', icon: 'agents', to: '/pipelines', paths: /^\/pipelines($|\/)/ },
 ];
 
 function DesktopNav() {

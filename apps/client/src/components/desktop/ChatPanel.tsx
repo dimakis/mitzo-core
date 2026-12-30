@@ -5,7 +5,7 @@
 
 import { memo, useMemo, useState } from 'react';
 import { Link, useMatch } from 'react-router-dom';
-import { groupChats } from '../../data/chat/lists';
+import { groupChats, lastWritten } from '../../data/chat/lists';
 import { chatName, type ChatSession } from '../../data/chat/model';
 import { useChat } from '../../data/chat/store';
 import { Icon } from '../chat/Icon';
@@ -31,7 +31,7 @@ const ChatRow = memo(function ChatRow({
       >
         <span className="session-panel-item-text">
           <span className="session-panel-item-summary">{chatName(chat)}</span>
-          <SessionStatus chat={chat} now={now} />
+          <SessionStatus chat={chat} now={now} at={lastWritten(chat)} />
         </span>
       </Link>
     </div>

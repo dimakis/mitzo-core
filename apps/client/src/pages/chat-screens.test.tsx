@@ -584,7 +584,7 @@ describe("the chat's mode, in its header", () => {
     expect(commands[0].command).toEqual({
       method: 'session.set_mode',
       session: '1',
-      expect: 2,
+      expect_policy: 1,
       mode: 'auto',
     });
     // Admitted is not changed: the header and the settings still show the kernel's mode.

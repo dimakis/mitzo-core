@@ -4,12 +4,13 @@
 //! and a fold stored part-way and continued giving the same list.
 
 use mitzo_client_events::event::{
-    BudgetCount, BudgetDay, BudgetRefusal, BudgetRefused, BudgetSession, BudgetUnit, DenyReason,
-    DispatchTarget, EffectClass, Event, GrantRevoked, KernelSelfTest, Locality, Mode,
-    OpAwaitingApproval, OpDenied, OpDispatching, OpFailed, OpKind, OpOutcomeUnknown, OpProposed,
-    OpRef, RelayUpstreamRefused, ResultMeta, RevokeCause, SessionModeChanged, SessionOpen,
-    SessionOpening, SessionRecoveryReleased, SessionUnavailable, StartKind, StorageThreshold,
-    TurnEndReason, TurnEnded, TurnStarted, UnavailableReason, UnknownReason, UpstreamRefusal,
+    BudgetCount, BudgetDay, BudgetRefusal, BudgetRefused, BudgetSession, BudgetUnit,
+    CredentialProfile, DenyReason, DispatchTarget, EffectClass, Event, GrantRevoked,
+    KernelSelfTest, Locality, Mode, OpAwaitingApproval, OpDenied, OpDispatching, OpFailed, OpKind,
+    OpOutcomeUnknown, OpProposed, OpRef, RelayCredentialIssued, RelayUpstreamRefused, ResultMeta,
+    RevokeCause, SessionModeChanged, SessionOpen, SessionOpening, SessionRecoveryReleased,
+    SessionUnavailable, StartKind, StorageThreshold, TurnEndReason, TurnEnded, TurnStarted,
+    UnavailableReason, UnknownReason, UpstreamRefusal,
 };
 use mitzo_client_events::fake::FakeSource;
 use mitzo_client_events::{
@@ -302,8 +303,11 @@ fn fixtures() -> Vec<(ItemKind, Log)> {
 fn completed(command: &Value, needs: &[String]) -> Value {
     let mut c = command.clone();
     for n in needs {
-        assert_eq!(n, "value", "the only member an owner chooses here");
-        c[n] = json!(500);
+        c[n] = match n.as_str() {
+            "value" => json!(500),
+            "account" => json!("other"),
+            other => panic!("{other} is not a member an owner chooses here"),
+        };
     }
     c
 }
@@ -549,6 +553,65 @@ fn what_clears_each_session_row() {
         })],
     );
     assert!(l.items().is_empty());
+}
+
+/// Each reason a provider refuses a session's requests has its own steps:
+/// signing in again only where that is what helps, and another account
+/// always. The account is that of the newest launch.
+#[test]
+fn a_provider_refusal_names_its_account_and_offers_what_helps() {
+    let issued = |label: &str, profile| {
+        Event::RelayCredentialIssued(RelayCredentialIssued {
+            label: label.into(),
+            kind: "anthropic-oauth".into(),
+            profile,
+            expiry: None,
+            reenrolment: false,
+        })
+    };
+    for (reason, outside) in [
+        (UpstreamRefusal::CredentialRefused, Some("sign_in_again")),
+        (UpstreamRefusal::CredentialExpired, Some("sign_in_again")),
+        (UpstreamRefusal::PermissionRefused, None),
+        (UpstreamRefusal::LimitReached, Some("wait_for_reset")),
+    ] {
+        let l = Log::new();
+        l.open(1, 1);
+        l.session(
+            1,
+            vec![
+                issued("first", CredentialProfile::Model),
+                issued("second", CredentialProfile::Model),
+                Event::RelayUpstreamRefused(RelayUpstreamRefused {
+                    reason,
+                    resets_at: None,
+                }),
+            ],
+        );
+        let items = l.items();
+        assert_eq!(items.len(), 1, "{items:#?}");
+        let item = &items[0];
+        assert_eq!(item.detail["account"], "second");
+        let said: Vec<&str> = item
+            .resolve
+            .iter()
+            .filter_map(|r| match r {
+                Resolve::Outside { action, .. } => Some(action.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, Vec::from_iter(outside), "{reason:?}");
+        let expect = item.session_revision;
+        assert!(
+            item.resolve.contains(&Resolve::Command {
+                command: json!({
+                    "method": "session.restart", "session": "1", "expect": expect, "start": "fresh",
+                }),
+                needs: vec!["account".into()],
+            }),
+            "{reason:?}: {item:#?}"
+        );
+    }
 }
 
 #[test]

@@ -194,7 +194,7 @@
         },
         "policy_revision": {
           "$ref": "common.schema.json#/$defs/u64",
-          "description": "What a submit or a steer may name as expect_policy."
+          "description": "What a change of mode or of the overrides must name as expect_policy, and a submit or a steer may."
         },
         "mode": {
           "$ref": "common.schema.json#/$defs/mode"
