@@ -1,7 +1,7 @@
 # Mitzo kernel, version 1: scope and lifecycle
 
 **Public copy of kernel design note revision 24 (accepted). Pinned to
-the private source at commit PENDINGPIN. Normative where it states rules.**
+the private source at commit 62f2301a. Normative where it states rules.**
 
 The kernel design note is written and reviewed in the owner's private
 workspace. The owner accepted revision 24 on 2026-12-30 (decision
