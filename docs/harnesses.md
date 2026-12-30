@@ -1871,8 +1871,10 @@ Beyond the experiments of section 4.10:
 - The captures ran with no sandbox profile, against a stub that answers
   at once. Timing results (the steer race, the 95-second holds) are
   observations on that set-up.
-- Under the kernel's containment profile with Codex as the program, only
-  T1a has run (section 4.10): one session shape, against the stub, with
-  no relay, and with the profile rendered by the experiment's driver
-  rather than by `Containment::launch`. No admission suite has run on
-  Codex.
+- Under the kernel's containment profile with Codex as the program, two
+  things have run, both against a stub. T1a (section 4.10) ran one session
+  shape with no relay, and its profile was rendered by the experiment's
+  driver. Admission suites 4 to 6 ran through the relay and
+  `Containment::launch`, but from a branch [suites]. On main no admission
+  suite can run on Codex yet (section 6), and no other suite has run on
+  it at all.
