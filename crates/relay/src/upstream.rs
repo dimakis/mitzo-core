@@ -14,6 +14,10 @@ use zeroize::Zeroizing;
 /// The provider's OAuth beta flag, added for [`CredentialKind::AnthropicOauth`].
 pub const OAUTH_BETA: &str = "oauth-2025-04-20";
 
+/// Most of an error answer the relay holds, head and body together. A larger
+/// one does not reach the agent.
+const MAX_HELD_ANSWER: usize = 64 * 1024;
+
 /// Whether an agent header is dropped here: the relay consumes it, or (for
 /// `anthropic-beta`) sends it again itself, merged. The server has already
 /// refused any header the policy does not allow.
@@ -263,9 +267,11 @@ fn parse_status(head: &[u8]) -> Option<u16> {
     std::str::from_utf8(code).ok()?.parse().ok()
 }
 
-/// Forward one request and stream the response to the agent. `on_status` is
-/// called with the upstream's status before any of the response goes to the
-/// agent, and not at all if there is no response to stream.
+/// Forward one request and stream the response to the agent. A response that
+/// is not a success is held first, and the agent gets none of it unless it is
+/// shown not to quote the credential (crate policy, section 3c). `on_status`
+/// is called with the upstream's status before anything goes to the agent, and
+/// not at all if there is no response to pass on.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn forward(
     agent: &mut dyn Write,
@@ -287,8 +293,26 @@ pub(crate) fn forward(
     if let Some(refused) = opened.redirect_refused() {
         return refused;
     }
-    on_status(opened.status);
-    stream_response(agent, opened, limits, deadline)
+    let status = opened.status;
+    on_status(status);
+    if (200..300).contains(&status) {
+        return stream_response(agent, opened, limits, deadline);
+    }
+    if status == 401 {
+        return unsent(status, Some(status), Outcome::CredentialRefused);
+    }
+    match opened.hold(cred, limits, deadline) {
+        Err(why) => unsent(status, Some(status), why),
+        Ok(answer) => match agent.write_all(&answer).and_then(|_| agent.flush()) {
+            Err(_) => unsent(status, Some(status), Outcome::ClientError),
+            Ok(()) => Forwarded {
+                status_to_agent: status,
+                upstream_status: Some(status),
+                response_bytes: answer.len() as u64,
+                outcome: Outcome::Forwarded,
+            },
+        },
+    }
 }
 
 /// Send a request head the caller built (it may contain the credential, so
@@ -325,6 +349,15 @@ pub(crate) fn unsent(
     }
 }
 
+/// How the body of a held answer ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// When the connection closes.
+    ToEnd,
+    Length(usize),
+    Chunked,
+}
+
 /// A response whose head has been read and of which the agent has been sent
 /// nothing.
 pub(crate) struct Opened {
@@ -355,6 +388,104 @@ impl Opened {
             .map(|(_, v)| v.trim().to_string())
             .filter(|v| v.bytes().all(|b| (0x20..=0x7e).contains(&b)))
             .collect()
+    }
+
+    /// How the body of an answer to be held is framed, or `None` if the relay
+    /// cannot read the head or the body as they stand. Stricter than
+    /// [`Self::header`], which skips a line it cannot read: such a line could
+    /// name a coding.
+    fn held_framing(&self) -> Option<Held> {
+        let head = std::str::from_utf8(&self.pending[..self.head_end]).ok()?;
+        let mut framing = Held::ToEnd;
+        for line in head.strip_suffix("\r\n\r\n")?.split("\r\n").skip(1) {
+            let (name, value) = line.split_once(':')?;
+            if name.is_empty()
+                || !name.bytes().all(|b| b.is_ascii_graphic())
+                || value.contains(['\r', '\n', '\0'])
+            {
+                return None;
+            }
+            let value = value.trim();
+            let next = match name.to_ascii_lowercase().as_str() {
+                "content-encoding" if value.eq_ignore_ascii_case("identity") => continue,
+                "content-encoding" => return None,
+                "transfer-encoding" if value.eq_ignore_ascii_case("chunked") => Held::Chunked,
+                "transfer-encoding" => return None,
+                "content-length" if value.bytes().all(|b| b.is_ascii_digit()) => {
+                    Held::Length(value.parse().ok()?)
+                }
+                "content-length" => return None,
+                _ => continue,
+            };
+            // Two framings, or one said twice, leave the end in doubt.
+            if framing != Held::ToEnd {
+                return None;
+            }
+            framing = next;
+        }
+        Some(framing)
+    }
+
+    /// The whole answer, byte for byte as the upstream sent it, if it is
+    /// shown not to quote the credential; otherwise why it is withheld.
+    fn hold(
+        mut self,
+        cred: &Credential,
+        limits: &Limits,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, Outcome> {
+        const WITHHELD: Outcome = Outcome::AnswerWithheld;
+        let framing = self.held_framing().ok_or(WITHHELD)?;
+        let most = limits.max_response_bytes.min(MAX_HELD_ANSWER as u64) as usize;
+        let mut answer = std::mem::take(&mut self.pending);
+        let mut buf = vec![0u8; 16 * 1024];
+        // The body with its transfer coding removed, which a quote split over
+        // two chunks shows up in.
+        let mut plain = None;
+        let mut ended = false;
+        loop {
+            if answer.len() > most {
+                return Err(WITHHELD);
+            }
+            let wire = &answer[self.head_end..];
+            let whole = match framing {
+                Held::Length(n) if wire.len() > n => return Err(WITHHELD),
+                Held::Length(n) => wire.len() == n,
+                Held::ToEnd => ended,
+                Held::Chunked => {
+                    // The last chunk and its trailers end in an empty line.
+                    if wire.ends_with(b"\r\n\r\n") {
+                        let mut rest = wire;
+                        plain = http::read_body(&mut rest, http::Framing::Chunked, most)
+                            .ok()
+                            .filter(|_| rest.is_empty());
+                    }
+                    plain.is_some()
+                }
+            };
+            if whole {
+                break;
+            }
+            if ended {
+                return Err(WITHHELD);
+            }
+            match read_until(
+                &mut self.tls,
+                &mut buf,
+                deadline,
+                limits.upstream_idle_timeout,
+            ) {
+                Ok(0) => ended = true,
+                Ok(n) => answer.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => ended = true,
+                Err(e) if is_timeout(&e) => return Err(Outcome::UpstreamTimeout),
+                Err(_) => return Err(Outcome::UpstreamError),
+            }
+        }
+        if cred.quoted_in(&answer) || plain.is_some_and(|p| cred.quoted_in(&p)) {
+            return Err(WITHHELD);
+        }
+        Ok(answer)
     }
 
     /// The whole body, for a response the relay reads itself: at most
