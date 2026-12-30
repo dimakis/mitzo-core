@@ -290,6 +290,9 @@ export function createOpenStore(deps: OpenDeps = {}) {
         }
         const c = a.choice;
         envelope = {
+          // A bare UUID, as every command of this client has: the gateway
+          // tells the chats opened here by it (`opened_in_app` in
+          // apps/gateway/src/chats.rs), and never lists them as runs.
           id: newId(),
           owner: kernel.owner,
           generation: kernel.generation,

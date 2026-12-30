@@ -162,7 +162,10 @@ pub use fold::{Fold, Item, ItemGroup, ItemKind, Resolve};
 /// 4: each chat also carries where its turns start; a format-3 index is
 /// read again from the start, its chats carried over, so that every turn
 /// still in the log is found.
-pub const FORMAT: i32 = 4;
+/// 5: each chat also carries what says whether it is a background run
+/// (who opened it, who wrote first) and its last activity; a format-4 index
+/// is read again from the start, its chats carried over.
+pub const FORMAT: i32 = 5;
 
 /// The kernel source's code before the index's first read.
 pub const NOT_STARTED: &str = "not_started";
@@ -857,8 +860,9 @@ struct Follower {
     push: Arc<dyn Push>,
     /// The approvals notified and not yet withdrawn.
     notified: BTreeSet<String>,
-    /// A chat was named since the last write: written at once, since its
-    /// first input may later be rotated out of the log.
+    /// Something the log gives once (a chat's opening or its first input)
+    /// was read since the last write: written at once, since it may later be
+    /// rotated out of the log.
     names_unsaved: bool,
 }
 
