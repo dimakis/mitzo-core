@@ -137,9 +137,20 @@ impl Relay {
     /// The log once it holds `n` records, or after five seconds: a record is
     /// written after its response has gone.
     fn records(&self, n: usize) -> Vec<AccessRecord> {
+        self.records_of(n, |_| true)
+    }
+
+    /// The records of the client's own requests, once there are `n`: without
+    /// those of the relay's questions about a node.
+    fn client_records(&self, n: usize) -> Vec<AccessRecord> {
+        self.records_of(n, |r| r.path != "api:node-repository")
+    }
+
+    fn records_of(&self, n: usize, wanted: impl Fn(&AccessRecord) -> bool) -> Vec<AccessRecord> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let records = self.log.records();
+            let mut records = self.log.records();
+            records.retain(&wanted);
             if records.len() >= n || Instant::now() >= deadline {
                 return records;
             }
@@ -240,10 +251,9 @@ fn every_route_and_document_of_the_profile_was_recorded() {
         relay.raw(&wire(r, &fixture["header_names"]));
     }
     let used: BTreeSet<&str> = relay
-        .records(requests.len())
+        .client_records(requests.len())
         .iter()
         .map(|r| r.path)
-        .filter(|p| *p != "api:node-repository")
         .collect();
     let listed = github_api::profile_labels();
     let unique: BTreeSet<&str> = listed.iter().copied().collect();
