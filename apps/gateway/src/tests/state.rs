@@ -10,8 +10,8 @@ use std::sync::atomic::AtomicBool;
 use mitzo_client_events::event::{InputContent, TurnStarted};
 use mitzo_client_events::{Cursor, LoggedEvent, Name, Origin, Position, TurnId};
 use mitzo_client_transport::state::{
-    AccountStateName, AccountView, CapabilitiesView, InstallationView, ManifestView, PendingView,
-    SessionStateName, SessionView, StateAnswer,
+    AccountStateName, AccountView, AddedBy, CapabilitiesView, InstallationView, ManifestView,
+    PendingView, SessionStateName, SessionView, StateAnswer,
 };
 use mitzo_client_transport::wire::{Mode as WireMode, ReadRefusalCode};
 
@@ -76,14 +76,19 @@ pub(super) fn answer(
             reserve_free: 1 << 30,
             grants_all: vec![],
         }),
-        StateRequest::Accounts => StateAnswer::Accounts(vec![AccountView {
-            label: "work".into(),
-            kind: "claude-oauth".into(),
-            state: AccountStateName::Usable,
-            reason: None,
-            expiry: None,
-            renews: false,
-        }]),
+        StateRequest::Accounts => StateAnswer::Accounts {
+            accounts: vec![AccountView {
+                label: "work".into(),
+                kind: "claude-oauth".into(),
+                state: AccountStateName::Usable,
+                reason: None,
+                expiry: None,
+                renews: false,
+                added_at: Some(1_798_000_000_000),
+                added_by: Some(AddedBy::Client),
+            }],
+            refreshed: true,
+        },
         StateRequest::Manifests => StateAnswer::Manifests(vec![ManifestView {
             harness: "claude-code".into(),
             capabilities: CapabilitiesView {

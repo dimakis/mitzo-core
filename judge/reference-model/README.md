@@ -421,7 +421,7 @@ the values that only a pending row of the relay's writes can write.
 ## Readings
 
 Revisions 20 and 21 settled the questions this model had left open against
-revision 19. The model follows revision 23, which the public copy holds, for
+revision 19. The model follows the contract as it stood at revision 23, for
 every part it has. Revision 22 changed only the relay: its writes (kind R),
 of which the model has the part said under "Row IDs", and the renewal of its
 credentials, which the relay's and the kernel's own tests cover (`RENEW`).
