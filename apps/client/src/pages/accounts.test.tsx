@@ -116,7 +116,7 @@ beforeEach(() => {
 });
 
 beforeAll(async () => {
-  await Promise.all([import('./Accounts'), import('./NeedsYou'), import('./Chats')]);
+  await Promise.all([import('./Accounts'), import('./NeedsYou'), import('./Chats'), import('./More')]);
 });
 
 afterEach(() => {
@@ -290,7 +290,10 @@ describe('the accounts screen', () => {
     await within(await today()).findByText('1,234 model requests');
     await userEvent.click(screen.getByRole('link', { name: 'More' }));
     await screen.findByRole('heading', { name: 'More' });
-    expect(useAccounts.getState().day).toEqual({ value: null, refusal: null });
+    // The screen left clears its reads just after the next one shows.
+    await vi.waitFor(() =>
+      expect(useAccounts.getState().day).toEqual({ value: null, refusal: null }),
+    );
   });
 });
 

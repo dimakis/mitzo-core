@@ -83,7 +83,7 @@ beforeEach(() => {
 });
 
 beforeAll(async () => {
-  await import('./Devices');
+  await Promise.all([import('./Devices'), import('./More')]);
 });
 
 afterEach(() => {

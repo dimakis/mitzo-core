@@ -103,7 +103,7 @@ beforeEach(() => {
 
 beforeAll(async () => {
   // Load the lazily loaded screens once, so no test waits on their first transform.
-  await Promise.all([import('./Pipelines'), import('./Run'), import('./Chats'), import('./Chat')]);
+  await Promise.all([import('./Pipelines'), import('./Run'), import('./Chats'), import('./Chat'), import('./More')]);
 });
 
 afterEach(() => {
