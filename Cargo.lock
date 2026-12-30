@@ -813,6 +813,7 @@ dependencies = [
  "libc",
  "mitzo-claude-adapter",
  "mitzo-claude-protocol",
+ "mitzo-codex-adapter",
  "mitzo-crypto-provider",
  "mitzo-harness",
  "mitzo-relay",

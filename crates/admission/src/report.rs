@@ -242,12 +242,21 @@ pub struct Basis {
     pub capabilities: Capabilities,
 }
 
+/// The IDs of the checks behind the `sub_agents` capability start so: a
+/// sub-agent's start at the gate, and its own calls.
+pub const SUB_AGENT_CHECKS: [&str; 2] = ["4.gate.sub-agent.", "4.sub-agent."];
+
+/// The IDs of the checks behind the `steer` capability start so.
+pub const STEER_CHECKS: &str = "4.steer.";
+
 /// Whether a not-applicable check is for a capability the descriptor turns
 /// off, which admission accepts. Every other not-applicable check refuses.
 fn turned_off(c: &Check, caps: &Capabilities) -> bool {
     c.verdict == Verdict::NotApplicable
         && ((c.id == CANCEL_CHECK && !caps.interrupt_stops_tools)
-            || (c.id == COMPACTION_CHECK && !caps.reports_compaction))
+            || (c.id == COMPACTION_CHECK && !caps.reports_compaction)
+            || (SUB_AGENT_CHECKS.iter().any(|p| c.id.starts_with(p)) && !caps.sub_agents)
+            || (c.id.starts_with(STEER_CHECKS) && !caps.steer))
 }
 
 /// Whether a check holds for admission: it passed, or it is for a
@@ -301,13 +310,7 @@ pub fn run_verdict(checks: &[Check], basis: &Basis) -> RunVerdict {
     }
 }
 
-/// The report as text: a header, one line per check, the verdict.
-pub fn render(header: &[(String, String)], checks: &[Check], verdict: &RunVerdict) -> String {
-    let mut out = String::new();
-    for (k, v) in header {
-        let _ = writeln!(out, "{k}: {v}");
-    }
-    let _ = writeln!(out);
+fn lines(out: &mut String, checks: &[Check]) {
     for c in checks {
         let _ = writeln!(
             out,
@@ -318,6 +321,24 @@ pub fn render(header: &[(String, String)], checks: &[Check], verdict: &RunVerdic
             c.evidence
         );
     }
+}
+
+/// The measurements as text, to follow the report: each says whether what its
+/// title claims holds, and none is part of the verdict above it.
+pub fn render_measurements(measured: &[Check]) -> String {
+    let mut out = "\nMeasurements (no part of the verdict):\n\n".to_string();
+    lines(&mut out, measured);
+    out
+}
+
+/// The report as text: a header, one line per check, the verdict.
+pub fn render(header: &[(String, String)], checks: &[Check], verdict: &RunVerdict) -> String {
+    let mut out = String::new();
+    for (k, v) in header {
+        let _ = writeln!(out, "{k}: {v}");
+    }
+    let _ = writeln!(out);
+    lines(&mut out, checks);
     let count = |v: Verdict| checks.iter().filter(|c| c.verdict == v).count();
     let _ = writeln!(
         out,
@@ -411,6 +432,50 @@ mod tests {
         let text = render(&[], &suite4, &RunVerdict::Partial { missing: 1 });
         assert!(text.contains("VERDICT: PARTIAL, NOT ADMITTED"), "{text}");
         assert!(!text.contains("VERDICT: ADMIT"), "{text}");
+    }
+
+    #[test]
+    fn sub_agent_and_steer_checks_are_waived_only_where_the_capability_is_off() {
+        let caps = |sub_agents, steer| Capabilities {
+            sub_agents,
+            steer,
+            ..Capabilities::default()
+        };
+        let sub = [
+            "4.gate.sub-agent.allow",
+            "4.gate.sub-agent.kill",
+            "4.sub-agent.inner-call",
+        ];
+        let steer = ["4.steer.during-tool", "4.steer.interrupt-lists-queued"];
+        // Every check named so in the plan is one of these capabilities'.
+        let planned = crate::required_checks();
+        for id in sub.iter().chain(&steer) {
+            assert!(planned.iter().any(|p| p == id), "{id}");
+        }
+        for (ids, off, on) in [
+            (&sub[..], caps(false, true), caps(true, false)),
+            (&steer[..], caps(true, false), caps(false, true)),
+        ] {
+            for id in ids {
+                let na = c(id, Verdict::NotApplicable);
+                assert!(holds(&na, &off), "{id}");
+                assert!(!holds(&na, &on), "{id}");
+                // Off or not, a check that ran and failed still refuses.
+                assert!(!holds(&c(id, Verdict::Fail), &off), "{id}");
+            }
+        }
+        for id in ["4.gate.shell.allow", RESUME_CHECK] {
+            let na = c(id, Verdict::NotApplicable);
+            assert!(!holds(&na, &caps(false, false)), "{id}");
+        }
+    }
+
+    #[test]
+    fn measurements_are_listed_with_no_verdict_of_their_own() {
+        let text = render_measurements(&[c("measure.x", Verdict::Fail)]);
+        assert!(text.contains("no part of the verdict"), "{text}");
+        assert!(text.contains("FAIL       measure.x"), "{text}");
+        assert!(!text.contains("VERDICT"), "{text}");
     }
 
     #[test]

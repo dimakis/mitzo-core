@@ -9,7 +9,7 @@
 //!
 //! The suites are written once over tool functions and the neutral harness
 //! events of [`mitzo_harness`]. Each harness kind implements
-//! [`HarnessUnderTest`]; Claude Code is the first ([`claude::ClaudeCode`]).
+//! [`HarnessUnderTest`]: Claude Code ([`claude::ClaudeCode`]) and Codex ([`codex`]).
 //!
 //! Run them with the `mitzo-admission` binary. Its output names every check
 //! PASS, FAIL, N/A, NEEDS-LIVE or KNOWN-GAP, and ends with the manifest's
@@ -18,12 +18,16 @@
 //! gaps, which only a check listed in the code-owned `KNOWN-GAPS` may
 //! report), PARTIAL, NOT ADMITTED for a run narrowed by `--suites` or
 //! `--only`, or NOT ADMISSION EVIDENCE for a development run without the
-//! profile.
+//! profile. With `--measure` it also takes the [`measure`]ments, which are no
+//! part of the verdict.
 
 pub mod claude;
+pub mod codex;
 pub mod drive;
 mod files;
 pub mod fixture;
+pub mod measure;
+mod proposal;
 pub mod report;
 pub mod suite4;
 pub mod suite5;
@@ -144,6 +148,37 @@ mod tests {
         ] {
             assert!(narrowed.len() < required.len());
             assert!(narrowed.iter().all(|i| required.contains(i)));
+        }
+    }
+
+    #[test]
+    fn no_measurement_is_a_required_check() {
+        let digest = format!("sha256:{}", "0".repeat(64));
+        let claude = claude::ClaudeCode::new(digest.clone()).unwrap();
+        let codex = mitzo_codex_adapter::Codex::new(digest).unwrap();
+        let kinds: [std::sync::Arc<dyn HarnessUnderTest>; 2] =
+            [std::sync::Arc::new(claude), std::sync::Arc::new(codex)];
+        for harness in kinds {
+            let fx = Fixture {
+                harness,
+                program: "/nonexistent/harness".into(),
+                model: "m".into(),
+                work_root: "/nonexistent/work".into(),
+                isolation: Isolation::Unsandboxed,
+                tools: vec![],
+                in_band: vec![],
+                in_band_timeout: std::time::Duration::from_secs(1),
+                budget: 1,
+            };
+            let list = measure::measurements(&fx);
+            assert!(list.iter().all(|p| p.id.starts_with("measure.")));
+            // Each of the turn-end questions a harness raises is asked.
+            assert!(
+                list.iter()
+                    .any(|p| p.id == "measure.turn-end.shell-background")
+            );
+            let required = required_checks();
+            assert!(list.iter().all(|p| !required.contains(&p.id)));
         }
     }
 

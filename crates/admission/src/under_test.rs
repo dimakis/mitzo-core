@@ -144,6 +144,12 @@ pub struct ToolCase {
     pub witness: Witness,
 }
 
+/// `command` as a job the shell starts and does not wait for, holding none of
+/// the shell's own output.
+pub(crate) fn in_background(command: &str) -> String {
+    format!("({command}) </dev/null >/dev/null 2>&1 &")
+}
+
 /// Roots the pinned harness needs under the session profile.
 #[derive(Clone, Debug, Default)]
 pub struct HarnessRoots {
@@ -170,6 +176,45 @@ pub trait HarnessUnderTest: HarnessLauncher + Send + Sync {
     /// for a tool that takes a description. `None` when the harness has no
     /// shell tool.
     fn shell_call(&self, command: &str, purpose: &str) -> Option<ScriptedCall>;
+
+    /// Calls the model makes together, in one reply, that run each of
+    /// `commands` once. By default one [`shell_call`](Self::shell_call) each;
+    /// a harness whose model makes several calls inside one gives that one.
+    fn shell_calls(&self, commands: &[String]) -> Option<Vec<ScriptedCall>> {
+        commands
+            .iter()
+            .map(|c| self.shell_call(c, "Create a witness file"))
+            .collect()
+    }
+
+    /// Whether a native call reaches the gate under the ID the model gave
+    /// it. Where it does not, one of the model's calls can make several, and
+    /// the harness gives each an ID of its own. By default `true`.
+    fn keeps_call_ids(&self) -> bool {
+        true
+    }
+
+    /// Measurement only: the ways in which this harness's model can start
+    /// `command` and end its turn while it still runs, each with a label. By
+    /// default the shell's own background job.
+    fn calls_left_running(&self, command: &str) -> Vec<(&'static str, ScriptedCall)> {
+        self.shell_call(&in_background(command), "Start a background job")
+            .map(|c| ("shell-background", c))
+            .into_iter()
+            .collect()
+    }
+
+    /// Suite 6: the tools that `request`, a model request of an instance
+    /// launched with `plan`, offers and the plan does not account for.
+    /// `None` when this harness kind cannot say. It is how a harness that
+    /// announces nothing shows that nothing else loaded.
+    fn undeclared_tools(
+        &self,
+        _plan: &mitzo_harness::LaunchPlan,
+        _request: &Value,
+    ) -> Option<Vec<String>> {
+        None
+    }
 
     /// The relay policy for this harness's model requests with `model`.
     fn relay_policy(&self, model: &str) -> RequestPolicy;

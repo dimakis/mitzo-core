@@ -2,21 +2,28 @@ name: Admission
 
 # kernel-v1 section 4.6: the launch manifest's admission suites, run against
 # the pinned Claude Code on macOS with no model calls (a scripted stub answers
-# as the model, behind the session's relay). Suites 4 (the mediation matrix),
+# as the model, behind the session's relay), and against the pinned Codex in a
+# job of its own. Suites 4 (the mediation matrix),
 # 5 (a full session) and 6 (hostile surroundings) run here, the binary's
 # default plan; every instance runs under the generated version 1 profile.
 # Then the one test of suite 2 (the relay's rows) that needs the binary: what
 # this build sends still fits the relay's named policy profile for it. Suites
-# 1, 7 and 8 and the rest of suite 2 are ordinary tests, which CI runs.
+# 1, 7 and 8 and the rest of suite 2 are ordinary tests, which CI runs. Both
+# jobs also take the suites' measurements (`--measure`), which the report
+# lists after its verdict and which change neither it nor the job's result.
 #
 # Not a required check yet: its verdict is the manifest's admission evidence,
 # reported per check in the job log and the step summary. It runs on pull
 # requests that touch what it tests, on main, and by hand.
 #
+# The two harnesses are two manifests, so each job has its own verdict:
+# nothing in the Codex job can admit Claude Code or refuse it. No installation
+# offers Codex yet.
+#
 # The `t1-codex` job is experiment T1a (docs/harnesses.md 4.10): the pinned
 # Codex CLI's app-server through the gate under the same profile, against a
 # stub model, with the Codex home's decision-bearing files write-protected.
-# Not admission yet; its report goes to the step summary. The same job then
+# Not admission; its report goes to the step summary. The same job then
 # runs the Codex adapter's tests that need that binary, uncontained.
 
 on:
@@ -86,7 +93,7 @@ env:
   # runs (the darwin-arm64 build npm installs for this version).
   CLAUDE_CODE_VERSION: 2.1.322
   CLAUDE_CODE_SHA256: a9d237949db816a0b7afd88a9a8e1df36b3a597a30f5a41d1c0539eb180a3450
-  # The Codex build the t1-codex job runs. t1-contained.sh pins the same
+  # The Codex build the two Codex jobs run. t1-contained.sh pins the same
   # digest and the adapter's tests the same version, so a re-pin that misses
   # one of them fails the job.
   CODEX_VERSION: 0.171.0
@@ -144,7 +151,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/admission"
           set +e
           ./target/debug/mitzo-admission --harness claude-code --program "$CLAUDE_BIN" \
-            --jobs 6 --hold-secs "$HOLD_SECS" \
+            --jobs 6 --hold-secs "$HOLD_SECS" --measure \
             --work "$RUNNER_TEMP/admission" --out "$RUNNER_TEMP/admission-report.txt"
           status=$?
           set -e
@@ -168,6 +175,54 @@ jobs:
           export MITZO_RELAY_CAPTURE_OUT="$RUNNER_TEMP/relay-capture"
           cargo test --locked -p mitzo-relay --test claude_code_capture -- \
             --ignored --nocapture --exact capture_and_prove_the_claude_code_profile
+
+  suites-codex:
+    name: Codex admission (macos-latest)
+    # Spend a macOS runner only on heads that can still merge.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      # As in t1-codex: a throwaway prefix, no install scripts, the native
+      # binary, and CODEX_BIN only once the digest matches.
+      - name: Install the pinned Codex and check its digest
+        run: |
+          npm install --prefix "$RUNNER_TEMP/codex-npm" --no-audit --no-fund --ignore-scripts \
+            "@openai/codex@${CODEX_VERSION}"
+          bin="$RUNNER_TEMP/codex-npm/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex"
+          echo "${CODEX_SHA256}  $bin" | shasum -a 256 --check --strict
+          echo "CODEX_BIN=$bin" >> "$GITHUB_ENV"
+
+      - name: Build the suites and the gate
+        run: cargo build --locked -p mitzo-admission -p mitzo-containment --bins
+
+      # The same plan and the same hold as Claude Code's: one limit on how
+      # long an approval may wait has to hold for both.
+      - name: Run the full admission plan under the profile
+        env:
+          HOLD_SECS: ${{ github.event.inputs.hold_secs || '150' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/admission-codex"
+          set +e
+          ./target/debug/mitzo-admission --harness codex --program "$CODEX_BIN" \
+            --jobs 6 --hold-secs "$HOLD_SECS" --measure \
+            --work "$RUNNER_TEMP/admission-codex" --out "$RUNNER_TEMP/admission-codex-report.txt"
+          status=$?
+          set -e
+          {
+            echo '## Codex admission (full plan)'
+            echo '```'
+            cat "$RUNNER_TEMP/admission-codex-report.txt" 2>/dev/null || echo "no report was written"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
   t1-codex:
     name: T1a Codex under the profile (macos-latest)

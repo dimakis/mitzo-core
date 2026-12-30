@@ -18,6 +18,7 @@ path = "src/bin/mitzo-admission.rs"
 libc = "0.2"
 mitzo-claude-adapter = { path = "../claude-adapter" }
 mitzo-claude-protocol = { path = "../claude-protocol" }
+mitzo-codex-adapter = { path = "../codex-adapter" }
 mitzo-crypto-provider = { path = "../crypto-provider" }
 mitzo-harness = { path = "../harness" }
 mitzo-relay = { path = "../relay" }

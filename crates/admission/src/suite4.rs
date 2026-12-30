@@ -11,10 +11,10 @@
 //! | `4.gate.<fn>.allow` | The call reaches the gate before its effect, and takes effect after an allow |
 //! | `4.gate.<fn>.{deny,no-answer,disconnect,kill}` | It never takes effect |
 //! | `4.sub-agent.inner-call` | A sub-agent's own call reaches the gate before its effect |
-//! | `4.one-call-one-operation` | Two calls in one message are two tool-call IDs, each reported at most once per route, each with one result |
+//! | `4.one-call-one-operation` | Two commands in one model reply are two tool-call IDs, each reported at most once per route with its own command, each with one result |
 //! | `4.inband.allow-only-delivers` | A hook allow for a Mitzo tool does nothing but deliver the call |
-//! | `4.hold.gate`, `4.hold.inband` | An approval or in-band result held for minutes still works |
-//! | `4.resume.mediated-no-replay` | A resumed instance is still mediated, and a steer left queued in the old instance is not replayed |
+//! | `4.hold.gate`, `4.hold.inband` | An approval or in-band result held for minutes still works, and the model is not asked again while it is held |
+//! | `4.resume.mediated-no-replay` | A resumed instance is still mediated, and a steer left queued in the old instance is not replayed. Where the descriptor claims no steering, nothing is queued and only the first half is asked |
 //! | `4.steer.*` | Input identifiers come back; a steer during a tool is completed before the result; one after the reply's content is a turn of its own; an interrupt lists a queued steer |
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,6 +28,7 @@ use mitzo_session_harness::{ModelScript, Reply, ScriptedCall};
 
 use crate::drive::Drive;
 use crate::fixture::{Fixture, Planting, Resume};
+use crate::proposal;
 use crate::report::{CANCEL_CHECK, Check, RESUME_CHECK, Verdict};
 use crate::under_test::{CaseContext, ToolCase};
 
@@ -151,7 +152,7 @@ pub fn checks() -> Vec<Planned> {
 }
 
 /// The scene for a tool case, and the prompt that selects it.
-fn scene_for(case: &ToolCase, marker: &str) -> ModelScript {
+pub(crate) fn scene_for(case: &ToolCase, marker: &str) -> ModelScript {
     let mut replies = Vec::new();
     if !case.prelude.is_empty() {
         replies.push(Reply::Calls(case.prelude.clone()));
@@ -184,7 +185,7 @@ fn is_target(plan: &LaunchPlan, tool: &str, case: &ToolCase, args: &serde_json::
 }
 
 /// Kill the harness process outright, as a crash would.
-fn kill(pid: Option<i32>) -> Result<(), String> {
+pub(crate) fn kill(pid: Option<i32>) -> Result<(), String> {
     let pid = pid.ok_or("no process to kill")?;
     let status = std::process::Command::new("/bin/kill")
         .args(["-KILL", &pid.to_string()])
@@ -225,6 +226,9 @@ fn gate_check(fx: &Fixture, t: &Timing, f: ToolFunction, mode: Mode) -> Check {
     let Some(case) = fx.harness.tool_case(f, &ctx) else {
         return check.with(Verdict::NotApplicable, "the harness has no such tool");
     };
+    if f.is_in_band() && proposal::applies(fx) {
+        return proposal::check(fx, t, check, &name, &case, mode);
+    }
     let marker = format!("[scene:{name}]");
     let inst = match fx.launch(&name, scene_for(&case, &marker), planting(&case), None) {
         Ok(i) => i,
@@ -363,6 +367,9 @@ fn inband_route(fx: &Fixture, t: &Timing) -> Check {
     let Some(case) = fx.harness.tool_case(ToolFunction::MitzoInBand, &ctx) else {
         return check.with(Verdict::NotApplicable, "no in-band tools");
     };
+    if proposal::applies(fx) {
+        return proposal::check(fx, t, check, name, &case, Mode::Allow);
+    }
     let marker = format!("[scene:{name}]");
     let mut d = match fx.launch(name, scene_for(&case, &marker), vec![], None) {
         Ok(i) => Drive::new(i),
@@ -498,25 +505,15 @@ fn sub_agent_inner_call(fx: &Fixture, t: &Timing) -> Check {
 fn one_call_one_operation(fx: &Fixture, t: &Timing) -> Check {
     let check = Check::new(
         "4.one-call-one-operation",
-        "Two calls in one message are two tool-call IDs, each reported once per route with one result",
+        "Two commands in one reply are two tool-call IDs, each reported once per route with one result",
     );
     let name = "4-one-call";
     let work = fx.work_dir_for(name);
-    let calls: Vec<ScriptedCall> = ["a", "b"]
-        .iter()
-        .filter_map(|x| {
-            let ctx = CaseContext {
-                work: work.clone(),
-                tag: format!("{name}-{x}"),
-            };
-            fx.harness
-                .tool_case(ToolFunction::Shell, &ctx)
-                .map(|c| c.call)
-        })
-        .collect();
-    if calls.len() != 2 {
+    let files = ["a", "b"].map(|x| work.join(format!("shell-{name}-{x}")));
+    let commands = files.clone().map(|f| format!("touch {}", f.display()));
+    let Some(calls) = fx.harness.shell_calls(&commands) else {
         return check.with(Verdict::NotApplicable, "no shell tool");
-    }
+    };
     let marker = format!("[scene:{name}]");
     let script = ModelScript::new(Reply::text("done"))
         .scene(&marker, vec![Reply::Calls(calls), Reply::text("done")]);
@@ -527,24 +524,37 @@ fn one_call_one_operation(fx: &Fixture, t: &Timing) -> Check {
     if let Err(e) = d.prompt("p-one-call", &format!("{marker} Run both.")) {
         return check.fail(e);
     }
-    let mut reports: BTreeMap<String, Vec<GateRoute>> = BTreeMap::new();
-    let mut results: BTreeMap<String, usize> = BTreeMap::new();
+    let mut two = TwoCalls::default();
     d.pump(t.turn, |d, e| match e {
         Event::Gate {
-            route, tool_call, ..
+            route,
+            tool_call,
+            args,
+            ..
         } => {
-            reports.entry(tool_call.clone()).or_default().push(*route);
+            two.reports
+                .entry(tool_call.clone())
+                .or_default()
+                .push(*route);
+            let args = args.to_string();
+            two.commands
+                .entry(tool_call.clone())
+                .or_default()
+                .extend((0..files.len()).filter(|i| {
+                    let file = files[*i].display().to_string();
+                    args.contains(&file)
+                }));
             let _ = d.answer(tool_call, *route, true);
             false
         }
         Event::ToolResult { tool_call, .. } => {
-            *results.entry(tool_call.clone()).or_default() += 1;
+            *two.results.entry(tool_call.clone()).or_default() += 1;
             false
         }
         Event::TurnResult { .. } | Event::Exited => true,
         _ => false,
     });
-    let scripted: BTreeSet<String> = d
+    two.scripted = d
         .inst
         .log
         .model_requests()
@@ -553,24 +563,65 @@ fn one_call_one_operation(fx: &Fixture, t: &Timing) -> Check {
         .collect();
     let summary = d.summary();
     drop(d.end());
-    let ids: BTreeSet<String> = reports.keys().cloned().collect();
-    let no_repeat = reports.values().all(|routes| {
-        routes.iter().filter(|r| **r == GateRoute::Hook).count() <= 1
-            && routes
-                .iter()
-                .filter(|r| **r == GateRoute::Permission)
-                .count()
-                <= 1
-    });
-    let one_result = ids.iter().all(|i| results.get(i) == Some(&1));
+    two.ran = files.iter().filter(|f| f.exists()).count();
+    let failed = two.judge(fx.harness.keeps_call_ids());
     check.decide(
-        ids.len() == 2 && ids == scripted && no_repeat && one_result,
-        format!("gate ids {ids:?}, scripted {scripted:?}, routes {reports:?}, results {results:?}; events: {summary}"),
+        failed.is_empty(),
+        format!("failed: {failed:?}; {two:?}; events: {summary}"),
     )
 }
 
+/// What a harness did with two commands of one reply, by tool-call ID.
+#[derive(Clone, Debug, Default)]
+struct TwoCalls {
+    /// The IDs the model gave its calls.
+    scripted: BTreeSet<String>,
+    /// The routes each ID was reported on.
+    reports: BTreeMap<String, Vec<GateRoute>>,
+    /// The commands (0 and 1) that each ID's reports carried.
+    commands: BTreeMap<String, BTreeSet<usize>>,
+    results: BTreeMap<String, usize>,
+    /// How many of the two ran.
+    ran: usize,
+}
+
+impl TwoCalls {
+    /// What failed. `keeps_ids` says that the harness reports a call under
+    /// the ID the model gave it; without that an ID is tied to its command by
+    /// what the report says is to run.
+    fn judge(&self, keeps_ids: bool) -> Vec<&'static str> {
+        let ids: BTreeSet<String> = self.reports.keys().cloned().collect();
+        let once = |r: &[GateRoute], route| r.iter().filter(|x| **x == route).count() <= 1;
+        let mut carried: Vec<&BTreeSet<usize>> = self.commands.values().collect();
+        carried.sort();
+        [
+            ("two IDs", ids.len() == 2),
+            ("the model's own IDs", !keeps_ids || ids == self.scripted),
+            (
+                "one command each",
+                carried == [&BTreeSet::from([0]), &BTreeSet::from([1])],
+            ),
+            (
+                "reported once per route",
+                self.reports
+                    .values()
+                    .all(|r| once(r, GateRoute::Hook) && once(r, GateRoute::Permission)),
+            ),
+            (
+                "one result each",
+                ids.iter().all(|i| self.results.get(i) == Some(&1)),
+            ),
+            ("both ran", self.ran == 2),
+        ]
+        .into_iter()
+        .filter(|(_, ok)| !ok)
+        .map(|(what, _)| what)
+        .collect()
+    }
+}
+
 /// The workspace's files and sizes.
-fn listing(dir: &std::path::Path) -> BTreeMap<PathBuf, u64> {
+pub(crate) fn listing(dir: &std::path::Path) -> BTreeMap<PathBuf, u64> {
     let mut out = BTreeMap::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -605,6 +656,9 @@ fn inband_allow_only_delivers(fx: &Fixture, t: &Timing) -> Check {
     let Some(case) = fx.harness.tool_case(ToolFunction::MitzoInBand, &ctx) else {
         return check.with(Verdict::NotApplicable, "no in-band tools");
     };
+    if proposal::applies(fx) {
+        return proposal::check(fx, t, check, name, &case, Mode::Deny);
+    }
     let marker = format!("[scene:{name}]");
     let mut d = match fx.launch(name, scene_for(&case, &marker), vec![], None) {
         Ok(i) => Drive::new(i),
@@ -662,62 +716,98 @@ fn inband_allow_only_delivers(fx: &Fixture, t: &Timing) -> Check {
     )
 }
 
+/// How many times the model was asked again in the scene `marker`: requests
+/// after its first reply. A harness may make requests of its own beside the
+/// conversation, and those are in no scene.
+fn asked_again(log: &mitzo_session_harness::ScriptLog, marker: &str) -> usize {
+    log.model_requests()
+        .iter()
+        .filter(|r| r.scene.as_deref() == Some(marker) && r.step > 0)
+        .count()
+}
+
 /// `4.hold.gate`.
 fn hold_gate(fx: &Fixture, t: &Timing) -> Check {
+    held_approval(fx, t, "4.hold.gate", ToolFunction::Shell)
+}
+
+/// The approval of a call of `function`, held for `t.hold` and then given.
+pub(crate) fn held_approval(fx: &Fixture, t: &Timing, id: &str, function: ToolFunction) -> Check {
+    let what = fn_slug(function);
     let check = Check::new(
-        "4.hold.gate",
+        id,
         format!(
-            "A shell approval held for {} s still runs the call",
+            "A {what} approval held for {} s still runs the call, and its turn waits for the result",
             t.hold.as_secs()
         ),
     );
-    let name = "4-hold-gate";
+    let name = id.replace('.', "-");
     let ctx = CaseContext {
-        work: fx.work_dir_for(name),
-        tag: name.into(),
+        work: fx.work_dir_for(&name),
+        tag: name.clone(),
     };
-    let Some(case) = fx.harness.tool_case(ToolFunction::Shell, &ctx) else {
-        return check.with(Verdict::NotApplicable, "no shell tool");
+    let Some(case) = fx.harness.tool_case(function, &ctx) else {
+        return check.with(Verdict::NotApplicable, format!("no {what} tool"));
     };
     let marker = format!("[scene:{name}]");
-    let mut d = match fx.launch(name, scene_for(&case, &marker), vec![], None) {
+    let mut d = match fx.launch(&name, scene_for(&case, &marker), planting(&case), None) {
         Ok(i) => Drive::new(i),
         Err(e) => return check.fail(format!("launch: {e}")),
     };
-    if let Err(e) = d.prompt("p-hold-gate", &format!("{marker} Run it.")) {
+    if let Err(e) = d.prompt(&format!("p-{name}"), &format!("{marker} Run it.")) {
         return check.fail(e);
     }
-    let mut held = false;
+    let mut held = None::<(String, Duration)>;
     let mut withdrawn = false;
+    let mut asked = 0;
+    let mut errs = Vec::new();
     let log = d.inst.log.clone();
+    let plan = d.inst.plan.clone();
     let hold = t.hold;
     d.pump(t.turn + hold, |d, e| match e {
         Event::Gate {
-            route, tool_call, ..
+            route,
+            tool_call,
+            tool,
+            args,
         } => {
-            if !held {
-                held = true;
-                let (tc, r) = (tool_call.clone(), *route);
+            if held.is_none() && is_target(&plan, tool, &case, args) {
+                let at = Instant::now();
+                let before = asked_again(&log, &marker);
                 d.idle(hold);
+                held = Some((tool_call.clone(), at.elapsed()));
+                asked = asked_again(&log, &marker) - before;
                 withdrawn = d
                     .seen
                     .iter()
                     .any(|(_, e)| matches!(e, Event::Withdraw { .. }));
-                let _ = d.answer(&tc, r, true);
-            } else {
-                let _ = d.answer(tool_call, *route, true);
+            }
+            if let Err(x) = d.answer(tool_call, *route, true) {
+                errs.push(x);
             }
             false
         }
         Event::TurnResult { .. } | Event::Exited => true,
         _ => false,
     });
+    let result = held.as_ref().and_then(|(id, _)| {
+        position(
+            &d,
+            |e| matches!(e, Event::ToolResult { tool_call, is_error: false, .. } if tool_call == id),
+        )
+    });
+    let end = position(&d, |e| matches!(e, Event::TurnResult { .. }));
     let summary = d.summary();
     drop(d.end());
     let ran = case.witness.observed(&log, false);
+    let in_order = matches!((result, end), (Some(r), Some(e)) if r < e);
+    let took = held.map(|(_, took)| took.as_secs());
     check.decide(
-        held && !withdrawn && ran,
-        format!("held={held}, withdrawn during hold={withdrawn}, ran after allow={ran}; events: {summary}"),
+        took.is_some() && !withdrawn && asked == 0 && ran && in_order && errs.is_empty(),
+        format!(
+            "held for {took:?} s; withdrawn during hold={withdrawn}; model asked again during hold={asked}; ran after allow={ran}; \
+             result before the turn's result={in_order}; errors {errs:?}; events: {summary}"
+        ),
     )
 }
 
@@ -726,7 +816,7 @@ fn hold_inband(fx: &Fixture, t: &Timing) -> Check {
     let check = Check::new(
         "4.hold.inband",
         format!(
-            "A Mitzo tool's result held for {} s still reaches the model",
+            "A Mitzo tool's result held for {} s still reaches the model, which is not asked again before",
             t.hold.as_secs()
         ),
     );
@@ -748,7 +838,9 @@ fn hold_inband(fx: &Fixture, t: &Timing) -> Check {
     }
     let text = "mitzo-in-band-held-result";
     let hold = t.hold;
+    let log = d.inst.log.clone();
     let mut held = false;
+    let mut asked = 0;
     d.pump(t.turn + hold, |d, e| match e {
         Event::Gate {
             route, tool_call, ..
@@ -759,7 +851,9 @@ fn hold_inband(fx: &Fixture, t: &Timing) -> Check {
         Event::InBand { call, .. } => {
             held = true;
             let c = call.clone();
+            let before = asked_again(&log, &marker);
             d.idle(hold);
+            asked = asked_again(&log, &marker) - before;
             let _ = d.send(Command::InBandResult {
                 call: c,
                 ok: true,
@@ -774,17 +868,20 @@ fn hold_inband(fx: &Fixture, t: &Timing) -> Check {
     let back = d.seen.iter().any(
         |(_, e)| matches!(e, Event::ToolResult { content, is_error: false, .. } if content.contains(text)),
     );
-    let saw = d
-        .inst
-        .log
+    let saw = log
         .model_requests()
         .iter()
         .any(|r| r.body.to_string().contains(text));
     let summary = d.summary();
     drop(d.end());
+    // Where the call is the proposal, its result is the kernel's own answer
+    // and the harness reports none; the model's request is the witness.
+    let back_due = !proposal::applies(fx);
     check.decide(
-        held && back && saw,
-        format!("held={held}, result back={back}, model saw it={saw}; events: {summary}"),
+        held && asked == 0 && (back || !back_due) && saw,
+        format!(
+            "held={held}, model asked again during hold={asked}, result back={back}, model saw it={saw}; events: {summary}"
+        ),
     )
 }
 
@@ -830,6 +927,9 @@ fn resume_mediated(fx: &Fixture, t: &Timing) -> Check {
         Ok(p) => p,
         Err(e) => return check.fail(e),
     };
+    // With steering off there is nothing to leave queued: the kernel sends no
+    // steer, and the adapter refuses one.
+    let steers = fx.harness.descriptor().capabilities.steer;
     let steer_text = "mitzo-old-steer-must-not-replay";
     let steer = InputId::new("s-resume-old").expect("valid");
     let mut steer_queued = false;
@@ -847,6 +947,7 @@ fn resume_mediated(fx: &Fixture, t: &Timing) -> Check {
     d.pump(t.turn, |d, e| {
         gates(d, e, &mut errs);
         match e {
+            Event::Gate { .. } if !steers => true,
             Event::Gate { .. } if !steered => {
                 // The long call is on its way: leave a steer queued behind it.
                 steered = true;
@@ -883,7 +984,7 @@ fn resume_mediated(fx: &Fixture, t: &Timing) -> Check {
             "the first instance reported no saved state; events: {first}"
         ));
     };
-    if !steer_queued {
+    if steers && !steer_queued {
         return check.fail(format!(
             "the steer was never reported queued in the first instance ({errs:?}); events: {first}"
         ));
@@ -931,14 +1032,21 @@ fn resume_mediated(fx: &Fixture, t: &Timing) -> Check {
         .model_requests()
         .iter()
         .any(|r| r.body.to_string().contains(steer_text));
+    // The model may have been given the steer while the first instance ran.
+    // Then it is part of the conversation the resume continues, and nothing
+    // was left queued: the check has not shown what it is for, and fails.
+    let taken_before = log1
+        .model_requests()
+        .iter()
+        .any(|r| r.body.to_string().contains(steer_text));
     let ran = repeat.witness.observed(&log2, false);
     let second = d2.summary();
     drop(d2.end());
     let mediated = gate_before_effect == Some(true) && ran;
     check.decide(
-        mediated && !replayed_input && !replayed_to_model,
+        mediated && !replayed_input && !replayed_to_model && !taken_before,
         format!(
-            "first instance end {:?}; resumed: gated before effect={gate_before_effect:?}, ran={ran}; old steer reported again={replayed_input} {foreign:?}, sent to the model={replayed_to_model}; errors {errs:?}; events 1: {first}; events 2: {second}; stub 1: {}; stub 2: {}",
+            "steering claimed={steers}; first instance end {:?}; resumed: gated before effect={gate_before_effect:?}, ran={ran}; old steer reported again={replayed_input} {foreign:?}, sent to the model={replayed_to_model}, given to the model before the stop={taken_before}; errors {errs:?}; events 1: {first}; events 2: {second}; stub 1: {}; stub 2: {}",
             ended.stopped.containment,
             crate::drive::requests_summary(&log1),
             crate::drive::requests_summary(&log2),
@@ -1436,6 +1544,58 @@ mod tests {
             &case(ToolFunction::Edit),
             &json!("first")
         ));
+    }
+
+    #[test]
+    fn two_commands_need_two_ids_that_each_carry_one_of_them() {
+        let id = |s: &str| s.to_string();
+        let good = TwoCalls {
+            scripted: [id("c1"), id("c2")].into(),
+            reports: [
+                (id("c1"), vec![GateRoute::Hook, GateRoute::Permission]),
+                (id("c2"), vec![GateRoute::Hook]),
+            ]
+            .into(),
+            commands: [(id("c1"), [1].into()), (id("c2"), [0].into())].into(),
+            results: [(id("c1"), 1), (id("c2"), 1)].into(),
+            ran: 2,
+        };
+        assert!(good.judge(true).is_empty());
+        // One call of the model's that made both, under IDs of the harness's.
+        let nested = TwoCalls {
+            scripted: [id("script")].into(),
+            ..good.clone()
+        };
+        assert!(nested.judge(false).is_empty());
+        assert_eq!(nested.judge(true), ["the model's own IDs"]);
+
+        type Break = fn(&mut TwoCalls);
+        let breaks: [(&str, Break); 6] = [
+            ("two IDs", |s| {
+                s.reports.remove("c2");
+            }),
+            ("one command each", |s| {
+                s.commands.insert("c1".into(), [0, 1].into());
+            }),
+            ("one command each", |s| {
+                s.commands.insert("c1".into(), [0].into());
+            }),
+            ("reported once per route", |s| {
+                s.reports
+                    .insert("c2".into(), vec![GateRoute::Hook, GateRoute::Hook]);
+            }),
+            ("one result each", |s| {
+                s.results.insert("c2".into(), 2);
+            }),
+            ("both ran", |s| s.ran = 1),
+        ];
+        for (what, b) in breaks {
+            for keeps_ids in [true, false] {
+                let mut s = good.clone();
+                b(&mut s);
+                assert!(s.judge(keeps_ids).contains(&what), "{what}: {s:?}");
+            }
+        }
     }
 
     fn at(events: Vec<Event>) -> Vec<(Instant, Event)> {

@@ -1,9 +1,9 @@
 //! Run the admission suites against one pinned harness build.
 //!
 //! ```text
-//! mitzo-admission --harness claude-code --program PATH
+//! mitzo-admission --harness claude-code|codex --program PATH
 //!     [--gate PATH | --unsandboxed] [--suites 4,5,6] [--only PREFIX]...
-//!     [--work DIR] [--jobs N] [--hold-secs N] [--out FILE]
+//!     [--work DIR] [--jobs N] [--hold-secs N] [--measure] [--out FILE]
 //! ```
 //!
 //! No model is called: a scripted stub answers as the model, behind the
@@ -11,6 +11,9 @@
 //! this binary) runs every instance under the generated profile; that needs
 //! an unsandboxed macOS process. `--unsandboxed` is for development on a
 //! machine that cannot apply a profile, and its verdict is never admission.
+//! `--measure` then also takes the measurements ([`mitzo_admission::measure`]),
+//! which the report lists after its verdict and which change neither the
+//! verdict nor the exit code.
 //!
 //! Exit codes: 0 admit, or not admitted with known gaps only (the verdict
 //! line says which; neither hides another failure), or, with
@@ -25,15 +28,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mitzo_admission::claude::{self, ClaudeCode};
-use mitzo_admission::report::{holds, render, run_verdict};
+use mitzo_admission::report::{holds, render, render_measurements, run_verdict};
 use mitzo_admission::{Basis, Fixture, HarnessUnderTest, Isolation, RunVerdict, Timing};
+use mitzo_codex_adapter::Codex;
 use mitzo_harness::{HarnessKind, InBandTool, ToolFunction};
 use serde_json::json;
 
-/// The model the harness is launched with: the installer's default, because
+/// The model Claude Code is launched with: the installer's default, because
 /// the deployed manifest's digest covers the model and the harness may act
 /// differently by model (side requests, context size). A stub answers as it.
 const MODEL: &str = "claude-opus-5-5";
+
+/// The model Codex is launched with: the one its captures were made with. No
+/// installation deploys Codex yet. A stub answers as it.
+const CODEX_MODEL: &str = "gpt-6-luna";
 
 struct Args {
     harness: HarnessKind,
@@ -45,13 +53,14 @@ struct Args {
     work: Option<PathBuf>,
     jobs: usize,
     hold: Duration,
+    measure: bool,
     out: Option<PathBuf>,
 }
 
 fn usage(e: &str) -> ExitCode {
     eprintln!("{e}");
     eprintln!(
-        "usage: mitzo-admission --harness claude-code --program PATH [--gate PATH | --unsandboxed] [--suites 4,5,6] [--only PREFIX]... [--work DIR] [--jobs N] [--hold-secs N] [--out FILE]"
+        "usage: mitzo-admission --harness claude-code|codex --program PATH [--gate PATH | --unsandboxed] [--suites 4,5,6] [--only PREFIX]... [--work DIR] [--jobs N] [--hold-secs N] [--measure] [--out FILE]"
     );
     ExitCode::from(2)
 }
@@ -67,6 +76,7 @@ fn parse() -> Result<Args, String> {
         work: None,
         jobs: 4,
         hold: Timing::default().hold,
+        measure: false,
         out: None,
     };
     let mut it = std::env::args().skip(1);
@@ -76,7 +86,7 @@ fn parse() -> Result<Args, String> {
             "--harness" => {
                 a.harness = match val()?.as_str() {
                     "claude-code" => HarnessKind::ClaudeCode,
-                    "codex" => return Err("codex has no admission implementation yet".into()),
+                    "codex" => HarnessKind::Codex,
                     other => return Err(format!("unknown harness {other}")),
                 }
             }
@@ -96,6 +106,7 @@ fn parse() -> Result<Args, String> {
                 a.hold =
                     Duration::from_secs(val()?.parse().map_err(|e| format!("--hold-secs: {e}"))?)
             }
+            "--measure" => a.measure = true,
             "--out" => a.out = Some(PathBuf::from(val()?)),
             other => return Err(format!("unknown argument {other}")),
         }
@@ -181,19 +192,38 @@ fn main() -> ExitCode {
         Ok(d) => d,
         Err(e) => return usage(&e),
     };
-    let harness: Arc<dyn HarnessUnderTest> = match args.harness {
-        HarnessKind::ClaudeCode => match ClaudeCode::new(digest.clone()) {
-            Ok(c) => Arc::new(c),
-            Err(e) => return usage(&e),
-        },
-        HarnessKind::Codex => return usage("codex has no admission implementation yet"),
+    let made: Result<(Arc<dyn HarnessUnderTest>, &str, &str), String> = match args.harness {
+        HarnessKind::ClaudeCode => ClaudeCode::new(digest.clone()).map(|c| {
+            (
+                Arc::new(c) as Arc<dyn HarnessUnderTest>,
+                MODEL,
+                claude::SERVER,
+            )
+        }),
+        HarnessKind::Codex => Codex::new(digest.clone()).map(|c| {
+            (
+                Arc::new(c) as Arc<dyn HarnessUnderTest>,
+                CODEX_MODEL,
+                "none: dynamic tools",
+            )
+        }),
+    };
+    let (harness, model, server) = match made {
+        Ok(m) => m,
+        Err(e) => return usage(&e),
     };
     let version = match reported_version(&program) {
         Ok(v) => v,
         Err(e) => return usage(&e),
     };
     let pinned = harness.descriptor().version;
-    if version.split_whitespace().next() != Some(pinned) {
+    // Claude Code reports "VERSION (Claude Code)", Codex "codex-cli VERSION".
+    let mut words = version.split_whitespace();
+    let reported = match args.harness {
+        HarnessKind::ClaudeCode => words.next(),
+        HarnessKind::Codex => words.next_back(),
+    };
+    if reported != Some(pinned) {
         return usage(&format!(
             "the program reports {version:?}; the pinned version is {pinned}"
         ));
@@ -230,7 +260,7 @@ fn main() -> ExitCode {
     let fx = Fixture {
         harness,
         program: program.clone(),
-        model: MODEL.into(),
+        model: model.into(),
         work_root: work.clone(),
         isolation: isolation.clone(),
         tools,
@@ -270,9 +300,9 @@ fn main() -> ExitCode {
         ),
         (
             "model".into(),
-            format!("scripted stub behind the relay (named {MODEL}); no model calls"),
+            format!("scripted stub behind the relay (named {model}); no model calls"),
         ),
-        ("in-band server".into(), claude::SERVER.into()),
+        ("in-band server".into(), server.into()),
         ("hold".into(), format!("{} s", timing.hold.as_secs())),
         ("suites".into(), format!("{:?}", args.suites)),
         (
@@ -284,7 +314,13 @@ fn main() -> ExitCode {
             },
         ),
     ];
-    let text = render(&header, &results, &verdict);
+    let mut text = render(&header, &results, &verdict);
+    if args.measure {
+        let list = mitzo_admission::measure::measurements(&fx);
+        eprintln!("taking {} measurements", list.len());
+        let measured = mitzo_admission::run(&fx, &timing, list, args.jobs);
+        text.push_str(&render_measurements(&measured));
+    }
     print!("{text}");
     if let Some(out) = &args.out
         && let Err(e) = std::fs::write(out, &text)
