@@ -269,6 +269,13 @@ impl KernelHandle {
         self.tx.send(Req::Drive(f, done)).map_err(|_| KernelGone)?;
         rx.recv().map_err(|_| KernelGone)
     }
+
+    /// As [`KernelHandle::drive`], without waiting for `f` to run. What one
+    /// thread posts and drives runs in the order it was sent.
+    pub fn post(&self, f: Drive) -> Result<(), KernelGone> {
+        let (done, _unheard) = mpsc::channel::<()>();
+        self.tx.send(Req::Drive(f, done)).map_err(|_| KernelGone)
+    }
 }
 
 /// What the kernel's observer hands the publisher.
