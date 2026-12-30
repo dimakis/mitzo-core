@@ -797,6 +797,42 @@ fn another_turns_end_withdraws_nothing() {
 }
 
 #[test]
+fn another_turns_end_forgets_nothing_of_a_running_turn() {
+    let mut d = Drive::ready();
+    d.turn("in-1", "t-1");
+    d.codex(approval(
+        0,
+        "item/commandExecution/requestApproval",
+        "t-1",
+        "call_1",
+    ));
+    d.codex(dynamic_call(1, "t-1", "call_dyn", Value::Null));
+    for id in [0, 1] {
+        d.codex(json!({"method": "serverRequest/resolved",
+            "params": {"threadId": THREAD, "requestId": id}}));
+    }
+    d.codex(turn_note("turn/started", "t-9", "inProgress"));
+    d.codex(turn_note("turn/completed", "t-9", "completed"));
+    d.take();
+    // A late answer is told what became of its call.
+    assert_eq!(
+        d.send(answer("call_1", true)),
+        Err(SendError::Withdrawn("call_1".into()))
+    );
+    let late = Command::InBandNotRun {
+        call: "call_dyn".into(),
+        reason: "denied".into(),
+    };
+    assert_eq!(
+        d.send(late),
+        Err(SendError::InBandCancelled("call_dyn".into()))
+    );
+    // The withdrawn command's failed item is not one that ran unasked.
+    d.codex(command_item("item/completed", "t-1", "call_1", "failed"));
+    assert_eq!(d.take(), vec![]);
+}
+
+#[test]
 fn a_call_codex_fails_before_its_answer_is_cancelled() {
     let mut d = Drive::ready();
     d.turn("in-1", "t-1");
@@ -842,14 +878,17 @@ fn the_sessions_tools_are_declared_and_called_in_one_namespace() {
         description: "probe".into(),
         input_schema: json!({"type": "object"}),
     }];
-    let started = || {
-        let mut d = Drive::new(h.clone());
+    let opened = |open: ThreadOpen| {
+        let mut d = Drive::new(Handshake { open, ..h.clone() });
         d.codex(json!({"id": 1, "result": init_result()}));
         d.codex(json!({"id": 2, "result": thread_result("untrusted", "dangerFullAccess")}));
         assert_eq!(d.take(), vec![Event::Ready]);
         d
     };
-    let mut d = started();
+    let resume = ThreadOpen::Resume {
+        thread_id: THREAD.into(),
+    };
+    let mut d = opened(ThreadOpen::Start);
     let start: Value = serde_json::from_str(d.lines.last().unwrap()).unwrap();
     assert_eq!(
         start["params"]["dynamicTools"],
@@ -866,17 +905,20 @@ fn the_sessions_tools_are_declared_and_called_in_one_namespace() {
         "{:?}",
         d.p.status()
     );
-    // A call that names another namespace, or none, is no tool of the session.
-    for other in [json!("functions"), Value::Null] {
-        let mut d = started();
-        d.turn("in-1", "t-1");
-        d.take();
-        d.codex(dynamic_call(0, "t-1", "call_1", other));
-        let ev = d.take();
-        assert!(
-            matches!(&ev[..], [Event::Invalid { detail }] if detail.contains("namespace")),
-            "{ev:?}"
-        );
+    // A call that names another namespace, or none, is no tool of the
+    // session, and a resumed thread is held to the same name.
+    for open in [ThreadOpen::Start, resume] {
+        for other in [json!("functions"), Value::Null] {
+            let mut d = opened(open.clone());
+            d.turn("in-1", "t-1");
+            d.take();
+            d.codex(dynamic_call(0, "t-1", "call_1", other));
+            let ev = d.take();
+            assert!(
+                matches!(&ev[..], [Event::Invalid { detail }] if detail.contains("namespace")),
+                "{ev:?}"
+            );
+        }
     }
 }
 

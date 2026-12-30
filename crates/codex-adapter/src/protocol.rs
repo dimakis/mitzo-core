@@ -83,6 +83,13 @@ pub const TOOL_FILE_CHANGE: &str = "fileChange";
 /// out of `exec`: a script does not wait for an answer the owner takes time
 /// over, and Codex then fails the call, while the model's own call waits
 /// \[observed\].
+///
+/// A saved thread keeps the tools it was started with, namespace and all, and
+/// a resumed one is held to this name: a call under another, or none, is a
+/// violation. No thread was started without it, because nothing but tests
+/// launched Codex before it. **Changing it breaks saved threads**, unless
+/// [`mitzo_harness::SavedState`] then records the namespace each was started
+/// with.
 pub const IN_BAND_NAMESPACE: &str = "mitzo";
 /// What the model is told the namespace is.
 const IN_BAND_NAMESPACE_DESCRIPTION: &str = "Tools the session's host runs.";
@@ -462,7 +469,8 @@ pub struct CodexProtocol {
     /// in a later turn is never taken for the earlier one.
     answered: HashMap<(String, String), bool>,
     /// Items whose approval Codex withdrew, with their turn, which is matched
-    /// as well as the item. Kept until the next turn ends.
+    /// as well as the item. Kept while that turn runs, and then until another
+    /// turn ends.
     withdrawn: HashMap<String, String>,
     /// Each `fileChange` item's `changes` (path, kind and diff of each file)
     /// from its `item/started`, by (turn, item): the approval carries no
@@ -474,7 +482,7 @@ pub struct CodexProtocol {
     /// Open dynamic tool calls, by call ID.
     calls: HashMap<String, OpenCall>,
     call_by_request: HashMap<RequestId, String>,
-    /// Calls Codex cancelled, with their turn. Kept until the next turn ends.
+    /// Calls Codex cancelled, with their turn. Kept as long as `withdrawn`.
     cancelled: HashMap<String, String>,
 }
 
@@ -1261,10 +1269,14 @@ impl CodexProtocol {
         self.active.remove(&turn);
         self.asked.retain(|(t, _)| *t != turn);
         self.file_changes.retain(|(t, _), _| *t != turn);
-        // Kept through the next turn: the kernel may still answer what this
-        // turn dropped, and an item of it can end after the turn does.
-        self.withdrawn.retain(|_, t| *t == turn);
-        self.cancelled.retain(|_, t| *t == turn);
+        // Kept while their turn runs and until another turn ends after it: the
+        // kernel may still answer what this turn dropped, and an item of it
+        // can end after the turn does.
+        let active = &self.active;
+        self.withdrawn
+            .retain(|_, t| *t == turn || active.contains(t));
+        self.cancelled
+            .retain(|_, t| *t == turn || active.contains(t));
         self.drop_open(&turn, out);
         // `is_error` is "status is not completed": interrupted and failed.
         let is_error = n.turn.status != TurnStatus::Completed;
