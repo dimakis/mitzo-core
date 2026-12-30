@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! mitzo-services serve --config FILE
+//! mitzo-services tools
 //! ```
 //!
 //! `serve` first runs itself again with a clean environment and no
@@ -15,7 +16,12 @@
 //! Stopping it stops no turn: each named service is stopped cleanly (its
 //! feed session ends, its cursor stays), and nothing here has ever sent a
 //! command to the kernel, in any name.
+//!
+//! `tools` prints the table of Mitzo's own tools (see the `tools` module) as
+//! `kerneld.json` takes it, in `launcher.harness.mitzo_tools`. It reads no
+//! configuration.
 
+use std::io::Write;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -25,9 +31,12 @@ use mitzo_services::http;
 use mitzo_services::service::Registry;
 use mitzo_services::stderr_diagnostics;
 use mitzo_services::store::Store;
+use mitzo_services::tools;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
-const USAGE: &str = "usage: mitzo-services serve --config FILE";
+const USAGE: &str = "usage:
+  mitzo-services serve --config FILE
+  mitzo-services tools";
 
 fn config_path(args: &[String]) -> Result<std::path::PathBuf, String> {
     let at = args
@@ -108,6 +117,11 @@ fn main() -> ExitCode {
                     .map_err(|e| format!("start the runtime: {e}"))?
                     .block_on(serve(cfg))
             }),
+        // Not `println`, which panics when its reader has gone.
+        Some("tools") if args.len() == 1 => {
+            writeln!(std::io::stdout(), "{:#}", tools::configured())
+                .map_err(|e| format!("print the tools: {e}"))
+        }
         _ => Err(USAGE.into()),
     };
     match result {

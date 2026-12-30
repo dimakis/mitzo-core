@@ -8,7 +8,7 @@
 //! configuration has no field for either, and it keeps nothing it inherits
 //! that could be one ([`boundary`]).
 //!
-//! It does three things, and nothing else:
+//! It does four things, and nothing else:
 //!
 //! - **Its own store.** One PostgreSQL schema, `services`, owned by its own
 //!   role, which has no right at all on the gateway's schema. The gateway's
@@ -28,6 +28,9 @@
 //!   the two authenticated callers of the application spec (the gateway's
 //!   channel and the orchestrator's hand-over interface), which arrive with
 //!   the slices that own them.
+//! - **It holds the table of Mitzo's own tools** ([`tools`]): what an agent
+//!   is told of each, and the rules each follows. Nothing here runs one yet:
+//!   the provider that does is the rest of slice 15.
 //!
 //! Nothing here sends a command to the kernel, in any name: that begins with
 //! the inbox (slice 18) and the providers (slice 15). Stopping this process,
@@ -39,6 +42,7 @@ pub mod feed;
 pub mod http;
 pub mod service;
 pub mod store;
+pub mod tools;
 
 #[cfg(test)]
 mod tests;
