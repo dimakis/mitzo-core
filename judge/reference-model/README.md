@@ -42,16 +42,16 @@ and `judge/table-rows.txt`, and `--allow-empty` goes from `run.sh`.
 Rows with an ID in the note keep it (`1` to `30`, `R0` to `R6`, `T1` to
 `T10a` with `T9b`, `S1` to `S11`, `F1` to `F7`, `B1` to `B5`, and the
 relay's write rows `W1` to `W8` with `W1a`, `W2a`, `W2b`, `W6a` and `W6b`).
-Every
-rule without a row number has the identifier section 3.13 gives it.
+Every rule without a row number has the identifier section 3.13 gives it.
 Revision 20 adopted the IDs this model had derived and added new ones, and
 revisions 21 and 22 added more; the prefix names the rule's section: `CMD-` and
 `ROLE-` for the command and role tables, `OPEN-`, `ORIGIN`, `INPUT-ID`,
 `STEER-`, `START-kind`, `SERVE` and `GRANT-ALL` (3.5), `ADM-` for admission
 (3.6), `UNK-` (3.7), `LIM-` (3.8), `GATE-`, `MODE-` and `CLOCK-` (3.9),
 `STO-` and `ROT-` (3.10), `POL-` (3.11), `EV-` and `READ-state` (3.12),
-`B-` and `ENROL` (4.3), `GRAM-` and `GRANT-ruleset` (4.7.2), `BIND` (4.7.3)
-and `HOLD-` (5).
+`B-` and `ENROL` (4.3), `W5-not-applied` (4.7.1), `GRAM-` and
+`GRANT-ruleset` (4.7.2), `BIND` (4.7.3), `RENEW` (4.7.4), `HELD-client`
+(4.7.5), `NPM` (4.7.6), `NI1` to `NI12` (4.7.7) and `HOLD-` (5).
 
 A row that must not be encoded here is listed as `reserved`. No scenario may
 cite it, and the coverage report lists it apart. The note reserves `S10`
@@ -451,7 +451,7 @@ diagnostics at the end of every scenario.
 ## Readings
 
 Revisions 20 and 21 settled the questions this model had left open against
-revision 19. The model follows revision 23, which the public copy holds, for
+revision 19. The model follows the contract as it stood at revision 23, for
 every part it has. Revision 22 changed only the relay: its writes (kind R),
 of which the model has the part said under "Row IDs", and the renewal of its
 credentials, which the relay's and the kernel's own tests cover (`RENEW`).

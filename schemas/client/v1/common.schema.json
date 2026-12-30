@@ -88,7 +88,7 @@
     "content_kind": {
       "type": "string",
       "minLength": 1,
-      "description": "Open set (display-only envelope, section 3.7). Known: assistant, tool_use, tool_result, usage, compaction.",
+      "description": "Open set (display-only envelope, section 3.7). Known: assistant, tool_use, tool_result, usage, compaction. From revision 24 the kernel sends no tool_use or tool_result: a tool call and its result are read from the operation's own events, which are the only copy (CALL-one-copy).",
       "examples": [
         "assistant",
         "tool_use",
@@ -173,13 +173,14 @@
       ]
     },
     "cancel_cause": {
-      "description": "Why a turn is being cancelled (row T4).",
+      "description": "Why a turn is being cancelled (row T4). content_limit: its input and what the model wrote passed the content limit. tool_limit (revision 24): its tool calls and their results passed the tool limit.",
       "enum": [
         "owner",
         "close",
         "restart",
         "op_deadline",
-        "content_limit"
+        "content_limit",
+        "tool_limit"
       ]
     },
     "turn_end_reason": {

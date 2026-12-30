@@ -795,6 +795,7 @@ fn every_closed_list_agrees() {
                 Restart,
                 OpDeadline,
                 ContentLimit,
+                ToolLimit,
             }),
         ),
         (
