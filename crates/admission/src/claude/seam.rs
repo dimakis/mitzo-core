@@ -20,7 +20,7 @@
 //! | `system/init` | `TurnAnnounced` |
 //! | `result` | `TurnResult`, for the prompt that started the turn |
 //! | an interrupt's `still_queued` | `InterruptLeftQueued` |
-//! | an `assistant` message | `Content` of kind `Output` |
+//! | an `assistant` message | `Content` of kind `Output`, carrying the text the model wrote; nothing when it wrote none |
 //! | `system/compact_boundary` | `Content` of kind `Compaction`, carrying the boundary message |
 
 use std::collections::{HashMap, VecDeque};
@@ -347,11 +347,13 @@ impl ClaudeSeam {
                 });
             }
             CEvent::Assistant { message, .. } => {
-                let text = serde_json::to_string(&message.message).unwrap_or_default();
-                self.queue.push_back(Event::Content {
-                    kind: ContentKind::Output,
-                    text,
-                });
+                let text = written(&message.message.content);
+                if !text.is_empty() {
+                    self.queue.push_back(Event::Content {
+                        kind: ContentKind::Output,
+                        text,
+                    });
+                }
             }
             // Carried as compaction content (suite 5); the session goes on.
             CEvent::Compacted { boundary, .. } => {
@@ -566,6 +568,27 @@ fn blocks(input: &InputId, frames: Vec<String>) -> Result<MessageContent, SendEr
             })
             .collect(),
     ))
+}
+
+/// The text the model wrote in a message, empty if it wrote none. Text
+/// blocks next to each other are one text the API cut up, so they are joined
+/// as they are; text on either side of any other block is joined by a blank
+/// line. No other block is output: a tool call has its own events, and
+/// thinking is not shown.
+fn written(content: &[ContentBlock]) -> String {
+    content
+        .split(|b| !matches!(b, ContentBlock::Text(_)))
+        .map(|run| {
+            run.iter()
+                .filter_map(|b| match b {
+                    ContentBlock::Text(t) => Some(t.text.as_str()),
+                    _ => None,
+                })
+                .collect::<String>()
+        })
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// A random version 4 UUID.
@@ -1321,8 +1344,9 @@ mod tests {
             }
         );
 
-        // A tool's result, display content, then the turn's result for the
-        // prompt that started it.
+        // A message with only a tool call, which is no content: the gate and
+        // the result report the call. Then display content, the tool's
+        // result, and the turn's result for the prompt that started it.
         c.say(
             json!({"type": "assistant", "message": {"id": "msg", "model": "m",
             "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1",
@@ -1330,13 +1354,6 @@ mod tests {
             "usage": {"input_tokens": 1, "output_tokens": 1}},
             "parent_tool_use_id": null, "session_id": "fake-session", "uuid": "u-a"}),
         );
-        assert!(matches!(
-            c.next(),
-            Event::Content {
-                kind: ContentKind::Output,
-                ..
-            }
-        ));
         // A compaction is compaction content, carrying the boundary, and the
         // turn goes on.
         c.say(json!({"type": "system", "subtype": "compact_boundary",
@@ -1380,6 +1397,64 @@ mod tests {
                 is_error: false,
             }
         );
+    }
+
+    /// An `assistant` message is reported as the text the model wrote, and
+    /// not at all when it wrote none.
+    #[test]
+    fn output_is_the_text_the_model_wrote() {
+        let mut c = Claude::ready(vec![]);
+        let text = |t: &str| json!({"type": "text", "text": t});
+        let thinking = json!({"type": "thinking", "thinking": "hidden", "signature": "s"});
+        let redacted = json!({"type": "redacted_thinking", "data": "hidden"});
+        let call = json!({"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}});
+        for (content, parent, want) in [
+            (json!([text("a **reply**\n")]), None, Some("a **reply**\n")),
+            // Text the API cut into blocks, as it does around a citation, is
+            // put back together.
+            (
+                json!([text("It is "), text("blue"), text(".")]),
+                None,
+                Some("It is blue."),
+            ),
+            // Text on either side of another block is two paragraphs.
+            (
+                json!([thinking, text("First."), call, text("Then.")]),
+                None,
+                Some("First.\n\nThen."),
+            ),
+            (
+                json!([text(""), call, text("After.")]),
+                None,
+                Some("After."),
+            ),
+            // No text, no content.
+            (json!([call]), None, None),
+            (json!([thinking, redacted]), None, None),
+            (json!([text("")]), None, None),
+            (json!([]), None, None),
+            // A sub-agent's message is treated the same.
+            (json!([text("inner")]), Some("toolu_9"), Some("inner")),
+            (json!([call]), Some("toolu_9"), None),
+        ] {
+            c.say(
+                json!({"type": "assistant", "message": {"id": "msg", "model": "m",
+                "role": "assistant", "content": content, "stop_reason": null,
+                "type": "message", "usage": {"input_tokens": 1, "output_tokens": 1}},
+                "parent_tool_use_id": parent, "session_id": "fake-session", "uuid": "u-a"}),
+            );
+            match want {
+                Some(want) => assert_eq!(
+                    c.next(),
+                    Event::Content {
+                        kind: ContentKind::Output,
+                        text: want.into(),
+                    },
+                    "{content}"
+                ),
+                None => c.quiet(),
+            }
+        }
     }
 
     #[test]

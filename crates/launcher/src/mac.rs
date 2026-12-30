@@ -25,7 +25,7 @@ use mitzo_containment::session::SessionId as LaunchId;
 use mitzo_containment::terminate::{EndOutcome, EndPolicy, terminate};
 use mitzo_kernel::ids::{InstanceNo, SessionId};
 use mitzo_kernel::ports::{Backend, BackendError, ContainOutcome, CredentialBlock, SelfTestReport};
-use mitzo_kernel::record::LaunchParams;
+use mitzo_kernel::record::{Digest, LaunchParams};
 use mitzo_relay::{AccessLog, JsonLinesLog, Relay, RelayHandle, StandIn};
 
 use crate::{
@@ -92,6 +92,8 @@ struct Launch {
     credentials: Vec<CredentialBlock>,
     /// The grant's write roots, resolved.
     write_roots: Vec<PathBuf>,
+    /// The digest of the session's instructions, from its open.
+    instructions: Digest,
 }
 
 /// What the launcher knows of one launch.
@@ -230,6 +232,10 @@ impl Launcher {
             .to_str()
             .ok_or_else(|| ConfigError::Invalid("argv[0] is not UTF-8".into()))?
             .to_owned();
+        // `check_program` saw that these name the same program.
+        for argv in cfg.program.argv_for.values_mut() {
+            argv[0].clone_from(&cfg.program.argv[0]);
+        }
         for r in cfg.program.exec_roots.iter_mut() {
             *r = resolve("exec root", r)?;
         }
@@ -669,6 +675,21 @@ impl Inner {
         }
         env.extend(self.cfg.program.env.iter().cloned());
 
+        // Not a failed launch: the session runs, without the text, and the
+        // operator is told.
+        let (argv, known) = self.cfg.program.argv_with(&launch.instructions);
+        if !known {
+            self.diagnose(
+                "launch",
+                "instructions_unknown",
+                Some(session),
+                format!(
+                    "the open named instructions this installation has no text for: {:?}",
+                    launch.instructions
+                ),
+            );
+        }
+
         let id = match LaunchId::new(name.clone()) {
             Ok(id) => id,
             Err(e) => {
@@ -688,7 +709,7 @@ impl Inner {
         let request = LaunchRequest {
             session: id,
             profile,
-            argv: self.cfg.program.argv.clone(),
+            argv: argv.to_vec(),
             env,
             cwd: Some(cwd),
             stdio: [
@@ -914,6 +935,7 @@ impl Backend for Launcher {
         params: &LaunchParams,
         credentials: &[CredentialBlock],
         write_roots: &BTreeSet<String>,
+        instructions: Digest,
     ) {
         let inner = &self.inner;
         let listener = params
@@ -928,6 +950,7 @@ impl Backend for Launcher {
             params: params.clone(),
             credentials: credentials.to_vec(),
             write_roots: write_roots.iter().map(PathBuf::from).collect(),
+            instructions,
         };
         let worker = Arc::clone(inner);
         inner.worker("launcher-launch", session, move || {
