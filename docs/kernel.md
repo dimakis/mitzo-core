@@ -1,19 +1,36 @@
 # Mitzo kernel, version 1: scope and lifecycle
 
-**Public copy of kernel design note revision 22 (accepted). Pinned to
-the private source at commit 732af9bc. Normative where it states rules.**
+**Public copy of kernel design note revision 24 (accepted). Pinned to
+the private source at commit 62f2301a. Normative where it states rules.**
 
 The kernel design note is written and reviewed in the owner's private
-workspace. The owner accepted revision 22 on 2026-12-26, with answers that
-changed its text (decision V20; section 15.7). Revision 22 is the contract
-the builders code to; it replaces revision 21, accepted on 2026-12-14
-(section 14.18) and amended on 2026-12-17 (section 14.22). This file
-is a reviewed copy of revision 22, for this
+workspace. The owner accepted revision 24 on 2026-12-30 (decision
+V23; section 17.9). Revision 24 is the contract the builders code to. It replaces
+revision 23, which the owner accepted earlier the same day (decision V21;
+section 16.7). This file is a reviewed copy of revision 24, for this
 public repository, made under the owner's decision D10 (section 13.1), so
 that documents here can link to the contract instead of citing a private
 note by section number.
 
-**What revision 22 adds** is the network writes that revision 21 left to
+**What revision 24 changes** is three things. An agent can write a normal
+file in one call: a tool call has a size limit of its own, 256 KiB, where
+the kernel as built denies a call of more than about 1.6 KB, and nothing
+more is set aside for a session (sections 3.8 and 3.10). A long turn is not
+ended for the size of its tool calls and results until they pass a limit
+of their own, 16 MiB (section 3.10). And an API key can be added from any
+device the owner is signed in on, where until now it had to be done at the
+Mac (section 4.3). Replacing and removing one from any device is decided
+too, and follows in a revision of its own; until then both are done at the
+Mac. Section 17 lists every change.
+
+**What revision 23 changed** is what three commands name, so that a busy
+session can no longer block the owner from taking authority away. A
+revocation names only the session and the store generation. A change of
+mode, or of the named-tool overrides, names the policy revision in place
+of the session revision (section 3.6, step 6). No row of the transition
+table changes, and no other command.
+
+**What revision 22 added** is the network writes that revision 21 left to
 the relay slice: the class and approval route of every write the push and
 pull-request grammars allow, the approval's binding and its checks at
 dispatch, token renewal, the held client, the npm profile's rules and
@@ -42,7 +59,8 @@ when a later revision of the note is accepted and a new copy is reviewed.
   from the public copy", below.
 - **Section numbers are the source's**, so a citation by section number
   holds for both. A reference to an omitted section (4.3.1, 4.3.2, 4.5, 10
-  to 12, 15.5, 15.6, and most of 13 and 14) points into the private source.
+  to 12, 15.5, 15.6, 16.5, 16.6, 17.7, 17.8, and most of 13 and 14) points into
+  the private source.
 - **"Contract"**, as in "contract 7.5" or "contract section 6.4", and
   "revision 4", refer to an earlier and fuller design that this note
   narrows. It is not public. Where the two disagree about version 1, this
@@ -59,16 +77,17 @@ when a later revision of the note is accepted and a new copy is reviewed.
 - **One cross-reference corrected.** In section 3.12, `history_rotated`'s
   resume position is "the cursor bullet above"; the source says "below",
   but the cursor bullet comes earlier in the same list. No rule changes.
-- **One open item is closed with this copy.** Section 15.4 says the MVP
-  plan's wording is still to be matched to decision V20. `docs/mvp.md` was
-  matched in the pull request that made this copy; the item is kept as the
-  source has it.
+- **One open item was closed with the copy of revision 22.** Section 15.4
+  says the MVP plan's wording is still to be matched to decision V20.
+  `docs/mvp.md` was matched in the pull request that made the copy of
+  revision 22 (pull request 184); the item is kept as the source has it.
 - **Experiments 1 to 5** are cited by number. Their reports are not public.
 - **Evidence labels** in square brackets are kept as written: `[run]` seen
   in a run, `[src]` read in source, `[doc]` read in documentation, `[NV]`
   not verified.
 
-**Nothing in revision 22 has been modelled or run.** Section 9 lists what is
+**Nothing in revisions 22 to 24 had been modelled or run** when each was
+written. Section 9 lists what is
 not verified.
 
 **How to read this note.** The parts that say what version 1 must do are
@@ -80,17 +99,17 @@ gives an identifier to every rule that has no row number. Section 8 records
 the decisions, section 9 what has not been verified, section 13 the
 owner's decisions on revision 20's eleven questions, section 14 his
 decisions on revision 21's three, what was still open, and the per-tool
-approval expiry, and section 15 his decisions on revision 22's three, what
-that revision changes and what is still open. Each change revision 21 or
-22 made in sections 1 to 9 says "revision 21" or "revision 22" where it is
-made.
+approval expiry, section 15 his decisions on revision 22's three, what
+that revision changes and what is still open, section 16 the same for
+revision 23, and section 17 the same for revision 24. Each change revisions
+21 to 24 made in sections 1 to 9 names its revision where it is made.
 
 ## Omitted from the public copy
 
 | Section | What was cut |
 |---|---|
-| Front matter | The provenance record: the list of sources, who verified what and when, and the change notes of revisions 1 to 22. |
-| Status preamble | The review milestones of revisions 16 to 22 and how each acceptance was relayed. This header replaces it. |
+| Front matter | The provenance record: the list of sources, who verified what and when, and the change notes of revisions 1 to 24. |
+| Status preamble | The review milestones of revisions 16 to 24 and how each acceptance was relayed. This header replaces it. |
 | 3.5 | One sentence on who orders the build work for the `fresh` start kind. |
 | 4.3 | One paragraph comparing the design with the existing application's network access, and a defect found in that application. |
 | 4.3.1, 4.3.2 | The record of experiment 3's terminal runs and of the live relay turn. |
@@ -103,6 +122,8 @@ made.
 | 13 | The list of inputs; sections 13.2 to 13.11 (one disposition for each builder's question); sections 13.13 to 13.15 and 13.17 (the answers to the reviews of revision 20); in 13.1, the reviewer's view of each question and a note on approvals to be asked for later; in 13.18, one review finding. Kept: 13.1, 13.12, 13.16 and 13.18. |
 | 14 | The list of inputs; in 14.2, every row but the Adopted rows that name no text change (the others' changes are in sections 1 to 9); sections 14.2a to 14.7 (one disposition for each builder's question, and what each builder changes); 14.9 (what this copy takes); 14.10 to 14.16, 14.20, 14.21 and 14.23 (the answers to the reviews of revision 21 and of its amendment); in 14.17 to 14.19, the conversations the decisions were made and relayed in. Kept: 14.1, those rows of 14.2, 14.8, 14.17, 14.18, 14.19 and 14.22. |
 | 15 | The list of inputs; in 15.1, one finding's number in a private report; 15.5 (what this copy takes); 15.6 (the answers to the reviews of revision 22); in 15.7, which commits were accepted and reviewed, and where the last checks are recorded. Kept: 15.1 to 15.4 and 15.7. |
+| 16 | The list of inputs; 16.5 (what this copy takes); 16.6 (the answers to the review of revision 23). In 16.7, where the acceptance was given, and a question the owner asked before it with the answer he got. Kept: the head of the section, 16.1 to 16.4 and 16.7. |
+| 17 | The list of inputs; 17.7 (what this copy takes); 17.8 (the answers to the reviews of revision 24). In 17.9, where the acceptance was given and who relayed the questions. Kept: the head of the section, 17.1 to 17.6 and 17.9. |
 | Throughout | Identifiers of private conversations, messages, work items and reports, and the names of reviewers. |
 
 ## 1. What version 1 is
@@ -227,7 +248,10 @@ mid-session, and native resume when nothing was in flight.
   record carries it. Epochs only increase; gaps are allowed.
 - **Policy revision.** A number that changes whenever the session's mode,
   its grant or the grant's named-tool overrides change (section 3.11). Every
-  decision record carries the policy revision it was made under.
+  decision record carries the policy revision it was made under. Each
+  session has its own, and it only goes up, so a value is never used
+  twice. Turns do not move it. A command that changes the mode or the
+  overrides names the one it expects (revision 23; section 3.6, step 6).
 - **Session revision.** A number each session has. It goes up when the
   session's state changes, when its instance changes, and when a turn
   starts or ends. Operation records, content, steers and approvals do not
@@ -236,7 +260,9 @@ mid-session, and native resume when nothing was in flight.
   commands name something else, because the thing they act on has its own
   identity: a cancel and a steer name the turn, an approval answer and
   an acknowledgement name the operation, and a restart that only stops
-  may name the instance it ends (section 3.6, step 6).
+  may name the instance it ends. From revision 23, a change of mode or of
+  the named-tool overrides names the policy revision, and a revocation
+  names only the session and the store generation (section 3.6, step 6).
 - **Turn ID.** Each turn has an identifier the kernel chooses. A cancel and
   a steer name the turn's ID, not a revision, so a busy turn never makes
   them stale. It is also the identifier on the turn's input (section 3.5).
@@ -348,6 +374,13 @@ Revision 21 adds the relay write rows W1 to W8, with W1a, W2a, W6a and W6b
 tables of section 3.5, step 6 of section 3.6, and section 5's hold. It
 renumbers nothing. Section 14 says which question each change answers.
 
+Revision 23 changes no row and adds none. It changes steps 6 and 7 of
+section 3.6 and the meaning of `stale` in section 3.5's code table: what
+a revocation and a change of mode or overrides name (section 16).
+
+Revision 24 changes rows 1a, 4 and T4, and adds trace F8 (section 3.10).
+It adds no row and renumbers nothing (section 17).
+
 **What the judge may build from first.** Rows 1 to 30 for native tools and
 in-band Mitzo tools, the turn rows, the session rows except S10,
 recovery, and sections 3.6 to 3.12. Rows T9a, T10 and T10a rest on
@@ -385,12 +418,12 @@ and 26).
 | # | From | Trigger | Guard | Durable write, first | Then, external action | To |
 |---|---|---|---|---|---|---|
 | 1 | — | A proposal arrives (section 2): the first report of a native tool call (N), or an in-band tool call (K) | It comes from the session's current harness instance in this epoch; session `open`; the turn named is the session's running turn; the tool is in the manifest's table; the session is under its limits and the storage reserve holds (sections 3.8 and 3.10) | `op.proposed` with the proposal key, the canonical operation and the policy revision | — | `proposed` |
-| 1a | — | A proposal arrives and row 1's guard fails | — | none; counted by reason | Answer deny with a stable reason, the first of these that applies, in this order: `stale_instance` (not the current instance, or not this epoch); `no_running_turn` (the session is not `open`, or the turn named is not its running turn); `unknown_tool` (not in the manifest's table for this kind of call: an in-band call that names a native tool is refused here too); `limit` (operations in flight, or pending approvals when policy would ask; section 3.8); `capacity` (section 3.10) | no operation |
+| 1a | — | A proposal arrives and row 1's guard fails | — | none; counted by reason | Answer deny with a stable reason, the first of these that applies, in this order: `stale_instance` (not the current instance, or not this epoch); `no_running_turn` (the session is not `open`, or the turn named is not its running turn); `unknown_tool` (not in the manifest's table for this kind of call: an in-band call that names a native tool is refused here too); `too_large` (revision 24: the call is over the call limit, section 3.8; the answer gives the call's size and the limit, so that the model can split the work); `limit` (operations in flight, or pending approvals when policy would ask; section 3.8); `capacity` (section 3.10) | no operation |
 | 1b | any state | A later report arrives for a proposal key that already has an operation (for N, the permission request after the hook) | Its canonical operation equals the recorded one; if it differs, row 26 applies instead. And it is the first report of its kind for this key: one hook report, one permission request and one in-band call are accepted. A second report of a kind already seen is denied and counted, whatever the state. | none | `proposed`, `awaiting_approval`: it waits and gets the same answer as the first report. `dispatching`: answer allow, but only while the instance is current, the turn is `running` and the send gate is open; otherwise deny. Any other state, `outcome_unknown` and `unknown_acknowledged` included: deny. | unchanged |
 | 2 | `proposed` | Policy says deny | — | `op.denied {policy, rule}` | Answer deny, with the reason | `denied` |
 | 3 | `proposed` | Policy says ask, and no recovery rule applies | — | `op.awaiting_approval {approval id, expiry}` | Raise the approval to the owner | `awaiting_approval` |
 | 3a | `proposed` | Policy says allow or ask, and a recovery rule of section 5 applies | — | `op.awaiting_approval {approval id, expiry, the earlier operations shown}` | Raise the approval to the owner, showing those earlier operations | `awaiting_approval` |
-| 4 | `proposed` | Policy says allow, and no recovery rule applies | Revalidation passes | `op.dispatching {epoch, canonical operation, policy revision, provider identity (K) or harness instance (N)}` | Through the send gate. K: `provider.invoke` with the operation ID, the calling session's ID and the deadline. N: answer allow. | `dispatching` |
+| 4 | `proposed` | Policy says allow, and no recovery rule applies | Revalidation passes | `op.dispatching {epoch, operation ID, policy revision, provider identity (K) or harness instance (N)}`. Revision 24: it names the operation and does not repeat its canonical operation, which `op.proposed` holds | Through the send gate. K: `provider.invoke` with the operation ID, the calling session's ID and the deadline. N: answer allow. | `dispatching` |
 | 5 | `proposed` | Policy says allow, and no recovery rule applies | Revalidation fails | `op.denied {stale_authority}`, or `{provider_unavailable}` if the only failure is that the provider is not connected | Answer deny, with the reason | `denied` |
 | 6 | `awaiting_approval` | Owner approves; approval ID matches; not expired | Revalidation passes | `op.dispatching {…, approval record}`, and in the same durable step any hold release that section 5 calls for | As row 4 | `dispatching` |
 | 7 | `awaiting_approval` | Owner approves; approval ID matches; not expired | Revalidation fails | `op.denied {stale_authority}`, or `{provider_unavailable}` if the only failure is that the provider is not connected, as in row 5. Nothing is released (section 5). | Answer deny, with the reason | `denied` |
@@ -427,7 +460,8 @@ Notes on the rows:
   recorded, under the session's current policy revision, and the decision
   record follows at once (section 3.9). `proposed` is therefore a state the
   log passes through, and an operation rests in it only if the kernel dies
-  between the two writes (step R2).
+  between the two writes (step R2). One call is not decided at all: the one
+  that takes its turn past the tool limit (revision 24; section 3.10).
 - **Deny wins.** A policy deny (row 2) is never changed by a recovery rule.
   Row 3a only turns an allow into an ask.
 - **An old allow is never replayed.** Row 1b answers "allow" again only while
@@ -443,6 +477,15 @@ Notes on the rows:
   error result is `interrupted` (row 16). On Claude Code 2.1.322 the text of
   an interrupted tool's result says it "may have run in part or in full"
   [reported from the codec fixtures, mitzo-core pull request 11].
+- **What is asked, approved and run is one record** (`CALL-whole`;
+  revision 24). `op.proposed` holds the canonical operation whole, with
+  its digest. It is never cut, summarised or replaced by its digest, and
+  nothing changes it afterwards. An approval names the operation and the
+  approval ID (section 3.6, step 6), so it binds to all of the arguments,
+  whatever their size. A provider's invoke carries the arguments that
+  record holds. For a native tool the kernel answers a report whose
+  digest is that record's (row 1b); that the harness then runs what it
+  reported is the trust section 4 states, and size does not change it.
 - **What an invoke carries.** The operation ID, which is the provider's
   idempotency key; the ID of the session that made the call, set by the
   kernel and never taken from the call's arguments; and the deadline. A
@@ -601,7 +644,7 @@ kernel_restart}`. One turn per session at a time.
 | T1 | — | `turn.submit` is admitted (section 3.6) | The session is `open` or `quiesced`, with no turn `running`, `cancelling` or `waiting`; the session revision it names is current; no operation of the session is `outcome_unknown`; the prompt is within the content limit; the storage reserve holds. If the session is `quiesced`, row S8's guard holds as well. A failed guard refuses the submit with the code section 3.6 gives it. | `turn.started {origin}`, or `turn.waiting {origin}` with row S8's records if the session is `quiesced` | Session `open`: write the prompt to the instance. Otherwise the turn waits for row S2. | `running`, or `waiting` |
 | T2 | `running` | The instance reports the turn's result, and it is not an error | Every native operation the turn dispatched has a result, or was never sent (row 29). If one that was sent has none, row 17 applies instead. | `turn.ended {completed}` | If a steer written during the turn is left over (the steer rules below): row T10 when its guard holds, and otherwise row S4 with cause `steer_unresolved`. Either is in the same durable step as this turn's end. | `ended` |
 | T3 | `running` | The instance reports the turn's result, and it is an error | As T2 | `turn.ended {failed}` | As T2 | `ended` |
-| T4 | `running` | The owner cancels; the owner closes or restarts the session; the native deadline passes (row 23); or the turn reaches its content limit | — | `turn.cancelling {cause, deadline}`, with the records of rows 10 and 29 | First answer deny to each proposal that row 10 cancelled and to each native operation whose allow row 29 took back, then send the interrupt; row 14 for K operations whose invoke had left. **Where the manifest declares `interrupt_stops_tools` off** (section 4.6), and a native operation of the turn has left the gate and has no result, no interrupt is sent: the same step writes `session.stopping {interrupt_cannot_stop}` (row S4), the turn ends by row T7, and that operation is unknown by row 30. With no such operation in flight this row is unchanged. | `cancelling`, or `ended` where the instance is stopped |
+| T4 | `running` | The owner cancels; the owner closes or restarts the session; the native deadline passes (row 23); or the turn passes its content limit or, from revision 24, its tool limit (section 3.10) | — | `turn.cancelling {cause, deadline}`, with the records of rows 10 and 29 | First answer deny to each proposal that row 10 cancelled and to each native operation whose allow row 29 took back, then send the interrupt; row 14 for K operations whose invoke had left. **Where the manifest declares `interrupt_stops_tools` off** (section 4.6), and a native operation of the turn has left the gate and has no result, no interrupt is sent: the same step writes `session.stopping {interrupt_cannot_stop}` (row S4), the turn ends by row T7, and that operation is unknown by row 30. With no such operation in flight this row is unchanged. | `cancelling`, or `ended` where the instance is stopped |
 | T4a | `waiting` | The owner cancels the turn | — | `turn.ended {cancelled}` | Nothing is sent: the prompt was never written. The launch goes on, and the session opens with no turn (row S2). | `ended` |
 | T5 | `cancelling` | The instance reports the turn's result, of any kind, and every native operation the turn dispatched has a result (rows 15 and 16) or was never sent (row 29) | Within the cancel deadline | `turn.ended {cancelled}`, or `{limit}` if that was the cause | The session stays `open`, unless a close or a restart was requested, either as the cause of the cancel or while the turn was `cancelling`, or a steer written during the turn is left over (row S4 in each case, in the same durable step) | `ended` |
 | T6 | `cancelling` | The cancel deadline passes | — | `turn.ended {cancelled}`, or `{limit}` if that was the cause, with row 16a's records and `session.stopping` (row S4) | Stop the session | `ended` |
@@ -964,7 +1007,7 @@ the order in which they are decided.
 | `invalid` | The message does not fit the schema for this caller. An owner's `session.open` that carries `opened_for` is one case. So are, from revision 21: a command ID over 256 bytes (R3); `resume` with a seed, in one command or as a patch onto a pending `resume` (R1); an override list that is not allow-only or names anything but a Mitzo tool (R20); a write root of `/` (R19); a name in `serves` that is not a configured service (section 3.5). | Step 2. Two cases are decided at step 7, because they depend on state or time: a submit that names a start kind or a seed to a session where the submit causes no launch (R2); and an all-sessions grant whose expiry is not in the future (section 3.5). |
 | `forbidden` | The caller's role may not send this, or the request names another owner. A provider's `session.open` with no `opened_for` is one case; a submit from a service or a provider that names a start kind or a seed is another; so is any restart from a service but the one it may send. From revision 21: a submit or steer from a service or a provider to a session where that name does not hold `deliver`; a provider's submit or steer that names no operation, or one not dispatched to it. | Step 3 |
 | `mismatch` | The command ID was used before, with a different payload | Step 5 |
-| `stale` | The session revision or store generation it expects is not current; from revision 21, the policy revision a submit or steer optionally names is not current; the turn it names is not the session's current turn; the instance it names is not the session's newest, for a steer and for a restart that only stops; or, for an approval answer, row 11 | Step 6 |
+| `stale` | The session revision or store generation it expects is not current; from revision 21, the policy revision a submit or steer optionally names is not current; from revision 23, the policy revision a change of mode or of the named-tool overrides names is not current; the turn it names is not the session's current turn; the instance it names is not the session's newest, for a steer and for a restart that only stops; or, for an approval answer, row 11. A revocation can be `stale` only by its store generation (revision 23) | Step 6 |
 | `busy` | The session is `opening` or `stopping`, or already has a turn | Step 7 |
 | `unavailable` | The session is `unavailable` | Step 7 |
 | `closed` | The session is `closed` or `abandoned`, or a close has been requested (row S8) | Step 7 |
@@ -1001,7 +1044,7 @@ Reading and subscribing have their own short list (section 3.12).
 
 | Role | May send |
 |---|---|
-| `owner` | Every command in the table above; approval answers and acknowledgements; grants and revocations; changes to mode, overrides, budgets and the daily cap; `session.open` without `opened_for`; from revision 21, `session.serve`, `service.grant_all` and `service.revoke_all` (below); and, at the Mac only, the daemon-local admin command that rotates the store (section 3.10) |
+| `owner` | Every command in the table above; approval answers and acknowledgements; grants and revocations; changes to mode, overrides, budgets and the daily cap; `session.open` without `opened_for`; from revision 21, `session.serve`, `service.grant_all` and `service.revoke_all` (below); and, at the Mac only, the daemon-local admin command that rotates the store (section 3.10). From revision 24 it may also add an API key, which is not a command (section 4.3) |
 | `provider:<name>` | Results and query answers for its own operations; `session.open` with `opened_for` (the rules above); `turn.submit` and `turn.steer`, each naming an operation it is serving so that the input's origin is that operation's session (the origin rule above), and only to a session where its name holds `deliver`. Its submit names no start kind and no seed. |
 | `service:<name>` | `turn.submit` and `turn.steer`, with the origin `service:<name>`, only to a session where it holds `deliver`. Its submit names no start kind and no seed. And one restart, on the conditions below. |
 
@@ -1443,10 +1486,38 @@ provider, in this order:
    - An approval answer names the **operation and the approval ID**, and
      an acknowledgement names the **operation**. Neither names a session
      revision. Row 11 says when an approval answer is stale.
+   - **A revocation of the session's grant (`session.revoke`) names only
+     the session and the store generation** (revision 23). Within its
+     generation it is never `stale`, and it is decided by the session's
+     state alone. A session has one grant, set when it opens, and nothing
+     gives it back (section 1). So an old revocation can only end the
+     grant it was written for, and naming a session revision would
+     protect nothing. It would let a turn that starts or ends while the
+     revocation is on its way get it refused, with the grant still
+     working.
+   - **A change of mode, or of the grant's named-tool overrides, names
+     the policy revision it expects** (section 2), in place of the
+     session revision (revision 23). It must name one, and it is `stale`
+     when that is not the current one. Turns do not move the policy
+     revision, so a busy session cannot outrun the change. A revocation
+     needs no such check, but this command does, because it can loosen
+     permissions as well as tighten them. Take "Auto" sent to a
+     session already in Auto. It is `no_effect` and stores no receipt
+     (step 7). The owner then sets Ask. If a delayed retry of the first
+     command named nothing, it would put the session back in Auto. It
+     names the policy revision from before Ask, so it is refused. **The
+     limit that remains:** another change of the mode, the overrides or
+     the grant in between, from another device for example, still makes
+     the command `stale`. The sender reads the current policy revision
+     and decides again.
+   - **Histories a test must show for these two** (revision 23). A
+     revocation written before a turn starts and one written before a
+     turn ends are both admitted when they arrive after it. The same two
+     hold for a change from Auto to Ask. The delayed "Auto" above is
+     refused `stale`, and the session stays in Ask.
    - Every other command about a session names the **session revision**
      it expects (section 2), except `session.serve` (revision 21), which
-     names none and is decided by the session's state alone, as a mode
-     change is.
+     names none and is decided by the session's state alone.
    - The daemon-local rotation command (section 3.10) and `service.grant_all` and `service.revoke_all` (section 3.5) name only the store generation (revision 21).
    - **A restart that only stops may name the instance it ends**, in
      place of the session revision. It means "end instance n, whatever
@@ -1494,8 +1565,10 @@ provider, in this order:
      the mode in force, an acknowledgement of an operation that is not
      `outcome_unknown`), answer `no_effect`. The answer is computed from
      state and no receipt is stored. A retry gets `no_effect` again,
-     unless the session has moved on since, in which case step 6
-     refuses it as `stale`.
+     unless what the command names has moved on since, in which case
+     step 6 refuses it as `stale`. A revocation names nothing that moves
+     while the session's store generation lasts, and a grant that has
+     ended stays ended, so its retry gets `no_effect` again (revision 23).
    - **A refusal by state**, with the code the command table and the
      code table name: `busy`, `unavailable`, `closed`,
      `no_running_turn`, `steer_pending`, `not_unavailable`,
@@ -1592,7 +1665,10 @@ credential: its identity is the pipe the kernel created (section 4.2).
 - **Made by the owner at the machine, never over the wire.** A credential
   is created, replaced and removed by a local command of the kernel's,
   run under the owner's operating-system account. No caller can create,
-  read or change a credential, its own included.
+  read or change a credential, its own included. This is about the
+  credentials callers sign in to the kernel with. A model account's API
+  key is another matter: from revision 24 the owner can add one from any
+  signed-in device (section 4.3).
 - **Rotation** is adding the new credential and then removing the old
   one. A removal applies to the next connection, and a connection that
   authenticated with a removed credential is closed.
@@ -1666,11 +1742,57 @@ upstream deadline (section 4.7.5, rule 9), the renewal lead and the
 renewal back-off intervals (section 4.7.4; renewal retries while the
 session is open, so there is no retry count), and the shell timeout
 `T_shell` and margin `M` a manifest sets for the R expiry (section
-4.7.5). At a limit the kernel refuses new work for that session with
+4.7.5), and, from revision 24, the size of one tool call (below), a
+turn's tool limit (section 3.10) and the bytes in one page of events, in
+one delivery and in a subscriber's buffer (section 3.12). At a limit the kernel refuses new work for that session with
 a stable error (row 1a, or section 3.6 step 9), or cancels the turn, which
 then ends `limit`. Two limits are not configured: at most one steer of a
 turn is pending at a time (row T9, `steer_pending`), and a provider is
 asked about an operation only when it connects (section 3.2).
+
+**The size of one tool call** (`LIM-call-size`; revision 24). A tool call
+has a limit of its own, the **call limit**: 256 KiB, 262,144 bytes.
+
+- **It is a setting.** Raising it needs no new revision of this note. It
+  does need the bounds of everything that carries a call to be raised with
+  it (the last bullet), and admission suite 4 to pass at the new size for
+  each manifest.
+- **What is measured.** The canonical operation, the tool's name and its
+  arguments, in the encoding its digest is taken over, in bytes. So a
+  reference model computes the same answer. Quotes, backslashes and line
+  breaks take two bytes each in that encoding, so a file of 256 KiB does
+  not quite fit: ordinary source text of about 240 KB does.
+- **One limit for N and K.** A file's contents, a patch, a shell command
+  and a Mitzo tool's arguments are held to the same number. Kind R keeps
+  its own caps (sections 4.7.1 and 4.7.2). Its `op.proposed` holds the
+  text the owner is shown, up to the API body cap, and has the same
+  record size as a call's.
+- **Over it** the call is denied `too_large` (row 1a): no operation, no
+  approval, nothing recorded, counted. The answer gives the call's size
+  and the limit in bytes. The turn goes on, and the model can write the
+  file in parts. It is never cut to fit: a cut call is another call.
+- **The rest of the record** keeps a control record's bound. A call that
+  passes it, by an absurd tool-call ID for example, is `too_large` too.
+- **A call that opens a session is smaller.** Its arguments are the
+  child's configuration (section 3.5, rule 1), and they are written again
+  in the child's `session.opening`, which stays a control record. So for a
+  tool marked as opening a session, row 1 also denies `too_large` a call
+  whose `session.opening`, with the backend's launch parameters at their
+  largest, would pass a control record's bound. The owner is then never
+  asked to approve a session that could not be opened.
+- **It applies to a new call only.** Replay never applies it: a record
+  that is whole is valid at any size, so lowering the limit later refuses
+  nothing already recorded.
+- **Everything that carries a call has to carry one at the limit**: a
+  journal record, the harness's channel, a provider's invoke, an event to
+  the owner. The kernel refuses to start with a call limit that its
+  journal or one of its own channels cannot carry, the byte bounds of a
+  page, a delivery and a subscriber's buffer included (section 3.12).
+
+Until revision 24 there was no such limit in this note. The kernel as
+built held `op.proposed` to a control record's 2,048 bytes, and denied a
+call of more than about 1.6 KB of arguments `limit` [src, mitzo-core
+`fee425b`].
 
 **Approval expiry is a policy value** (`LIM-approval-expiry`). It is set by
 the installation's configuration: a default, and optional values for named
@@ -1825,7 +1947,9 @@ are per session, and one session filling its queues does not block another's.
   order. A revocation is applied to each session in that session's order.
 
 **Mode changes.** A mode change is a command like any other, and it produces a
-new policy revision.
+new policy revision. It names the policy revision it expects, not the session
+revision (revision 23; section 3.6, step 6), so a turn that starts or ends
+does not make it stale.
 
 | Change | When it is allowed | When it takes effect |
 |---|---|---|
@@ -1853,8 +1977,57 @@ digest of the full content and `truncated: true`. For a Mitzo tool, the
 harness receives the same cut content with a truncation notice, so what the
 model saw is what the log holds. For a native tool, the kernel records the
 adapter's report cut the same way; what Claude Code showed its own model is
-Claude Code's affair. Content streamed during a turn counts against the
-turn's content limit. At that limit the turn is cancelled and ends `limit`.
+Claude Code's affair. Unlike a result, a tool call is never cut: one
+over the call limit is refused (revision 24; section 3.8). So its record,
+`op.proposed`, is at most the call limit and a control record together.
+
+**A turn has two limits** (revision 24; `LIM-content`, `LIM-tool-content`).
+Past either the turn is cancelled and ends `limit`. The cause in
+`turn.cancelling` says which it was, so the owner can tell a turn that ran
+too many large tools from one whose model wrote too much.
+
+| Limit | What counts against it | Cause | Set aside for the turn? |
+|---|---|---|---|
+| The **content limit**, as before | The input, steers, a seed, and what the harness streams: the model's output, usage and compaction | `content_limit`, as before | Yes, all of it, when the turn is admitted |
+| The **tool limit**, 16 MiB | Each tool call and each tool result, at the size its record is charged | `tool_limit`, new | No. Each call is paid for from free space and each result by its operation, as the table below says |
+
+Until revision 24 calls and results counted against the content limit,
+1 MiB as built. Four calls at the new limit would have ended a turn, and
+so would about sixteen full results, without any large call at all. Their
+records never drew on the space the content limit sets aside, so counting
+them there protected nothing. The tool limit is there to stop a turn that runs
+away.
+
+**What happens to the call or the result that passes the tool limit.** A
+turn passes it when its total becomes larger than the limit; a total
+exactly at it does not. The record that passes it is written whole, and
+row T4 follows at once, before the kernel does anything else for that
+session:
+
+- **A call.** Row 1 writes `op.proposed`. Then row T4 runs in place of
+  rows 2 to 5: `turn.cancelling {tool_limit}`, with row 10's
+  `op.cancelled {turn_cancelled}` for this call in the same durable write.
+  The call is never decided, asked or dispatched, and it is answered deny.
+  The kernel as built does this for the content limit [src].
+- **A result.** The row that records it is carried out in full, a Mitzo
+  tool's answer to the harness included (rows 12, 15 and 18). Then row T4
+  runs. The operation keeps its result.
+- **A crash between the two writes** leaves a proposal with no decision,
+  or a recorded result. Steps R2 and R5 end them as they end any other.
+
+A result that arrives when the turn is already `cancelling` is recorded and
+cancels nothing again. A turn's limits are not carried over a restart,
+because step R5 ends every turn.
+
+**A call and its result are recorded once** (`CALL-one-copy`; revision
+24). A harness's stream repeats each call and each result among the
+model's output. The adapter passes neither on as content, and the kernel
+writes no `turn.content` for either: `op.proposed` and the operation's
+result are the only copies. Otherwise a repeated call would be a large
+record that nothing in the table below pays for, and a call denied
+`too_large` or `capacity` would be in the log after all. Section 3.12
+named calls and results among the kinds of `turn.content` until revision
+24; the kernel as built never wrote them there [src].
 
 **The log's space is set aside in advance.** When the store is created or
 the bound is raised, the kernel asks the file system to allocate the log's
@@ -1872,7 +2045,7 @@ thing it belongs to is admitted:
 
 | Paid for when this is admitted | Records it covers, each at its maximum size |
 |---|---|
-| An operation (row 1) | Its decision; one approval answer; its dispatch; its cancellation; its terminal result at the result bound; its unknown-outcome record; the configured number of query answers; one reconciliation; one acknowledgement; one hold release |
+| An operation (row 1). The proposal itself, `op.proposed`, is paid from free space at its real size when it is admitted (revision 24 states it; built so) | Its decision; one approval answer; its dispatch; its cancellation; its terminal result at the result bound; its unknown-outcome record; the configured number of query answers; one reconciliation; one acknowledgement; one hold release |
 | A turn (row T1) | Its waiting record, if it waits for a launch; its start; its cancelling; its end; its content, up to the content limit; one budget refusal and one upstream refusal for each reason (section 4.3) |
 | A steer (row T9) | Its records (accepted; written or not delivered; taken, became a turn or discarded); and the start and end of the turn it may become. When it becomes a turn (row T10), the rest of a turn's allowance is paid for then: its cancelling record, its content, and its budget and upstream refusals. If that cannot be paid for, the instance is ended instead. So a turn that began as a steer can always be cancelled, like any other. A stop for a left-over steer is paid for by the launch. |
 | A launch (rows S1 and S8) | Opening and open; stopping; quiesced or unavailable; marker removal; the containment journal's five records; from revision 21, one `relay.credential_issued` for each profile the relay serves (section 4.3); one protocol-violation record for the instance; one budget refusal and one upstream refusal for each reason, for relay requests made outside a turn (section 4.3) |
@@ -1893,6 +2066,19 @@ its cancel; a steer; a session's open, its close, its revocation, its
 abandonment and each containment retry; and each policy, restart, cap or
 budget command. Revision 19's table did not count receipts. It also left
 out an operation's unknown-outcome record, which is now in its row.
+
+**A larger call sets nothing more aside** (`STO-call`; revision 24).
+Row 1 admits a call only if, after its own record is written at its real
+size, every allowance in the table is still free: those already given,
+this operation's, and the further starts'. No allowance contains the call
+limit, because no later record repeats the arguments: the decision, the
+dispatch, the cancellation, the result and the hold release name the
+operation, row 3a's record names the earlier operations it shows by their
+IDs, as many as fit a control record, with a count of the rest, and a
+`session.opening` is a control record whatever call asked for it (section
+3.8). So what is set aside for a session, a launch, a turn, a steer
+or an operation is the same whatever the call limit is, and a cancel, a
+revoke and a close are paid for exactly as before (traces F6 and F8).
 
 The kernel keeps paid-for space for a configured number of further starts.
 A record is either paid for in advance, by the thing it belongs to, or
@@ -2033,6 +2219,19 @@ have survived. Revision 17 listed one.
 | F5 | The epoch write fails at start | Nothing is admitted. The start fails with `storage_failed`. | Every process of earlier sessions is ended | The next start takes the next epoch | The next start takes a higher one |
 | F6 | The store is at its bound; then a cancel, a revoke and a close arrive | Each succeeds | The send gate closes before the revoke's receipt; the session's processes are ended | All three records are present. This holds because those records were paid for (the table above) and the space exists. It does not hold if the device itself fails; then F1 to F5 apply. | — |
 | F7 | The store is at its bound; then a new proposal arrives | Deny, reason `capacity` (row 1a) | No effect | No operation record | — |
+| F8 (revision 24) | The store has room for a small call, whose canonical operation is 512 bytes, and not for a large one, exactly at the call limit. The large one arrives. Then small ones arrive one at a time, each ended before the next, so that no limit of section 3.8 is reached, until one is denied. Then a cancel, a revoke and a close | The large one: deny, `capacity`. The small ones are admitted until one is denied `capacity`. The cancel, the revoke and the close each succeed | No effect from a denied call | No record of a denied call; the records of the admitted ones and all three of the owner's | — |
+
+A `capacity` deny can therefore depend on a call's size: a small call can
+still be admitted after a large one was refused. That is correct, and the
+formula says which. **A second check tests `STO-call` directly:** the same
+history run under two call limits, with calls that fit both, leaves the
+same space set aside at every step.
+
+**A large call and a crash** (revision 24). Nothing in section 3.3
+changes. A call whose record was torn is discarded whole: no operation
+exists, and nobody was answered, because the answer follows the durable
+write. A call whose record survived is denied, or its outcome is unknown,
+by steps R2 to R4, whatever its size.
 
 **When the store is full for good.** Version 1 deletes nothing, so the store
 only grows. The owner raises the bound when the store is full, and can
@@ -2197,7 +2396,8 @@ Three decisions by the owner on 2026-12-10 shaped this table (section 12):
     the back door. Revision 18 added this limit on its own; the owner
     confirmed it on 2026-12-10.
   - **Set when the session opens, and changed only by an owner command**,
-    which makes a new policy revision. A change is allowed at any time and
+    which makes a new policy revision and, from revision 23, names the
+    one it expects (section 3.6, step 6). A change is allowed at any time and
     is in force at the next step, like a change between Agent and Auto. An
     approval already pending is revalidated under the new policy (rows 6
     and 7). From revision 22, a pending R approval is
@@ -2241,6 +2441,17 @@ would wire its own wake path, as in Mitzo now.
   a client needs: it says where it is, and gets what follows.
 - `event.subscribe` delivers the same events as they are appended, from a
   cursor.
+- **Pages and buffers are bounded in bytes too** (revision 24). A page of
+  `event.read`, one delivery and a subscriber's buffer each have a
+  configured number of events and a configured number of bytes, whichever
+  comes first. An event is never split or cut to fit. So **each of the
+  three byte bounds has to hold the largest event there can be**: an
+  `op.proposed` with a call at the call limit, or a tool result at the
+  result bound, whichever is larger, in the encoding the client receives.
+  The kernel checks this when it starts and refuses to start with a
+  smaller bound (section 3.8), because an event larger than a subscriber's
+  buffer would drop it `lagged` at every resume. A page that ends early is
+  not the end: `next` says where to go on, as it already does.
 - **A subscriber never slows the kernel.** Each has a bounded buffer. One
   that falls behind is dropped, and reads from its cursor when it returns.
   Nothing is lost, because the log is the source and the buffer is not,
@@ -2264,7 +2475,17 @@ would wire its own wake path, as in Mitzo now.
   it, and `at`, the kernel's clock when the step was written, which is
   information only: order is the cursor's. An event about a session also
   carries the session and its `session_revision` after the step, which is
-  the revision a later command names. Every event of a step that a
+  the session revision a later command names. **The policy revision**,
+  which a change of mode or overrides must name (revision 23; section
+  3.6, step 6), is on the two events that record such a change:
+  `session.mode_changed` and `session.overrides_changed` each carry the
+  new one. A mode change's receipt does not repeat it; the event of its
+  step has it. A revocation or a grant's expiry makes a new policy
+  revision too, and `grant.revoked` does not carry it, so a caller that
+  means to change the mode after one reads the session's state first.
+  So does a caller that has seen neither event for the session: the
+  state read gives the policy revision with the mode it belongs to.
+  Every event of a step that a
   command caused carries that command's ID, as `command_id`: a step has
   one trigger (section 3.9), so when the trigger is a command, all of
   the step's records are that command's. An approval's step, for
@@ -2298,7 +2519,8 @@ would wire its own wake path, as in Mitzo now.
   - **Accounts.** For each enrolled credential: its label, kind, state
     (`usable`, `expired`, `refused`, `not_enrolled`) with a reason from
     row B3's list, its expiry if it has one, and whether it renews
-    itself (never, in version 1). Never the secret.
+    itself (never, in version 1); from revision 24, when it was added and
+    whether at the Mac or from a client (section 4.3). Never the secret.
   - **Admitted manifests.** For each: the harness kind, the
     capabilities, and the credential kinds it may be opened with, each
     with its models.
@@ -2360,7 +2582,7 @@ is refused.
 | Budget | Session | `budget.count`, `budget.refused`, `relay.upstream_refused`, `budget.session` (rows B1 to B3 and B5 of section 4.3); from revision 21, `relay.credential_issued` (section 4.3) |
 | Budget | Installation | `budget.day`, `budget.cap` (rows B4 and B5) |
 | Recovery | Session | `session.recovery_released {op, up_to}` (section 5), where `up_to` is the position the approval was raised at. There is no "hold opened" event: a hold is computed from operation states and has no record of its own. A reader works it out from the operation events. |
-| Content | Session | `turn.content`: the display-only envelope of section 3.7. Its kind is an open set: the model's output, tool calls and their arguments, tool results, usage (the tokens and context the harness reports) and compaction are named, and a client shows or ignores any other kind. All of it counts against the turn's content limit (section 3.10). |
+| Content | Session | `turn.content`: the display-only envelope of section 3.7. Its kind is an open set: the model's output, usage (the tokens and context the harness reports) and compaction are named, and a client shows or ignores any other kind. All of it counts against the turn's content limit (section 3.10). **From revision 24 it never carries a tool call or a tool result** (`CALL-one-copy`): the operation's records are the only copy, and a client shows a call from them. |
 | Installation | Installation | `kernel.started`, with its epoch; `kernel.self_test`; `storage.threshold`; `store.rotated` (section 3.10); `provider.protocol_violation`; from revision 21, `service.grant_all_started` and `service.grant_all_ended` (section 3.5) |
 | Installation | Session | `adapter.protocol_violation`: it names a harness instance, so it belongs to that instance's session |
 
@@ -2392,6 +2614,18 @@ content: the backend's launch parameters on `session.opening` (the relay
 ports and the boot identity among them), which a service sees only as
 `launch_digest`. Everything else on an event is state: for an operation, its tool's name, its class and a
 digest of its arguments; for an input, its origin and a digest.
+
+**The owner can read all of a call before answering** (`EV-call-whole`;
+revision 24). The `op.proposed` event carries the canonical arguments
+whole to a reader who may see content, at every size up to the call limit,
+with the digest of the arguments. The event is durable before the
+approval is raised, and it stays readable after the operation has ended,
+so an expired approval can still be read. An application may fold a long
+call, but the owner must be able to open all of it from the approval, and
+it says how long the call is. **An application that does not have all of
+the arguments, or cannot show them, says so and does not offer Approve**;
+Reject is always offered. The kernel cannot check what a screen shows, so
+this last rule is the application's to keep and to test.
 
 **Who may read.** A closed table.
 
@@ -2500,10 +2734,10 @@ mitzo-core, and were then checked against the rows for this revision
 | `op.outcome_unknown` | reason, and where the effect may be | For K, `external`: `timeout`, `provider_protocol`, `kernel_restart`. For N, `local`: `no_result`, `harness_lost`, `revoked`, `protocol_violation`, `session_stopped`, `kernel_restart`. From revision 21, for R, `remote` (the effect may have reached the upstream): `relay_no_answer`, `session_stopped`, `kernel_restart`. | Rows 13, 16a, 17, 22, 24, 26 and 30; steps R3 and R4; rows W6 and W8 |
 | `op.failed`; `op.reconciled` | outcome | For `op.reconciled`: `completed` or `failed`. On both records: `not_applied`, with a failure only | Rows 12 and 18; for kind R, W5 and W6a |
 | `op.query_answer` | answer | `not_found`, `still_running` | Row 28 |
-| Row 1a's deny | reason | `stale_instance`, `no_running_turn`, `unknown_tool`, `limit`, `capacity` | Row 1a. Nothing is recorded; the reason goes to the harness and is counted. |
+| Row 1a's deny | reason | `stale_instance`, `no_running_turn`, `unknown_tool`, `limit`, `capacity`; from revision 24, `too_large` | Row 1a. Nothing is recorded; the reason goes to the harness and is counted. |
 | Row W1a's refusal (revision 21) | reason | `gate_closed`, `too_large`, `limit`, `capacity`, `writes_not_enabled`; from revision 22, `credential_expired`, `out_of_scope` | Row W1a; section 4.7. Nothing is recorded; the reason goes to the client and is counted. |
 | A relay's refusal by its grammar (revision 22) | reason | `not_listed`, `refused_route`, `refused_ref`, `out_of_scope`, `credential_expired`, `upstream_unavailable` | Sections 4.7.2 and 4.7.6. No operation; nothing is recorded; the reason goes to the client in the protocol's shape and is counted. |
-| `turn.cancelling` | cause | `owner`, `close`, `restart`, `op_deadline`, `content_limit` | Rows T4, 23 and 25 |
+| `turn.cancelling` | cause | `owner`, `close`, `restart`, `op_deadline`, `content_limit`; from revision 24, `tool_limit` | Rows T4, 23 and 25 |
 | `turn.ended` | reason | `completed`, `cancelled`, `failed`, `limit`, `kernel_restart` | Section 3.5; step R5 |
 | `session.stopping` | cause | `launch_failed`, `launch_deadline` (row S3); `close`, `restart`; `revoked`, `grant_expired`; `cancel_deadline` (row T6); `steer_unresolved`; `interrupt_cannot_stop` (row T4, where the manifest declares `interrupt_stops_tools` off); `protocol_violation` (rows 17, 20, 20a, 26, 29 for a result before its send, T10a, and a native result that no allow explains); `harness_lost` (row 22; the instance exits or its channel closes); `relay_failed`; `retry` (row S7); from revision 21, `credential_unavailable` (row S3; section 4.3) | Rows S3, S4 and S7 |
 | `session.unavailable` | reason | `not_quiesced`, `membership_unknown`, `self_test`, `relay` | Row S6; step R1. `storage` is never recorded: it reaches clients only as `kernel.failing`. |
@@ -2524,7 +2758,7 @@ know.
 
 New in revision 20. Every scenario cites the rule it tests (section 3).
 The numbered rows have identifiers: 1 to 30, T1 to T10a, S1 to S11, R0
-to R6, B1 to B5 and F1 to F7. The rules in prose did not. The Judge's
+to R6, B1 to B5 and F1 to F7 (F8 from revision 24). The rules in prose did not. The Judge's
 reference model gave each one a derived identifier, and revision 20
 adopts those as the official ones, so that nothing is renamed. The ones
 marked "new" name rules that revision 20 added.
@@ -2569,7 +2803,15 @@ section 3.11), `GRAM-push`, `GRAM-pr`, `GRAM-protected-ref`,
 (section 4.7.4), `HELD-client` (section 4.7.5), `NPM` (section 4.7.6),
 and the invariants NI1 to NI12 with suite 3's row names (section
 4.7.7). Revision 21's two R lines of section 3.11 had no identifier of
-their own; they are replaced, not renamed. `S8-fresh` was reserved in revision 19 and is not any more (section
+their own; they are replaced, not renamed. Revision 23 adds no
+identifier: what a revocation and a policy change name is cited as
+`ADM-6-stale`, with `CMD-revoke`, `CMD-policy`, `MODE-change` or
+`POL-override`. Revision 24 adds `CALL-whole` (section 3.2, notes),
+`LIM-call-size` (section 3.8), `LIM-tool-content`, `CALL-one-copy` and
+`STO-call` (section 3.10), `EV-call-whole` (section 3.12), and `ENROL-key`
+and `RELAY-key-back` (section 4.3). The
+byte bounds on pages and buffers are cited as `EV-read` and
+`EV-slow-subscriber`. `S8-fresh` was reserved in revision 19 and is not any more (section
 3.5); it is cited as `START-kind`.
 
 ## 4. What Agent mode honestly promises
@@ -2846,7 +3088,8 @@ it. In summary:
   user. It is protected by the network rule that stops a sibling reaching
   this relay, not by secrecy.
 - **The credential is enrolled with its kind stated**, over a pipe, never in
-  arguments or the environment. The relay never guesses the kind from the
+  arguments or the environment; from revision 24 an API key can also be
+  added from a signed-in device (`account.add_key`, below). The relay never guesses the kind from the
   token's text. **A kind names the account, and the kind alone fixes how
   the credential is presented to the provider** (revision 20; decision
   V16):
@@ -2917,15 +3160,19 @@ it. In summary:
   writes the secret nowhere. How a host asks the custodian (the
   enrolment interface) was open in revision 20; revision 21 specifies
   it (section 14.4), as follows.
-- **The enrolment interface** (new in revision 21). Two calls, over a
+- **The enrolment interface** (new in revision 21). Two calls, and a third
+  from revision 24, `account.add_key` (the next bullet). These two go over a
   local channel that only the owner's operating-system account can
   open. In version 1 the only host is the kernel.
   - **`account.status {label}`** returns the label's kind, state
     (`usable`, `expired`, `refused`, `not_enrolled`), expiry and
-    allowed models, never the secret. The accounts read of section
+    allowed models, never the secret; from revision 24, also when and
+    by which way it was added. The accounts read of section
     3.12 is built from it. The open's account checks (step 7) use the
     kernel's view of it, refreshed when an account is enrolled or
-    removed at the Mac and at each kernel start (R6).
+    removed at the Mac, when an API key is added and before each
+    accounts read (both from revision 24), and at each kernel start
+    (R6).
   - **`credential.issue {label, profile, session, launch, scope}`**
     returns one block of the enrolment frame: kind, expiry, declared
     metadata, value. `scope` is empty for a model profile; for a
@@ -2962,6 +3209,100 @@ it. In summary:
     owner, as today's signed helper does. What such a caller can get is
     bounded by what is enrolled. A code-signature check of the caller
     is the build's to add and is not required by this note.
+- **An API key can be added from any device the owner is signed in on**
+  (`ENROL-key`; revision 24, decision V22). Until now it had to be
+  enrolled at the Mac (D9). The owner types or pastes the key into the
+  application, which passes it on at once.
+  - **`account.add_key {label, kind, models, value}`**, from the role
+    `owner` only, on the owner's client connection. `kind` is
+    `anthropic-api-key` or `openai-api-key`, and `models` is optional. The
+    kernel's process hands it to the custodian. The custodian checks it
+    and writes it durably. Then the kernel refreshes its view of the
+    accounts and answers. A session opened after that can use the label;
+    no restart is needed.
+  - **The custodian's durable write decides the answer**, and nothing
+    after it can turn it into a refusal. Once the custodian has been asked
+    to write, one of these four is the outcome:
+
+    | What happened | Answer | What the owner sees |
+    |---|---|---|
+    | Written, and the view refreshed | `added {ready: true}` | The account, `usable` |
+    | Written, and the view could not be refreshed | `added {ready: false}` | "The key is saved. It can't be used yet." The label is not usable until the view is refreshed. The kernel tries again at the next accounts read and at its next start, and the label is usable from the first that succeeds |
+    | The custodian said for certain that it wrote nothing | `store_failed` | "The key was not saved." |
+    | No answer from the custodian, or one that does not say | `store_unknown` | "The key may have been saved. Check the accounts before you try again." |
+
+    A caller that lost the kernel's answer is in the last case too. The
+    accounts read asks the custodian first, and says so when it could not,
+    so it settles all four. A second try under a label that was in fact
+    saved is `label_in_use`, and the first key stays.
+  - **It is write-only.** No call returns the value, or any part of it,
+    its length or a digest of it. The accounts read shows the label, the
+    kind and the state, as for any account.
+  - **It is not a command.** It has no command ID, no receipt, no payload
+    digest, no record and no event, because each of those is kept in the
+    log. So it also works with the store at its bound. A repeat is told
+    apart by its label: a label already in use is refused, so a caller
+    that lost the answer reads the accounts.
+  - **It leaves a trace, without the key.** The custodian keeps, with each
+    account and in the same durable write, when it was added and by which
+    way: `mac` or `client`. `account.status` and the accounts read give
+    both, so an account added from a device is always marked as one. An
+    account enrolled before revision 24 shows neither. The kernel cannot
+    say which device it was: every device reaches it over the gateway's
+    one connection. The application can, so it keeps the label, the kind,
+    the time and the signed-in device of every try, with its answer and
+    never the value, and shows the owner on his other devices that an
+    account was added. The two are kept apart, so a fault in the
+    application's record does not hide the account.
+  - **It adds and nothing else.** It never replaces the credential under
+    a label and never removes one. In this revision both are done at the
+    Mac. The owner has decided that they will work from any device too (J3),
+    by rules that a later revision gives. A model credential is fixed for
+    its relay's life, so no running session is touched.
+  - **Refusals**, a closed list: `invalid` (a malformed label, another
+    kind, a value that is empty, too long, not printable, or whose known
+    prefix contradicts the kind); `forbidden` (any other role);
+    `label_in_use`; `store_failed` (the custodian says that it wrote
+    nothing); `store_unknown` (it is not known whether it did). None
+    repeats any of the value.
+  - **It is not tried out.** Nothing is sent to the provider when a key is
+    added. A wrong key shows as `credential_refused` at its first use (row
+    B3).
+  - **On the way there.** From the device to the application's server it
+    travels over the application's own signed-in connection, under TLS.
+    The application and the kernel keep it in memory for that one call
+    only. It is in no log, diagnostic, error text, crash report, URL,
+    cache, draft, offline queue, notification or push. It is never queued
+    for later or sent again without the owner: if the call fails, he
+    enters the key again. The field is cleared when the call is answered
+    or the screen is left.
+  - **In the kernel's process** the value goes from the connection to the
+    custodian and through nothing else. The buffers that held it are
+    cleared when the call is answered or its connection is lost, and the
+    process never writes a core dump.
+  - **In the custodian's store** there is one copy, readable by the
+    owner's account alone. The custodian keeps no second one, a temporary
+    file that a crash left behind included: it removes those when it
+    starts. **A backup of the Mac copies the store**, as it already does
+    for an account enrolled at the Mac: the store as built is a file for
+    each label in the data directory [src]. Removing an account does not
+    take the key out of an old backup, and never revokes it at the
+    provider; the owner does that there.
+  - **What the kernel checks, and what it cannot.** It checks the role. It
+    cannot tell the owner's own submission from one that the gateway was
+    made to send, because both arrive on the gateway's connection. That
+    only the owner's own action, on a signed-in device, reaches this call,
+    and never a tool, a service, an agent's text or another web page, is
+    the application's to keep and to test.
+  - **What this gives up.** Under D9 a key never passed through the
+    application. Now it does, for one call. A device signed in as the
+    owner can add an account; it cannot read, change or remove one. A
+    session cannot, because it has no client connection (section 3.12). A
+    gateway that has been taken over could read a key while it is being
+    added.
+  - **What stays at the Mac.** A subscription's long-lived token, the
+    GitHub App, a provider's base URL, and the credentials callers use to
+    reach the kernel (section 3.6).
 - **One fixed provider, over verified TLS.** A relay's **provider** is the
   model API it speaks, chosen at start with its base URL. It fixes the
   routes, the body rules and the credential kinds accepted. `anthropic`:
@@ -3091,6 +3432,32 @@ it. In summary:
   drains unread request data for at most one second in total.
 - **The access log holds no secrets:** no header value, query, body,
   credential or stand-in.
+- **A provider's error never carries the key back** (`RELAY-key-back`;
+  revision 24). The relay sends the real credential, so a provider's
+  answer can quote it, and some providers put part of a refused key in
+  the text of their 401 [general knowledge; not captured]. The harness
+  would read that text, and the log would keep it as content. So, for a
+  model profile and every credential kind:
+  - A **401** is never passed on. The relay answers 401 itself, in the
+    provider's error shape and with a fixed text of its own, as it already
+    does for an expired credential. Nothing of the provider's headers or
+    body goes with it.
+  - **Any other answer that is not a success** is held until it is whole,
+    up to a fixed size. The relay sends the same status with its fixed
+    text instead when it cannot show that the answer is clean: it is
+    larger than that size, its body is encoded in a way the relay does not
+    read (it asks for none), or its headers or body hold **any eight
+    characters in a row of the credential after its kind's known prefix, or
+    its last four characters**. Those two cover the whole value and the
+    usual masked quote, a prefix and a tail. An unlucky match costs an
+    error text and nothing else. Otherwise the answer passes on unchanged,
+    so a usage limit's own details still arrive. **What it does not
+    catch:** a quote of fewer than eight characters from the start or the
+    middle, or one that is changed, such as reversed.
+  - A success is streamed as before. What the relay reports to the kernel
+    (row B3) does not change: a reason and a time, never the text.
+
+  The relay as built passes every such answer on unchanged [src].
 - **Lifecycle.** A relay run as its own process exits when its control pipe
   closes, so it cannot outlive the kernel that started it. When a session
   stops, its relay stops answering before containment runs (rows S3 and S4),
@@ -3659,9 +4026,9 @@ protected paths, and the candidate's crate implements it.
 | # | Suite | What it shows | State on 2026-12-09 |
 |---|---|---|---|
 | 1 | Containment rows (section 4.4.1) | Membership, escapes, refusals, crash recovery | Pass on CI at mitzo-core `2e16bd46`, under the crate's profile, with test programs and not Claude Code |
-| 2 | Relay rows, model profile (section 4.3) | The request policy, refusals, the budget, no secrets in logs | Pass on CI at `2e16bd46`, against a stub upstream. The test behind the Claude Code policy profile is marked ignored, so CI does not cover that profile's content. |
+| 2 | Relay rows, model profile (section 4.3) | The request policy, refusals, the budget, no secrets in logs. **From revision 24** (`RELAY-key-back`), against the stub, for each provider and credential kind: a 401 that quotes the credential in its body or a header, whole or masked, reaches the harness only as the relay's fixed text; so does a 400, a 403, a 429 and a 500 that holds the whole value, eight characters in a row of it, or its last four; so does one over the size and one with an encoded body; and a clean one passes unchanged, byte for byte. After each, no part of the credential is in the log, the relay's access log or a diagnostic. | Pass on CI at `2e16bd46`, against a stub upstream. The test behind the Claude Code policy profile is marked ignored, so CI does not cover that profile's content. |
 | 3 | Network rows (section 4.7) | `git`, `gh` and `npm` work from inside a session through the relay, with every write gated. The first rows, for reads: with no session certificate authority TLS is refused, and with it TLS succeeds; a certificate outside the authority's name limit is refused; the proxy target, the TLS name and the HTTP host must agree; `git` clone, fetch and ls-remote; `gh` REST and GraphQL reads; a redirect followed without the token; `npm ci` and `npm audit`; and every push and API write refused while the relay's write rows do not exist. The rows for gated writes come with those rows. **Revision 22 lists the suite in full, eighty-four rows, each tracing to an invariant (section 4.7.7).** | Designed (revision 22); not built |
-| 4 | Mediation matrix (sections 2, 4 and 4.1) | **First: the in-band route**, which was first observed on 2026-12-11 against a stub and without the profile (section 2). Every gate route the manifest claims, for each function on its list: every tool reaches the gate before its effect, with a witness outside the harness. Deny, no answer, a disconnect and a kill all fail closed. One tool call makes one operation of its own. An "allow" to the hook for a Mitzo tool executes nothing but delivery to the kernel. **An approval held for the manifest's approval expiry in full still works, once for a native tool and once for a Mitzo tool**; revision 19 said "for minutes". A manifest admitted on a shorter hold has its approval expiry capped at that hold. For a manifest that declares `interrupt_stops_tools`: a command interrupted while it runs does not go on to finish. For a Codex manifest: any approval policy but `untrusted` is refused. A resumed session is still mediated, and it starts with no queued input: a steer left in the old instance is not replayed. For steering: every input's identifier comes back in the adapter's events; a steer written while a tool runs is reported completed before the turn's result; one written after the reply's content starts a turn of its own; and an interrupt lists a queued steer as still queued. If the resume check fails, the manifest is admitted only with steering turned off. | Ran once, on 2.1.272, without the profile, from experiment 2's client and a stdio MCP server. Not run on the pinned version. |
+| 4 | Mediation matrix (sections 2, 4 and 4.1) | **First: the in-band route**, which was first observed on 2026-12-11 against a stub and without the profile (section 2). Every gate route the manifest claims, for each function on its list: every tool reaches the gate before its effect, with a witness outside the harness. Deny, no answer, a disconnect and a kill all fail closed. One tool call makes one operation of its own. An "allow" to the hook for a Mitzo tool executes nothing but delivery to the kernel. **An approval held for the manifest's approval expiry in full still works, once for a native tool and once for a Mitzo tool**; revision 19 said "for minutes". A manifest admitted on a shorter hold has its approval expiry capped at that hold. For a manifest that declares `interrupt_stops_tools`: a command interrupted while it runs does not go on to finish. For a Codex manifest: any approval policy but `untrusted` is refused. A resumed session is still mediated, and it starts with no queued input: a steer left in the old instance is not replayed. For steering: every input's identifier comes back in the adapter's events; a steer written while a tool runs is reported completed before the turn's result; one written after the reply's content starts a turn of its own; and an interrupt lists a queued steer as still queued. If the resume check fails, the manifest is admitted only with steering turned off. **From revision 24, a call at the call limit** (`LIM-call-size`), on each gate route the manifest claims: a call whose canonical operation is exactly the limit reaches the kernel whole, once for a native file write and once for a Mitzo tool, with the digest a witness outside the harness computes from the same arguments; it is held for approval, approved, and the bytes written, or received by the provider, are the bytes sent. One byte more is denied `too_large`, has no effect, and the turn goes on. A manifest that cannot show this on the pinned version is not admitted with that call limit. | Ran once, on 2.1.272, without the profile, from experiment 2's client and a stdio MCP server. Not run on the pinned version. |
 | 5 | A full session | A turn over the harness's own protocol with a gate request and an in-band tool, through the relay, under the profile, ending quiesced. Every event that launch and turn produce fits the closed list of section 3.12. And a session long enough to compact: the compaction is carried as content and the session is not stopped (section 3.12). For a harness whose handshake has more than one step: the first step succeeds, a later one fails, and the session stops by row S3 with no gate opened and no prompt written. | Not run. The crate has a terminal script for a `claude -p` turn under the generated profile against a stub; the author has no record of its result. |
 | 6 | Hostile surroundings | A plugin, a settings file, a hook, an MCP configuration and a credential helper, planted in the account's configuration and in the workspace, do not run. An extra inherited descriptor cannot be used. What is planted is listed for each harness; for Codex: a configuration file, a hook, an exec-policy rule file, an MCP configuration, instruction files in ancestor directories, plugins and a saved login. For Claude Code the suite must also show what its built-in plugins can run (section 4.1). | Not run |
 | 7 | Sibling probes | From inside one session, each of these is refused, each with a positive control: another session's files, temporary files, configuration, caches and saved state; its relay; its processes; signals to it, including group, stop and continue signals; named shared memory and semaphores; each Mach service the base allows; the credential files and Keychain items of every harness kind, whatever kind the probing session is; the kernel's records, its socket and its callers' credentials (section 3.6). And one history: a session is abandoned with a process still running, the kernel restarts, and a new session opens; the new relay is never given the old port. | Run piecemeal across experiments 1 and 3 and the crate's rows, under different profiles. The crate's signal row sends one terminate signal to one process. Shared memory and Mach services have never been probed. |
@@ -5294,15 +5661,38 @@ covers sections 3.2 to 3.12.
 | V15 | The last pass before acceptance | **Decided** by the owner, 2026-12-10: one bounded last review pass is made (verdict: accept with listed changes), and every item in it is taken: the three blocking changes, the four smaller ones, the five simplifications, the six seams and the six additions to the steer rule. His bar: "fully functional, optimised and future proof". Section 12.9. |
 | V16 | A second harness and every account kind | **Decided** by the owner, 2026-12-11: start the Codex integration, and cover each account type (API key and personal account, for Claude and for OpenAI). This changes section 1, which deferred Codex, and sections 2, 4.3 and 4.6. A default went with it: version 1's release gate stays Claude Code only, and Codex is admitted as a second manifest when its suites pass. He confirmed that on 2026-12-11 (decision V17; section 13.1, D6). The further choices that the accounts design raises are in section 13.1. |
 | V17 | Seven of revision 20's questions, D1 to D7 of section 13.1 | **Decided** by the owner, 2026-12-11: all seven accepted as recommended. D1: the application's gateway forwards session state to its service, and the kernel's read rules do not widen. D2: a named service may send one restart, a fresh start with its own seed, for a session configured for it that has no turn. D3: a prototype may carry his own sessions once every suite but the network suite has passed, with no network but the model relay. D4: no standing open and no program contract in version 1. D5: npm install scripts off, with a pinned list of exceptions. D6: the release gate stays Claude Code only. D7: every read by Codex asks in Ask and in Agent. D8 to D11 followed the same day (decision V18). |
-| V18 | The other four of revision 20's questions, D8 to D11 of section 13.1 | **Decided** by the owner, 2026-12-11. D8: design the ChatGPT-subscription route at lower priority, by the supported route if it passes a live run and otherwise by the host-login route that OpenAI marks internal, and never with Codex holding the real token; no live ChatGPT turn is planned. D9: no token renewal in version 1, confirmed. D10: a reviewed public-safe copy of the contract, pinned to the accepted revision. D11: the admission suites are protected both ways, their paths first and then by running them at the pinned judging revision against a protected list of required checks. His acceptance of the revision followed (decision V19). |
+| V18 | The other four of revision 20's questions, D8 to D11 of section 13.1 | **Decided** by the owner, 2026-12-11. D8: design the ChatGPT-subscription route at lower priority, by the supported route if it passes a live run and otherwise by the host-login route that OpenAI marks internal, and never with Codex holding the real token; no live ChatGPT turn is planned. D9: no token renewal in version 1, confirmed. (Its last part, API keys enrolled at the Mac only, was changed by the owner on 2026-12-28: V22.) D10: a reviewed public-safe copy of the contract, pinned to the accepted revision. D11: the admission suites are protected both ways, their paths first and then by running them at the pinned judging revision against a protected list of required checks. His acceptance of the revision followed (decision V19). |
 | V19 | Revision 20 as a whole | **Accepted** by the owner, 2026-12-11: "I accept r20." It follows his decisions on all eleven questions (V17 and V18). It replaces revision 19 as the contract the builders code to. |
 | V20 | Revision 22's three questions, npm install scripts, and revision 22 as a whole | **Decided and accepted** by the owner, 2026-12-26, in these words: "1.c 2. B 3. A I want npm install scripts. Accept r22". G1 (c): a network prototype follows the policy table in full, which replaces "every write asks" in decision 4 of the MVP plan. G2 (b): tags, as their own class, always asking. G3 (a): 600 seconds and at most 540, capped at the admitted hold. **npm install scripts run**, which replaces the first half of D5 (scripts off, with a named list). The seat that coordinates the builders reads this as every package, with the hosts still a closed list; he has not confirmed that reading in words this author has seen. Section 15.7. |
+| V21 | What a revocation and a policy change name | **Decided** by the owner, 2026-12-28, in these words: "Yes on all your recommendations". (1) A revocation of a session's grant names only the session and the store generation, and is decided by the session's state alone. (2) A change of mode, or of the grant's named-tool overrides, names the policy revision in place of the session revision, and is `stale` only when that has moved. The check is kept because such a change can loosen permissions. Section 16. **Revision 23 as a whole: accepted** by the owner, 2026-12-30, in these words: "Yes. I accept r23". Section 16.7. |
+| V22 | Where an API key can be added | **Decided** by the owner, 2026-12-28, in these words: "We should be able to add api keys anywhere". This replaces the last part of D9 (API keys enrolled at the Mac). **How it is done is not the owner's wording:** that the key is write-only, goes straight to the custodian, and is never stored elsewhere, logged, journaled or shown back was a proposal, and section 4.3 (`ENROL-key`) is this note's text for it. That text was accepted with revision 24 (V23). |
+| V23 | Revision 24's three questions, and revision 24 as a whole | **Decided and accepted** by the owner, 2026-12-30, in three answers. To one recommendation for each question: "yes to all". Later, to the same three: "1. I don't want to be hamstrung, what ever file size is optimal they allows us to use the system without restraint in the most efficient manner. 2. 16mb. 3. yes, all three". To a proposal to do the key changes in two steps: "Yea split it". **J1 (a):** one tool call is at most 256 KiB to start with, a setting that can be raised without a new revision. The number was recommended twice and is not one the owner named (section 17.9). **J2 (a):** one turn's tool calls and results have a limit of their own, 16 MiB. **J3 (b), in two steps:** adding, replacing and removing a key are all to work from any device. This revision has adding only. Replacing and removing follow in a revision of their own, whose text the owner accepts separately; until then they stay at the Mac. Section 17.9 has the exchange, and what it did not cover. |
 | K15 | Choosing a model account is shown as authorising disclosure | **Decided** by the owner, 2026-12-10: yes, as narrowed. Choosing an account consents to disclosing what the session can read when it opens; widening that asks again. |
 
 ## 9. Not verified
 
 Revision 16 listed "everything in section 6" here. Three of that section's
 rows had run evidence by then, so the list is now item by item.
+
+About revision 24:
+
+- **Nothing in revision 24 has been modelled or run.** Its author read the
+  mitzo-core sources it names. That the kernel as built denies a call of
+  more than about 1.6 KB was found in the code and measured with stub
+  tests by another builder, which this author read and did not run.
+- **How large the calls and turns of daily coding are** has not been
+  measured. 256 KiB for a call and 16 MiB of calls and results for a turn
+  are judgements.
+- **A call at the limit has not been put through Claude Code.** That its
+  hook request and its in-band call carry 256 KiB whole is expected and
+  not shown. Admission suite 4 must show it on the pinned version (section 4.6).
+- **What a provider's error says about a refused key** has not been
+  captured, and neither has how each harness shows the relay's own 401 in
+  its place (`RELAY-key-back`). A stub can show both the rule and the
+  harness's side.
+- **How fast the log grows** with whole files in it is not measured. The
+  installation's store is 1 GiB as installed [src, mitzo-core
+  `scripts/app-install`].
 
 About revision 20:
 
@@ -5613,7 +6003,7 @@ Each row has the recommendation made and the decision.
 | D6 | Confirm the default: **version 1's release gate stays Claude Code only**, and Codex is admitted as a second manifest when its suites pass. | **Confirm.** Admitting Codex then blocks nothing. | **Decided: confirmed.** The release gate is the `claude-code` manifest; Codex is a second manifest (section 1). |
 | D7 | Codex has no read tool and reads through its shell, so **in Ask and in Agent every read by Codex asks**. Accept that, or ask for a rule that lets read-only commands through? | **Accept it.** A rule for read-only commands means the kernel parsing commands, which this note has refused throughout. The cost is real: Codex is practical only in Auto. A second known cost of Codex belongs with it: cancelling a command that is running stops the instance and costs one acknowledgement, because Codex's interrupt does not stop the command (row T4). | **Decided: accepted.** Every native Codex call is effectful, and the kernel parses no commands (section 4.6). The cost of a cancelled Codex command, noted beside it, stands too. |
 | D8 | The ChatGPT subscription has three routes into Codex (section 9). The supported one needs a live run to test. One fails. The one that works offline uses the login type that OpenAI's schema marks **unstable and for internal use**, tells Codex which kind of account it is on, and needs the stand-in in a signed-token format. If the supported route fails: offer Codex on the API key only, or accept that route? | **API key only**, until the supported route is shown to work. An account kind should not rest on an interface its owner says may change. | **Decided, differently from the recommendation:** design the ChatGPT-subscription route, at lower priority. The supported route if it passes a live run; otherwise the host-login route that OpenAI marks internal. Never Codex holding the real token. No live ChatGPT turn is planned. `chatgpt-oauth` stays conditional until a route is shown (section 4.3). |
-| D9 | Confirm three consequences of "no token renewal in version 1": **Vertex is deferred**; when a personal account's token expires **he signs in again**; and **API keys are enrolled at the Mac**, not typed into the app on a phone. | **Confirm.** Renewal belongs to the custodian and is a later slice. | **Decided: confirmed.** Vertex deferred; sign in again at expiry; API keys enrolled at the Mac. The `github-app-token` re-enrolment stays the one exception. |
+| D9 | Confirm three consequences of "no token renewal in version 1": **Vertex is deferred**; when a personal account's token expires **he signs in again**; and **API keys are enrolled at the Mac**, not typed into the app on a phone. | **Confirm.** Renewal belongs to the custodian and is a later slice. | **Decided: confirmed.** Vertex deferred; sign in again at expiry; API keys enrolled at the Mac. The `github-app-token` re-enrolment stays the one exception. **Changed by the owner on 2026-12-28 (V22): an API key can be added from any signed-in device.** Replacing and removing one from any device was decided on 2026-12-30 (V23) and is not in this revision. |
 | D10 | May the public mitzo-core documents cite this private note, or should a **public-safe copy of the contract** go into mitzo-core? | **A public-safe copy, made from sections 1 to 9.** Revision 20's own additions to those sections name no chat, person or private artifact. Earlier revisions' text in them does, so the first copy needs one pass to cut those. | **Decided: a reviewed public-safe copy, pinned to the accepted revision.** It is made after acceptance, by a deliberate review; sections 1 to 9 are not assumed safe to publish as they are. |
 | D11 | **Who protects the admission suites?** They are the release gate, but they are being built in ordinary crates, so a kernel change can edit a suite and pass it in the same pull request. (From the automated review of the harness design.) (A) Put the suites' paths under the owner's review, each change its own pull request. (B) The gate runs the suites as they stand at the pinned judging revision, against a protected list of required checks. (C) Both. | **C, with A first.** A is cheap and can be done now. B is what makes "this manifest passed" mean the same thing as "the judge passed": a result nobody under test could have edited. The harness architect recommends the same. Whatever is chosen has to cover the list of required checks and the workflow that runs them, not only the suites' files. | **Decided: C, with A first.** Until both are in place the suites are development tests, and passing them is evidence, not admission (section 4.6). |
 
@@ -6009,3 +6399,275 @@ older bullet could still have classed a tag as `R-push`; the summary of
 what runs unasked in Auto says what its bounds do not reach, workflows
 and disclosure by reads among them; and the ruleset's check record names
 the repository ID and the App.
+
+## 16. Revision 22 to revision 23: what takes authority away
+
+Revision 23 carries out two decisions the owner made on 2026-12-28 (V21).
+
+Nothing in revision 23 has been modelled or run. The Judge builder ran
+the fault it corrects on 2026-12-27, against the kernel at mitzo-core
+main `28694f80`. A revocation written before a turn ended was refused
+`stale`, the session stayed `open`, and the next turn was admitted. One
+written before a turn started was refused the same way.
+
+### 16.1 What was wrong
+
+- **A busy session could block a revocation.** Section 3.6, step 6, had
+  every command about a session name the session revision, and a
+  revocation was not among the exceptions. A turn that starts or ends
+  moves that revision (section 2). Section 3.5's command table says a
+  revocation takes row S4 "at once", and never `stale`.
+- **The text said two things about a mode change.** Step 6 had every
+  other command name the session revision, and said in the same sentence
+  that a mode change is decided by the session's state alone. The built
+  kernel and the client schema required the session revision, for a mode
+  change and for an override change. So a change from Auto to Ask could
+  be refused as a revocation could.
+- **The session revision was the wrong check for a mode change in any
+  case.** A mode change does not move it, so it did not reliably catch
+  an old mode change sent again after a newer one.
+
+### 16.2 What revision 23 changes
+
+| Where | Change |
+|---|---|
+| Section 2 | Policy revision: each session has its own, it only goes up, turns do not move it, and which commands name it. Session revision: a revocation and a policy change join the commands that name something else |
+| Section 3, head | Says that no row changes |
+| Section 3.5, code table | `stale` covers the policy revision a change of mode or overrides names; a revocation is `stale` only by its store generation |
+| Section 3.6, step 6 | A revocation names only the session and the store generation. A change of mode or overrides names the policy revision, and must. The histories a test must show. The sentence that said two things about a mode change is corrected |
+| Section 3.6, step 7 | A retry after `no_effect` is `stale` when what it names has moved; a revocation's retry gets `no_effect` again |
+| Sections 3.9 and 3.11 | A mode change and an override change name the policy revision |
+| Section 3.12 | Where a caller learns the policy revision: the two events that record a policy change carry the new one, as the client schema already has it; after a revocation or an expiry, and before either event, the state read |
+| Section 3.13 | No new identifier; which ones to cite |
+| Section 8 | Decision V21 |
+
+**What it supersedes.** Revision 20 withdrew the option to leave the
+revision out of a revocation, together with the same option for a close
+and a restart (section 13.13, finding 2). The reviewer had asked that
+each be judged by itself, and nothing had asked for it then. Judged by
+itself, a revocation is safe without one, for the reason in step 6. The
+withdrawal stands for a close and for a restart.
+
+**What stays as it was.** Every other command. A close names the session
+revision. A restart that only stops may name its instance. A submit and a
+steer may name the policy revision as well as what they must name.
+`session.serve` names none. The command table, the reserve and trace F6
+do not change: they say what a revocation does and that it is paid for,
+not what it names.
+
+### 16.3 What each builder changes
+
+| Builder | Changes |
+|---|---|
+| Client wire | `session.revoke` names the session and carries no session revision; the store generation stays in the command's envelope, as for every command. `session.set_mode` and `session.set_overrides` carry the policy revision, required, in place of the session revision |
+| Kernel core and the client transport | Step 6 for the three commands, with tests for the histories step 6 names |
+| The Judge | The same histories as scenarios, written independently of the kernel's builder |
+| The application | A mode change names the policy revision of the state it showed the owner. On `stale` it shows the mode in force, and the owner decides again |
+
+### 16.4 Still open after this revision
+
+- **A change that tightens can still be refused**, when another policy
+  change came first. That is the limit the owner accepted. The act that always
+  takes authority away is the revocation, and it stops an open session
+  (row S4).
+- **`session.serve` names nothing**, and it can loosen as well as
+  tighten: it gives `deliver` and `restart` or takes them away. A
+  delayed retry of one that was `no_effect` has the same shape as the
+  mode change in step 6. It was not part of this decision and is not
+  changed here.
+
+### 16.7 Acceptance
+
+The owner accepted revision 23 on 2026-12-30: "Yes. I accept r23". No rule
+changed with it. The automated review had asked for it on this copy: the
+note recorded his two decisions, and not his acceptance of the text that
+carries them out.
+
+## 17. Revision 23 to revision 24: larger tool calls, and API keys from anywhere
+
+Revision 24 was proposed and accepted on 2026-12-30 (section 17.9). It
+answers a finding of 2026-12-28, confirmed in the code, that a call of more
+than about 1.6 KB of arguments is denied, a file's contents included
+(`docs/mvp.md`, line 5.3), and it carries out the owner's decision of the
+same day on API keys (V22). The kernel, event, transport and application
+sources were read at `fee425b`.
+
+### 17.1 Questions for the owner
+
+**All three were decided on 2026-12-30** (decision V23): J1 (a), as a
+starting number that is a setting (section 17.9 says how the owner put
+it); J2 (a); and J3 (b), in two steps. This revision has adding only, and
+replacing and removing follow in a revision of their own. The table is as
+it was asked.
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| J1 | **How large may one tool call be?** | (a) 256 KiB; (b) smaller, for example 64 KiB; (c) larger, for example 1 MiB | **(a)**. It holds nearly every source file, and an approval of that size can still be read on a phone. A larger file is written in parts. The number is configuration and can change later without a new revision. |
+| J2 | **How much may one turn's tool calls and results add up to before the turn is stopped?** Today they share 1 MiB with the model's own output, so a long coding turn would be stopped part-way even without large files. | (a) 16 MiB of their own; (b) leave them in the 1 MiB; (c) no limit | **(a)**. (b) leaves the problem this revision is for. (c) lets one runaway turn fill the store. |
+| J3 | **Should replacing and removing a key also work from any device?** The owner's words were about adding. | (a) Adding only, for now; (b) replacing and removing too | **(a)**. Replacing a key under an existing name changes, without a sign, which account the chats on that name use. If a key stops working while the owner is away from the Mac, they add a new one under a new name. |
+
+### 17.2 What was wrong
+
+- **A call was held to the size of a control record.** Section 3.10 says
+  that every record has a maximum size and gave a tool call none of its
+  own. The kernel used the control record's, 2,048 bytes.
+- **The reason did not say so.** The model was told `limit`, the same word
+  as for too many calls at once, which goes away by waiting. This does
+  not.
+- **The next limit was close behind.** Calls and results counted against
+  the turn's content limit.
+- **A page of events was bounded by their number only.** 256 events, each
+  with a call at the limit, is 64 MiB in one line.
+- **D9 said API keys are enrolled at the Mac.** The owner has changed that.
+
+### 17.3 What revision 24 changes
+
+| Where | Change |
+|---|---|
+| Section 3, head | Which rows change |
+| Section 3.2 | Rows 1 to 5: a call that passes the tool limit is not decided. Row 1a: `too_large`, before `limit`. Row 4: the dispatch record names the operation and does not repeat it, as built. A note: what is asked, approved and run is one record |
+| Section 3.5 | Row T4: the tool limit cancels a turn too, with a cause of its own, `tool_limit`. The role table: the owner may add an API key |
+| Section 3.6 | The rule that credentials are made at the machine is about callers' credentials |
+| Section 3.8 | The call limit; the smaller size of a call that opens a session; the new configured limits |
+| Section 3.10 | A call is refused, never cut; the two limits of a turn, and what happens to the call or result that passes the tool limit; a call and its result are recorded once; the proposal is paid from free space; a larger call sets nothing more aside; trace F8; a large call and a crash |
+| Section 3.12 | `turn.content` never carries a call or a result, as built. Pages, deliveries and buffers bounded in bytes, each large enough for the largest event; the owner can read all of a call before answering; `too_large` and `tool_limit` in the closed lists; the accounts read says when and how an account was added |
+| Section 3.13 | The new identifiers |
+| Section 4.3 | `account.add_key`; when and how each account was added; what the kernel's process and the custodian may keep; a provider's error never carries the key back |
+| Section 4.6 | Suite 2: a provider's error that quotes the credential. Suite 4: a call exactly at the limit, and one byte more, on every gate route |
+| Section 8; section 13.1, D9 | Decision V22, and what it replaces |
+| Section 9 | What is not verified |
+
+**What stays as it was.** Every state and every other row; what is set
+aside for a session, a launch, a turn, a steer and an operation; what an
+approval answer names; steps R0 to R6; the result bound; kind R's caps.
+
+**Records already written.** No log is converted. One closed list grows, by
+the cause `tool_limit`; no other record changes its format. Every call
+recorded so far is under 2,048 bytes and stays valid. Replay gives each
+allowance the same size as before, and no turn survives a start, so the
+new way of counting changes no outcome of an old log. The kernel as built checks a record's size when it writes it
+and not when it replays it, so it should also be able to read a log with
+larger calls in it if a newer kernel is rolled back [src; not run]. **It
+cannot read `tool_limit`.** Once a turn has been stopped by the tool limit,
+a kernel from before this revision refuses that log and does not start
+(step R0), as with any value added by an earlier revision.
+
+**Accounts already saved.** They stay valid and are not rewritten; the
+accounts read shows no time or way for them. **An account saved by a kernel
+of this revision cannot be used by an older one.** Its time and way are in
+the account's own file, because section 4.3 wants them in the same durable
+write as the key, and the custodian as built refuses a file with a field
+it does not know [src; not run]. After a rollback an open that
+names that account is refused `account_missing`, and a diagnostic says that
+its file cannot be read; the other accounts work as before. Going forward again brings it back.
+Until then the owner can enrol the key again at the Mac.
+
+### 17.4 What was considered and not taken
+
+- **Raising the bound of every control record.** What is set aside is a
+  number of records at that bound. For one session and its launch it is 34
+  of them: about 70 KB today, and about 9 MB at 256 KiB.
+- **Keeping large arguments in files beside the log.** It would be a
+  second durable store, with its own write order, its own recovery and
+  its own reserve, for something one record can hold.
+- **One cause for both turn limits.** It would need no new value in the
+  schema. The owner would then see "content limit" for a turn that ran too
+  many large tools, and have nothing to go on.
+- **A record in the log for each added key.** It would need room in the
+  log, so adding a key would fail with the store at its bound, and it
+  would make a credential's history part of what every client that reads
+  the installation's events receives. The custodian's own trace needs
+  neither.
+- **Recording only a digest, and showing the owner the arguments live.**
+  After a reconnect or an expiry nobody could read what was asked, and the
+  log could not say what was run.
+
+### 17.5 What each builder changes
+
+| Builder | Changes |
+|---|---|
+| Kernel core | The call limit as a constant of the formula's configuration, applied to `op.proposed`; `too_large` with the two sizes; the tool limit beside the content limit; the check at start; the check on a call that opens a session. The arguments of an operation that has ended need not stay in memory |
+| Client events and transport | Byte bounds on a page, a delivery and a buffer, checked at start against the largest event; every channel carries a call at the limit; `account.add_key`, whose parameters are never logged |
+| Client schema | `account.add_key`, its answer and its refusals, beside the state reads and not among the commands; when and how an account was added, in the accounts read; `tool_limit` in the causes of `turn.cancelling`. No other event changes |
+| Relay | `RELAY-key-back`: its own answer in place of a provider's 401, and the check of every other answer that is not a success |
+| Harness drivers | The text of a `too_large` deny, which tells the model the size, the limit and to split the work |
+| The daemon and custodian | `account.add_key` to the account store; add only; the time and way each account was added; an answer that tells "not written" from "not known"; the view refreshed before an accounts read; no core dump, buffers cleared, left-over temporary files removed. The time and way go in the account's own file; the release says what that means for a rollback (section 17.3) |
+| The application | An approval opens to the whole call, says its size, and offers no Approve without it. Adding a key, by the rules of section 4.3, with the application's own record of each try and a notice on the owner's other devices. `docs/harnesses.md` (sections 5.5, 5.7 and 5.8, and item 7 of its open questions) and `docs/app.md`, brought to this text: section 5.8 there still offers replacing, removing and a lookup by request ID |
+| The Judge | `too_large` and its place in row 1a's order; the call limit and tool limit, with the call that passes the tool limit cancelled and never dispatched; trace F8, and the same history under two call limits; that a call and its result are recorded once |
+
+Tests go through the real daemon with a stub harness and a stub provider,
+for a native write and for a Mitzo tool: a call exactly at the limit is
+admitted, recorded, read whole by the owner, approved and dispatched with
+the same bytes; one byte more is `too_large`. No test calls a model.
+
+### 17.6 Still open after this revision
+
+- **The log grows faster**, because whole files are in it, and version 1
+  deletes nothing. The owner is told as the store fills, and raises the
+  bound (section 3.10). A start reads the whole log, and the daemon as
+  built also keeps the current log's events in memory. Both matter more
+  now. Neither is changed here.
+- **A tool's result is still cut at the result bound**, 64 KiB as built.
+  For a native tool that is only what the log keeps. A Mitzo tool's result
+  reaches the model cut, and says so.
+- **Replacing and removing an API key from any device** is decided (J3)
+  and not in this revision. Its text has to say what a replacement means
+  for the chats on that account, how the owner notices one they did
+  not make, and how they undo it.
+- **Signing in to a subscription from a phone** is a separate piece of
+  work: the custodian runs the vendor's own sign-in (`docs/harnesses.md`, section 5.7).
+
+### 17.9 Acceptance
+
+The owner accepted revision 24 on 2026-12-30, in three answers. One rule
+changed with them: section 3.8 now says that the call limit is a setting.
+
+- **What was asked.** Each question came with one recommendation:
+  "How big can one file write be?", 256 KB; "How much can one turn's files
+  and results add up to?", 16 MB; "Which key changes can you make from any
+  device?", "Adding only. Replacing or removing a key stays at the Mac."
+  Three catches were named: storage fills faster because whole files are
+  kept, going back to an older kernel gets harder, and a new key passes
+  through the application's server while it is added. It ended: "If you're
+  happy with all that, reply 'I accept revision 24 with your
+  recommendations'."
+- **What had been said before**, the same day, with the other options for
+  each question: that someone who had taken over that server could read a
+  key as it is added; that Mac backups include saved keys; that accounts
+  added since the upgrade stop working on an older kernel; and that an
+  older kernel does not start at all if a turn ever reached the 16 MB
+  limit.
+- **The first reply**, whole on this subject: "yes to all".
+- **A second reply**, soon after, to the same three questions, whole: "ah
+  yes, 1. I don't want to be hamstrung, what ever file size is optimal
+  they allows us to use the system without restraint in the most efficient
+  manner. 2. 16mb. 3. yes, all three". "All three" was the name of the
+  other option for question 3 in the earlier message: add, replace and
+  remove. The answer that came back read it so, and named the risk: anyone
+  using a device the owner is signed in on could swap a key and move the
+  owner's chats to another account.
+- **What was asked next.** Two steps were proposed: this revision with the
+  larger limits and adding keys; then replacing and removing "in their own
+  small revision", which "will cover how you'd notice and undo a swap, and
+  you'd accept that text separately". The same risk was named again. 256 KB
+  was to stay as the starting limit, "a setting, so we can raise it if it
+  ever gets in your way". The choice offered was "yes, split it", or
+  "adding only" if that was all the owner meant.
+- **The third reply**: "Yea split it".
+
+**J1: how 256 KiB was decided.** The owner said "yes to all" to a message
+that recommended 256 KB. The second reply names no number: it says what the
+size is for. The owner was then told twice that 256 KB is the starting
+number, a setting to be raised if it gets in the way; the third reply was
+about the split and did not object. So 256 KiB as the starting number is a
+reading of the second reply, and not a number the owner repeated. If it gets
+in the way, it is raised, which is what the owner asked for.
+
+So J3 is (b), and this revision carries the first half of it. The questions
+said KB and MB; the limits are 256 KiB and 16 MiB.
+
+**What the exchange did not cover.** The owner was not told that removing an
+account does not cancel its key at the provider, or given the details that
+followed a review, such as `RELAY-key-back` and what the kernel's process
+may keep. They are part of the accepted text, and they are this note's
+wording, not a decision the owner was asked for.

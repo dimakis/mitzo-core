@@ -56,10 +56,15 @@ export function itemSentence(item: NeedsYouItem): string {
       return d.cause === 'owner'
         ? 'You revoked this chat’s grant. It can only be closed.'
         : 'This chat’s grant expired. It can only be closed.';
-    case 'model_access':
-      return pick(ACCESS_REASONS, item.reason, 'A refusal');
+    case 'model_access': {
+      const why = pick(ACCESS_REASONS, item.reason, 'A refusal');
+      if (item.reason === 'session_budget' && typeof d.budget === 'number') {
+        return `${why} Budget: ${d.budget.toLocaleString()} model requests${typeof d.spent === 'number' ? `, ${d.spent.toLocaleString()} used` : ''}.`;
+      }
+      return typeof d.account === 'string' ? `${why} Account: ${d.account}.` : why;
+    }
     case 'daily_cap':
-      return 'The installation reached its daily cap on model requests.';
+      return `The installation reached its daily cap on model requests${typeof d.cap === 'number' ? `: ${d.cap.toLocaleString()}` : ''}.`;
     case 'storage_near_bound':
       return `The kernel’s store is ${typeof d.percent === 'number' ? `${d.percent}%` : 'nearly'} full.`;
     case 'self_test_failed':
@@ -88,6 +93,7 @@ export const COMMAND_LABELS: Table = {
 
 /** Words for what the owner does outside the kernel. */
 export const OUTSIDE_TEXT: Table = {
+  sign_in_again: 'Sign in again on the Mac, then restart the agent.',
   answer_next_effectful_approval: 'Answer the next approval in this chat.',
   wait_for_reset: 'Wait for the limit to reset',
   wait_for_next_day: 'Or wait for the next day.',
@@ -96,6 +102,9 @@ export const OUTSIDE_TEXT: Table = {
 };
 
 export function resolveLabel(r: Resolve): string {
+  if (r.by === 'command' && r.command.method === 'session.restart' && r.needs?.includes('account')) {
+    return 'Continue on another account';
+  }
   if (r.by === 'command') return pick(COMMAND_LABELS, r.command.method, 'A command');
   if (r.by === 'application') {
     return r.action === 'ask_again' ? 'Ask again' : r.action === 'not_needed' ? 'Not needed' : r.action;

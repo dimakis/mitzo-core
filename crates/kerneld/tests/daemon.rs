@@ -11,7 +11,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mitzo_client_events::{After, Cursor, HubConfig, LoggedEvent, Position};
+use mitzo_client_transport::account::{
+    AddKeyParams, AddKeyRefusal, AddKeyRefusalCode, AddKeyResult, ApiKeyKind, KeyValue, Member,
+};
 use mitzo_client_transport::ids::Digest;
+use mitzo_client_transport::state::{
+    AccountStateName, AccountsListResult, AddedBy, method as state_method,
+};
 use mitzo_client_transport::wire::{
     Admitted, CallerName, Command, CommandParams, CommandResult, Mode, ReadParams, ReadRefusalCode,
     SessionConfig, SubscribeParams,
@@ -21,12 +27,13 @@ use mitzo_journal::FailStop;
 use mitzo_kernel::fake::{BackendCall, FakeBackend, FakeHandle, FakeRandom, FakeTransport};
 use mitzo_kernel::ids::{InstanceNo, OwnerId, ProviderName, SessionId, ToolName};
 use mitzo_kernel::policy::ToolSpec;
-use mitzo_kernel::ports::{Account, Capabilities, HarnessEvent, Manifest};
+use mitzo_kernel::ports::{Account, Capabilities, Custodian, HarnessEvent, Manifest};
 use mitzo_kernel::record::Digest as KDigest;
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kernel::state::SessionState;
 use mitzo_kernel::{Caller, Config};
 use mitzo_kerneld::credentials::Store;
+use mitzo_kerneld::custodian::FileCustodian;
 use mitzo_kerneld::daemon::{Daemon, Diagnostic, Effects, Options, system_clock};
 
 const OWNER: &str = "owner";
@@ -109,10 +116,23 @@ fn start_polling(
     credential_poll: Duration,
     script: impl FnOnce(&FakeHandle),
 ) -> Run {
+    start_asking(dir, kernel, credential_poll, script, |h| {
+        Box::new(h.custodian())
+    })
+}
+
+/// As [`start_polling`], with the custodian `custodian` makes.
+fn start_asking(
+    dir: &Path,
+    kernel: Config,
+    credential_poll: Duration,
+    script: impl FnOnce(&FakeHandle),
+    custodian: impl FnOnce(&FakeHandle) -> Box<dyn Custodian + Send>,
+) -> Run {
     let (backend, handle) = FakeBackend::new();
     enrol(&handle);
     script(&handle);
-    let custodian = handle.custodian();
+    let custodian = custodian(&handle);
     let diags = Arc::new(Mutex::new(Vec::new()));
     let d = diags.clone();
     let opts = Options {
@@ -137,7 +157,7 @@ fn start_polling(
                 backend: Box::new(backend),
                 transport: Box::new(transport),
                 random: Box::new(FakeRandom::default()),
-                custodian: Box::new(custodian),
+                custodian,
             }
         }),
     )
@@ -813,8 +833,8 @@ fn view_becomes(daemon: &Daemon, label: &str, ok: impl Fn(Option<&Account>) -> b
 /// refresh the kernel's view of that label through the file custodian.
 #[test]
 fn the_view_follows_enrolments_made_while_the_daemon_runs() {
-    use mitzo_kernel::ports::{AccountState, Secret};
-    use mitzo_kerneld::custodian::{AccountStore, Enrolment, FileCustodian};
+    use mitzo_kernel::ports::AccountState;
+    use mitzo_kerneld::custodian::{AccountStore, Enrolment};
 
     let (dir, _secret) = data_dir();
     let store = AccountStore::new(dir.path());
@@ -822,10 +842,10 @@ fn the_view_follows_enrolments_made_while_the_daemon_runs() {
         kind: "anthropic-api-key".into(),
         models: BTreeSet::new(),
         expiry_ms,
-        value: Secret::new("mitzo-daemon-test-credential-value"),
+        value: KeyValue::new("mitzo-daemon-test-credential-value"),
     };
     // Enrolled before the start: the kernel's start reads it.
-    store.enrol("early", &enrolment(None)).unwrap();
+    store.enrol("early", &enrolment(None), 1).unwrap();
     let mut kernel = config();
     kernel.accounts = BTreeSet::from(["early".to_owned()]);
     let data = dir.path().to_owned();
@@ -859,13 +879,13 @@ fn the_view_follows_enrolments_made_while_the_daemon_runs() {
 
     // Enrolled while it runs: the first poll after it refreshes the view.
     assert_eq!(view(&daemon, "late"), None);
-    store.enrol("late", &enrolment(None)).unwrap();
+    store.enrol("late", &enrolment(None), 1).unwrap();
     view_becomes(&daemon, "late", |a| {
         a.is_some_and(|a| a.kind == "anthropic-api-key" && a.state == AccountState::Usable)
     });
 
     // Enrolled again with a past expiry: the changed file is seen.
-    store.enrol("late", &enrolment(Some(1))).unwrap();
+    store.enrol("late", &enrolment(Some(1)), 1).unwrap();
     view_becomes(&daemon, "late", |a| {
         a.is_some_and(|a| a.state == AccountState::Expired)
     });
@@ -875,6 +895,237 @@ fn the_view_follows_enrolments_made_while_the_daemon_runs() {
     view_becomes(&daemon, "late", |a| {
         a.is_some_and(|a| a.state == AccountState::NotEnrolled)
     });
+}
+
+// ---- Adding an API key from a client (revision 24, `ENROL-key`) --------------
+
+const KEY: &str = "sk-ant-api03-mitzo-daemon-test-key-0001";
+const KEY_KIND: &str = "anthropic-api-key";
+
+fn add(label: &str, value: &str) -> AddKeyParams {
+    AddKeyParams {
+        label: label.into(),
+        kind: ApiKeyKind::Anthropic,
+        models: None,
+        value: KeyValue::new(value),
+    }
+}
+
+fn accounts(c: &Client) -> AccountsListResult {
+    c.state(state_method::ACCOUNTS_LIST, &serde_json::json!({}))
+        .unwrap()
+}
+
+/// A daemon whose custodian is the one it ships with, whose manifest takes
+/// an Anthropic API key, and which never polls the account files: what the
+/// kernel learns of a key, it learns from the call.
+fn start_with_accounts(dir: &Path) -> Run {
+    let mut kernel = config();
+    let old = &kernel.manifests[HARNESS];
+    let manifest = Manifest::new(
+        KDigest::of(b"manifest"),
+        BTreeMap::from([(KEY_KIND.to_owned(), BTreeSet::from([MODEL.to_owned()]))]),
+        old.capabilities(),
+        old.tools().clone(),
+        600_000,
+    );
+    kernel.manifests.insert(HARNESS.to_owned(), manifest);
+    kernel.accounts.clear();
+    let data = dir.to_owned();
+    start_asking(
+        dir,
+        kernel,
+        Duration::from_secs(3_600),
+        |_| {},
+        move |_| Box::new(FileCustodian::system(&data)),
+    )
+}
+
+/// Every file under `dir`, with what is in it.
+fn contents(dir: &Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let e = e.unwrap();
+        if e.file_type().unwrap().is_dir() {
+            out.extend(contents(&e.path()));
+        } else if e.file_type().unwrap().is_file() {
+            out.insert(e.path(), std::fs::read(e.path()).unwrap());
+        }
+    }
+    out
+}
+
+/// The owner adds a key and opens a session with it, with no restart. It is
+/// in one file and nowhere else, and adding it writes nothing in the log.
+#[test]
+fn a_key_added_by_the_owner_is_used_by_the_next_session() {
+    let (dir, secret) = data_dir();
+    let run = start_with_accounts(dir.path());
+    let (c, generation) = run.owner(&secret);
+    let open = |id: &str| {
+        let mut p = open_cmd(id, generation);
+        if let Command::SessionOpen { config, .. } = &mut p.command {
+            config.account = "phone".into();
+        }
+        c.command(&p)
+    };
+    match open("before") {
+        Err(ClientError::Command(r)) => assert_eq!(r.code.code(), "account_missing"),
+        other => panic!("{other:?}"),
+    }
+    let journal = contents(&dir.path().join("journal"));
+    let events = read_all(&c, After::Start);
+
+    let before = now();
+    assert_eq!(
+        c.add_key(&add("phone", KEY)).unwrap(),
+        AddKeyResult { ready: true }
+    );
+    assert_eq!(contents(&dir.path().join("journal")), journal);
+    assert_eq!(read_all(&c, After::Start), events);
+
+    let l = accounts(&c);
+    assert!(l.refreshed);
+    assert_eq!(l.accounts.len(), 1);
+    let a = &l.accounts[0];
+    assert_eq!((a.label.as_str(), a.kind.as_str()), ("phone", KEY_KIND));
+    assert_eq!(a.state, AccountStateName::Usable);
+    assert_eq!(a.added_by, Some(AddedBy::Client));
+    assert!((before..=now()).contains(&a.added_at.unwrap()));
+
+    // A second one is refused, and the first stays.
+    match c.add_key(&add("phone", "sk-ant-api03-mitzo-daemon-test-key-0002")) {
+        Err(ClientError::AddKey(r)) => assert_eq!(r.code, AddKeyRefusalCode::LabelInUse),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(open("after"), Ok(CommandResult::Admitted { .. })));
+
+    let holds: Vec<_> = contents(dir.path())
+        .into_iter()
+        .filter(|(_, b)| b.windows(KEY.len()).any(|w| w == KEY.as_bytes()))
+        .map(|(p, _)| p)
+        .collect();
+    assert_eq!(holds, vec![dir.path().join("accounts").join("phone.json")]);
+    let said = format!("{:?} {:?}", run.diags.lock().unwrap(), accounts(&c));
+    assert!(!said.contains(KEY), "{said}");
+}
+
+/// A value whose known prefix contradicts its kind is refused, as is
+/// everyone but the owner, and nothing is saved.
+#[test]
+fn a_key_that_contradicts_its_kind_or_is_not_the_owners_is_refused() {
+    let (dir, secret) = data_dir();
+    let (_, service) = Store::new(dir.path()).add("service:flows").unwrap();
+    let run = start_with_accounts(dir.path());
+    let (c, _) = run.owner(&secret);
+    let mut wrong = add("phone", KEY);
+    wrong.kind = ApiKeyKind::OpenAi;
+    match c.add_key(&wrong) {
+        Err(ClientError::AddKey(r)) => {
+            assert_eq!(r, AddKeyRefusal::invalid(Some(Member::Value)));
+        }
+        other => panic!("{other:?}"),
+    }
+    let s = run.connect();
+    s.authenticate("service:flows".parse().unwrap(), &service)
+        .unwrap();
+    match s.add_key(&add("phone", KEY)) {
+        Err(ClientError::AddKey(r)) => assert_eq!(r.code, AddKeyRefusalCode::Forbidden),
+        other => panic!("{other:?}"),
+    }
+    assert!(accounts(&c).accounts.is_empty());
+}
+
+/// The write decides the answer. A key that is saved and that the kernel
+/// could not look up is `ready: false`, never a refusal, and the first
+/// accounts read that is answered makes it usable.
+#[test]
+fn a_saved_key_the_kernel_cannot_look_up_is_usable_from_the_next_read() {
+    let (dir, secret) = data_dir();
+    let run = start_polling(dir.path(), config(), Duration::from_secs(3_600), |_| {});
+    run.backend.script(|sc| sc.status_fails = true);
+    let (c, _) = run.owner(&secret);
+    assert_eq!(
+        c.add_key(&add("phone", KEY)).unwrap(),
+        AddKeyResult { ready: false }
+    );
+    assert!(dir.path().join("accounts").join("phone.json").exists());
+    let l = accounts(&c);
+    assert!(!l.refreshed);
+    assert!(l.accounts.iter().all(|a| a.label != "phone"));
+    // The kernel says which account it could not look up, and no more.
+    {
+        let diags = run.diags.lock().unwrap();
+        let said = format!("{diags:?}");
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.code == "custodian_unavailable" && d.detail.contains("phone")),
+            "{said}"
+        );
+        assert!(!said.contains(KEY), "{said}");
+    }
+
+    run.backend.script(|sc| {
+        sc.status_fails = false;
+        sc.accounts
+            .insert("phone".into(), Account::usable(KEY_KIND));
+    });
+    let l = accounts(&c);
+    assert!(l.refreshed);
+    let a = l.accounts.iter().find(|a| a.label == "phone").unwrap();
+    assert_eq!(a.state, AccountStateName::Usable);
+}
+
+/// The store says that it wrote nothing: `store_failed`, with a diagnostic
+/// that has none of the params, and the next try works.
+#[test]
+fn a_store_that_cannot_be_written_says_that_nothing_was_saved() {
+    let (dir, secret) = data_dir();
+    let run = start_with_accounts(dir.path());
+    let (c, _) = run.owner(&secret);
+    let accounts_dir = dir.path().join("accounts");
+    std::fs::remove_dir(&accounts_dir).unwrap();
+    std::fs::write(&accounts_dir, "").unwrap();
+    match c.add_key(&add("a-label-of-mine", KEY)) {
+        Err(ClientError::AddKey(r)) => {
+            assert_eq!(r, AddKeyRefusal::bare(AddKeyRefusalCode::StoreFailed));
+        }
+        other => panic!("{other:?}"),
+    }
+    {
+        let diags = run.diags.lock().unwrap();
+        let d = diags
+            .iter()
+            .find(|d| d.stage == "add_key")
+            .expect("reported");
+        assert_eq!(d.code, "store_failed");
+        let said = format!("{diags:?}");
+        assert!(
+            !said.contains(KEY) && !said.contains("a-label-of-mine"),
+            "{said}"
+        );
+    }
+    std::fs::remove_file(&accounts_dir).unwrap();
+    assert_eq!(
+        c.add_key(&add("a-label-of-mine", KEY)).unwrap(),
+        AddKeyResult { ready: true }
+    );
+}
+
+/// A crash can leave a key in a file that was still being written. The next
+/// start removes it, and it was never an account.
+#[test]
+fn a_start_removes_an_unfinished_account_file() {
+    let (dir, secret) = data_dir();
+    let accounts_dir = dir.path().join("accounts");
+    std::fs::create_dir(&accounts_dir).unwrap();
+    let left = accounts_dir.join(".phone.json.new");
+    std::fs::write(&left, KEY).unwrap();
+    let run = start_with_accounts(dir.path());
+    assert!(!left.exists());
+    let (c, _) = run.owner(&secret);
+    assert!(accounts(&c).accounts.is_empty());
 }
 
 // ---- The current-state reads (revision 21, section 3.12) ---------------------
@@ -951,7 +1202,7 @@ fn a_session_read_names_the_newest_event_as_its_cursor() {
         .command(&CommandParams {
             command: Command::SetMode {
                 session,
-                expect: r.session.session_revision,
+                expect_policy: policy,
                 mode: Mode::Ask,
             },
             ..open_cmd("mode-1", generation)

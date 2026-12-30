@@ -791,13 +791,12 @@ impl<S: Storage> Kernel<S> {
     }
 
     /// Sections 3.10 and 3.12: content counts against the turn's content
-    /// limit. Section 3.12's `turn.content` names the model's output, tool
-    /// calls and their arguments, tool results, usage and compaction, and
-    /// says all of it counts. This is the output, usage and compaction a
-    /// harness reports; tool calls and results are counted from their
-    /// operation records ([`content_check`](Self::content_check)). Content
-    /// that would pass the limit is not recorded: the turn is cancelled (row
-    /// T4, cause `content_limit`) and ends `limit` (rows T5 and T6).
+    /// limit. This is the output, usage and compaction a harness reports. It
+    /// never carries a tool call or a tool result (`CALL-one-copy`, revision
+    /// 24): their operation records are the only copies, and count against
+    /// the tool limit ([`tool_check`](Self::tool_check)). Content that would
+    /// pass the limit is not recorded: the turn is cancelled (row T4, cause
+    /// `content_limit`) and ends `limit` (rows T5 and T6).
     fn content(
         &mut self,
         sid: SessionId,
@@ -850,25 +849,66 @@ impl<S: Storage> Kernel<S> {
 }
 
 impl<S: Storage> Kernel<S> {
-    /// Sections 3.10 and 3.12: a tool call (its canonical operation) and a
-    /// tool result (the bounded result the kernel records) count against
-    /// their turn's content limit, by the same escaped-size measure as every
-    /// other content ([`State`](crate::state::State) counts them as their
-    /// records are applied). An operation record is always written; if it
-    /// took a running turn past the limit, the turn is then cancelled (row
-    /// T4, cause `content_limit`) and ends `limit`. Returns whether it was.
+    /// Section 3.10: the text of a steer the turn took counts against its
+    /// content limit ([`State`](crate::state::State) counts it as its record
+    /// is applied). If it took a running turn past the limit, the turn is
+    /// cancelled (row T4, cause `content_limit`) and ends `limit`.
     pub(super) fn content_check(
         &mut self,
         sid: SessionId,
         turn: TurnId,
         now: u64,
+    ) -> Result<(), Refusal> {
+        let limit = self.cfg.reserve.content_limit;
+        self.limit_check(
+            sid,
+            turn,
+            TurnCancelCause::Limit,
+            |t| t.content > limit,
+            now,
+        )
+        .map(|_| ())
+    }
+
+    /// Section 3.10 (`LIM-tool-content`, revision 24): each tool call and
+    /// each tool result counts against its turn's tool limit, at the size
+    /// its record is charged. The record is always written whole; if it took
+    /// a running turn past the limit, the turn is then cancelled (row T4,
+    /// cause `tool_limit`) and ends `limit`. Exactly at the limit is not
+    /// past it, and a turn already cancelling is not cancelled again.
+    /// Returns whether it was.
+    pub(super) fn tool_check(
+        &mut self,
+        sid: SessionId,
+        turn: TurnId,
+        now: u64,
     ) -> Result<bool, Refusal> {
-        let over = self.state.turns.get(&turn).is_some_and(|t| {
-            t.state == TurnState::Running && t.content > self.cfg.reserve.content_limit
-        });
+        let limit = self.cfg.reserve.tool_limit;
+        self.limit_check(
+            sid,
+            turn,
+            TurnCancelCause::ToolLimit,
+            |t| t.tool_content > limit,
+            now,
+        )
+    }
+
+    fn limit_check(
+        &mut self,
+        sid: SessionId,
+        turn: TurnId,
+        cause: TurnCancelCause,
+        over: impl Fn(&crate::state::Turn) -> bool,
+        now: u64,
+    ) -> Result<bool, Refusal> {
+        let over = self
+            .state
+            .turns
+            .get(&turn)
+            .is_some_and(|t| t.state == TurnState::Running && over(t));
         let current = self.state.sessions.get(&sid).and_then(|s| s.turn) == Some(turn);
         if over && current {
-            self.cancel_turn(sid, turn, TurnCancelCause::Limit, Vec::new(), now)?;
+            self.cancel_turn(sid, turn, cause, Vec::new(), now)?;
             return Ok(true);
         }
         Ok(false)

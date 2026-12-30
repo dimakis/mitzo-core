@@ -300,7 +300,15 @@ fn row_9_an_approval_expires_and_stays_listable() {
             reason: DenyReason::Expired
         }
     );
-    assert_eq!(rig.kernel.state().ops[&op].args, json!({"cmd": "c1"}));
+    // What was asked stays readable, from the log: a finished operation's
+    // arguments are not kept in memory (revision 24).
+    let asked = rig.events.steps().into_iter().find_map(|(_, st)| {
+        st.records.into_iter().find_map(|r| match r {
+            mitzo_kernel::Record::OpProposed { op: o, args, .. } if o == op => Some(args),
+            _ => None,
+        })
+    });
+    assert_eq!(asked, Some(json!({"cmd": "c1"})));
 }
 
 /// Sections 3.8 and 4.6: the configured expiry is capped at the hold the
@@ -744,7 +752,7 @@ fn row_14_closing_the_gate_never_waits_for_a_provider_that_stopped_reading() {
     rig.inband(s, "k1", "post");
     let op = rig.op(s, "k1");
     rig.full(Dest::Provider(provider()), true);
-    receipt(rig.send(json!({"method": "session.revoke", "session": s, "expect": rig.rev(s)})));
+    receipt(rig.send(json!({"method": "session.revoke", "session": s})));
     assert_eq!(rig.session(s).state, SessionState::Stopping);
     assert!(
         rig.kernel
@@ -1039,7 +1047,7 @@ fn row_23_a_sub_agent_start_has_no_native_deadline() {
 fn row_24_a_revocation_makes_native_work_unknown_and_nothing_is_sent_after() {
     let (mut rig, s, t) = ready();
     rig.hook(s, "c1", "Bash");
-    receipt(rig.send(json!({"method": "session.revoke", "session": s, "expect": rig.rev(s)})));
+    receipt(rig.send(json!({"method": "session.revoke", "session": s})));
     assert_eq!(
         rig.op_state(rig.op(s, "c1")),
         OpState::OutcomeUnknown {
@@ -1220,7 +1228,7 @@ fn row_29_closing_the_gate_takes_back_a_queued_invoke() {
     let (mut rig, s, _) = ready();
     rig.full(Dest::Provider(provider()), true);
     rig.inband(s, "k1", "post");
-    receipt(rig.send(json!({"method": "session.revoke", "session": s, "expect": rig.rev(s)})));
+    receipt(rig.send(json!({"method": "session.revoke", "session": s})));
     assert_eq!(
         rig.op_state(rig.op(s, "k1")),
         cancelled(CancelCause::GateClosed)
@@ -1390,7 +1398,7 @@ fn row_t7_a_revocation_while_cancelling_keeps_the_cancels_reason() {
     let (mut rig, s, t) = ready();
     rig.hook(s, "c1", "Bash");
     receipt(rig.cancel(s, t));
-    receipt(rig.send(json!({"method": "session.revoke", "session": s, "expect": rig.rev(s)})));
+    receipt(rig.send(json!({"method": "session.revoke", "session": s})));
     assert_eq!(
         rig.turn_state(t),
         TurnState::Ended {

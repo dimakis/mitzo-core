@@ -8,14 +8,15 @@ origin (`client_dir` in its configuration).
 It has the app shell, the sign-in screen, and the chat screens on a phone:
 the chat list, a chat (its transcript, writing and steering, Stop, and
 approvals), and opening a chat (the sheet, the account and model picker, and
-a working copy of its own). And the Work tab (slice 3, below).
+a working copy of its own). And the Work tab (slice 3, below), and the first
+cut of the Pipelines tab (docs/mvp.md line 6.1a, below).
 
 ## Layout
 
 | Path | What |
 |---|---|
 | `src/data/` | The data layer. No components. `gateway.ts` (plain requests), `events.ts` (the kernel's events by cursor), `refusals.ts` (display text), `store.ts` (sign-in state) |
-| `src/data/chat/` | The chat controller. `model.ts` folds the kernel's events into each session's view and transcript, `store.ts` follows the event stream and sends the owner's messages and stops, `outbox.ts` holds the gateway's outbox and its changes, `describe.ts` gives the words for states and reasons |
+| `src/data/chat/` | The chat controller. `model.ts` folds the kernel's events into each session's view and transcript, `store.ts` follows the event stream and sends the owner's messages and stops, `outbox.ts` holds the gateway's outbox and its changes, `lists.ts` groups the sessions into the chat list and the runs, `describe.ts` gives the words for states and reasons |
 | `src/data/open/` | Opening a chat. `picker.ts` turns the kernel's admitted manifests and enrolled accounts into the picker's choices, each unusable account with its reason; `store.ts` reads them, asks the gateway for a working copy, makes the `session.open`, and says which capabilities a chat's harness lacks |
 | `src/data/work/` | The Work tab's data layer: `types.ts` (the work-item service's interface), `service.ts` (its requests through the gateway), `store.ts` (the one Work controller), `stub.ts` (the service's stub, for tests and by-hand runs) |
 | `src/components/`, `src/pages/` | Screens. They read the stores and call their actions; they never call the gateway or open a stream themselves |
@@ -25,8 +26,9 @@ a working copy of its own). And the Work tab (slice 3, below).
 
 While the device is signed in, the controller reads the sessions once
 (`GET /api/sessions`: the kernel's `session_view` with the gateway's `name`,
-`name_source` and `last_input_at`), then follows every session's events after
-that read's cursor. Nothing is read from the start of the log for the list.
+`name_source`, `last_input_at`, `last_activity_at` and, for a service's
+background run, `run`), then follows every session's events after that read's
+cursor. Nothing is read from the start of the log for the list.
 
 - An open chat follows its own session's events for its transcript, and
   resumes where it stopped when opened again. A long chat opens at its end
@@ -51,7 +53,9 @@ cannot settle it alone:
 
 - an operation from before the read changed;
 - an approval or unknown outcome may have cleared;
-- a session named only by its number got its first input.
+- a session named only by its number got its first input;
+- a service wrote in a session not known as a run, and the owner has not
+  written in it (once per session).
 
 A read older than an event already folded is ignored, so a chat's state never
 goes backwards. A session stays due for a read until one is applied: a stale
@@ -98,7 +102,8 @@ stream connection, an event newer than the listing winning.
   "Complete the stop", "Stop again" and "Lift the hold" as they apply, and it
   lifts when the owner next writes.
 - The header's mode (Ask, Agent, Auto) is a control: choosing one sends one
-  `session.set_mode` with the session's revision, and the header shows the
+  `session.set_mode` with the policy revision of the mode shown, so a turn
+  that starts or ends does not refuse it, and the header shows the
   kernel's mode, changing on its `session.mode_changed` event, not on the
   tap. A closed or abandoned chat shows its mode as text.
 - "Close" in the header asks first, because closing discards work; "Close
@@ -264,6 +269,26 @@ reads it.
 The Xcode changes of step 4 (team, bundle ID) stay on your machine; do not
 commit them. `npx cap sync ios` writes `ios/App/App/capacitor.config.json`
 with your gateway's URL, which is git-ignored.
+
+## The Pipelines tab
+
+`src/pages/Pipelines.tsx` lists the background runs of services: the sessions
+the gateway marks `run` (the rule is in `apps/gateway/src/chats.rs`). Every
+session is in this list or in the chat list, never in both. A row has the
+run's state, its last activity, the service and the budget.
+
+A run (`src/pages/Run.tsx`, `/pipelines/ID`) is its transcript with no
+composer, its approvals, Stop, and the recovery controls the chat page and
+Needs you have. The owner's input, from any device, makes the session a chat:
+it moves to Chats, and its run page opens the chat instead.
+
+Stop cancels the turn and sets the gateway's hold, as in a chat. The hold
+covers what the gateway sends. A service that submits straight to the kernel,
+as the maintenance client does, can start another turn, and the page says so.
+
+A chat opened here is known by its command's ID, a bare UUID
+(`src/data/open/store.ts`). Keep that form: the gateway relies on it to never
+take a chat for a run.
 
 ## The Work tab
 

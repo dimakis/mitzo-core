@@ -16,9 +16,10 @@ background services (timers, pull-request triggers, pipelines).
 | `event-methods.schema.json` | `event.read`, `event.subscribe` and `event.unsubscribe`: params, results, the notifications `event.batch`, `event.end` and `kernel.failing`, and the refusal carried as a JSON-RPC error's data |
 | `caller.schema.json` | `caller.authenticate`, the first request on a connection: params, result, and the caller refusal |
 | `state-methods.schema.json` | The current-state reads `session.state`, `sessions.list`, `installation.state`, `accounts.list` and `manifests.list`: params, results and the views they carry |
+| `account-methods.schema.json` | `account.add_key`: params, result and its refusal |
 | `command.schema.json` | `command`: the envelope and the closed list of seventeen commands, the result (a receipt or `no_effect`), and the closed list of refusal codes |
 | `provider-methods.schema.json` | What a provider's connection carries besides commands: the notifications `provider.invoke`, `provider.cancel` and `provider.query`, and the requests `provider.result` and `provider.query_answer` |
-| `examples/` | Accepted and refused samples of every command (`commands.json`), of `caller.authenticate` (`caller.json`), of read refusals (`read-refusals.json`) and of the provider methods (`provider.json`), each refused one with its reason |
+| `examples/` | Accepted and refused samples of every command (`commands.json`), of `caller.authenticate` (`caller.json`), of read refusals (`read-refusals.json`), of the provider methods (`provider.json`) and of `account.add_key` (`accounts.json`), each refused one with its reason |
 
 **What implements this, and what checks it.** The Rust crate
 `crates/client-events` implements the event half; its `tests/schema.rs`
@@ -27,7 +28,8 @@ identifier form against these files (#70). The transport crate
 (`crates/client-transport`, #67) implements the methods, and its
 `tests/schema.rs` checks the codes and members against them.
 `examples/` holds accepted and refused samples of every command, of
-caller authentication, of read refusals and of the provider methods, each
+caller authentication, of read refusals, of the provider methods and of
+`account.add_key`, each
 refused one with its reason. They were validated against these schemas with a
 draft 2020-12 validator when they were written, and the transport crate's
 tests decode every one, those of `provider.json` from the change that
@@ -107,6 +109,9 @@ its `kind` has the same bounds (1 to 256 characters); the crate checks both.
 One set is open. `turn.content` is the display-only envelope of section 3.7,
 and its `data.kind` is open: `assistant`, `tool_use`, `tool_result`, `usage`
 and `compaction` are named, and a client shows or ignores any other kind.
+From revision 24 the kernel sends no `tool_use` or `tool_result`: the events
+of the operation are the only copy of a tool call and its result
+(`CALL-one-copy`).
 
 `event.schema.json` carries `x-mitzo-event-table`, which gives each type's
 group (as in section 3.12's table) and scope (session or installation).
@@ -210,7 +215,7 @@ section 3.12). Five methods read it:
 | `session.state` | `{session}` | `{cursor, session}` | the owner, or a service for a session its provider side opened |
 | `sessions.list` | `{live_only?}` | `{cursor, sessions}` | the same: every session the caller reads |
 | `installation.state` | `{}` | `{cursor, installation}` | the owner |
-| `accounts.list` | `{}` | `{cursor, accounts}` | the owner |
+| `accounts.list` | `{}` | `{cursor, accounts, refreshed}` | the owner |
 | `manifests.list` | `{}` | `{cursor, manifests}` | the owner |
 
 Each answer is the kernel's state at one step of the log. Its `cursor` is
@@ -220,17 +225,44 @@ every later change arrives as an event, and none already in the answer is
 repeated. A read writes nothing and has no receipt.
 
 A session's view carries what the next command needs: `session_revision`
-for `expect`, `policy_revision` for the optional `expect_policy` on
-`turn.submit` and `turn.steer`, and `instance` and the current turn for a
-steer. `powers` lists the names that hold `deliver` or `restart` there,
+for `expect`, `policy_revision` for `expect_policy`, which
+`session.set_mode` and `session.set_overrides` must name and `turn.submit`
+and `turn.steer` may, and `instance` and the current turn for a steer. `powers` lists the names that hold `deliver` or `restart` there,
 with the source (`opened`, `owner` or `grant_all`); none of them gives
 read. The pending seed's text is content: only the owner's read carries
 it, and a service sees only who set it.
+
+An account's `added_at` and `added_by` say when its credential was added and
+which way: `mac` or `client` (revision 24). One added before that was kept
+has neither. `refreshed` is false when the kernel could not ask the
+custodian about every account for this answer, so the answer is its last
+view.
 
 A refusal is a read refusal (above): `invalid`, `forbidden` (a service
 asking about a session it does not read, whether or not it exists, or a
 provider asking anything), `unknown_session` (the owner only) or
 `read_failed`.
+
+## Adding an API key
+
+`account.add_key {label, kind, models?, value}` adds an API key from a client
+(kernel note revision 24, section 4.3, rule `ENROL-key`). It is the owner's
+only. **No kernel serves it yet:** until the change that builds it lands, it is
+an unknown method and is refused as one.
+
+- **It is not a command.** It has no ID, no receipt and no event. A caller that
+  lost the answer reads `accounts.list`. A second try under a label that was in
+  fact saved is refused `label_in_use`, and the first key stays.
+- **The answer.** `{ready: true}`: saved, and usable now. `{ready: false}`:
+  saved, and usable once the kernel's view of the accounts is refreshed.
+- **Refusals** are a closed list of five: `invalid`, `forbidden`,
+  `label_in_use`, `store_failed` (nothing was written) and `store_unknown` (it
+  is not known; read the accounts). `invalid` can name the member at fault. A
+  refusal has no free text, so it cannot repeat any of the value.
+- **The value is write-only.** No method returns it, any part of it, its length
+  or a digest of it. A client and everything between it and the kernel keep it
+  in memory for this one call: in no log, draft, queue, cache or URL, and it is
+  never sent again unless the owner enters it again.
 
 ## `kernel.failing`
 
@@ -250,7 +282,8 @@ with no cursor. After the kernel restarts, clients read from their cursors.
 - **Client requests:** `caller.authenticate`, `command`, `event.read`,
   `event.subscribe`, `event.unsubscribe`, and the current-state reads
   `session.state`, `sessions.list`, `installation.state`, `accounts.list`
-  and `manifests.list` (above). A provider also sends `provider.result` and
+  and `manifests.list` (above). `account.add_key` (above) is
+  specified and not served yet. A provider also sends `provider.result` and
   `provider.query_answer`. **Kernel notifications:** `event.batch`,
   `event.end` and `kernel.failing`, and to a provider `provider.invoke`,
   `provider.cancel` and `provider.query`. Nothing else.
@@ -302,10 +335,10 @@ closed list of seventeen, each with its own members:
 |---|---|---|
 | `session.open` | `config`; `opened_for` (a provider's only); `serves` (the owner's only) | S1 |
 | `session.serve` | `session`, `name`, `deliver`, `restart` (the owner's only; no revision) | 3.5 |
-| `session.set_mode` | `session`, `expect`, `mode` | 3.9 |
-| `session.set_overrides` | `session`, `expect`, `tools` | 3.11 |
+| `session.set_mode` | `session`, `expect_policy`, `mode` | 3.6 step 6, 3.9 |
+| `session.set_overrides` | `session`, `expect_policy`, `tools` | 3.6 step 6, 3.11 |
 | `session.close` | `session`, `expect` | S3, S4, S9 |
-| `session.revoke` | `session`, `expect` | S3, S4 |
+| `session.revoke` | `session` (no revision) | 3.6 step 6, S3, S4 |
 | `session.restart` | `session`, and `expect` or `instance`; `start`, `seed`, `account` | 3.6 step 6, S8 |
 | `session.retry_containment` | `session`, `expect` | S7 |
 | `session.abandon` | `session`, `expect` | S11 |
@@ -321,8 +354,18 @@ closed list of seventeen, each with its own members:
 - **Identifiers are the events' own.** `session`, `turn`, `op` and
   `approval` are the values the kernel's events carry, in the same form,
   `instance` is an event's `instance`, and `expect` is the
-  `session_revision` of the session's latest event. A client never makes
-  one up.
+  `session_revision` of the session's latest event. `expect_policy` is the
+  `policy_revision` of the `session.state` read or of the latest
+  `session.mode_changed` or `session.overrides_changed`. A revocation or a
+  grant's expiry moves it too, and `grant.revoked` does not carry the new
+  one, so a client reads the session again after that event. A client never
+  makes one up.
+- **A busy session cannot refuse the owner's change** (revision 23, section
+  3.6, step 6). A turn that starts or ends moves the session revision. So a
+  revocation names no revision, and a change of mode or of the overrides
+  names the policy revision, which turns do not move. The change keeps a
+  check because it can loosen permissions: an old "Auto" sent again after the
+  owner set Ask is refused `stale`.
 - **Which role may send what** is section 3.5's role table. Anything else
   from a role is refused `forbidden`.
 - **The command ID** is the caller's, unique for that caller in its scope:
@@ -335,7 +378,7 @@ closed list of seventeen, each with its own members:
   change nothing. A receipt is returned only once the step that holds it is
   durable; `receipt.step` is that step's sequence number, so the events the
   command's step wrote have cursors `c1.<step>.<index>`. `no_effect` stores
-  nothing, so a retry is decided again, and is `stale` if the session has
+  nothing, so a retry is decided again, and is `stale` if what it names has
   moved on.
 - **Refusals** are a closed list of twenty-seven codes, section 3.5's code
   table; section 3.6 gives the order they are decided in. A refusal writes
@@ -483,6 +526,14 @@ The shapes the note leaves to the schema are this schema's: `expiry` is
 optional, `kind` is an open string, and the two new closed lists are
 `credential_profile` and `grant_all_end_cause` in `common.schema.json`.
 
+Revision 24 adds one cause to `turn.cancelling`, `tool_limit` (row T4; section
+3.10): the turn's tool calls and their results passed their own limit. The turn
+then ends `limit`, as at the content limit. It adds the method
+`account.add_key`, `added_at` and `added_by` on an account, and `refreshed` on
+`accounts.list`. Names the note leaves to this schema: `refreshed`, the
+refusal's `member`, and the bounds of a label, of the list of models and of a
+value.
+
 The command lists follow kernel note revision 20, which spells them out: the
 refusal codes are section 3.5's code table, in its order, and the methods and
 their members are those of `crates/kernel` (`admission.rs`). The kernel's
@@ -508,3 +559,21 @@ had these messages, but this directory did not give their form. They travel
 only on a provider's connection, and no build has yet run a tool call over
 one, so no reader of version 1 meets a member or method it did not know. From
 here on the rule above covers them.
+
+**Revision 23 replaces a member in version 1.** This is not an addition.
+`session.set_mode` and `session.set_overrides` lose `expect` and must carry
+`expect_policy`, and `session.revoke` loses `expect` with nothing in its
+place. The accepted contract changed what these three of version 1's own
+commands name, and every sender and reader of them is in this repository and
+changes with the schema: the kernel, the transport, the daemon, the gateway's
+tests and the web client. A caller that still sends the old form is refused
+`invalid`, and its session revision is never read as a policy revision. The
+cost: a page loaded before the update cannot change the mode until it is
+reloaded.
+
+**Revision 24 adds to version 1**, by the same exception as revision 21: the
+accepted contract adds to version 1's own closed lists, and every reader is in
+this repository and changes with the schema. The new members are
+`accounts.list`'s `refreshed` and an account's `added_at` and `added_by`; the new
+cause is `tool_limit`. The kernel sends `refreshed: false` and none of the others
+until the changes that build them land.

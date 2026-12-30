@@ -1,0 +1,23 @@
+format = 1
+id = "pol-override-names-no-write"
+row = "POL-override"
+title = "An override cannot name a class of the relay's writes"
+
+[[step]]
+action = "start"
+input = { mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "session.overrides"
+input = { tools = ["R-push"] }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "session.open"
+input = { session = "s2", overrides = ["R-pr-open"] }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }

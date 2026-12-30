@@ -10,7 +10,7 @@ use common::{
 use mitzo_kernel::admission::Caller;
 use mitzo_kernel::ids::{InstanceNo, PolicyRevision, ProviderName, SessionId, ToolName, TurnId};
 use mitzo_kernel::op::{OpState, TurnState};
-use mitzo_kernel::ports::{AccountState, Capabilities, HarnessEvent};
+use mitzo_kernel::ports::{Account, AccountState, Added, AddedBy, Capabilities, HarnessEvent};
 use mitzo_kernel::read::{PowerSource, ReadRefusal, SessionFilter};
 use mitzo_kernel::record::{Admitted, Mode, Setter, StartKind, UpstreamReason};
 use mitzo_kernel::state::SessionState;
@@ -94,7 +94,7 @@ fn step_6_a_steer_naming_a_policy_revision_an_override_change_passed_is_stale() 
     let decided = rig.session(s).policy;
     receipt(
         rig.send(json!({"method": "session.set_overrides", "session": s,
-        "expect": rig.rev(s), "tools": ["search"]})),
+        "expect_policy": decided, "tools": ["search"]})),
     );
     assert_eq!(steer(&mut rig, s, t, Some(decided)), Err(Refusal::Stale));
     let now = rig.session(s).policy;
@@ -468,8 +468,10 @@ fn read_state_the_installation_read() {
 
 #[test]
 fn read_state_the_accounts_read_is_the_view_of_the_custodian_and_never_a_secret() {
-    let rig = Rig::new();
-    let accounts = rig.kernel.read_accounts(&Caller::Owner).unwrap().value;
+    let mut rig = Rig::new();
+    let v = rig.kernel.read_accounts(&Caller::Owner).unwrap().value;
+    assert!(v.refreshed);
+    let accounts = v.accounts;
     let a = accounts
         .iter()
         .find(|a| a.label == ACCOUNT)
@@ -483,6 +485,58 @@ fn read_state_the_accounts_read_is_the_view_of_the_custodian_and_never_a_secret(
     assert_eq!(old.reason, Some(UpstreamReason::CredentialExpired));
     let shown = format!("{accounts:?}");
     assert!(!shown.contains("fake-value-"), "{shown}");
+}
+
+/// Revision 24, `ENROL-key`: the read asks the custodian first, so it shows
+/// an account nothing told the kernel of, one removed since, and when and
+/// how each was added; and it says when the custodian did not answer.
+#[test]
+fn read_state_the_accounts_read_asks_the_custodian_first() {
+    let mut rig = Rig::new();
+    let added = Added {
+        at: 1_798_000_000_000,
+        by: AddedBy::Client,
+    };
+    rig.backend.script(|sc| {
+        sc.accounts.remove("old-key");
+        sc.accounts.insert(
+            "phone".into(),
+            Account {
+                added: Some(added),
+                ..Account::usable(ACCOUNT_KIND)
+            },
+        );
+    });
+    // A service is refused, and nothing is asked on its behalf.
+    let svc = Caller::Service(ProviderName::new("flows"));
+    assert_eq!(rig.kernel.read_accounts(&svc), Err(ReadRefusal::Forbidden));
+    assert!(!rig.kernel.accounts().contains_key("phone"));
+
+    let v = rig.kernel.read_accounts(&Caller::Owner).unwrap().value;
+    assert!(v.refreshed);
+    let find = |label: &str| v.accounts.iter().find(|a| a.label == label).unwrap();
+    assert_eq!(find("phone").state, AccountState::Usable);
+    assert_eq!(find("phone").added, Some(added));
+    assert_eq!(find("old-key").state, AccountState::NotEnrolled);
+    assert_eq!(find(ACCOUNT).added, None);
+
+    // The custodian does not answer: what was known, marked as such.
+    rig.backend.script(|sc| {
+        sc.accounts.clear();
+        sc.status_fails = true;
+    });
+    let old = rig.kernel.read_accounts(&Caller::Owner).unwrap().value;
+    assert!(!old.refreshed);
+    assert_eq!(old.accounts, v.accounts);
+    // The next read that is answered is whole again.
+    rig.backend.script(|sc| sc.status_fails = false);
+    let v = rig.kernel.read_accounts(&Caller::Owner).unwrap().value;
+    assert!(v.refreshed);
+    assert!(
+        v.accounts
+            .iter()
+            .all(|a| a.state == AccountState::NotEnrolled)
+    );
 }
 
 #[test]

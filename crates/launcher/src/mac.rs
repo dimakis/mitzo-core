@@ -25,7 +25,7 @@ use mitzo_containment::session::SessionId as LaunchId;
 use mitzo_containment::terminate::{EndOutcome, EndPolicy, terminate};
 use mitzo_kernel::ids::{InstanceNo, SessionId};
 use mitzo_kernel::ports::{Backend, BackendError, ContainOutcome, CredentialBlock, SelfTestReport};
-use mitzo_kernel::record::LaunchParams;
+use mitzo_kernel::record::{Digest, LaunchParams};
 use mitzo_relay::{AccessLog, JsonLinesLog, Relay, RelayHandle, StandIn};
 
 use crate::{
@@ -74,6 +74,29 @@ impl Dirs {
     }
 }
 
+/// What a launch's `session.opening` records.
+fn launch_params(
+    dirs: &Dirs,
+    session: SessionId,
+    instance: InstanceNo,
+    reservation: String,
+) -> LaunchParams {
+    let name = launch_name(session, instance);
+    let work = dirs.session(session).join("work");
+    LaunchParams {
+        values: BTreeMap::from([
+            ("backend".to_owned(), KIND.to_owned()),
+            ("launch".to_owned(), name.clone()),
+            (
+                LaunchParams::WORK_DIR.to_owned(),
+                work.display().to_string(),
+            ),
+        ]),
+        reservation: Some(reservation),
+        marker_dir: Some(dirs.markers.join(&name).display().to_string()),
+    }
+}
+
 /// A running launch.
 struct Live {
     session: Session,
@@ -92,6 +115,8 @@ struct Launch {
     credentials: Vec<CredentialBlock>,
     /// The grant's write roots, resolved.
     write_roots: Vec<PathBuf>,
+    /// The digest of the session's instructions, from its open.
+    instructions: Digest,
 }
 
 /// What the launcher knows of one launch.
@@ -230,6 +255,10 @@ impl Launcher {
             .to_str()
             .ok_or_else(|| ConfigError::Invalid("argv[0] is not UTF-8".into()))?
             .to_owned();
+        // `check_program` saw that these name the same program.
+        for argv in cfg.program.argv_for.values_mut() {
+            argv[0].clone_from(&cfg.program.argv[0]);
+        }
         for r in cfg.program.exec_roots.iter_mut() {
             *r = resolve("exec root", r)?;
         }
@@ -604,7 +633,7 @@ impl Inner {
                 return Err(release("stand-in: random generation failed".into()));
             }
         };
-        let relay = match (self.cfg.relay)(&name, stand_in.clone(), credentials)
+        let relay = match (self.cfg.relay)(session, instance, stand_in.clone(), credentials)
             .and_then(|config| {
                 Relay::on_listener(listener, config, Arc::clone(&self.access))
                     .map_err(|e| format!("relay: {e}"))
@@ -669,6 +698,21 @@ impl Inner {
         }
         env.extend(self.cfg.program.env.iter().cloned());
 
+        // Not a failed launch: the session runs, without the text, and the
+        // operator is told.
+        let (argv, known) = self.cfg.program.argv_with(&launch.instructions);
+        if !known {
+            self.diagnose(
+                "launch",
+                "instructions_unknown",
+                Some(session),
+                format!(
+                    "the open named instructions this installation has no text for: {:?}",
+                    launch.instructions
+                ),
+            );
+        }
+
         let id = match LaunchId::new(name.clone()) {
             Ok(id) => id,
             Err(e) => {
@@ -688,7 +732,7 @@ impl Inner {
         let request = LaunchRequest {
             session: id,
             profile,
-            argv: self.cfg.program.argv.clone(),
+            argv: argv.to_vec(),
             env,
             cwd: Some(cwd),
             stdio: [
@@ -887,20 +931,16 @@ impl Backend for Launcher {
         };
         let res = reservation(port);
         lock(&inner.reserved).insert(res.clone(), listener);
-        let name = launch_name(session, instance);
-        let values = BTreeMap::from([
-            ("backend".to_owned(), KIND.to_owned()),
-            ("launch".to_owned(), name.clone()),
-            (
-                "work_dir".to_owned(),
-                dir.join("work").display().to_string(),
-            ),
-        ]);
-        Ok(LaunchParams {
-            values,
-            reservation: Some(res),
-            marker_dir: Some(inner.dirs.markers.join(&name).display().to_string()),
-        })
+        Ok(launch_params(&inner.dirs, session, instance, res))
+    }
+
+    fn largest_launch(&self) -> LaunchParams {
+        launch_params(
+            &self.inner.dirs,
+            SessionId(u64::MAX),
+            InstanceNo(1),
+            reservation(u16::MAX),
+        )
     }
 
     fn unreserve(&mut self, params: &LaunchParams) {
@@ -914,6 +954,7 @@ impl Backend for Launcher {
         params: &LaunchParams,
         credentials: &[CredentialBlock],
         write_roots: &BTreeSet<String>,
+        instructions: Digest,
     ) {
         let inner = &self.inner;
         let listener = params
@@ -928,6 +969,7 @@ impl Backend for Launcher {
             params: params.clone(),
             credentials: credentials.to_vec(),
             write_roots: write_roots.iter().map(PathBuf::from).collect(),
+            instructions,
         };
         let worker = Arc::clone(inner);
         inner.worker("launcher-launch", session, move || {
@@ -1087,5 +1129,34 @@ impl Backend for Launcher {
                 .0;
         }
         lock(&inner.reserved).clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Section 3.8 (`LIM-call-size`): no first launch of a session records
+    /// longer parameters than the largest the launcher tells the kernel of.
+    #[test]
+    fn no_new_sessions_parameters_are_longer_than_the_largest() {
+        let root = PathBuf::from("/var/launcher");
+        let dirs = Dirs {
+            journal: root.join("journal"),
+            markers: root.join("markers"),
+            logs: root.join("logs"),
+            sessions: root.join("sessions"),
+            root,
+        };
+        let len = |session, port| {
+            let p = launch_params(&dirs, SessionId(session), InstanceNo(1), reservation(port));
+            let named = p.values.iter().map(|(k, v)| k.len() + v.len());
+            let rest = [p.reservation, p.marker_dir].into_iter().flatten();
+            named.sum::<usize>() + rest.map(|v| v.len()).sum::<usize>()
+        };
+        let largest = len(u64::MAX, u16::MAX);
+        for (session, port) in [(1, 1_024), (999, 9_999), (u64::MAX - 1, 49_152)] {
+            assert!(len(session, port) <= largest);
+        }
     }
 }

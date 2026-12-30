@@ -327,7 +327,7 @@ pub struct Operation {
     pub tool: ToolName,
     /// The tool-call ID.
     pub tool_call: String,
-    /// The canonical arguments.
+    /// The canonical arguments, until it is finished; null after that.
     pub args: serde_json::Value,
     /// The canonical operation's digest.
     pub digest: Digest,
@@ -396,9 +396,13 @@ pub struct Turn {
     pub prompt: Option<String>,
     /// Row S8: the seed delivered in front of its prompt, with its supplier.
     pub seed: Option<PendingSeed>,
-    /// Content counted against its content limit, by escaped size
-    /// (section 3.10): its input, its seed, steers into it and output.
+    /// Content counted against its content limit, as charged (section
+    /// 3.10): its input, its seed, steers into it and what its harness
+    /// streams.
     pub content: u64,
+    /// Its tool calls and results, as charged, counted against its tool
+    /// limit (section 3.10, revision 24).
+    pub tool_content: u64,
     /// Section 5: the position of its end, once it ended.
     pub ended_at: Option<Position>,
 }
@@ -856,9 +860,9 @@ impl State {
                 self.next_op = self.next_op.max(op.n + 1);
                 self.proposals
                     .insert((*session, *instance, tool_call.clone()), *op);
-                // Sections 3.10 and 3.12: a tool call and its arguments count
-                // against its turn's content limit.
-                self.count_content(*turn, charge);
+                // Section 3.10 (revision 24): a tool call counts against its
+                // turn's tool limit.
+                self.count_tool(*turn, charge);
                 self.ops.insert(
                     *op,
                     Operation {
@@ -969,6 +973,7 @@ impl State {
                     };
                     o.result = Some(result.digest);
                 }
+                self.release_args(op);
             }
             OpInterrupted { op, result, .. } => {
                 self.count_result(op, charge);
@@ -977,6 +982,7 @@ impl State {
                     o.state = OpState::Interrupted;
                     o.result = Some(result.digest);
                 }
+                self.release_args(op);
             }
             OpOutcomeUnknown { op, reason, .. } => {
                 self.set_op(op, OpState::OutcomeUnknown { reason: *reason }, position)
@@ -1000,6 +1006,7 @@ impl State {
                     };
                     o.result = Some(result.digest);
                 }
+                self.release_args(op);
             }
             OpAcknowledged { op, .. } => self.set_op(op, OpState::UnknownAcknowledged, position),
             OpQueryAnswer { op, .. } => {
@@ -1053,6 +1060,7 @@ impl State {
                             prompt: None,
                             seed: None,
                             content,
+                            tool_content: 0,
                             ended_at: None,
                         },
                     );
@@ -1091,6 +1099,7 @@ impl State {
                         // Rule `START-kind`: the seed counts against the
                         // first turn's content limit.
                         content: seed.as_ref().map_or(0, |(_, n)| *n),
+                        tool_content: 0,
                         seed: seed.map(|(s, _)| s),
                         ended_at: None,
                     },
@@ -1303,13 +1312,34 @@ impl State {
         }
     }
 
-    /// Sections 3.10 and 3.12: a tool result counts against its turn's
-    /// content limit, at the bounded size the kernel records, while the
-    /// turn has not ended. A result reconciled after its turn ended counts
+    /// Section 3.10 (revision 24): add a tool call or a tool result to a
+    /// turn that has not ended.
+    fn count_tool(&mut self, turn: TurnId, size: u64) {
+        if let Some(t) = self.turns.get_mut(&turn)
+            && !matches!(t.state, TurnState::Ended { .. })
+        {
+            t.tool_content += size;
+        }
+    }
+
+    /// Section 3.10 (revision 24): a tool result counts against its turn's
+    /// tool limit, at the bounded size the kernel records, while the turn
+    /// has not ended. A result reconciled after its turn ended counts
     /// against no turn.
     fn count_result(&mut self, op: &OpId, charge: u64) {
         if let Some(turn) = self.ops.get(op).map(|o| o.turn) {
-            self.count_content(turn, charge);
+            self.count_tool(turn, charge);
+        }
+    }
+
+    /// A finished operation keeps its digest and not its arguments: nothing
+    /// asks for them again, the log has them, and one call may be as large
+    /// as the call limit (revision 24).
+    fn release_args(&mut self, op: &OpId) {
+        if let Some(o) = self.ops.get_mut(op)
+            && o.state.is_terminal()
+        {
+            o.args = serde_json::Value::Null;
         }
     }
 
@@ -1318,6 +1348,7 @@ impl State {
             o.state = state;
             o.changed_at = position;
         }
+        self.release_args(op);
     }
 
     fn set(&mut self, session: SessionId, state: SessionState) {

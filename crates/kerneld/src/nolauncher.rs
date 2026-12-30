@@ -8,13 +8,15 @@
 //! not have. Everything else works: callers authenticate, commands are
 //! admitted or refused, and events are read and followed.
 
+use std::collections::BTreeSet;
+
 use mitzo_kernel::ids::{InstanceNo, ProviderName, SessionId};
 use mitzo_kernel::op::ConnectionId;
 use mitzo_kernel::ports::{
     Account, Backend, BackendError, ContainOutcome, CredentialBlock, Custodian, Delivery, Dest,
     IssueError, IssueRequest, OsRandom, Outbound, SelfTestReport, StatusError, Transport,
 };
-use mitzo_kernel::record::LaunchParams;
+use mitzo_kernel::record::{Digest, LaunchParams};
 
 use crate::daemon::Effects;
 
@@ -45,6 +47,10 @@ impl Backend for NoLauncher {
         Err(BackendError(WHY.into()))
     }
 
+    fn largest_launch(&self) -> LaunchParams {
+        LaunchParams::default()
+    }
+
     fn unreserve(&mut self, _params: &LaunchParams) {}
 
     fn launch(
@@ -54,6 +60,7 @@ impl Backend for NoLauncher {
         _params: &LaunchParams,
         _credentials: &[CredentialBlock],
         _write_roots: &std::collections::BTreeSet<String>,
+        _instructions: Digest,
     ) {
     }
 
@@ -100,6 +107,10 @@ pub struct NoCustodian;
 const NO_CUSTODIAN: &str = "this build has no credential custodian";
 
 impl Custodian for NoCustodian {
+    fn labels(&mut self) -> Result<BTreeSet<String>, StatusError> {
+        Ok(BTreeSet::new())
+    }
+
     fn status(&mut self, _label: &str) -> Result<Account, StatusError> {
         Ok(Account::not_enrolled())
     }

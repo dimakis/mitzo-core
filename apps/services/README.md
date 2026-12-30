@@ -20,11 +20,11 @@ crate: nothing under `crates/` may depend on it.
   recorded versions it does not know. Every connection is checked: a role
   that is not `mitzo_services`, or that has gained an administrator's right
   or a membership in another role, is refused.
-- **It hosts named services**: the tool providers (slice 15), the
-  pull-request watch and the flow runner (decision F1) each arrive as one.
-  At P1 every named service follows the gateway's channel — the feed of
-  content-free session state (`apps/gateway/src/service_feed.rs`) — reading
-  and subscribing as `service:<name>` from its own stored cursor. Each has
+- **It hosts named services**: the tool provider, the pull-request watch
+  and the flow runner (decision F1). All but the tool provider follow the
+  gateway's channel — the feed of content-free session state
+  (`apps/gateway/src/service_feed.rs`) — reading and subscribing as
+  `service:<name>` from their own stored cursors. Each has
   its own connection, so one starting or stopping does not touch another,
   and a bounded queue, so a slow one is dropped and catches up by its cursor
   instead of filling the process's memory.
@@ -36,6 +36,21 @@ crate: nothing under `crates/` may depend on it.
   `Origin`, so a web page open on this machine cannot use it; a program
   running on this machine can. Health answers 503 while the store does not
   answer.
+- **It runs Mitzo's own tools** (slice 15), if its configuration has a
+  `provider`: it connects to the kernel as `provider:mitzo` and answers the
+  calls it is sent (`src/provider.rs`). A call's effect and its answer are
+  one transaction, keyed by the operation's ID (`src/operations.rs`), so a
+  process killed at any moment has done both or neither, and a call made
+  again has one effect. While this process, the provider or the store is
+  down, the kernel denies a call as `provider_unavailable` and the turn goes
+  on.
+- **It holds the table of those tools** (`src/tools.rs`; `docs/app.md`
+  section 3.11): each tool's name, class, description, arguments, result
+  limit, and whether it is to be loaded up front. Nothing passes that last
+  mark on to the harness yet, so all are. A test over the whole table
+  runs in CI and prints its size. The first two are `handover_write` and
+  `handover_read`: what a session wants to know again once its context is
+  gone.
 
 **Not built yet: recovery from a rotated log.** When the kernel's log is
 rotated past a service's cursor, `docs/app.md` section 3.4 has the gateway
@@ -46,8 +61,8 @@ The same goes for a service that has no cursor yet, if the log has already
 been rotated when it first starts.
 
 Nothing here sends a command to the kernel, in any name: that begins with
-the inbox (slice 18) and the providers (slice 15). Stopping this process, or
-any named service in it, stops no turn.
+the inbox (slice 18). Stopping this process, or any named service in it,
+stops no turn.
 
 ## What it keeps
 
@@ -58,6 +73,14 @@ Its PostgreSQL tables (`migrations/`):
   it learned from the events up to that cursor. A pure function of the
   forwarded events, so dropping it loses nothing while the log still holds
   its beginning.
+- `services.tool_operations` (`0002_tool_operations.sql`), **owned**: the
+  answer of each tool call that the kernel does not have yet, and each call
+  that is known never to have arrived.
+- `services.handovers` (the same file), **owned**: what each session last
+  saved with `handover_write`.
+- `services.kernel_store` (the same file), **owned**: which kernel data
+  directory the last two are about, as the digest of the provider credential
+  they were first used with.
 
 `provision.sql` creates the role and the schema, and grants the gateway's
 role read access to the tables this role later creates. Run it once, as a
@@ -67,17 +90,48 @@ PostgreSQL administrator, after the gateway's own `provision.sql`:
 psql -v ON_ERROR_STOP=1 -d mitzo -f apps/services/migrations/provision.sql
 ```
 
+### When the kernel's data directory or the credential changes
+
+A new kernel data directory numbers its sessions and operations from the
+start again, so a new session would be given an old one's handover. The
+kernel makes the provider's credential in that directory and nowhere else.
+So once the tables have been used with one credential, the tool provider does
+not connect with another: health shows `kernel_store_changed`, and the kernel
+denies each call as `provider_unavailable`. Stop this process, and do one of
+these:
+
+```sql
+-- The data directory was replaced: the old handovers are of no use.
+TRUNCATE services.kernel_store, services.tool_operations, services.handovers;
+
+-- The same directory, with a new credential for the provider: keep them.
+TRUNCATE services.kernel_store;
+```
+
+**This check does not see** a log that was replaced while the directory's
+`callers.json` was kept or copied over, or a directory put back from an older
+copy of itself: the credential is the same. Nothing on the provider's wire
+tells either apart. After doing one of those, use the first statement.
+
 ## Running
 
 ```text
 mitzo-services serve --config FILE
+mitzo-services tools
 ```
+
+`tools` prints the tool table as `kerneld.json` takes it, for
+`launcher.harness.mitzo_tools`; `providers` there must name `mitzo`. Print it
+again after an update that changes a tool, and do not edit it by hand. Any
+change to it, a description included, changes the launch manifest's digest.
 
 `FILE` (see the `config` module's docs for the full shape) names the
 loopback listener, the PostgreSQL connection (as `mitzo_services`, over a
 local socket or a literal loopback address), the gateway's feed socket, and
 each named service with its credential file (the credential the gateway's
-`service_feed` configuration names for it). SIGTERM, which launchd sends,
+`service_feed` configuration names for it). To run the tools it also names
+the kernel's client socket and the file with the credential that
+`mitzo-kerneld credential add provider:mitzo` made. SIGTERM, which launchd sends,
 and SIGINT stop every named service and then the process, also while it is
 still starting.
 
@@ -93,8 +147,9 @@ runs as the owner's operating-system account, and what that account can open
 
 `cargo test -p mitzo-services` runs the configuration, migration-shape,
 feed-session and control-surface tests against an in-process transport
-server, and starts the built program to check what it inherits; no model is
-called. The PostgreSQL store and the role rights run
+server, runs the tools for the real daemon in this process, and starts the
+built program to check what it inherits; no model is called. The PostgreSQL
+store and the role rights run
 with `MITZO_SERVICES_TEST_DATABASE` set to a connection string whose role
 may create roles and schemas:
 

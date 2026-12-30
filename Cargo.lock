@@ -871,6 +871,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]
@@ -944,6 +945,7 @@ dependencies = [
  "mitzo-journal",
  "mitzo-kernel",
  "mitzo-kerneld",
+ "mitzo-relay-control",
  "rustls",
  "serde",
  "serde_json",
@@ -996,11 +998,13 @@ dependencies = [
  "mitzo-launcher",
  "mitzo-relay",
  "mitzo-session-harness",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",
  "subtle",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]
@@ -1070,6 +1074,10 @@ dependencies = [
  "libc",
  "mitzo-client-events",
  "mitzo-client-transport",
+ "mitzo-crypto-provider",
+ "mitzo-journal",
+ "mitzo-kernel",
+ "mitzo-kerneld",
  "serde",
  "serde_json",
  "tempfile",

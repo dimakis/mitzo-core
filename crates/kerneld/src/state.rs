@@ -12,9 +12,9 @@
 use mitzo_client_events::Name;
 use mitzo_client_transport::ids::{SessionId as WSession, TurnId as WTurn};
 use mitzo_client_transport::state::{
-    AccountStateName, AccountView, CapabilitiesView, GrantAllView, InstallationView, ManifestView,
-    PendingStart, PendingView, PowerSource, PowerView, SessionStateName, SessionView, StateAnswer,
-    StateRequest, TurnStateName, TurnView,
+    AccountStateName, AccountView, AddedBy, CapabilitiesView, GrantAllView, InstallationView,
+    ManifestView, PendingStart, PendingView, PowerSource, PowerView, SessionStateName, SessionView,
+    StateAnswer, StateRequest, TurnStateName, TurnView,
 };
 use mitzo_client_transport::wire::{CallerName, Mode, ReadRefusal, ReadRefusalCode, StartKind};
 use mitzo_journal::Storage;
@@ -22,7 +22,7 @@ use mitzo_kernel::Kernel;
 use mitzo_kernel::admission::Caller;
 use mitzo_kernel::ids::{ProviderName, SessionId};
 use mitzo_kernel::op::TurnState;
-use mitzo_kernel::ports::AccountState;
+use mitzo_kernel::ports::{self as kports, AccountState};
 use mitzo_kernel::read::{self as kread, AsOf, SessionFilter};
 use mitzo_kernel::record::{self as krec, Setter};
 use mitzo_kernel::serve::Source;
@@ -60,7 +60,10 @@ pub fn answer<S: Storage>(
         StateRequest::Accounts => {
             let r = k.read_accounts(caller).map_err(refusal)?;
             at(r, |v| {
-                Ok(StateAnswer::Accounts(v.into_iter().map(account).collect()))
+                Ok(StateAnswer::Accounts {
+                    accounts: v.accounts.into_iter().map(account).collect(),
+                    refreshed: v.refreshed,
+                })
             })
         }
         StateRequest::Manifests => {
@@ -233,6 +236,11 @@ fn account(v: kread::AccountView) -> AccountView {
         reason: v.reason.map(upstream_reason),
         expiry: v.expiry,
         renews: v.renews,
+        added_at: v.added.map(|a| a.at),
+        added_by: v.added.map(|a| match a.by {
+            kports::AddedBy::Mac => AddedBy::Mac,
+            kports::AddedBy::Client => AddedBy::Client,
+        }),
     }
 }
 

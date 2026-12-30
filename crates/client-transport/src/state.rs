@@ -132,25 +132,36 @@ pub enum StateAnswer {
     /// `installation.state`.
     Installation(InstallationView),
     /// `accounts.list`.
-    Accounts(Vec<AccountView>),
+    Accounts {
+        /// Each enrolled credential, in label order.
+        accounts: Vec<AccountView>,
+        /// Whether the custodian was asked about every one for this answer.
+        refreshed: bool,
+    },
     /// `manifests.list`.
     Manifests(Vec<ManifestView>),
 }
 
 impl StateResult {
     /// The result object: `{cursor, <member>}`, with the member the
-    /// method's result schema names. These types always serialise; an
+    /// method's result schema names, and `refreshed` for the accounts. These types always serialise; an
     /// error here is a bug, which the server reports and answers
     /// `read_failed` rather than send a result the schema refuses.
     pub fn to_value(&self) -> Result<Value, serde_json::Error> {
+        let mut m = serde_json::Map::new();
         let (key, value) = match &self.answer {
             StateAnswer::Session(v) => ("session", serde_json::to_value(v)?),
             StateAnswer::Sessions(v) => ("sessions", serde_json::to_value(v)?),
             StateAnswer::Installation(v) => ("installation", serde_json::to_value(v)?),
-            StateAnswer::Accounts(v) => ("accounts", serde_json::to_value(v)?),
+            StateAnswer::Accounts {
+                accounts,
+                refreshed,
+            } => {
+                m.insert("refreshed".into(), Value::Bool(*refreshed));
+                ("accounts", serde_json::to_value(accounts)?)
+            }
             StateAnswer::Manifests(v) => ("manifests", serde_json::to_value(v)?),
         };
-        let mut m = serde_json::Map::new();
         m.insert("cursor".into(), serde_json::to_value(self.cursor)?);
         m.insert(key.into(), value);
         Ok(Value::Object(m))
@@ -195,6 +206,9 @@ pub struct AccountsListResult {
     pub cursor: Cursor,
     /// Each enrolled credential, in label order.
     pub accounts: Vec<AccountView>,
+    /// Revision 24: whether the kernel asked the custodian about every
+    /// account for this answer. False: this is its last view.
+    pub refreshed: bool,
 }
 
 /// `manifests.list`'s result.
@@ -325,7 +339,8 @@ pub struct SessionView {
     pub turn: Option<TurnView>,
     /// Whether a steer is pending.
     pub steer_pending: bool,
-    /// The policy revision a submit or a steer may name as `expect_policy`.
+    /// The policy revision a change of mode or of the overrides must name as
+    /// `expect_policy`, and a submit or a steer may.
     pub policy_revision: u64,
     /// The mode.
     pub mode: Mode,
@@ -392,6 +407,16 @@ pub enum AccountStateName {
     NotEnrolled,
 }
 
+/// Which way an account's credential was added (revision 24, section 4.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AddedBy {
+    /// By the command at the Mac.
+    Mac,
+    /// By `account.add_key`, over an owner's connection.
+    Client,
+}
+
 /// One item of `accounts.list`. Never the secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -410,6 +435,13 @@ pub struct AccountView {
     pub expiry: Option<u64>,
     /// Whether it renews itself: never, in version 1.
     pub renews: bool,
+    /// Revision 24: when the credential was added, in milliseconds since the
+    /// Unix epoch. Absent for one added before that was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_at: Option<u64>,
+    /// Which way it was added; present exactly when `added_at` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_by: Option<AddedBy>,
 }
 
 /// What a harness can do.

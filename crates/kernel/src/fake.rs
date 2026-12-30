@@ -14,7 +14,7 @@ use crate::ports::{
     RandomUnavailable, Secret, SelfTestReport, StatusError, StepObserver, Transport,
 };
 use crate::record::UpstreamReason;
-use crate::record::{LaunchParams, Step};
+use crate::record::{Digest, LaunchParams, Step};
 
 /// A call the kernel made on the backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +97,7 @@ struct Inner {
     next_port: u32,
     handed: Vec<(SessionId, InstanceNo, Vec<CredentialBlock>)>,
     roots: Vec<(SessionId, InstanceNo, BTreeSet<String>)>,
+    instructions: Vec<(SessionId, InstanceNo, Digest)>,
     before_issue: IssueHook,
 }
 
@@ -149,6 +150,11 @@ impl FakeHandle {
         self.inner().roots.clone()
     }
 
+    /// The instructions digest handed to each launch, in order.
+    pub fn launch_instructions(&self) -> Vec<(SessionId, InstanceNo, Digest)> {
+        self.inner().instructions.clone()
+    }
+
     /// Run `f` once, as the next `credential.issue` is answered.
     pub fn before_next_issue(&self, f: impl FnOnce() + Send + 'static) {
         self.inner().before_issue = IssueHook(Some(Box::new(f)));
@@ -167,6 +173,14 @@ impl FakeHandle {
 pub struct FakeCustodian(FakeHandle);
 
 impl Custodian for FakeCustodian {
+    fn labels(&mut self) -> Result<BTreeSet<String>, StatusError> {
+        let i = self.0.inner();
+        if i.script.status_fails {
+            return Err(StatusError("helper did not answer".into()));
+        }
+        Ok(i.script.accounts.keys().cloned().collect())
+    }
+
     fn status(&mut self, label: &str) -> Result<Account, StatusError> {
         let i = self.0.inner();
         if i.script.status_fails {
@@ -277,6 +291,20 @@ impl Backend for FakeBackend {
         Ok(p)
     }
 
+    fn largest_launch(&self) -> LaunchParams {
+        let s = SessionId(u64::MAX);
+        let mut p = LaunchParams::default();
+        p.values
+            .insert("profile".into(), format!("fake-{s}-{}", InstanceNo(1)));
+        if let Some(w) = &self.0.inner().script.work_dir {
+            p.values
+                .insert(LaunchParams::WORK_DIR.into(), format!("{w}/{s}"));
+        }
+        p.reservation = Some(u16::MAX.to_string());
+        p.marker_dir = Some(format!("markers/{s}"));
+        p
+    }
+
     fn unreserve(&mut self, params: &LaunchParams) {
         self.log(BackendCall::Unreserve(params.reservation.clone()));
     }
@@ -288,11 +316,13 @@ impl Backend for FakeBackend {
         _: &LaunchParams,
         credentials: &[CredentialBlock],
         write_roots: &BTreeSet<String>,
+        instructions: Digest,
     ) {
         let mut i = self.0.inner();
         i.calls.push(BackendCall::Launch(session, instance));
         i.handed.push((session, instance, credentials.to_vec()));
         i.roots.push((session, instance, write_roots.clone()));
+        i.instructions.push((session, instance, instructions));
     }
 
     fn stop(&mut self, session: SessionId, instance: InstanceNo) {

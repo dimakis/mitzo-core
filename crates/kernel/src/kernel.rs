@@ -151,8 +151,8 @@ pub enum StartError {
     /// storage. Every earlier session's processes were ended.
     Recovery(String),
     /// The configuration is refused before anything is read or ended: a
-    /// per-tool approval expiry names a tool no admitted manifest has
-    /// (section 3.8).
+    /// per-tool approval expiry names a tool no admitted manifest has, or
+    /// the journal cannot carry a call at the call limit (section 3.8).
     Config(String),
     /// Section 3.10: this start cannot pay for its own recovery pass. Every
     /// earlier session's processes were ended; raise the bound.
@@ -312,6 +312,20 @@ impl<S: Storage + Clone> Kernel<S> {
         }
         // Section 3.10: every charge includes a step's framing for this owner.
         cfg.reserve.step_framing = Step::framing(&cfg.owner);
+        // Section 3.8 (`LIM-call-size`): the journal must be able to carry a
+        // call at the call limit.
+        let largest_call = cfg
+            .reserve
+            .call_limit
+            .saturating_add(cfg.reserve.record_bound)
+            .saturating_add(cfg.reserve.step_framing);
+        if largest_call > u64::from(mitzo_journal::MAX_PAYLOAD) {
+            return Err(StartError::Config(format!(
+                "the call limit of {} bytes makes a record of up to {largest_call} bytes, and the journal carries {}",
+                cfg.reserve.call_limit,
+                mitzo_journal::MAX_PAYLOAD
+            )));
+        }
         // Step R0: the lock is held (the caller took it); read the log.
         let (log, replayed) = match KernelLog::open(storage, latch, cfg.capacity) {
             Ok(x) => x,
@@ -761,9 +775,11 @@ impl<S: Storage> Kernel<S> {
             if env.command.expected().is_some_and(|e| e != s.revision) {
                 return Err(Refusal::Stale);
             }
-            // Revision 21: a submit or a steer may name the policy revision
-            // it was decided under; a mode or override change since makes it
-            // stale, though the session revision did not move.
+            // A change of mode or of the overrides names the policy revision
+            // (revision 23), and a submit or a steer may (revision 21). A
+            // policy change since makes it stale, though the session revision
+            // did not move; a turn does not. A revocation names neither, so
+            // only the store generation above can make it stale.
             if env.command.expected_policy().is_some_and(|p| p != s.policy) {
                 return Err(Refusal::Stale);
             }
@@ -1655,25 +1671,53 @@ impl<S: Storage> Kernel<S> {
     /// R6 and section 4.3: refresh the kernel's view of one label from the
     /// custodian's `account.status`. Called at each kernel start for every
     /// configured label and every label a session that is neither closed
-    /// nor abandoned runs under or has pending, and by the host when the
-    /// owner enrols or removes an account at the Mac. Writes nothing.
+    /// nor abandoned runs under or has pending, by the host when the owner
+    /// enrols or removes an account at the Mac or adds an API key from a
+    /// client, and before each accounts read (the last two from revision
+    /// 24). Writes nothing. Returns whether the custodian answered.
     ///
     /// A custodian that cannot be asked leaves the label's earlier entry,
     /// if any, and is reported as a diagnostic: it is never taken for "not
     /// enrolled". A label with no entry is refused `account_missing` at the
     /// open, and the diagnostic says why.
-    pub fn account_changed(&mut self, label: &str) {
+    pub fn account_changed(&mut self, label: &str) -> bool {
         match self.custodian.status(label) {
             Ok(status) => {
                 self.accounts.insert(label.to_owned(), status);
+                true
             }
-            Err(e) => self.diagnose(Diagnostic {
-                stage: "account_status",
-                code: "custodian_unavailable",
-                session: None,
-                detail: bounded(&format!("{label}: {}", e.0)),
-            }),
+            Err(e) => {
+                self.custodian_unavailable(&format!("{label}: {}", e.0));
+                false
+            }
         }
+    }
+
+    /// Refreshes the view of every label the kernel knows of and every one
+    /// the custodian holds. Returns whether the custodian answered each
+    /// time.
+    pub(in crate::kernel) fn refresh_accounts(&mut self) -> bool {
+        let (mut labels, mut all) = match self.custodian.labels() {
+            Ok(l) => (l, true),
+            Err(e) => {
+                self.custodian_unavailable(&format!("the list of accounts: {}", e.0));
+                (BTreeSet::new(), false)
+            }
+        };
+        labels.extend(self.accounts.keys().cloned());
+        for label in labels {
+            all &= self.account_changed(&label);
+        }
+        all
+    }
+
+    fn custodian_unavailable(&mut self, detail: &str) {
+        self.diagnose(Diagnostic {
+            stage: "account_status",
+            code: "custodian_unavailable",
+            session: None,
+            detail: bounded(detail),
+        });
     }
 
     /// The kernel's view of the custodian, by label (section 4.3; the
@@ -1707,6 +1751,7 @@ impl<S: Storage> Kernel<S> {
         let label = s.account.clone();
         let model = s.model.clone();
         let write_roots = s.write_roots.clone();
+        let instructions = s.instructions;
         let manifest = self.cfg.manifests.get(&s.harness).cloned();
         let view_kind = self.accounts.get(&label).map(|a| a.kind.clone());
         // Version 1 relays serve one profile, the model account. The
@@ -1779,8 +1824,14 @@ impl<S: Storage> Kernel<S> {
         // (the one write path), and the blocks are dropped here unpassed.
         match self.commit(records, now) {
             Ok(_) => {
-                self.backend
-                    .launch(session, instance, params, &blocks, &write_roots);
+                self.backend.launch(
+                    session,
+                    instance,
+                    params,
+                    &blocks,
+                    &write_roots,
+                    instructions,
+                );
                 Ok(())
             }
             Err(Refusal::StorageFailed) => Err(Refusal::StorageFailed),

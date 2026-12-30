@@ -7,6 +7,7 @@ use common::{Rig, receipt};
 use mitzo_kernel::fake::BackendCall;
 use mitzo_kernel::ids::{InstanceNo, ProviderName};
 use mitzo_kernel::ports::ContainOutcome;
+use mitzo_kernel::record::Mode;
 use mitzo_kernel::state::SessionState;
 use mitzo_kernel::{Answer, Caller, Refusal};
 use serde_json::json;
@@ -77,7 +78,7 @@ fn steps_4_and_5_a_duplicate_gets_its_receipt_and_a_mismatch_is_refused() {
     let s = rig.open_ready();
     let in_session = rig.raw(
         "same",
-        json!({"method": "session.set_mode", "session": s, "expect": rig.rev(s), "mode": "agent"}),
+        json!({"method": "session.set_mode", "session": s, "expect_policy": rig.session(s).policy, "mode": "agent"}),
     );
     assert!(matches!(
         rig.kernel.command(&Caller::Owner, &in_session, 0),
@@ -109,9 +110,9 @@ fn step_6_a_stale_generation_or_revision_is_refused() {
 fn step_7_no_effect_writes_nothing_and_a_retry_after_a_change_is_stale() {
     let mut rig = Rig::new();
     let s = rig.open_ready();
-    let rev = rig.rev(s);
+    let policy = rig.session(s).policy;
     let steps = rig.events.steps().len();
-    let same = json!({"method": "session.set_mode", "session": s, "expect": rev, "mode": "auto"});
+    let same = json!({"method": "session.set_mode", "session": s, "expect_policy": policy, "mode": "auto"});
     let raw = rig.raw("m1", same);
     assert_eq!(
         rig.kernel.command(&Caller::Owner, &raw, 0),
@@ -123,8 +124,9 @@ fn step_7_no_effect_writes_nothing_and_a_retry_after_a_change_is_stale() {
         Ok(Answer::NoEffect)
     );
     assert_eq!(rig.events.steps().len(), steps);
-    // The session moves on; the same retry is now stale.
-    receipt(rig.send(json!({"method": "session.close", "session": s, "expect": rev})));
+    // What it names moves on (revision 23: the policy revision); the same
+    // retry is now stale.
+    rig.set_mode(s, Mode::Ask);
     assert_eq!(
         rig.kernel.command(&Caller::Owner, &raw, 0),
         Err(Refusal::Stale)
@@ -138,12 +140,14 @@ fn a_mode_change_makes_a_new_policy_revision_and_not_a_new_session_revision() {
     let (rev, policy) = (rig.rev(s), rig.session(s).policy);
     receipt(
         rig.send(
-            json!({"method": "session.set_mode", "session": s, "expect": rev, "mode": "agent"}),
+            json!({"method": "session.set_mode", "session": s, "expect_policy": policy, "mode": "agent"}),
         ),
     );
     assert_eq!(rig.rev(s), rev);
     assert_eq!(rig.session(s).policy.0, policy.0 + 1);
-    receipt(rig.send(json!({"method": "session.set_overrides", "session": s, "expect": rev, "tools": ["search"]})));
+    let policy_now = rig.session(s).policy;
+    receipt(rig.send(json!({"method": "session.set_overrides", "session": s, "expect_policy": policy_now, "tools": ["search"]})));
+    assert_eq!(rig.rev(s), rev);
     assert_eq!(rig.session(s).policy.0, policy.0 + 2);
 }
 
@@ -243,13 +247,11 @@ fn row_s3_a_close_while_opening_stops_the_launch() {
 fn a_revocation_stops_an_open_session_once() {
     let mut rig = Rig::new();
     let s = rig.open_ready();
-    let rev = rig.rev(s);
-    receipt(rig.send(json!({"method": "session.revoke", "session": s, "expect": rev})));
+    receipt(rig.send(json!({"method": "session.revoke", "session": s})));
     assert!(rig.session(s).revoked);
     assert_eq!(rig.session(s).state, SessionState::Stopping);
-    let rev = rig.rev(s);
     assert_eq!(
-        rig.send(json!({"method": "session.revoke", "session": s, "expect": rev})),
+        rig.send(json!({"method": "session.revoke", "session": s})),
         Ok(Answer::NoEffect)
     );
 }

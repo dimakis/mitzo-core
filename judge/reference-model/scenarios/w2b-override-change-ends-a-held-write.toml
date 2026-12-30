@@ -1,0 +1,62 @@
+format = 1
+id = "w2b-override-change-ends-a-held-write"
+row = "W2b"
+title = "A change of the overrides cancels the writes that wait for the owner; a change to what is in force already does not"
+
+[[step]]
+action = "start"
+input = { mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.overrides"
+input = { tools = ["mitzo.note"] }
+expect = { reply = "ok", sent = ["relay refuse w1 authority_changed"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  [
+    "op.cancelled w1 reason=authority_changed",
+    "session.overrides_changed s1 tools=mitzo.note",
+  ],
+] }
+
+[[step]]
+action = "approval.approve"
+input = { call = "w1" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.overrides"
+input = { tools = ["mitzo.note"] }
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "agent" }
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "approval.approve"
+input = { call = "w2" }
+expect = { reply = "ok", sent = ["relay release w2 binding=same"] }

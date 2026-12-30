@@ -15,6 +15,10 @@ use mitzo_client_events::fake::FakeSource;
 use mitzo_client_events::{
     After, Cursor, Digest, Hub, HubConfig, Principal, ReadRules, SessionId as EvSessionId,
 };
+use mitzo_client_transport::account::{
+    ADD_KEY, AddKeyParams, AddKeyRefusal, AddKeyRefusalCode, AddKeyResult, ApiKeyKind, KeyValue,
+    Member,
+};
 use mitzo_client_transport::ids::{GeneralId, SessionId};
 use mitzo_client_transport::state::{
     InstallationStateResult, InstallationView, SessionsListResult, StateAnswer, StateRequest,
@@ -43,12 +47,23 @@ struct FakeService {
     calls: AtomicU64,
     next_step: AtomicU64,
     revoked: Mutex<Vec<CredentialKey>>,
+    /// Each key added: its label and its value.
+    keys: Mutex<Vec<(String, String)>>,
     /// If set, the next command signals the first sender when it starts,
     /// then waits on the receiver before it answers.
     hold: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
 }
 
 impl Service for FakeService {
+    fn add_key(&self, params: AddKeyParams) -> Result<AddKeyResult, AddKeyRefusal> {
+        let mut keys = self.keys.lock().unwrap();
+        if keys.iter().any(|(l, _)| *l == params.label) {
+            return Err(AddKeyRefusal::bare(AddKeyRefusalCode::LabelInUse));
+        }
+        keys.push((params.label, params.value.expose().to_owned()));
+        Ok(AddKeyResult { ready: true })
+    }
+
     fn state(
         &self,
         caller: &CallerName,
@@ -73,7 +88,10 @@ impl Service for FakeService {
                 reserve_free: 4096,
                 grants_all: Vec::new(),
             }),
-            StateRequest::Accounts => StateAnswer::Accounts(Vec::new()),
+            StateRequest::Accounts => StateAnswer::Accounts {
+                accounts: Vec::new(),
+                refreshed: true,
+            },
             StateRequest::Manifests => StateAnswer::Manifests(Vec::new()),
         };
         Ok(StateResult {
@@ -700,6 +718,124 @@ fn current_state_reads_answer_with_a_cursor_and_refuse_as_reads() {
     );
     let v = raw.call(2, "session.states", json!({}));
     assert_eq!(refusal_code(&v), "invalid", "an unknown method");
+}
+
+/// Kernel note revision 24, `ENROL-key`: the owner adds a key, once under
+/// a label. Its bytes reach the service as they were sent.
+#[test]
+fn the_owner_adds_a_key_and_a_second_under_the_label_is_refused() {
+    let rig = Rig::new();
+    let c = rig.owner();
+    // Characters JSON escapes, and longer than the reader's own buffer
+    // holds: the line is read in parts.
+    let value = format!("k\"\\{}", "x".repeat(4_000));
+    let params = AddKeyParams {
+        label: "work".into(),
+        kind: ApiKeyKind::Anthropic,
+        models: Some(vec!["m".repeat(200); 1]),
+        value: KeyValue::new(value.clone()),
+    };
+    assert_eq!(c.add_key(&params).unwrap(), AddKeyResult { ready: true });
+    match c.add_key(&params) {
+        Err(ClientError::AddKey(r)) => assert_eq!(r.code, AddKeyRefusalCode::LabelInUse),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        *rig.service.keys.lock().unwrap(),
+        vec![("work".to_owned(), value)]
+    );
+    // The connection goes on.
+    assert!(matches!(
+        c.command(&close_cmd("after", 1)).unwrap(),
+        CommandResult::Admitted { .. }
+    ));
+}
+
+/// Only the owner adds a key. Anyone else is refused before the params are
+/// looked at, and none of it reaches a diagnostic or an answer.
+#[test]
+fn a_key_from_anyone_else_or_malformed_goes_nowhere() {
+    const MARK: &str = "MARK-7f3a-not-a-real-key";
+    let rig = Rig::new();
+    let good = json!({"label": "work", "kind": "openai-api-key", "value": MARK});
+    let mut said = Vec::new();
+
+    let mut raw = Raw::connect(&rig);
+    let v = raw.call(1, ADD_KEY, good.clone());
+    assert_eq!(refusal_code(&v), "unauthenticated");
+    said.push(v);
+    for caller in ["service:gate", "provider:gate"] {
+        let mut raw = Raw::connect(&rig);
+        raw.call(
+            1,
+            "caller.authenticate",
+            json!({"caller": caller, "credential": SERVICE_SECRET}),
+        );
+        for params in [good.clone(), json!({"value": [MARK]})] {
+            let v = raw.call(2, ADD_KEY, params);
+            assert_eq!(refusal_code(&v), "forbidden", "{caller}");
+            said.push(v);
+        }
+    }
+
+    let mut raw = Raw::connect(&rig);
+    raw.call(
+        1,
+        "caller.authenticate",
+        json!({"caller": "owner", "credential": OWNER_SECRET}),
+    );
+    for (params, member) in [
+        (
+            json!({"label": MARK, "kind": MARK, "value": MARK}),
+            json!("kind"),
+        ),
+        (
+            json!({"label": "a b", "kind": "openai-api-key", "value": MARK}),
+            json!("label"),
+        ),
+        (
+            json!({"label": "w", "kind": "openai-api-key", "value": format!("{MARK} ")}),
+            json!("value"),
+        ),
+        (
+            json!({"label": "w", "kind": "openai-api-key", "models": MARK, "value": MARK}),
+            json!("models"),
+        ),
+        (
+            json!({"label": "w", "kind": "openai-api-key", "value": MARK, "note": MARK}),
+            Value::Null,
+        ),
+    ] {
+        let v = raw.call(2, ADD_KEY, params);
+        assert_eq!(refusal_code(&v), "invalid");
+        assert_eq!(v["error"]["data"]["member"], member, "{v}");
+        said.push(v);
+    }
+    // Not a request at all, and params that are not an object.
+    raw.send(&format!(
+        "{{\"method\": \"{ADD_KEY}\", \"value\": \"{MARK}\""
+    ));
+    said.push(raw.recv());
+    said.push(raw.call(3, ADD_KEY, json!([MARK])));
+
+    let said = format!("{said:?} {:?}", rig.diags.lock().unwrap());
+    assert!(!said.contains(MARK), "{said}");
+    assert!(rig.service.keys.lock().unwrap().is_empty());
+
+    // The client library reads the member too.
+    let c = rig.owner();
+    let params = AddKeyParams {
+        label: "a b".into(),
+        kind: ApiKeyKind::OpenAi,
+        models: None,
+        value: KeyValue::new(MARK),
+    };
+    match c.add_key(&params) {
+        Err(ClientError::AddKey(r)) => {
+            assert_eq!(r, AddKeyRefusal::invalid(Some(Member::Label)));
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 /// After a rotation, a cursor before the current generation reaches the
