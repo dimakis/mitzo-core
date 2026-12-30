@@ -1,0 +1,50 @@
+format = 1
+id = "adm-revocation-outlives-a-turn-end"
+row = "ADM-6-stale"
+title = "A revocation written before a turn ended is admitted after it, and its retry is never stale"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "event.read"
+input = { after = "start", session = "s1", keep = "a" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "grant.revoke"
+input = { seen = "a" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["grant.revoked s1 cause=owner", "session.stopping s1 cause=revoked"]] }
+
+# A grant that has ended stays ended, whatever else has moved.
+[[step]]
+action = "grant.revoke"
+input = { seen = "a" }
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "grant.revoke"
+input = { seen = "a" }
+expect = { reply = "no_effect" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }

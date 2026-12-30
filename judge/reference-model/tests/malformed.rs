@@ -188,6 +188,12 @@ fn a_message_says_only_what_its_command_can() {
             r#"policy = "current""#,
             "names a policy revision",
         ),
+        ("grant.revoke", r#"policy = "current""#, "a policy revision"),
+        (
+            "turn.submit",
+            r#"turn = "t2", policy = "none""#,
+            "or none for a policy change",
+        ),
         (
             "turn.submit",
             r#"turn = "t2", policy = "old""#,
@@ -447,9 +453,15 @@ fn a_revision_seen_comes_from_a_read() {
             "and says which",
         ),
         (
+            "turn.cancel",
+            "turn = \"t1\"\nseen = \"a\"",
+            "is for a command that names a revision",
+        ),
+        // Nothing in that read tells the policy revision.
+        (
             "session.mode",
             "mode = \"auto\"\nseen = \"a\"",
-            "is for a command that names a revision",
+            "does not tell the session's policy revision",
         ),
         (
             "harness.exit",

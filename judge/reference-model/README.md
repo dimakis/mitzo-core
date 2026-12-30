@@ -124,8 +124,8 @@ before the command itself:
 |---|---|
 | `id` | The command ID. A command without one has an ID no other has. The same command sent again with the same ID **is the same message**: it names the session revision, the policy revision, the instance and the generation it named the first time, and its labels are the ones it had. Any other input under that ID is another payload |
 | `stale = true` | It names the session revision before the current one. For the commands that name one: a submit, a close, a restart that names no instance, a budget change, a retry and an abandon |
-| `seen` | For the same commands, instead of `stale`: it names the session revision on the last event about the session in the read kept under this name |
-| `policy` | For a submit or a steer: it names the `current` policy revision, or the one `before` it |
+| `seen` | The message was written from the read kept under this name. For the same commands, instead of `stale`: it names the session revision on the last event about the session there. For a change of mode or of the overrides, instead of `policy`: it names the policy revision that read tells, which is the one on the last `session.mode_changed` or `session.overrides_changed`; a scenario where the read tells none, or where a `grant.revoked` came later, is malformed. For a revocation, which names neither, it says only when it was written: an adapter sends whatever its wire has a revocation name, as of that read |
+| `policy` | It names the `current` policy revision, or the one `before` it. A submit or a steer without it names none. A change of mode or of the overrides names the current one without it, and `none` leaves it out of the message |
 | `malformed = true` | It does not fit the schema |
 | `for_owner = "another"` | It names another owner |
 | `connection` | The connection it comes on, instead of `caller`: the caller is the one the connection authenticated as |
@@ -359,11 +359,22 @@ values for the kinds of operation the model has; those for kind R alone come wit
 ## Readings
 
 Revisions 20 and 21 settled the questions this model had left open against
-revision 19. The model follows revision 21 (with its amendment of
-2026-12-17) for every part it has. Revision 22, which the public copy now
-holds, changes only the relay: its writes (kind R) and the renewal of its
-credentials. The model has neither yet; the new identifiers join
-`table-rows.txt` with them. What revisions 20 and 21 settled:
+revision 19. The model follows revision 23, which the public copy holds, for
+every part it has. Revision 22 changed only the relay: its writes (kind R)
+and the renewal of its credentials. The model has neither yet; the new
+identifiers join `table-rows.txt` with them. Revision 23 settled reading 26:
+
+- **What takes authority away.** A revocation names only the session and the
+  store generation, so within its generation it is never `stale`
+  (`adm-revocation-outlives-a-turn-start`,
+  `adm-revocation-outlives-a-turn-end`). A change of mode or of the
+  overrides names the policy revision, and must. Turns do not move it, so a
+  busy session cannot outrun the change (`mode-change-outlives-a-turn-start`,
+  `mode-change-outlives-a-turn-end`), and an old "Auto" cannot undo a newer
+  "Ask" (`mode-change-delayed-auto-is-stale`). Another policy change in
+  between makes it `stale` (`pol-change-names-the-policy-revision`).
+
+What revisions 20 and 21 settled:
 
 - **Row 26 and row T7.** Row 26 ends the turn by row T7: `{failed}`, or the
   reason of its cancel if the turn was already `cancelling`.
@@ -544,15 +555,8 @@ the question is with the Mitzo Core seat for the note's next revision.
     the same ID and payload, gets the owner's receipt if its role may send
     that command at all, and `mismatch` if the payload differs. No scenario
     encodes it.
-26. **What a change of mode names.** Section 3.6 has "every other command
-    about a session" name the session revision "except `session.serve`,
-    which names none and is decided by the session's state alone, as a mode
-    change is". Read one way a mode change names none either; read the other
-    way it is not among the exceptions. The same goes for a change of
-    overrides. A revocation is not among the exceptions, so a revocation
-    written just before a turn ended would be `stale`, which the owner may
-    not intend. The adapter refuses `stale` on these three, so no scenario
-    depends on an answer.
+26. **What a change of mode names.** Settled by revision 23, as above. The
+    number is kept so that the others do not move.
 27. **The answer to a caller that did not authenticate.** The closed list has
     no code for it, and it "learns nothing". The scenario checks only that
     every message gets the same answer (`adm-unauthenticated-learns-nothing`).
