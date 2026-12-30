@@ -19,7 +19,7 @@ import {
   type Wire,
 } from '../data/chat/test-fixtures';
 import { MISSING_CAPABILITY } from '../data/open/picker';
-import { NO_INSTRUCTIONS, useOpen } from '../data/open/store';
+import { NO_INSTRUCTIONS, WORKING_COPY_INSTRUCTIONS, useOpen } from '../data/open/store';
 import { ACCOUNTS, CLAUDE, CODEX, json, opened } from '../data/open/test-fixtures';
 import { describeRefusal } from '../data/refusals';
 import { useSession } from '../data/store';
@@ -177,6 +177,20 @@ describe('the new-chat sheet', () => {
     expect(outside.textContent).not.toMatch(/sha256:|id-\d|\/copies\//);
   });
 
+  it("says that a chat on a repository is told to read the repository's instructions", async () => {
+    const form = await sheet();
+    await within(form).findByRole('group', { name: 'Harness' });
+    expect(form).toHaveTextContent('this chat opens without standing instructions');
+    expect(within(form).queryByText(WORKING_COPY_INSTRUCTIONS.text)).toBeNull();
+
+    await userEvent.selectOptions(within(form).getByRole('combobox'), 'project');
+    expect(form).toHaveTextContent("told to read its repository's AGENTS.md and CLAUDE.md first");
+    expect(form).not.toHaveTextContent('opens without standing instructions');
+    const details = within(form).getByText(WORKING_COPY_INSTRUCTIONS.text).closest('details');
+    expect(details).toHaveTextContent(WORKING_COPY_INSTRUCTIONS.digest);
+    expect(details).not.toHaveTextContent(NO_INSTRUCTIONS);
+  });
+
   it('opens a chat on a repository with its own working copy, and goes to it', async () => {
     const form = await sheet();
     await within(form).findByRole('group', { name: 'Harness' });
@@ -198,7 +212,7 @@ describe('the new-chat sheet', () => {
           model: 'model-large',
           mode: 'agent',
           budget: 200,
-          instructions: NO_INSTRUCTIONS,
+          instructions: WORKING_COPY_INSTRUCTIONS.digest,
           write_roots: [`/copies/project--${String(copy?.body?.request)}`],
         },
       },
