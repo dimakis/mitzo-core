@@ -107,7 +107,9 @@ pub const RESPONSES_ROLES: &[&str] = &["system", "developer", "user", "assistant
 
 /// The members each allowed input item may carry, by type. Recorded from
 /// Codex 0.171.0, plus `status` and `phase`, which the provider returns on
-/// output items a client sends back.
+/// output items a client sends back. `namespace` on a call names the group its
+/// tool was declared in, which only the client uses: Codex sends it back with
+/// every call to a tool of a namespace.
 const ITEM_FIELDS: &[(&str, &[&str])] = &[
     (
         "message",
@@ -115,7 +117,15 @@ const ITEM_FIELDS: &[(&str, &[&str])] = &[
     ),
     (
         "function_call",
-        &["type", "id", "call_id", "name", "arguments", "status"],
+        &[
+            "type",
+            "id",
+            "call_id",
+            "name",
+            "namespace",
+            "arguments",
+            "status",
+        ],
     ),
     (
         "function_call_output",
@@ -123,7 +133,15 @@ const ITEM_FIELDS: &[(&str, &[&str])] = &[
     ),
     (
         "custom_tool_call",
-        &["type", "id", "call_id", "name", "input", "status"],
+        &[
+            "type",
+            "id",
+            "call_id",
+            "name",
+            "namespace",
+            "input",
+            "status",
+        ],
     ),
     (
         "custom_tool_call_output",
@@ -423,6 +441,10 @@ mod tests {
               {"type":"message","id":"m","role":"assistant","status":"completed","content":[{"type":"output_text","text":"o","annotations":[]}]},
               {"type":"function_call","id":"f","call_id":"c","name":"exec_command","arguments":"{}","status":"completed"},
               {"type":"function_call_output","id":"o","call_id":"c","output":"ok"},
+              {"type":"function_call","id":"f","call_id":"c3","name":"work_update","namespace":"mitzo","arguments":"{}","status":"completed"},
+              {"type":"function_call_output","id":"o","call_id":"c3","output":"ok"},
+              {"type":"custom_tool_call","id":"f","call_id":"c4","name":"exec","namespace":"functions","input":"text(1)","status":"completed"},
+              {"type":"custom_tool_call_output","id":"o","call_id":"c4","output":"ok"},
               {"type":"custom_tool_call","id":"f","call_id":"c2","name":"apply_patch","input":"p","status":"completed"},
               {"type":"custom_tool_call_output","id":"o","call_id":"c2","output":"ok"}]}"#;
         assert_eq!(check(&codex(), body), Ok(()));
