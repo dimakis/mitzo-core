@@ -303,16 +303,38 @@ pub(crate) fn forward(
     }
     match opened.hold(cred, limits, deadline) {
         Err(why) => unsent(status, Some(status), why),
-        Ok(answer) => match agent.write_all(&answer).and_then(|_| agent.flush()) {
-            Err(_) => unsent(status, Some(status), Outcome::ClientError),
-            Ok(()) => Forwarded {
-                status_to_agent: status,
-                upstream_status: Some(status),
-                response_bytes: answer.len() as u64,
-                outcome: Outcome::Forwarded,
-            },
+        Ok(answer) => pass_on(agent, status, &answer),
+    }
+}
+
+/// Send the agent a whole answer that was held.
+fn pass_on(agent: &mut dyn Write, status: u16, answer: &[u8]) -> Forwarded {
+    let (sent, whole) = send(agent, answer);
+    Forwarded {
+        status_to_agent: status,
+        upstream_status: Some(status),
+        response_bytes: sent,
+        outcome: if whole && agent.flush().is_ok() {
+            Outcome::Forwarded
+        } else {
+            Outcome::ClientError
         },
     }
+}
+
+/// Write `bytes` to the agent: how many it took, and whether that is all of
+/// them. A caller must know of a part that was sent, because no other answer
+/// may follow it.
+fn send(agent: &mut dyn Write, bytes: &[u8]) -> (u64, bool) {
+    let mut sent = 0;
+    while sent < bytes.len() {
+        match agent.write(&bytes[sent..]) {
+            Ok(n) if n > 0 => sent += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            _ => break,
+        }
+    }
+    (sent as u64, sent == bytes.len())
 }
 
 /// Send a request head the caller built (it may contain the credential, so
@@ -628,11 +650,12 @@ pub(crate) fn stream_response(
         let room = cap.saturating_sub(sent_bytes);
         let take = (chunk.len() as u64).min(room) as usize;
         if take > 0 {
-            if agent.write_all(&chunk[..take]).is_err() {
+            let (sent, whole) = send(agent, &chunk[..take]);
+            sent_bytes += sent;
+            if !whole {
                 outcome = Outcome::ClientError;
                 break;
             }
-            sent_bytes += take as u64;
         }
         if take < chunk.len() {
             outcome = Outcome::ResponseTooLarge;
@@ -679,6 +702,48 @@ fn read_until(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An agent that takes `room` bytes, a few at a time, and then no more.
+    struct Slow {
+        room: usize,
+        got: Vec<u8>,
+    }
+
+    impl Write for Slow {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            let n = b.len().min(7).min(self.room - self.got.len());
+            if n == 0 {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            self.got.extend_from_slice(&b[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The server answers in the provider's place only if nothing was sent,
+    /// so a part that was sent must be counted.
+    #[test]
+    fn a_held_answer_the_agent_stops_reading_counts_what_it_took() {
+        let answer = [b'x'; 50];
+        for (room, outcome) in [
+            (0, Outcome::ClientError),
+            (20, Outcome::ClientError),
+            (49, Outcome::ClientError),
+            (50, Outcome::Forwarded),
+        ] {
+            let mut agent = Slow {
+                room,
+                got: Vec::new(),
+            };
+            let f = pass_on(&mut agent, 429, &answer);
+            assert_eq!((f.response_bytes, f.outcome), (room as u64, outcome));
+            assert_eq!((f.status_to_agent, f.upstream_status), (429, Some(429)));
+            assert_eq!(agent.got.len(), room);
+        }
+    }
 
     #[test]
     fn status_parsing() {
