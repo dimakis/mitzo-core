@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Rig, config, open_config, receipt};
+use common::{CANCEL_DEADLINE, NATIVE_DEADLINE, Rig, config, open_config, receipt};
 use mitzo_journal::sim::SimStorage;
 use mitzo_kernel::fake::{FakeBackend, FakeRandom, FakeTransport, Recorder};
 use mitzo_kernel::ids::{InstanceNo, SessionId, ToolName, TurnId};
@@ -13,7 +13,7 @@ use mitzo_kernel::op::{CancelCause, OpState, TurnCancelCause, TurnEndReason, Tur
 use mitzo_kernel::ports::{
     ContainOutcome, DenyCode, HarnessAction, HarnessEvent, Oversize, ProviderAction,
 };
-use mitzo_kernel::record::{ContentKind, Digest, Mode, Record};
+use mitzo_kernel::record::{ContentKind, Digest, Mode, Record, StopCause};
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kernel::state::SessionState;
 use mitzo_kernel::{Answer, Config, Kernel, Ports, Refusal, StartError};
@@ -430,6 +430,7 @@ fn filled_by_large_calls() -> (Rig, SessionId, TurnId) {
 /// pass.
 #[test]
 fn a_store_filled_by_large_calls_still_cancels_revokes_and_closes() {
+    const { assert!(CANCEL_DEADLINE < NATIVE_DEADLINE) };
     for first in ["cancel", "revoke", "close"] {
         let (mut rig, s, t) = filled_by_large_calls();
         match first {
@@ -439,10 +440,18 @@ fn a_store_filled_by_large_calls_still_cancels_revokes_and_closes() {
                 rig.send(json!({"method": "session.close", "session": s, "expect": rig.rev(s)})),
             ),
         };
-        // A revoke stops the session at once; the others wait for the turn's
-        // end, and here the cancel's deadline ends it.
-        rig.at(rig.now + 100_000);
+        // A revoke stops the session at once. The others cancel the turn, and
+        // the cancel's deadline stops it, before any other deadline passes.
+        let cause = if first == "revoke" {
+            StopCause::Revoked
+        } else {
+            assert_eq!(rig.session(s).state, SessionState::Open, "{first}");
+            rig.at(rig.now + CANCEL_DEADLINE);
+            StopCause::CancelDeadline
+        };
         assert_eq!(rig.session(s).state, SessionState::Stopping, "{first}");
+        let stopping = Record::SessionStopping { session: s, cause };
+        assert!(records(&rig).contains(&stopping), "{first}");
         if first != "close" {
             let rev = rig.rev(s);
             receipt(rig.send(json!({"method": "session.close", "session": s, "expect": rev})));
