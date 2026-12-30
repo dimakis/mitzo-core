@@ -165,7 +165,8 @@ describe('the Pipelines tab', () => {
     expect(await screen.findByRole('link', { name: 'Open My chat' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Open Read request 12' })).toBeNull();
 
-    await userEvent.click(screen.getByRole('link', { name: 'Pipelines' }));
+    await userEvent.click(screen.getByRole('link', { name: 'More' }));
+    await userEvent.click(await screen.findByRole('link', { name: 'Pipelines' }));
     const runs = await screen.findByRole('region', { name: 'Runs' });
     const row = within(runs).getByRole('link', { name: 'Open Read request 12' });
     expect(row).toHaveTextContent('Idle');

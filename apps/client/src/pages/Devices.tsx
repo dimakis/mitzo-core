@@ -5,13 +5,10 @@
 // removing it stops no agent.
 
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Icon } from '../components/chat/Icon';
+import { Page } from '../components/Page';
 import { useDevices } from '../data/devices/store';
 import type { Device } from '../data/gateway';
 import { describeRefusal } from '../data/refusals';
-import '../styles/chat-shared.css';
-import '../styles/chat-list.css';
 import '../styles/devices.css';
 
 const when = (ms: number) => new Date(ms).toLocaleString();
@@ -119,41 +116,31 @@ export function Devices() {
     return reset;
   }, [load, reset]);
   return (
-    <div className="session-list-page workspace-page conversation-library">
-      <header className="session-list-header">
-        <div className="session-list-header-title">
-          <Link className="header-action" aria-label="Back to chats" to="/">
-            <Icon name="back" />
-          </Link>
-          <h1>Devices</h1>
-        </div>
-      </header>
-      <div className="session-list-scroll">
-        {readRefusal && (
-          <Refused
-            refusal={readRefusal}
-            prefix={list ? 'Couldn’t read the devices again; showing the last list.' : 'Couldn’t read the devices.'}
-          />
-        )}
-        {list && (
-          <ul className="device-list">
-            {list.map((d) => (
-              <li key={d.id} className="device-item" aria-label={d.device}>
-                <div className="device-head">
-                  <strong>{d.device}</strong>
-                  {d.self && <span className="device-badge">This device</span>}
-                </div>
-                <p className="device-detail">
-                  {d.state === 'live' ? `Signed in until ${when(d.expiresAt)}` : `Expired ${when(d.expiresAt)}`}
-                  {d.push ? ' · Notifications on' : ''}
-                </p>
-                {d.self ? <Renew /> : <OtherDevice d={d} />}
-              </li>
-            ))}
-          </ul>
-        )}
-        {!list && !readRefusal && <p className="session-list-empty">Reading the devices…</p>}
-      </div>
-    </div>
+    <Page title="Devices" fromMore>
+      {readRefusal && (
+        <Refused
+          refusal={readRefusal}
+          prefix={list ? 'Couldn’t read the devices again; showing the last list.' : 'Couldn’t read the devices.'}
+        />
+      )}
+      {list && (
+        <ul className="device-list">
+          {list.map((d) => (
+            <li key={d.id} className="device-item" aria-label={d.device}>
+              <div className="device-head">
+                <strong>{d.device}</strong>
+                {d.self && <span className="device-badge">This device</span>}
+              </div>
+              <p className="device-detail">
+                {d.state === 'live' ? `Signed in until ${when(d.expiresAt)}` : `Expired ${when(d.expiresAt)}`}
+                {d.push ? ' · Notifications on' : ''}
+              </p>
+              {d.self ? <Renew /> : <OtherDevice d={d} />}
+            </li>
+          ))}
+        </ul>
+      )}
+      {!list && !readRefusal && <p className="session-list-empty">Reading the devices…</p>}
+    </Page>
   );
 }

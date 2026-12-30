@@ -8,7 +8,6 @@
 
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { TabBar } from '../components/TabBar';
 import { Chevron, RefusalLine } from '../components/work';
 import { useRevalidateOnReturn, useWorkState } from '../data/work/context';
 import { ROOT } from '../data/work/store';
@@ -146,7 +145,6 @@ export function Work() {
 
   return (
     <main className="work-page">
-      <TabBar />
       <section className="work-outcomes" aria-label="Work">
         <div className="work-tree-toolbar">
           <label className="work-search">

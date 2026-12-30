@@ -288,8 +288,8 @@ describe('the accounts screen', () => {
   it('forgets everything when it closes', async () => {
     await open('/accounts');
     await within(await today()).findByText('1,234 model requests');
-    await userEvent.click(screen.getByRole('link', { name: 'Back to chats' }));
-    await screen.findByRole('heading', { name: 'Chats' });
+    await userEvent.click(screen.getByRole('link', { name: 'Back to more' }));
+    await screen.findByRole('heading', { name: 'More' });
     expect(useAccounts.getState().day).toEqual({ value: null, refusal: null });
   });
 });

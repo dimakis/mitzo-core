@@ -9,7 +9,6 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { TabBar } from '../components/TabBar';
 import { Chevron, RefusalLine, bytes, levelLabel, when } from '../components/work';
 import { useRevalidateOnReturn, useWorkState } from '../data/work/context';
 import type { Write } from '../data/work/store';
@@ -339,7 +338,6 @@ export function WorkItem() {
   if (!item) {
     return (
       <main className="work-page">
-        <TabBar />
         <Link to="/work">Back to work</Link>
         {page?.state === 'failed' && page.refusal ? (
           <RefusalLine refusal={page.refusal}>
@@ -358,7 +356,6 @@ export function WorkItem() {
   const parentLink = item.parentId ? `/work/${encodeURIComponent(item.parentId)}` : '/work';
   return (
     <main className="work-page">
-      <TabBar />
       <article className="work-item-workspace">
         <header className="work-item-heading">
           <Link to={parentLink} aria-label="Back" className="work-back">

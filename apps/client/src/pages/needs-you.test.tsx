@@ -123,8 +123,8 @@ describe('the needs-you tab', () => {
     ];
     expect(rows).toHaveLength(3);
     // The chat list's frame: safe area, gutter and a bounded scroll.
-    expect(screen.getByRole('heading', { name: 'Needs you' }).closest('.conversation-library')).not.toBeNull();
-    const tab = screen.getByRole('link', { name: /^Needs you/ });
+    expect(screen.getByRole('heading', { name: 'Inbox' }).closest('.conversation-library')).not.toBeNull();
+    const tab = screen.getByRole('link', { name: /^Inbox/ });
     expect(within(tab).getByLabelText('3 waiting')).toHaveTextContent('3');
     // Named by its chat, from the chat stream.
     expect(within(rows[0]).getByRole('link', { name: 'List the files' })).toBeInTheDocument();
@@ -193,7 +193,7 @@ describe('the needs-you tab', () => {
     };
     await open('/needs-you', []);
     expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t check the gateway');
-    expect(screen.getByRole('heading', { name: 'Needs you' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Inbox' })).toBeVisible();
     expect(screen.queryAllByRole('listitem')).toHaveLength(0);
   });
 
@@ -298,7 +298,7 @@ describe('the needs-you tab', () => {
   it('the chat list shows the same count on its tab', async () => {
     list = viewOf([approvalItem(), storageItem()]);
     await open('/', waitingSession(script()));
-    const tab = await screen.findByRole('link', { name: /^Needs you/ });
+    const tab = await screen.findByRole('link', { name: /^Inbox/ });
     await vi.waitFor(() => expect(within(tab).getByLabelText('2 waiting')).toHaveTextContent('2'));
   });
 });

@@ -6,14 +6,11 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Item } from '../components/needs-you/Item';
-import { MitzoBrand } from '../components/shell';
-import { TabBar } from '../components/TabBar';
+import { Page } from '../components/Page';
 import { useChat } from '../data/chat/store';
 import { sourceText } from '../data/needs-you/describe';
 import { useNeedsYou } from '../data/needs-you/store';
 import { describeRefusal } from '../data/refusals';
-import '../styles/chat-shared.css';
-import '../styles/chat-list.css';
 import '../styles/needs-you.css';
 
 export function NeedsYou() {
@@ -49,65 +46,55 @@ export function NeedsYou() {
   // Times are as of this render; nothing ticks (FE-12).
   const now = Date.now();
   return (
-    // The chat list's frame: full height inside the safe area, with its gutter.
-    <div className="session-list-page workspace-page conversation-library">
-      <header className="session-list-header">
-        <div className="session-list-header-title">
-          <MitzoBrand />
-          <h1>Needs you</h1>
-        </div>
-      </header>
-      <TabBar />
-      <div className="session-list-scroll">
-        {failure && (
-          <p className="chat-status-message chat-status-message--error" role="alert">
-            Couldn’t check the gateway: {describeRefusal(failure).text}{' '}
-            {view
-              ? 'Showing the last list.'
-              : 'There is no list to show yet; it is read again when the connection moves on.'}
+    <Page title="Inbox">
+      {failure && (
+        <p className="chat-status-message chat-status-message--error" role="alert">
+          Couldn’t check the gateway: {describeRefusal(failure).text}{' '}
+          {view
+            ? 'Showing the last list.'
+            : 'There is no list to show yet; it is read again when the connection moves on.'}
+        </p>
+      )}
+      {view?.sources.map((s) => {
+        const text = sourceText(s);
+        return text ? (
+          <p key={s.source} className="chat-status-message" role="status">
+            {text}
           </p>
-        )}
-        {view?.sources.map((s) => {
-          const text = sourceText(s);
-          return text ? (
-            <p key={s.source} className="chat-status-message" role="status">
-              {text}
-            </p>
-          ) : null;
-        })}
-        {openedGone && (
-          <p className="chat-status-message" role="status">
-            That item no longer needs you: it was answered or resolved.
-          </p>
-        )}
-        {openedChecking && (
-          <p className="chat-status-message" role="status">
-            Checking that item…
-          </p>
-        )}
-        {blocking.length > 0 && (
-          <section aria-label="Blocking an agent">
-            <p className="conversation-list-caption">Blocking an agent</p>
-            <ul className="needs-you-list">
-              {blocking.map((i) => (
-                <Item key={i.id} item={i} now={now} opened={i.id === opened} />
-              ))}
-            </ul>
-          </section>
-        )}
-        {decisions.length > 0 && (
-          <section aria-label="Your decision, nothing blocked">
-            <p className="conversation-list-caption">Your decision, nothing blocked</p>
-            <ul className="needs-you-list">
-              {decisions.map((i) => (
-                <Item key={i.id} item={i} now={now} opened={i.id === opened} />
-              ))}
-            </ul>
-          </section>
-        )}
-        {view && items.length === 0 && <p className="session-list-empty">Nothing needs you.</p>}
-        {!view && !failure && <p className="session-list-empty">Checking…</p>}
-      </div>
-    </div>
+        ) : null;
+      })}
+      {openedGone && (
+        <p className="chat-status-message" role="status">
+          That item no longer needs you: it was answered or resolved.
+        </p>
+      )}
+      {openedChecking && (
+        <p className="chat-status-message" role="status">
+          Checking that item…
+        </p>
+      )}
+      {blocking.length > 0 && (
+        <section aria-label="Blocking an agent">
+          <p className="conversation-list-caption">Blocking an agent</p>
+          <ul className="needs-you-list">
+            {blocking.map((i) => (
+              <Item key={i.id} item={i} now={now} opened={i.id === opened} />
+            ))}
+          </ul>
+        </section>
+      )}
+      {decisions.length > 0 && (
+        <section aria-label="Your decision, nothing blocked">
+          <p className="conversation-list-caption">Your decision, nothing blocked</p>
+          <ul className="needs-you-list">
+            {decisions.map((i) => (
+              <Item key={i.id} item={i} now={now} opened={i.id === opened} />
+            ))}
+          </ul>
+        </section>
+      )}
+      {view && items.length === 0 && <p className="session-list-empty">Nothing needs you.</p>}
+      {!view && !failure && <p className="session-list-empty">Checking…</p>}
+    </Page>
   );
 }

@@ -212,7 +212,7 @@
   margin: 0 auto;
   padding: var(--page-gutter);
   padding-top: max(var(--page-gutter), env(safe-area-inset-top));
-  padding-bottom: max(var(--page-gutter), env(safe-area-inset-bottom));
+  padding-bottom: calc(var(--page-gutter) + var(--tabs-height, env(safe-area-inset-bottom)));
 }
 .work-quiet {
   font-size: var(--text-sm);

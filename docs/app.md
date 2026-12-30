@@ -889,9 +889,16 @@ Slice 15 turns it on, and no earlier change does, under these conditions:
 
 ### 4.1 Navigation
 
-Four tabs on the phone: **Needs you**, **Chats**, **Work**, **Pipelines**.
-Accounts and settings open from the header. A room, when rooms exist, is a
-row in Chats and not a fifth tab.
+Today's application's own navigation (the owner's decision, 2026-12-30: the
+same interface as today, not a new one). On the phone the tabs are **Chats**,
+**Inbox** (Needs you, section 4.2), **Work** and **More**, and **Today**
+first once that screen exists here. **Pipelines**, **Accounts and usage**,
+**Settings** and **Devices** open from More; a wide window's rail also has
+Pipelines and Settings. A room, when rooms exist, is a row in Chats and not a
+tab.
+
+The options as they were weighed before that decision, which keeps the count
+on its own tab and changes only the names and the order:
 
 | Option | For | Against |
 |---|---|---|

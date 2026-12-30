@@ -200,10 +200,13 @@ describe('when the window’s width changes', () => {
     resizeTo(390);
     open('/chats/1');
     const field = await screen.findByLabelText('Message Mitzo');
-    expect(screen.queryByRole('navigation', { name: 'Main navigation' })).toBeNull();
+    // The phone's tab bar, and none of the panels.
+    expect(await nav()).toHaveClass('workspace-tabs');
+    expect(screen.queryByRole('region', { name: 'Conversations' })).toBeNull();
     await userEvent.type(field, 'Half a message');
     resizeTo(1280);
     await list();
+    expect(await nav()).toHaveClass('workspace-nav');
     expect(screen.getByLabelText('Message Mitzo')).toBe(field);
     expect(field).toHaveValue('Half a message');
     resizeTo(390);

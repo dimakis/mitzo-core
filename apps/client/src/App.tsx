@@ -17,6 +17,8 @@ const NeedsYou = lazy(() => import('./pages/NeedsYou').then((m) => ({ default: m
 const NewChat = lazy(() => import('./pages/NewChat').then((m) => ({ default: m.NewChat })));
 const Devices = lazy(() => import('./pages/Devices').then((m) => ({ default: m.Devices })));
 const Accounts = lazy(() => import('./pages/Accounts').then((m) => ({ default: m.Accounts })));
+const More = lazy(() => import('./pages/More').then((m) => ({ default: m.More })));
+const Settings = lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })));
 
 /**
  * The signed-in screens. One event stream serves them all while the device
@@ -59,6 +61,8 @@ export function App() {
             <Route path="/pipelines/:session" element={<Run />} />
             <Route path="/devices" element={<Devices />} />
             <Route path="/accounts" element={<Accounts />} />
+            <Route path="/more" element={<More />} />
+            <Route path="/settings" element={<Settings />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
