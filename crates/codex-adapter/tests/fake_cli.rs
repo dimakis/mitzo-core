@@ -390,21 +390,22 @@ fn a_withdrawn_approval_and_a_cancelled_call() {
         turn: input("in-1"),
     })
     .unwrap();
-    let ev = f.until(|e| matches!(e, Event::InBandCancelled { .. }));
+    // Reported before the turn's result, though Codex says so only after it.
+    let ev = f.until(|e| matches!(e, Event::TurnResult { .. }));
     assert_eq!(
         ev,
         vec![
-            Event::TurnResult {
-                input: Some(input("in-1")),
-                is_error: true
-            },
             Event::Withdraw {
                 tool_call: "call_1".into(),
                 route: GateRoute::Permission
             },
             Event::InBandCancelled {
                 call: "call_dyn".into()
-            }
+            },
+            Event::TurnResult {
+                input: Some(input("in-1")),
+                is_error: true
+            },
         ]
     );
     assert_eq!(

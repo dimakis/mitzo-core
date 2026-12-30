@@ -905,17 +905,24 @@ impl RealRig {
 
     /// The session's current revision, from the kernel's current state.
     fn revision(&self, session: u64) -> u64 {
+        self.state(session).session.session_revision
+    }
+
+    /// Its current policy revision, which a change of mode names.
+    fn policy_revision(&self, session: u64) -> u64 {
+        self.state(session).session.policy_revision
+    }
+
+    fn state(&self, session: u64) -> SessionStateResult {
         tokio::task::block_in_place(|| {
             let (c, _) = self.kerneld.client();
-            let r: SessionStateResult = c
-                .state(
-                    method::SESSION_STATE,
-                    &SessionStateParams {
-                        session: SessionId(session),
-                    },
-                )
-                .unwrap();
-            r.session.session_revision
+            c.state(
+                method::SESSION_STATE,
+                &SessionStateParams {
+                    session: SessionId(session),
+                },
+            )
+            .unwrap()
         })
     }
 
@@ -1101,7 +1108,7 @@ impl TestRig for RealRig {
         };
         self.admit(Command::SetMode {
             session: SessionId(s),
-            expect: self.revision(s),
+            expect_policy: self.policy_revision(s),
             mode,
         });
         self.head()

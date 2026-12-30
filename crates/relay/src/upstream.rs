@@ -1,7 +1,7 @@
 //! The fixed upstream: one host and port over verified TLS.
 
 use crate::credential::{Credential, CredentialKind};
-use crate::http::RequestHead;
+use crate::http::{self, RequestHead};
 use crate::log::Outcome;
 use crate::provider::{BaseUrl, Provider};
 use crate::server::Limits;
@@ -104,6 +104,25 @@ impl Upstream {
         let mut u = Self::with_roots(host, 443, roots)?;
         u.connect_to = Some(addr);
         Ok(u)
+    }
+
+    /// `host` on port 443, verified against the `webpki-roots` store.
+    pub fn public_host(host: &str) -> Result<Self, rustls::Error> {
+        Self::with_roots(host, 443, public_roots())
+    }
+
+    /// Another host on port 443, at its own address, verified as this one
+    /// is. They share the TLS configuration, so many hosts cost one.
+    pub fn sibling(&self, host: &str) -> Result<Self, rustls::Error> {
+        rustls::pki_types::ServerName::try_from(host.to_string())
+            .map_err(|_| rustls::Error::General("invalid upstream host name".into()))?;
+        Ok(Upstream {
+            host: host.to_string(),
+            port: 443,
+            prefix: String::new(),
+            connect_to: None,
+            tls: self.tls.clone(),
+        })
     }
 
     pub fn host(&self) -> &str {
@@ -293,7 +312,11 @@ pub(crate) fn forward_head(
 }
 
 /// A forward that sent the agent nothing.
-fn unsent(status_to_agent: u16, upstream_status: Option<u16>, outcome: Outcome) -> Forwarded {
+pub(crate) fn unsent(
+    status_to_agent: u16,
+    upstream_status: Option<u16>,
+    outcome: Outcome,
+) -> Forwarded {
     Forwarded {
         status_to_agent,
         upstream_status,
@@ -309,15 +332,68 @@ pub(crate) struct Opened {
     pub status: u16,
     /// Everything read so far: the response head and what followed it.
     pending: Vec<u8>,
+    head_end: usize,
     tls: rustls::StreamOwned<rustls::ClientConnection, TcpStream>,
 }
 
 impl Opened {
-    /// The refusal of a redirect, which is not followed.
-    fn redirect_refused(&self) -> Option<Forwarded> {
+    /// The refusal of a redirect, for a caller that does not follow it.
+    pub fn redirect_refused(&self) -> Option<Forwarded> {
         (300..400)
             .contains(&self.status)
             .then(|| unsent(502, Some(self.status), Outcome::UpstreamRedirectRefused))
+    }
+
+    /// The values of a response header, by lower-case name. A line that is
+    /// not a header, or a value that is not visible ASCII, is skipped.
+    pub fn header(&self, name: &str) -> Vec<String> {
+        self.pending[..self.head_end]
+            .split(|&b| b == b'\n')
+            .skip(1)
+            .filter_map(|l| std::str::from_utf8(l).ok()?.split_once(':'))
+            .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim().to_string())
+            .filter(|v| v.bytes().all(|b| (0x20..=0x7e).contains(&b)))
+            .collect()
+    }
+
+    /// The whole body, for a response the relay reads itself: at most
+    /// `max` bytes on the wire, with its transfer coding removed. The
+    /// request must have asked for `connection: close`.
+    pub fn into_body(mut self, max: usize, limits: &Limits, deadline: Instant) -> Option<Vec<u8>> {
+        let chunked = match self.header("transfer-encoding").as_slice() {
+            [] => false,
+            [v] if v.eq_ignore_ascii_case("chunked") => true,
+            _ => return None,
+        };
+        let length: Option<usize> = match self.header("content-length").as_slice() {
+            [] => None,
+            [v] => Some(v.parse().ok()?),
+            _ => return None,
+        };
+        let mut wire = self.pending.split_off(self.head_end);
+        let mut buf = vec![0u8; 16 * 1024];
+        while length.is_none_or(|n| chunked || wire.len() < n) {
+            if wire.len() > max {
+                return None;
+            }
+            match read_until(
+                &mut self.tls,
+                &mut buf,
+                deadline,
+                limits.upstream_idle_timeout,
+            ) {
+                Ok(0) => break,
+                Ok(n) => wire.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+                Err(_) => return None,
+            }
+        }
+        if chunked {
+            return http::read_body(&mut wire.as_slice(), http::Framing::Chunked, max).ok();
+        }
+        // A body cut short is not a body.
+        (wire.len() <= max && length.is_none_or(|n| wire.len() == n)).then_some(wire)
     }
 }
 
@@ -393,6 +469,7 @@ pub(crate) fn open_response(
     Ok(Opened {
         status,
         pending,
+        head_end,
         tls,
     })
 }
@@ -409,6 +486,7 @@ pub(crate) fn stream_response(
         status,
         pending,
         mut tls,
+        ..
     } = opened;
     let mut buf = vec![0u8; 16 * 1024];
     let cap = limits.max_response_bytes;

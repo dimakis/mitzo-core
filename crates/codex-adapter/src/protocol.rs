@@ -78,6 +78,22 @@ pub const TOOL_COMMAND: &str = "commandExecution";
 /// [`mitzo_harness::ToolFunction::Write`].
 pub const TOOL_FILE_CHANGE: &str = "fileChange";
 
+/// The namespace the session's in-band tools are declared in. The launch
+/// plan names it in Codex's `direct_only_tool_namespaces`, which keeps them
+/// out of `exec`: a script does not wait for an answer the owner takes time
+/// over, and Codex then fails the call, while the model's own call waits
+/// \[observed\].
+///
+/// A saved thread keeps the tools it was started with, namespace and all, and
+/// a resumed one is held to this name: a call under another, or none, is a
+/// violation. No thread was started without it, because nothing but tests
+/// launched Codex before it. **Changing it breaks saved threads**, unless
+/// [`mitzo_harness::SavedState`] then records the namespace each was started
+/// with.
+pub const IN_BAND_NAMESPACE: &str = "mitzo";
+/// What the model is told the namespace is.
+const IN_BAND_NAMESPACE_DESCRIPTION: &str = "Tools the session's host runs.";
+
 /// What the answer to `item/tool/call` tells the model when the kernel says
 /// the outcome of an in-band call is unknown (row 13).
 const UNKNOWN_OUTCOME: &str = "The outcome of this call is unknown. Do not retry it.";
@@ -158,6 +174,21 @@ impl From<&InBandTool> for DynamicTool {
     }
 }
 
+/// `dynamicTools` for `tools`: one namespace that holds them all, or the bare
+/// functions with no namespace.
+fn dynamic_tools_value(namespace: Option<&str>, tools: &[DynamicTool]) -> Vec<Value> {
+    let functions: Vec<Value> = tools.iter().map(DynamicTool::to_value).collect();
+    match namespace {
+        None => functions,
+        Some(name) => vec![json!({
+            "type": "namespace",
+            "name": name,
+            "description": IN_BAND_NAMESPACE_DESCRIPTION,
+            "tools": functions,
+        })],
+    }
+}
+
 /// Whether the handshake starts a thread or resumes one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ThreadOpen {
@@ -188,6 +219,9 @@ pub struct Handshake {
     /// `thread/resume` takes no tools in 0.171.0: a resumed thread keeps the
     /// ones it was started with.
     pub dynamic_tools: Vec<DynamicTool>,
+    /// The namespace the tools are declared in, and the only one a call may
+    /// name. `None` declares them bare, as the captures did.
+    pub namespace: Option<String>,
 }
 
 impl Handshake {
@@ -200,10 +234,12 @@ impl Handshake {
             open,
             developer_instructions: None,
             dynamic_tools: Vec::new(),
+            namespace: None,
         }
     }
 
-    /// The handshake for `plan`: its in-band tools as dynamic tools, its
+    /// The handshake for `plan`: its in-band tools as dynamic tools in
+    /// [`IN_BAND_NAMESPACE`], its
     /// instructions as the developer instructions, and a resume of its saved
     /// thread when it is a resume plan.
     pub fn from_plan(plan: &LaunchPlan) -> Self {
@@ -216,6 +252,7 @@ impl Handshake {
         Handshake {
             developer_instructions: plan.instructions.clone(),
             dynamic_tools: plan.in_band.iter().map(DynamicTool::from).collect(),
+            namespace: Some(IN_BAND_NAMESPACE.into()),
             ..Handshake::new(open)
         }
     }
@@ -431,8 +468,9 @@ pub struct CodexProtocol {
     /// can be after its turn ended; keyed by turn, so an item ID Codex reuses
     /// in a later turn is never taken for the earlier one.
     answered: HashMap<(String, String), bool>,
-    /// Items whose approval Codex withdrew, with their turn. Cleared at the
-    /// turn's end, and matched on the turn as well as the item.
+    /// Items whose approval Codex withdrew, with their turn, which is matched
+    /// as well as the item. Kept while that turn runs, and then until another
+    /// turn ends.
     withdrawn: HashMap<String, String>,
     /// Each `fileChange` item's `changes` (path, kind and diff of each file)
     /// from its `item/started`, by (turn, item): the approval carries no
@@ -444,7 +482,7 @@ pub struct CodexProtocol {
     /// Open dynamic tool calls, by call ID.
     calls: HashMap<String, OpenCall>,
     call_by_request: HashMap<RequestId, String>,
-    /// Calls Codex cancelled, with their turn.
+    /// Calls Codex cancelled, with their turn. Kept as long as `withdrawn`.
     cancelled: HashMap<String, String>,
 }
 
@@ -600,11 +638,12 @@ impl CodexProtocol {
                 match &self.handshake.open {
                     ThreadOpen::Start => {
                         let tools = &self.handshake.dynamic_tools;
+                        let namespace = self.handshake.namespace.as_deref();
                         self.request(ClientRequest::ThreadStart(ThreadStartParams {
                             settings: Self::settings(),
                             ephemeral: None,
                             dynamic_tools: (!tools.is_empty())
-                                .then(|| Some(tools.iter().map(DynamicTool::to_value).collect())),
+                                .then(|| Some(dynamic_tools_value(namespace, tools))),
                             extra: self.instructions(),
                         }))
                     }
@@ -1021,6 +1060,16 @@ impl CodexProtocol {
                 if !self.request_allowed("item/tool/call", &p.thread_id, out) {
                     return;
                 }
+                let namespace = p.namespace.flatten();
+                if namespace != self.handshake.namespace {
+                    return self.violate(
+                        format!(
+                            "Codex called tool {:?} in namespace {namespace:?}, but the session's tools are in {:?}",
+                            p.tool, self.handshake.namespace
+                        ),
+                        out,
+                    );
+                }
                 if self.calls.contains_key(&p.call_id) {
                     return self.violate(
                         format!(
@@ -1037,7 +1086,7 @@ impl CodexProtocol {
                     );
                 }
                 // No approval precedes a dynamic tool call; the call is the
-                // proposal, keyed on the model's call ID (section 4.4).
+                // proposal, keyed on the ID Codex gives it (section 4.4).
                 self.calls.insert(
                     p.call_id.clone(),
                     OpenCall {
@@ -1219,9 +1268,16 @@ impl CodexProtocol {
         let turn = n.turn.id;
         self.active.remove(&turn);
         self.asked.retain(|(t, _)| *t != turn);
-        self.withdrawn.retain(|_, t| *t != turn);
         self.file_changes.retain(|(t, _), _| *t != turn);
-        self.cancelled.retain(|_, t| *t != turn);
+        // Kept while their turn runs and until another turn ends after it: the
+        // kernel may still answer what this turn dropped, and an item of it
+        // can end after the turn does.
+        let active = &self.active;
+        self.withdrawn
+            .retain(|_, t| *t == turn || active.contains(t));
+        self.cancelled
+            .retain(|_, t| *t == turn || active.contains(t));
+        self.drop_open(&turn, out);
         // `is_error` is "status is not completed": interrupted and failed.
         let is_error = n.turn.status != TurnStatus::Completed;
         if self.prompt_turn.as_ref() == Some(&turn) {
@@ -1237,6 +1293,55 @@ impl CodexProtocol {
                 input: None,
                 is_error,
             }));
+        }
+    }
+
+    /// Reports every approval and in-band call of `turn` that is still open as
+    /// withdrawn. The turn is over, so the model has been told, or will be,
+    /// that they did not happen, and an answer now could only act behind its
+    /// back. Codex says so itself for an approval, but after the turn's end;
+    /// for an in-band call it sends only a failed item, also after it
+    /// \[observed\].
+    fn drop_open(&mut self, turn: &str, out: &mut VecDeque<Fact>) {
+        let open = |t: &String| t == turn;
+        let mut gates: Vec<String> = (self.gates.iter())
+            .filter(|(_, g)| open(&g.turn))
+            .map(|(item, _)| item.clone())
+            .collect();
+        let mut calls: Vec<String> = (self.calls.iter())
+            .filter(|(_, c)| open(&c.turn))
+            .map(|(call, _)| call.clone())
+            .collect();
+        gates.sort();
+        calls.sort();
+        for item in gates {
+            self.withdraw_gate(item, out);
+        }
+        for call in calls {
+            self.cancel_call(call, out);
+        }
+    }
+
+    /// Reports an open approval as withdrawn. One that is not open is left
+    /// alone.
+    fn withdraw_gate(&mut self, item: String, out: &mut VecDeque<Fact>) {
+        if let Some(g) = self.gates.remove(&item) {
+            self.gate_by_request.remove(&g.request);
+            self.withdrawn.insert(item.clone(), g.turn);
+            out.push_back(Fact::Event(Event::Withdraw {
+                tool_call: item,
+                route: GateRoute::Permission,
+            }));
+        }
+    }
+
+    /// Reports an open in-band call as cancelled. One that is not open is
+    /// left alone.
+    fn cancel_call(&mut self, call: String, out: &mut VecDeque<Fact>) {
+        if let Some(c) = self.calls.remove(&call) {
+            self.call_by_request.remove(&c.request);
+            self.cancelled.insert(call.clone(), c.turn);
+            out.push_back(Fact::Event(Event::InBandCancelled { call }));
         }
     }
 
@@ -1315,11 +1420,16 @@ impl CodexProtocol {
                 };
                 return self.violate(detail, out);
             }
-            // The in-band result is the kernel's own answer; user messages
-            // and reasoning are display-only.
-            ThreadItem::UserMessage(_)
-            | ThreadItem::Reasoning(_)
-            | ThreadItem::DynamicToolCall(_) => return,
+            // The in-band result is the kernel's own answer. An item that
+            // ends while its call is open got none: Codex dropped the call.
+            ThreadItem::DynamicToolCall(c) => {
+                if self.calls.get(&c.id).is_some_and(|open| open.turn == turn) {
+                    self.cancel_call(c.id, out);
+                }
+                return;
+            }
+            // Display-only.
+            ThreadItem::UserMessage(_) | ThreadItem::Reasoning(_) => return,
         };
         match self.answered.remove(&(turn.clone(), item.clone())) {
             // Reported as the tool's result only for a call answered accept:
@@ -1364,19 +1474,10 @@ impl CodexProtocol {
     fn on_resolved(&mut self, request: &RequestId, out: &mut VecDeque<Fact>) {
         // Resolved after the adapter answered: nothing to report. Resolved
         // while unanswered: Codex withdrew it.
-        if let Some(item) = self.gate_by_request.remove(request) {
-            if let Some(g) = self.gates.remove(&item) {
-                self.withdrawn.insert(item.clone(), g.turn);
-                out.push_back(Fact::Event(Event::Withdraw {
-                    tool_call: item,
-                    route: GateRoute::Permission,
-                }));
-            }
-        } else if let Some(call) = self.call_by_request.remove(request)
-            && let Some(c) = self.calls.remove(&call)
-        {
-            self.cancelled.insert(call.clone(), c.turn);
-            out.push_back(Fact::Event(Event::InBandCancelled { call }));
+        if let Some(item) = self.gate_by_request.get(request).cloned() {
+            self.withdraw_gate(item, out);
+        } else if let Some(call) = self.call_by_request.get(request).cloned() {
+            self.cancel_call(call, out);
         }
     }
 }

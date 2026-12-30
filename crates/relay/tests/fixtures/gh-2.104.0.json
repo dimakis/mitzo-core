@@ -1,0 +1,1019 @@
+{
+  "about": "What gh 2.104.0 sent to a stub GitHub API for its read commands, recorded by tests/gh_capture.rs (phase 1). The repository, the pull requests and the runs are made up. Re-record with that test when the profile changes.",
+  "commands": [
+    {
+      "gh": "pr view 7",
+      "name": "pr-view",
+      "requests": [
+        32,
+        44
+      ]
+    },
+    {
+      "gh": "pr view 7 --comments",
+      "name": "pr-view-comments",
+      "requests": [
+        32,
+        44
+      ]
+    },
+    {
+      "gh": "pr view 8 --comments",
+      "name": "pr-view-pages",
+      "requests": [
+        33,
+        37,
+        43,
+        45,
+        48
+      ]
+    },
+    {
+      "gh": "pr view",
+      "name": "pr-view-branch",
+      "requests": [
+        36,
+        44
+      ]
+    },
+    {
+      "gh": "pr checks 7",
+      "name": "pr-checks",
+      "requests": [
+        29,
+        39,
+        46,
+        47
+      ]
+    },
+    {
+      "gh": "pr checks 8",
+      "name": "pr-checks-pages",
+      "requests": [
+        30,
+        38,
+        40,
+        46,
+        47
+      ]
+    },
+    {
+      "gh": "pr checks 7 --required",
+      "name": "pr-checks-required",
+      "requests": [
+        29,
+        39,
+        46,
+        47
+      ]
+    },
+    {
+      "gh": "pr checks 7 --json name,state,bucket,link",
+      "name": "pr-checks-json",
+      "requests": [
+        29,
+        39,
+        46,
+        47
+      ]
+    },
+    {
+      "gh": "pr checks",
+      "name": "pr-checks-branch",
+      "requests": [
+        34,
+        39,
+        46,
+        47
+      ]
+    },
+    {
+      "gh": "pr diff 7",
+      "name": "pr-diff",
+      "requests": [
+        27,
+        31
+      ]
+    },
+    {
+      "gh": "pr diff 7 --name-only",
+      "name": "pr-diff-names",
+      "requests": [
+        27,
+        31
+      ]
+    },
+    {
+      "gh": "pr diff",
+      "name": "pr-diff-branch",
+      "requests": [
+        27,
+        35
+      ]
+    },
+    {
+      "gh": "pr list",
+      "name": "pr-list",
+      "requests": [
+        42
+      ]
+    },
+    {
+      "gh": "pr list --state all --base main --head feature --limit 5",
+      "name": "pr-list-filtered",
+      "requests": [
+        41
+      ]
+    },
+    {
+      "gh": "run list",
+      "name": "run-list",
+      "requests": [
+        19,
+        23
+      ]
+    },
+    {
+      "gh": "run list --branch feature --event push --status failure --user octo --commit c0ffee --created >=2026-01-01",
+      "name": "run-list-filtered",
+      "requests": [
+        18,
+        23
+      ]
+    },
+    {
+      "gh": "run list --workflow ci.yml",
+      "name": "run-list-workflow",
+      "requests": [
+        21,
+        22
+      ]
+    },
+    {
+      "gh": "run list --workflow CI",
+      "name": "run-list-workflow-name",
+      "requests": [
+        21,
+        23
+      ]
+    },
+    {
+      "gh": "run list --all",
+      "name": "run-list-all",
+      "requests": [
+        19,
+        23
+      ]
+    },
+    {
+      "gh": "run view 7001",
+      "name": "run-view",
+      "requests": [
+        11,
+        15,
+        17,
+        20,
+        24,
+        26,
+        28
+      ]
+    },
+    {
+      "gh": "run view 7001 --verbose",
+      "name": "run-view-verbose",
+      "requests": [
+        11,
+        15,
+        17,
+        20,
+        24,
+        26,
+        28
+      ]
+    },
+    {
+      "gh": "run view 7001 --attempt 1",
+      "name": "run-view-attempt",
+      "requests": [
+        11,
+        12,
+        14,
+        20,
+        24,
+        25,
+        28
+      ]
+    },
+    {
+      "gh": "run view --job 9001",
+      "name": "run-view-job",
+      "requests": [
+        10,
+        17,
+        20,
+        24,
+        28
+      ]
+    },
+    {
+      "gh": "run view 7001 --json status,conclusion,jobs",
+      "name": "run-view-json",
+      "requests": [
+        15,
+        17,
+        20,
+        26
+      ]
+    },
+    {
+      "gh": "run view 7001 --log",
+      "name": "run-view-log",
+      "requests": [
+        15,
+        16,
+        17,
+        20,
+        26
+      ]
+    },
+    {
+      "gh": "run view 7001 --log-failed",
+      "name": "run-view-log-failed",
+      "requests": [
+        15,
+        16,
+        17,
+        20,
+        26
+      ]
+    },
+    {
+      "gh": "run view 7001 --attempt 1 --log",
+      "name": "run-view-attempt-log",
+      "requests": [
+        12,
+        13,
+        14,
+        20,
+        25
+      ]
+    },
+    {
+      "gh": "run view --job 9001 --log",
+      "name": "run-view-job-log",
+      "requests": [
+        10,
+        16,
+        17,
+        20
+      ]
+    },
+    {
+      "gh": "run watch 7001",
+      "name": "run-watch",
+      "requests": [
+        17,
+        20
+      ]
+    },
+    {
+      "gh": "api repos/acme/widgets/pulls?state=all&per_page=5&base=main&head=acme:feature",
+      "name": "api-pulls",
+      "requests": [
+        9
+      ]
+    },
+    {
+      "gh": "api repos/acme/widgets/pulls/7",
+      "name": "api-pull",
+      "requests": [
+        4
+      ]
+    },
+    {
+      "gh": "api --paginate repos/acme/widgets/pulls/7/comments",
+      "name": "api-pull-comments",
+      "requests": [
+        5
+      ]
+    },
+    {
+      "gh": "api --paginate repos/acme/widgets/pulls/7/reviews",
+      "name": "api-pull-reviews",
+      "requests": [
+        8
+      ]
+    },
+    {
+      "gh": "api --paginate repos/acme/widgets/pulls/7/files",
+      "name": "api-pull-files",
+      "requests": [
+        7
+      ]
+    },
+    {
+      "gh": "api --paginate repos/acme/widgets/pulls/7/commits",
+      "name": "api-pull-commits",
+      "requests": [
+        6
+      ]
+    },
+    {
+      "gh": "api --paginate repos/acme/widgets/issues/7/comments",
+      "name": "api-issue-comments",
+      "requests": [
+        3
+      ]
+    },
+    {
+      "gh": "api --paginate repos/acme/widgets/commits/feature/check-runs",
+      "name": "api-check-runs",
+      "requests": [
+        1
+      ]
+    },
+    {
+      "gh": "api repos/acme/widgets/commits/feature/status",
+      "name": "api-status",
+      "requests": [
+        2
+      ]
+    },
+    {
+      "gh": "api repos/acme/widgets/actions/jobs/9001/logs",
+      "name": "api-job-log",
+      "requests": [
+        0
+      ]
+    }
+  ],
+  "gh_version": "2.104.0",
+  "header_names": [
+    "accept",
+    "accept-encoding",
+    "authorization",
+    "content-length",
+    "content-type",
+    "graphql-features",
+    "host",
+    "time-zone",
+    "user-agent",
+    "x-gh-cache-ttl",
+    "x-github-api-version"
+  ],
+  "refused": [
+    {
+      "gh": "pr view 7 --json title,state,mergeable",
+      "request": {
+        "body": "{\"query\":\"\\n\\tquery PullRequestByNumber($owner: String!, $repo: String!, $pr_number: Int!) {\\n\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\tpullRequest(number: $pr_number) {title,state,mergeable,id,number}\\n\\t\\t}\\n\\t}\",\"variables\":{\"owner\":\"acme\",\"pr_number\":7,\"repo\":\"widgets\"}}",
+        "headers": {
+          "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+          "content-type": "application/json; charset=utf-8",
+          "graphql-features": "merge_queue",
+          "x-github-api-version": "2022-11-28"
+        },
+        "method": "POST",
+        "target": "/graphql"
+      }
+    },
+    {
+      "gh": "pr view 7 --json reviews,comments,files,commits,statusCheckRollup",
+      "request": {
+        "body": "{\"query\":\"\\n\\tquery PullRequestByNumber($owner: String!, $repo: String!, $pr_number: Int!) {\\n\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\tpullRequest(number: $pr_number) {reviews(first: 100) {nodes {id,author{login},authorAssociation,submittedAt,body,state,commit{oid},reactionGroups{content,users{totalCount}}}pageInfo{hasNextPage,endCursor}totalCount},comments(first: 100) {nodes {id,author{login,...on User{id,name}},authorAssociation,body,createdAt,includesCreatedEdit,isMinimized,minimizedReason,reactionGroups{content,users{totalCount}},url,viewerDidAuthor},pageInfo{hasNextPage,endCursor},totalCount},files(first: 100) {nodes {additions,deletions,path,changeType}},commits(first: 100) {nodes {commit {authors(first:100) {nodes {name,email,user{id,login}}},messageHeadline,messageBody,oid,committedDate,authoredDate}}},statusCheckRollup: commits(last: 1) {nodes {commit {statusCheckRollup {contexts(first:100) {nodes {__typename...on StatusContext {context,state,targetUrl,createdAt,description},...on CheckRun {name,checkSuite{workflowRun{workflow{name}}},status,conclusion,startedAt,completedAt,detailsUrl}},pageInfo{hasNextPage,endCursor}}}}}},id,number}\\n\\t\\t}\\n\\t}\",\"variables\":{\"owner\":\"acme\",\"pr_number\":7,\"repo\":\"widgets\"}}",
+        "headers": {
+          "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+          "content-type": "application/json; charset=utf-8",
+          "graphql-features": "merge_queue",
+          "x-github-api-version": "2022-11-28"
+        },
+        "method": "POST",
+        "target": "/graphql"
+      }
+    },
+    {
+      "gh": "pr view 7 --json latestReviews",
+      "request": {
+        "body": "{\"query\":\"\\n\\tquery PullRequestByNumber($owner: String!, $repo: String!, $pr_number: Int!) {\\n\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\tpullRequest(number: $pr_number) {latestReviews(first: 100) {nodes {author{login},authorAssociation,submittedAt,body,state}},id,number}\\n\\t\\t}\\n\\t}\",\"variables\":{\"owner\":\"acme\",\"pr_number\":7,\"repo\":\"widgets\"}}",
+        "headers": {
+          "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+          "content-type": "application/json; charset=utf-8",
+          "graphql-features": "merge_queue",
+          "x-github-api-version": "2022-11-28"
+        },
+        "method": "POST",
+        "target": "/graphql"
+      }
+    },
+    {
+      "gh": "pr view 7 --json statusCheckRollup",
+      "request": {
+        "body": "{\"query\":\"\\n\\tquery PullRequestByNumber($owner: String!, $repo: String!, $pr_number: Int!) {\\n\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\tpullRequest(number: $pr_number) {statusCheckRollup: commits(last: 1) {nodes {commit {statusCheckRollup {contexts(first:100) {nodes {__typename...on StatusContext {context,state,targetUrl,createdAt,description},...on CheckRun {name,checkSuite{workflowRun{workflow{name}}},status,conclusion,startedAt,completedAt,detailsUrl}},pageInfo{hasNextPage,endCursor}}}}}},id,number}\\n\\t\\t}\\n\\t}\",\"variables\":{\"owner\":\"acme\",\"pr_number\":7,\"repo\":\"widgets\"}}",
+        "headers": {
+          "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+          "content-type": "application/json; charset=utf-8",
+          "graphql-features": "merge_queue",
+          "x-github-api-version": "2022-11-28"
+        },
+        "method": "POST",
+        "target": "/graphql"
+      }
+    },
+    {
+      "gh": "pr view --json title",
+      "request": {
+        "body": "{\"query\":\"\\n\\tquery PullRequestForBranch($owner: String!, $repo: String!, $headRefName: String!, $states: [PullRequestState!]) {\\n\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\tpullRequests(headRefName: $headRefName, states: $states, first: 30, orderBy: { field: CREATED_AT, direction: DESC }) {\\n\\t\\t\\t\\tnodes {title,id,number,state,baseRefName,headRefName,isCrossRepository,headRepositoryOwner{id,login,...on User{name}}}\\n\\t\\t\\t}\\n\\t\\t\\tdefaultBranchRef { name }\\n\\t\\t}\\n\\t}\",\"variables\":{\"headRefName\":\"feature\",\"owner\":\"acme\",\"repo\":\"widgets\",\"states\":null}}",
+        "headers": {
+          "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+          "content-type": "application/json; charset=utf-8",
+          "graphql-features": "merge_queue",
+          "x-github-api-version": "2022-11-28"
+        },
+        "method": "POST",
+        "target": "/graphql"
+      }
+    },
+    {
+      "gh": "pr view fix/a#b --json title",
+      "request": {
+        "body": "{\"query\":\"\\n\\tquery PullRequestForBranch($owner: String!, $repo: String!, $headRefName: String!, $states: [PullRequestState!]) {\\n\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\tpullRequests(headRefName: $headRefName, states: $states, first: 30, orderBy: { field: CREATED_AT, direction: DESC }) {\\n\\t\\t\\t\\tnodes {title,id,number,state,baseRefName,headRefName,isCrossRepository,headRepositoryOwner{id,login,...on User{name}}}\\n\\t\\t\\t}\\n\\t\\t\\tdefaultBranchRef { name }\\n\\t\\t}\\n\\t}\",\"variables\":{\"headRefName\":\"fix/a#b\",\"owner\":\"acme\",\"repo\":\"widgets\",\"states\":null}}",
+        "headers": {
+          "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+          "content-type": "application/json; charset=utf-8",
+          "graphql-features": "merge_queue",
+          "x-github-api-version": "2022-11-28"
+        },
+        "method": "POST",
+        "target": "/graphql"
+      }
+    },
+    {
+      "gh": "pr list --json number,title",
+      "request": {
+        "body": "{\"query\":\"fragment pr on PullRequest{number,title}\\n\\t\\tquery PullRequestList(\\n\\t\\t\\t$owner: String!,\\n\\t\\t\\t$repo: String!,\\n\\t\\t\\t$limit: Int!,\\n\\t\\t\\t$endCursor: String,\\n\\t\\t\\t$baseBranch: String,\\n\\t\\t\\t$headBranch: String,\\n\\t\\t\\t$state: [PullRequestState!] = OPEN\\n\\t\\t) {\\n\\t\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\t\\tpullRequests(\\n\\t\\t\\t\\t\\tstates: $state,\\n\\t\\t\\t\\t\\tbaseRefName: $baseBranch,\\n\\t\\t\\t\\t\\theadRefName: $headBranch,\\n\\t\\t\\t\\t\\tfirst: $limit,\\n\\t\\t\\t\\t\\tafter: $endCursor,\\n\\t\\t\\t\\t\\torderBy: {field: CREATED_AT, direction: DESC}\\n\\t\\t\\t\\t) {\\n\\t\\t\\t\\t\\ttotalCount\\n\\t\\t\\t\\t\\tnodes {\\n\\t\\t\\t\\t\\t\\t...pr\\n\\t\\t\\t\\t\\t}\\n\\t\\t\\t\\t\\tpageInfo {\\n\\t\\t\\t\\t\\t\\thasNextPage\\n\\t\\t\\t\\t\\t\\tendCursor\\n\\t\\t\\t\\t\\t}\\n\\t\\t\\t\\t}\\n\\t\\t\\t}\\n\\t\\t}\",\"variables\":{\"limit\":30,\"owner\":\"acme\",\"repo\":\"widgets\",\"state\":[\"OPEN\"]}}",
+        "headers": {
+          "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+          "content-type": "application/json; charset=utf-8",
+          "graphql-features": "merge_queue",
+          "x-github-api-version": "2022-11-28"
+        },
+        "method": "POST",
+        "target": "/graphql"
+      }
+    },
+    {
+      "gh": "pr list --state all --limit 5 --json number",
+      "request": {
+        "body": "{\"query\":\"fragment pr on PullRequest{number}\\n\\t\\tquery PullRequestList(\\n\\t\\t\\t$owner: String!,\\n\\t\\t\\t$repo: String!,\\n\\t\\t\\t$limit: Int!,\\n\\t\\t\\t$endCursor: String,\\n\\t\\t\\t$baseBranch: String,\\n\\t\\t\\t$headBranch: String,\\n\\t\\t\\t$state: [PullRequestState!] = OPEN\\n\\t\\t) {\\n\\t\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\t\\tpullRequests(\\n\\t\\t\\t\\t\\tstates: $state,\\n\\t\\t\\t\\t\\tbaseRefName: $baseBranch,\\n\\t\\t\\t\\t\\theadRefName: $headBranch,\\n\\t\\t\\t\\t\\tfirst: $limit,\\n\\t\\t\\t\\t\\tafter: $endCursor,\\n\\t\\t\\t\\t\\torderBy: {field: CREATED_AT, direction: DESC}\\n\\t\\t\\t\\t) {\\n\\t\\t\\t\\t\\ttotalCount\\n\\t\\t\\t\\t\\tnodes {\\n\\t\\t\\t\\t\\t\\t...pr\\n\\t\\t\\t\\t\\t}\\n\\t\\t\\t\\t\\tpageInfo {\\n\\t\\t\\t\\t\\t\\thasNextPage\\n\\t\\t\\t\\t\\t\\tendCursor\\n\\t\\t\\t\\t\\t}\\n\\t\\t\\t\\t}\\n\\t\\t\\t}\\n\\t\\t}\",\"variables\":{\"limit\":5,\"owner\":\"acme\",\"repo\":\"widgets\",\"state\":[\"OPEN\",\"CLOSED\",\"MERGED\"]}}",
+        "headers": {
+          "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+          "content-type": "application/json; charset=utf-8",
+          "graphql-features": "merge_queue",
+          "x-github-api-version": "2022-11-28"
+        },
+        "method": "POST",
+        "target": "/graphql"
+      }
+    },
+    {
+      "gh": "pr list --state closed --json number",
+      "request": {
+        "body": "{\"query\":\"fragment pr on PullRequest{number}\\n\\t\\tquery PullRequestList(\\n\\t\\t\\t$owner: String!,\\n\\t\\t\\t$repo: String!,\\n\\t\\t\\t$limit: Int!,\\n\\t\\t\\t$endCursor: String,\\n\\t\\t\\t$baseBranch: String,\\n\\t\\t\\t$headBranch: String,\\n\\t\\t\\t$state: [PullRequestState!] = OPEN\\n\\t\\t) {\\n\\t\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\t\\tpullRequests(\\n\\t\\t\\t\\t\\tstates: $state,\\n\\t\\t\\t\\t\\tbaseRefName: $baseBranch,\\n\\t\\t\\t\\t\\theadRefName: $headBranch,\\n\\t\\t\\t\\t\\tfirst: $limit,\\n\\t\\t\\t\\t\\tafter: $endCursor,\\n\\t\\t\\t\\t\\torderBy: {field: CREATED_AT, direction: DESC}\\n\\t\\t\\t\\t) {\\n\\t\\t\\t\\t\\ttotalCount\\n\\t\\t\\t\\t\\tnodes {\\n\\t\\t\\t\\t\\t\\t...pr\\n\\t\\t\\t\\t\\t}\\n\\t\\t\\t\\t\\tpageInfo {\\n\\t\\t\\t\\t\\t\\thasNextPage\\n\\t\\t\\t\\t\\t\\tendCursor\\n\\t\\t\\t\\t\\t}\\n\\t\\t\\t\\t}\\n\\t\\t\\t}\\n\\t\\t}\",\"variables\":{\"limit\":30,\"owner\":\"acme\",\"repo\":\"widgets\",\"state\":[\"CLOSED\",\"MERGED\"]}}",
+        "headers": {
+          "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+          "content-type": "application/json; charset=utf-8",
+          "graphql-features": "merge_queue",
+          "x-github-api-version": "2022-11-28"
+        },
+        "method": "POST",
+        "target": "/graphql"
+      }
+    },
+    {
+      "gh": "pr list --state merged --base main --head fix/x --limit 500 --json number",
+      "request": {
+        "body": "{\"query\":\"fragment pr on PullRequest{number}\\n\\t\\tquery PullRequestList(\\n\\t\\t\\t$owner: String!,\\n\\t\\t\\t$repo: String!,\\n\\t\\t\\t$limit: Int!,\\n\\t\\t\\t$endCursor: String,\\n\\t\\t\\t$baseBranch: String,\\n\\t\\t\\t$headBranch: String,\\n\\t\\t\\t$state: [PullRequestState!] = OPEN\\n\\t\\t) {\\n\\t\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\t\\tpullRequests(\\n\\t\\t\\t\\t\\tstates: $state,\\n\\t\\t\\t\\t\\tbaseRefName: $baseBranch,\\n\\t\\t\\t\\t\\theadRefName: $headBranch,\\n\\t\\t\\t\\t\\tfirst: $limit,\\n\\t\\t\\t\\t\\tafter: $endCursor,\\n\\t\\t\\t\\t\\torderBy: {field: CREATED_AT, direction: DESC}\\n\\t\\t\\t\\t) {\\n\\t\\t\\t\\t\\ttotalCount\\n\\t\\t\\t\\t\\tnodes {\\n\\t\\t\\t\\t\\t\\t...pr\\n\\t\\t\\t\\t\\t}\\n\\t\\t\\t\\t\\tpageInfo {\\n\\t\\t\\t\\t\\t\\thasNextPage\\n\\t\\t\\t\\t\\t\\tendCursor\\n\\t\\t\\t\\t\\t}\\n\\t\\t\\t\\t}\\n\\t\\t\\t}\\n\\t\\t}\",\"variables\":{\"baseBranch\":\"main\",\"headBranch\":\"fix/x\",\"limit\":100,\"owner\":\"acme\",\"repo\":\"widgets\",\"state\":[\"MERGED\"]}}",
+        "headers": {
+          "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+          "content-type": "application/json; charset=utf-8",
+          "graphql-features": "merge_queue",
+          "x-github-api-version": "2022-11-28"
+        },
+        "method": "POST",
+        "target": "/graphql"
+      }
+    }
+  ],
+  "requests": [
+    {
+      "body": "",
+      "headers": {
+        "accept": "*/*",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/actions/jobs/9001/logs"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "*/*",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/commits/feature/check-runs?per_page=100"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "*/*",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/commits/feature/status"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "*/*",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/issues/7/comments?per_page=100"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "*/*",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/pulls/7"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "*/*",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/pulls/7/comments?per_page=100"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "*/*",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/pulls/7/commits?per_page=100"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "*/*",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/pulls/7/files?per_page=100"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "*/*",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/pulls/7/reviews?per_page=100"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "*/*",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/pulls?state=all&per_page=5&base=main&head=acme:feature"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/actions/jobs/9001"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/actions/runs/7001/artifacts?per_page=100"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/actions/runs/7001/attempts/1/jobs?per_page=100"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/actions/runs/7001/attempts/1/logs"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/actions/runs/7001/attempts/1?exclude_pull_requests=true"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/actions/runs/7001/jobs?per_page=100"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/actions/runs/7001/logs"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/actions/runs/7001?exclude_pull_requests=true"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/actions/runs?actor=octo&branch=feature&created=%3E%3D2026-01-01&event=push&exclude_pull_requests=true&head_sha=c0ffee&per_page=20&status=failure"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/actions/runs?exclude_pull_requests=true&per_page=20"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/actions/workflows/501"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/actions/workflows/501/runs?exclude_pull_requests=true&per_page=20"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/actions/workflows/ci.yml"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/actions/workflows?page=1&per_page=100"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/check-runs/9001/annotations"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repositories/1001/actions/runs/7001/attempts/1/jobs?per_page=100&page=2"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repositories/1001/actions/runs/7001/jobs?per_page=100&page=2"
+    },
+    {
+      "body": "",
+      "headers": {
+        "accept": "application/vnd.github.v3.diff",
+        "content-type": "application/json; charset=utf-8",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "GET",
+      "target": "/repos/acme/widgets/pulls/7"
+    },
+    {
+      "body": "{\"query\":\"\\n\\t\\tquery PullRequestForRun($owner: String!, $repo: String!, $headRefName: String!) {\\n\\t\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\t\\tpullRequests(headRefName: $headRefName, first: 1, orderBy: { field: CREATED_AT, direction: DESC }) {\\n\\t\\t\\t\\t\\tnodes {\\n\\t\\t\\t\\t\\t\\tnumber\\n\\t\\t\\t\\t\\t\\theadRepository {\\n\\t\\t\\t\\t\\t\\t\\towner {\\n\\t\\t\\t\\t\\t\\t\\t\\tlogin\\n\\t\\t\\t\\t\\t\\t\\t}\\n\\t\\t\\t\\t\\t\\t\\tname\\n\\t\\t\\t\\t\\t\\t}\\n\\t\\t\\t\\t\\t}\\n\\t\\t\\t\\t}\\n\\t\\t\\t}\\n\\t\\t}\",\"variables\":{\"headRefName\":\"feature\",\"owner\":\"acme\",\"repo\":\"widgets\"}}",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    },
+    {
+      "body": "{\"query\":\"\\n\\tquery PullRequestByNumber($owner: String!, $repo: String!, $pr_number: Int!) {\\n\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\tpullRequest(number: $pr_number) {number,headRefName,id}\\n\\t\\t}\\n\\t}\",\"variables\":{\"owner\":\"acme\",\"pr_number\":7,\"repo\":\"widgets\"}}",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    },
+    {
+      "body": "{\"query\":\"\\n\\tquery PullRequestByNumber($owner: String!, $repo: String!, $pr_number: Int!) {\\n\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\tpullRequest(number: $pr_number) {number,headRefName,id}\\n\\t\\t}\\n\\t}\",\"variables\":{\"owner\":\"acme\",\"pr_number\":8,\"repo\":\"widgets\"}}",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    },
+    {
+      "body": "{\"query\":\"\\n\\tquery PullRequestByNumber($owner: String!, $repo: String!, $pr_number: Int!) {\\n\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\tpullRequest(number: $pr_number) {number,id}\\n\\t\\t}\\n\\t}\",\"variables\":{\"owner\":\"acme\",\"pr_number\":7,\"repo\":\"widgets\"}}",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    },
+    {
+      "body": "{\"query\":\"\\n\\tquery PullRequestByNumber($owner: String!, $repo: String!, $pr_number: Int!) {\\n\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\tpullRequest(number: $pr_number) {url,number,title,state,body,author{login,...on User{id,name}},autoMergeRequest {authorEmail,commitBody,commitHeadline,mergeMethod,enabledAt,enabledBy{login,...on User{id,name}}},isDraft,maintainerCanModify,mergeable,additions,deletions,commits{totalCount},baseRefName,headRefName,headRepositoryOwner{id,login,...on User{name}},headRepository{id,name,nameWithOwner},isCrossRepository,reviewRequests(first: 100) {nodes {requestedReviewer {__typename,...on User{login,name},...on Bot{login},...on Team{organization{login}name,slug}}}},reviews(first: 100) {nodes {id,author{login},authorAssociation,submittedAt,body,state,commit{oid},reactionGroups{content,users{totalCount}}}pageInfo{hasNextPage,endCursor}totalCount},assignees(first:100){nodes{id,login,name,databaseId},totalCount},labels(first:100){nodes{id,name,description,color},totalCount},milestone{number,title,description,dueOn},comments(first: 100) {nodes {id,author{login,...on User{id,name}},authorAssociation,body,createdAt,includesCreatedEdit,isMinimized,minimizedReason,reactionGroups{content,users{totalCount}},url,viewerDidAuthor},pageInfo{hasNextPage,endCursor},totalCount},reactionGroups{content,users{totalCount}},createdAt,statusCheckRollup: commits(last: 1) {nodes {commit {statusCheckRollup {contexts(first:100) {nodes {__typename...on StatusContext {context,state,targetUrl,createdAt,description},...on CheckRun {name,checkSuite{workflowRun{workflow{name}}},status,conclusion,startedAt,completedAt,detailsUrl}},pageInfo{hasNextPage,endCursor}}}}}},id}\\n\\t\\t}\\n\\t}\",\"variables\":{\"owner\":\"acme\",\"pr_number\":7,\"repo\":\"widgets\"}}",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    },
+    {
+      "body": "{\"query\":\"\\n\\tquery PullRequestByNumber($owner: String!, $repo: String!, $pr_number: Int!) {\\n\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\tpullRequest(number: $pr_number) {url,number,title,state,body,author{login,...on User{id,name}},autoMergeRequest {authorEmail,commitBody,commitHeadline,mergeMethod,enabledAt,enabledBy{login,...on User{id,name}}},isDraft,maintainerCanModify,mergeable,additions,deletions,commits{totalCount},baseRefName,headRefName,headRepositoryOwner{id,login,...on User{name}},headRepository{id,name,nameWithOwner},isCrossRepository,reviewRequests(first: 100) {nodes {requestedReviewer {__typename,...on User{login,name},...on Bot{login},...on Team{organization{login}name,slug}}}},reviews(first: 100) {nodes {id,author{login},authorAssociation,submittedAt,body,state,commit{oid},reactionGroups{content,users{totalCount}}}pageInfo{hasNextPage,endCursor}totalCount},assignees(first:100){nodes{id,login,name,databaseId},totalCount},labels(first:100){nodes{id,name,description,color},totalCount},milestone{number,title,description,dueOn},comments(first: 100) {nodes {id,author{login,...on User{id,name}},authorAssociation,body,createdAt,includesCreatedEdit,isMinimized,minimizedReason,reactionGroups{content,users{totalCount}},url,viewerDidAuthor},pageInfo{hasNextPage,endCursor},totalCount},reactionGroups{content,users{totalCount}},createdAt,statusCheckRollup: commits(last: 1) {nodes {commit {statusCheckRollup {contexts(first:100) {nodes {__typename...on StatusContext {context,state,targetUrl,createdAt,description},...on CheckRun {name,checkSuite{workflowRun{workflow{name}}},status,conclusion,startedAt,completedAt,detailsUrl}},pageInfo{hasNextPage,endCursor}}}}}},id}\\n\\t\\t}\\n\\t}\",\"variables\":{\"owner\":\"acme\",\"pr_number\":8,\"repo\":\"widgets\"}}",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    },
+    {
+      "body": "{\"query\":\"\\n\\tquery PullRequestForBranch($owner: String!, $repo: String!, $headRefName: String!, $states: [PullRequestState!]) {\\n\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\tpullRequests(headRefName: $headRefName, states: $states, first: 30, orderBy: { field: CREATED_AT, direction: DESC }) {\\n\\t\\t\\t\\tnodes {number,headRefName,id,state,baseRefName,isCrossRepository,headRepositoryOwner{id,login,...on User{name}}}\\n\\t\\t\\t}\\n\\t\\t\\tdefaultBranchRef { name }\\n\\t\\t}\\n\\t}\",\"variables\":{\"headRefName\":\"feature\",\"owner\":\"acme\",\"repo\":\"widgets\",\"states\":null}}",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    },
+    {
+      "body": "{\"query\":\"\\n\\tquery PullRequestForBranch($owner: String!, $repo: String!, $headRefName: String!, $states: [PullRequestState!]) {\\n\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\tpullRequests(headRefName: $headRefName, states: $states, first: 30, orderBy: { field: CREATED_AT, direction: DESC }) {\\n\\t\\t\\t\\tnodes {number,id,state,baseRefName,headRefName,isCrossRepository,headRepositoryOwner{id,login,...on User{name}}}\\n\\t\\t\\t}\\n\\t\\t\\tdefaultBranchRef { name }\\n\\t\\t}\\n\\t}\",\"variables\":{\"headRefName\":\"feature\",\"owner\":\"acme\",\"repo\":\"widgets\",\"states\":null}}",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    },
+    {
+      "body": "{\"query\":\"\\n\\tquery PullRequestForBranch($owner: String!, $repo: String!, $headRefName: String!, $states: [PullRequestState!]) {\\n\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\tpullRequests(headRefName: $headRefName, states: $states, first: 30, orderBy: { field: CREATED_AT, direction: DESC }) {\\n\\t\\t\\t\\tnodes {url,number,title,state,body,author{login,...on User{id,name}},autoMergeRequest {authorEmail,commitBody,commitHeadline,mergeMethod,enabledAt,enabledBy{login,...on User{id,name}}},isDraft,maintainerCanModify,mergeable,additions,deletions,commits{totalCount},baseRefName,headRefName,headRepositoryOwner{id,login,...on User{name}},headRepository{id,name,nameWithOwner},isCrossRepository,reviewRequests(first: 100) {nodes {requestedReviewer {__typename,...on User{login,name},...on Bot{login},...on Team{organization{login}name,slug}}}},reviews(first: 100) {nodes {id,author{login},authorAssociation,submittedAt,body,state,commit{oid},reactionGroups{content,users{totalCount}}}pageInfo{hasNextPage,endCursor}totalCount},assignees(first:100){nodes{id,login,name,databaseId},totalCount},labels(first:100){nodes{id,name,description,color},totalCount},milestone{number,title,description,dueOn},comments(first: 100) {nodes {id,author{login,...on User{id,name}},authorAssociation,body,createdAt,includesCreatedEdit,isMinimized,minimizedReason,reactionGroups{content,users{totalCount}},url,viewerDidAuthor},pageInfo{hasNextPage,endCursor},totalCount},reactionGroups{content,users{totalCount}},createdAt,statusCheckRollup: commits(last: 1) {nodes {commit {statusCheckRollup {contexts(first:100) {nodes {__typename...on StatusContext {context,state,targetUrl,createdAt,description},...on CheckRun {name,checkSuite{workflowRun{workflow{name}}},status,conclusion,startedAt,completedAt,detailsUrl}},pageInfo{hasNextPage,endCursor}}}}}},id}\\n\\t\\t\\t}\\n\\t\\t\\tdefaultBranchRef { name }\\n\\t\\t}\\n\\t}\",\"variables\":{\"headRefName\":\"feature\",\"owner\":\"acme\",\"repo\":\"widgets\",\"states\":null}}",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    },
+    {
+      "body": "{\"query\":\"\\n\\tquery PullRequestStatusChecks($id: ID!, $endCursor: String!) {\\n\\t\\tnode(id: $id) {\\n\\t\\t\\t...on PullRequest {\\n\\t\\t\\t\\tstatusCheckRollup: commits(last: 1) {nodes {commit {statusCheckRollup {contexts(first:100,after:$endCursor) {nodes {__typename...on StatusContext {context,state,targetUrl,createdAt,description},...on CheckRun {name,checkSuite{workflowRun{workflow{name}}},status,conclusion,startedAt,completedAt,detailsUrl}},pageInfo{hasNextPage,endCursor}}}}}}\\n\\t\\t\\t}\\n\\t\\t}\\n\\t}\",\"variables\":{\"endCursor\":\"next\",\"id\":\"PR_widgets8\"}}",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    },
+    {
+      "body": "{\"query\":\"\\n\\tquery PullRequestStatusChecks($id: ID!, $endCursor: String) {\\n\\t\\tnode(id: $id) {\\n\\t\\t\\t...on PullRequest {\\n\\t\\t\\t\\tstatusCheckRollup: commits(last: 1) {nodes {commit {statusCheckRollup {contexts(first:100,after:$endCursor) {nodes {__typename...on StatusContext {context,state,targetUrl,createdAt,description,isRequired(pullRequestId: $id)},...on CheckRun {name,checkSuite{workflowRun{event,workflow{name}}},status,conclusion,startedAt,completedAt,detailsUrl,isRequired(pullRequestId: $id)}},pageInfo{hasNextPage,endCursor}}}}}}\\n\\t\\t\\t}\\n\\t\\t}\\n\\t}\",\"variables\":{\"endCursor\":\"next\",\"id\":\"PR_widgets8\"}}",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    },
+    {
+      "body": "{\"query\":\"\\n\\tquery PullRequestStatusChecks($id: ID!, $endCursor: String) {\\n\\t\\tnode(id: $id) {\\n\\t\\t\\t...on PullRequest {\\n\\t\\t\\t\\tstatusCheckRollup: commits(last: 1) {nodes {commit {statusCheckRollup {contexts(first:100,after:$endCursor) {nodes {__typename...on StatusContext {context,state,targetUrl,createdAt,description,isRequired(pullRequestId: $id)},...on CheckRun {name,checkSuite{workflowRun{event,workflow{name}}},status,conclusion,startedAt,completedAt,detailsUrl,isRequired(pullRequestId: $id)}},pageInfo{hasNextPage,endCursor}}}}}}\\n\\t\\t\\t}\\n\\t\\t}\\n\\t}\",\"variables\":{\"id\":\"PR_widgets7\"}}",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    },
+    {
+      "body": "{\"query\":\"\\n\\tquery PullRequestStatusChecks($id: ID!, $endCursor: String) {\\n\\t\\tnode(id: $id) {\\n\\t\\t\\t...on PullRequest {\\n\\t\\t\\t\\tstatusCheckRollup: commits(last: 1) {nodes {commit {statusCheckRollup {contexts(first:100,after:$endCursor) {nodes {__typename...on StatusContext {context,state,targetUrl,createdAt,description,isRequired(pullRequestId: $id)},...on CheckRun {name,checkSuite{workflowRun{event,workflow{name}}},status,conclusion,startedAt,completedAt,detailsUrl,isRequired(pullRequestId: $id)}},pageInfo{hasNextPage,endCursor}}}}}}\\n\\t\\t\\t}\\n\\t\\t}\\n\\t}\",\"variables\":{\"id\":\"PR_widgets8\"}}",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    },
+    {
+      "body": "{\"query\":\"fragment pr on PullRequest{number,title,state,url,headRefName,headRepositoryOwner{id,login,...on User{name}},isCrossRepository,isDraft,createdAt}\\n\\t\\tquery PullRequestList(\\n\\t\\t\\t$owner: String!,\\n\\t\\t\\t$repo: String!,\\n\\t\\t\\t$limit: Int!,\\n\\t\\t\\t$endCursor: String,\\n\\t\\t\\t$baseBranch: String,\\n\\t\\t\\t$headBranch: String,\\n\\t\\t\\t$state: [PullRequestState!] = OPEN\\n\\t\\t) {\\n\\t\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\t\\tpullRequests(\\n\\t\\t\\t\\t\\tstates: $state,\\n\\t\\t\\t\\t\\tbaseRefName: $baseBranch,\\n\\t\\t\\t\\t\\theadRefName: $headBranch,\\n\\t\\t\\t\\t\\tfirst: $limit,\\n\\t\\t\\t\\t\\tafter: $endCursor,\\n\\t\\t\\t\\t\\torderBy: {field: CREATED_AT, direction: DESC}\\n\\t\\t\\t\\t) {\\n\\t\\t\\t\\t\\ttotalCount\\n\\t\\t\\t\\t\\tnodes {\\n\\t\\t\\t\\t\\t\\t...pr\\n\\t\\t\\t\\t\\t}\\n\\t\\t\\t\\t\\tpageInfo {\\n\\t\\t\\t\\t\\t\\thasNextPage\\n\\t\\t\\t\\t\\t\\tendCursor\\n\\t\\t\\t\\t\\t}\\n\\t\\t\\t\\t}\\n\\t\\t\\t}\\n\\t\\t}\",\"variables\":{\"baseBranch\":\"main\",\"headBranch\":\"feature\",\"limit\":5,\"owner\":\"acme\",\"repo\":\"widgets\",\"state\":[\"OPEN\",\"CLOSED\",\"MERGED\"]}}",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    },
+    {
+      "body": "{\"query\":\"fragment pr on PullRequest{number,title,state,url,headRefName,headRepositoryOwner{id,login,...on User{name}},isCrossRepository,isDraft,createdAt}\\n\\t\\tquery PullRequestList(\\n\\t\\t\\t$owner: String!,\\n\\t\\t\\t$repo: String!,\\n\\t\\t\\t$limit: Int!,\\n\\t\\t\\t$endCursor: String,\\n\\t\\t\\t$baseBranch: String,\\n\\t\\t\\t$headBranch: String,\\n\\t\\t\\t$state: [PullRequestState!] = OPEN\\n\\t\\t) {\\n\\t\\t\\trepository(owner: $owner, name: $repo) {\\n\\t\\t\\t\\tpullRequests(\\n\\t\\t\\t\\t\\tstates: $state,\\n\\t\\t\\t\\t\\tbaseRefName: $baseBranch,\\n\\t\\t\\t\\t\\theadRefName: $headBranch,\\n\\t\\t\\t\\t\\tfirst: $limit,\\n\\t\\t\\t\\t\\tafter: $endCursor,\\n\\t\\t\\t\\t\\torderBy: {field: CREATED_AT, direction: DESC}\\n\\t\\t\\t\\t) {\\n\\t\\t\\t\\t\\ttotalCount\\n\\t\\t\\t\\t\\tnodes {\\n\\t\\t\\t\\t\\t\\t...pr\\n\\t\\t\\t\\t\\t}\\n\\t\\t\\t\\t\\tpageInfo {\\n\\t\\t\\t\\t\\t\\thasNextPage\\n\\t\\t\\t\\t\\t\\tendCursor\\n\\t\\t\\t\\t\\t}\\n\\t\\t\\t\\t}\\n\\t\\t\\t}\\n\\t\\t}\",\"variables\":{\"limit\":30,\"owner\":\"acme\",\"repo\":\"widgets\",\"state\":[\"OPEN\"]}}",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json; charset=utf-8",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    },
+    {
+      "body": "{\"query\":\"query CommentsForPullRequest($endCursor:String!$id:ID!){node(id: $id){...on PullRequest{comments(first: 100, after: $endCursor){nodes{id,author{login},authorAssociation,body,createdAt,includesCreatedEdit,isMinimized,minimizedReason,reactionGroups{content,users{totalCount}},url,viewerDidAuthor},totalCount,pageInfo{hasNextPage,endCursor}}}}}\",\"variables\":{\"endCursor\":\"next\",\"id\":\"PR_widgets8\"}}\n",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    },
+    {
+      "body": "{\"query\":\"query PullRequestProjectItems($endCursor:String$name:String!$number:Int!$owner:String!){repository(owner: $owner, name: $name){pullRequest(number: $number){projectItems(first: 100, after: $endCursor){totalCount,nodes{id,project{id,title},status:fieldValueByName(name: \\\"Status\\\"){... on ProjectV2ItemFieldSingleSelectValue{optionId,name}}},pageInfo{hasNextPage,endCursor}}}}}\",\"variables\":{\"endCursor\":null,\"name\":\"widgets\",\"number\":7,\"owner\":\"acme\"}}\n",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    },
+    {
+      "body": "{\"query\":\"query PullRequestProjectItems($endCursor:String$name:String!$number:Int!$owner:String!){repository(owner: $owner, name: $name){pullRequest(number: $number){projectItems(first: 100, after: $endCursor){totalCount,nodes{id,project{id,title},status:fieldValueByName(name: \\\"Status\\\"){... on ProjectV2ItemFieldSingleSelectValue{optionId,name}}},pageInfo{hasNextPage,endCursor}}}}}\",\"variables\":{\"endCursor\":null,\"name\":\"widgets\",\"number\":8,\"owner\":\"acme\"}}\n",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    },
+    {
+      "body": "{\"query\":\"query PullRequest_fields2{WorkflowRun: __type(name: \\\"WorkflowRun\\\"){fields(includeDeprecated: true){name}}}\"}\n",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    },
+    {
+      "body": "{\"query\":\"query PullRequest_fields{PullRequest: __type(name: \\\"PullRequest\\\"){fields(includeDeprecated: true){name}},StatusCheckRollupContextConnection: __type(name: \\\"StatusCheckRollupContextConnection\\\"){fields(includeDeprecated: true){name}}}\"}\n",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    },
+    {
+      "body": "{\"query\":\"query ReviewsForPullRequest($endCursor:String!$id:ID!){node(id: $id){...on PullRequest{reviews(first: 100, after: $endCursor){nodes{id,author{login},authorAssociation,body,submittedAt,includesCreatedEdit,reactionGroups{content,users{totalCount}},state,url,commit{oid}},pageInfo{hasNextPage,endCursor},totalCount}}}}\",\"variables\":{\"endCursor\":\"next\",\"id\":\"PR_widgets8\"}}\n",
+      "headers": {
+        "accept": "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "content-type": "application/json",
+        "graphql-features": "merge_queue",
+        "x-github-api-version": "2022-11-28"
+      },
+      "method": "POST",
+      "target": "/graphql"
+    }
+  ]
+}

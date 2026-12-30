@@ -365,9 +365,9 @@ impl Rig {
 
     /// A mode change (section 3.9), which must be admitted.
     pub fn set_mode(&mut self, s: SessionId, mode: Mode) {
-        let rev = self.rev(s);
+        let policy = self.session(s).policy;
         let r = self.send(
-            json!({"method": "session.set_mode", "session": s, "expect": rev,
+            json!({"method": "session.set_mode", "session": s, "expect_policy": policy,
             "mode": mode}),
         );
         assert!(matches!(r, Ok(Answer::Admitted(_))), "set_mode: {r:?}");

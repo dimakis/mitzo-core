@@ -325,7 +325,8 @@ pub struct SessionView {
     pub turn: Option<TurnView>,
     /// Whether a steer is pending.
     pub steer_pending: bool,
-    /// The policy revision a submit or a steer may name as `expect_policy`.
+    /// The policy revision a change of mode or of the overrides must name as
+    /// `expect_policy`, and a submit or a steer may.
     pub policy_revision: u64,
     /// The mode.
     pub mode: Mode,
