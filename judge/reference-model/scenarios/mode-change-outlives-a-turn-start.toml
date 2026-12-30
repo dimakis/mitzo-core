@@ -1,0 +1,42 @@
+format = 1
+id = "mode-change-outlives-a-turn-start"
+row = "MODE-change"
+title = "A change from Auto to Ask written before a turn started is admitted after it"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+# The last policy event tells the owner's client the policy revision.
+[[step]]
+action = "event.read"
+input = { after = "start", session = "s1", keep = "a" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok", sent = ["harness prompt t2"] }
+
+[[step]]
+action = "session.mode"
+input = { mode = "ask", seen = "a" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "awaiting_approval" }

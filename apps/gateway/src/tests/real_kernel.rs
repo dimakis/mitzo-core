@@ -52,7 +52,7 @@ async fn open_stream(gw: &Gateway, cookie: &str, after: &str, last: Option<&str>
     s
 }
 
-fn cmd(id: &str, generation: u64, command: Command) -> CommandParams {
+pub(super) fn cmd(id: &str, generation: u64, command: Command) -> CommandParams {
     CommandParams {
         id: id.parse().unwrap(),
         owner: OWNER.parse().unwrap(),
@@ -70,7 +70,7 @@ fn ids(events: &[LoggedEvent]) -> Vec<String> {
 }
 
 /// The last event of type `ty`, as JSON.
-fn last_of(events: &[LoggedEvent], ty: &str) -> Value {
+pub(super) fn last_of(events: &[LoggedEvent], ty: &str) -> Value {
     let e = events
         .iter()
         .rev()
@@ -81,7 +81,12 @@ fn last_of(events: &[LoggedEvent], ty: &str) -> Value {
 
 /// Opens an Agent-mode session through the gateway, launches it and starts
 /// a turn through the gateway: the session and the turn.
-async fn open_with_turn(k: &Kerneld, gw: &Gateway, cookie: &str, generation: u64) -> (u64, KTurn) {
+pub(super) async fn open_with_turn(
+    k: &Kerneld,
+    gw: &Gateway,
+    cookie: &str,
+    generation: u64,
+) -> (u64, KTurn) {
     let open = Command::SessionOpen {
         config: SessionConfig {
             harness: HARNESS.into(),

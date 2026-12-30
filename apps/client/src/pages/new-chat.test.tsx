@@ -31,6 +31,8 @@ interface Call {
 
 let calls: Call[];
 let manifests: unknown[];
+/** The kernel's count for the day, and its cap. */
+let day: Record<string, number>;
 let commandAnswer: () => Response;
 
 /** The gateway's outbox and holds. */
@@ -38,6 +40,7 @@ let outbox: FakeOutbox;
 
 beforeEach(() => {
   calls = [];
+  day = { day_count: 12 };
   manifests = [CLAUDE, CODEX];
   commandAnswer = () => opened('7');
   outbox = new FakeOutbox();
@@ -64,6 +67,10 @@ beforeEach(() => {
           return json(200, { repository: 'project', path: `/copies/project--${String(body?.request)}` });
         case '/api/command':
           return commandAnswer();
+        case '/api/installation':
+          return json(200, { result: { cursor: 'start', installation: day } });
+        case '/api/sessions?live_only=true':
+          return json(200, { result: { cursor: 'start', sessions: [] } });
         case '/api/sessions':
           // The chat list's read: no sessions yet, followed from the start.
           return json(200, { result: { cursor: 'start', sessions: [] } });
@@ -123,6 +130,23 @@ async function stream(...events: Wire[]) {
 }
 
 describe('the new-chat sheet', () => {
+  it('shows the day’s usage beside the budget, and says when the cap is reached', async () => {
+    day = { day_count: 12, daily_cap: 2000 };
+    const form = await sheet();
+    expect(within(form).getByLabelText('Model requests')).toHaveValue(1000);
+    expect(
+      await within(form).findByText(/Today: 12 model requests\. Daily cap: 2,000 model requests\./),
+    ).not.toHaveTextContent('The cap is reached');
+    expect(within(form).getByRole('link', { name: 'Accounts and usage' })).toHaveAttribute(
+      'href',
+      '/accounts',
+    );
+    cleanup();
+    FakeSource.opened = [];
+    day = { day_count: 2000, daily_cap: 2000 };
+    expect(await within(await sheet()).findByText(/The cap is reached/)).toBeVisible();
+  });
+
   it('offers exactly the manifests’ choices, and an unusable account disabled with its reason', async () => {
     const form = await sheet();
     const harness = await within(form).findByRole('group', { name: 'Harness' });
@@ -211,7 +235,7 @@ describe('the new-chat sheet', () => {
           account: 'work-key',
           model: 'model-large',
           mode: 'agent',
-          budget: 200,
+          budget: 1000,
           instructions: WORKING_COPY_INSTRUCTIONS.digest,
           write_roots: [`/copies/project--${String(copy?.body?.request)}`],
         },
