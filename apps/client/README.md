@@ -5,7 +5,7 @@ TypeScript, Zustand), ported into this repository on a new data layer over the
 gateway (`apps/gateway`). The gateway serves the built client from its own
 origin (`client_dir` in its configuration).
 
-It has the app shell, the sign-in screen, and the chat screens on a phone:
+It has the app shell, the sign-in screen, and the chat screens:
 the chat list, a chat (its transcript, writing and steering, Stop, and
 approvals), and opening a chat (the sheet, the account and model picker, and
 a working copy of its own). And the Work tab (slice 3, below).
@@ -20,6 +20,7 @@ a working copy of its own). And the Work tab (slice 3, below).
 | `src/data/work/` | The Work tab's data layer: `types.ts` (the work-item service's interface), `service.ts` (its requests through the gateway), `store.ts` (the one Work controller), `stub.ts` (the service's stub, for tests and by-hand runs) |
 | `src/components/`, `src/pages/` | Screens. They read the stores and call their actions; they never call the gateway or open a stream themselves |
 | `src/components/chat/` | The parts of an open chat, ported from today's chat screen: its header and settings, the messages with their markdown and code blocks, the tool activity (`activity.ts` gathers neighbouring calls, `toolText.ts` words them), the approval card and the composer |
+| `src/components/AppShell.tsx`, `src/components/desktop/` | The desktop layout, from 768 px: today's navigation rail, and the chat list beside a chat. The screen itself is the phone's, over the same controller, with its wide spacing in its own sheet; it stays mounted when the window crosses that width. The panels' code and styles load only in a wide window |
 | `src/styles/` | `tokens.css` (the design system, unchanged), `base.css` (the shell and sign-in), and one sheet per chat screen plus `chat-shared.css`, each loaded with its screen, and `work.css` with the Work screens |
 
 ## How the chats are read
@@ -119,7 +120,9 @@ after the owner confirms (its login and notifications end; its agents keep
 running), and this device's login is renewed with the passphrase
 (`GET /api/devices`, `POST /api/devices/remove`, `POST /api/devices/renew`).
 
-Not here yet: a desktop shell.
+In a wide window the navigation and the chat list beside a chat fold and
+resize, and stay as left on this device (`localStorage`). Not here yet, from
+today's desktop: the resources panel and the status bar.
 
 ## Rules for porting a screen
 

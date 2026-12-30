@@ -22,6 +22,12 @@ const PATHS = {
   more: 'M5 11h1v2H5Zm6 0h1v2h-1Zm6 0h1v2h-1Z',
   compact: 'M4 3h16M4 21h16m-8-17v6m-4-4 4 4 4-4m-4 14v-6m-4 4 4-4 4 4',
   clock: 'M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20m0 5v5l3 2',
+  needsYou: 'M4 4h16v16H4ZM4 14h5l2 3h2l2-3h5',
+  chats: 'M4 4h16v12H9l-5 4Z',
+  work: 'm4 6 2 2 4-4m3 2h7M4 14l2 2 4-4m3 2h7m-7 6h7',
+  panel: 'M3 4h18v16H3ZM9 4v16',
+  panelLeft: 'M3 4h18v16H3ZM9 4v16m4-12 3 4-3 4',
+  panelLeftClose: 'M3 4h18v16H3ZM9 4v16m7-12-3 4 3 4',
   error: 'M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20m0 5v6m0 4h.01',
 } as const;
 

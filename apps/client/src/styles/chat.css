@@ -1001,3 +1001,85 @@
   background: transparent;
   color: var(--text);
 }
+
+/* In a wide window (AppShell.tsx): the screen fills what the panels leave, and
+   the spacing is today's desktop spacing */
+@media (min-width: 768px) {
+  .chat-page.workspace-chat {
+    position: relative;
+    inset: auto;
+    height: 100%;
+    padding: 0;
+  }
+
+  .workspace-controls-heading {
+    gap: var(--space-2);
+    padding: var(--space-2) var(--page-gutter);
+  }
+
+  /* The chats are beside it. */
+  .workspace-controls-heading > .chat-top-action {
+    display: none;
+  }
+
+  .workspace-controls-heading > .workspace-controls-toggle {
+    padding: var(--space-2) var(--space-3);
+    background: var(--color-panel);
+  }
+
+  .workspace-controls-label {
+    display: inline;
+  }
+
+  .workspace-controls-settings {
+    left: auto;
+    right: var(--page-gutter);
+    width: min(24rem, calc(100% - 2 * var(--page-gutter)));
+  }
+
+  .chat-messages {
+    gap: var(--space-3);
+    padding: var(--space-6) var(--page-gutter);
+  }
+
+  .msg-bubble {
+    padding: 0.7rem 0.9rem;
+    line-height: 1.5;
+  }
+
+  .msg-bubble--assistant {
+    width: 100%;
+  }
+
+  .msg-bubble--assistant :is(p, ul, ol) {
+    margin-bottom: 0.5em;
+  }
+
+  .msg-bubble--assistant li {
+    margin-bottom: 0.2em;
+  }
+
+  .chat-input {
+    gap: 0.35rem;
+    padding: 10px var(--page-gutter) 18px;
+  }
+
+  .chat-input-row {
+    gap: 4px;
+    padding: 10px;
+    border-radius: 16px;
+  }
+
+  .chat-input-field {
+    padding: 6px;
+  }
+
+  .composer-toolbar,
+  .composer-actions {
+    gap: 6px;
+  }
+
+  .chat-stop-status {
+    padding: var(--space-2) var(--page-gutter);
+  }
+}

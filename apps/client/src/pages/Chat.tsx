@@ -1,6 +1,6 @@
-// One chat, the phone shell. Everything it shows comes from the chat
-// controller (data/chat/store.ts); a desktop shell would sit over the same
-// controller (FE-01, FE-20).
+// One chat, on a phone or in a wide window (components/AppShell.tsx puts the
+// navigation and the chat list beside it there). Everything it shows comes
+// from the one chat controller, data/chat/store.ts (FE-01, FE-20).
 
 import { useEffect, useMemo } from 'react';
 import { useParams } from 'react-router-dom';
