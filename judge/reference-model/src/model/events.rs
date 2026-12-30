@@ -32,6 +32,8 @@ pub struct Event {
     expires: Option<u64>,
     /// For a proposal: its turn, and whether the operation is effectful.
     proposes: Option<(String, bool)>,
+    /// It is about a relay's write.
+    write: bool,
     /// Kernel-internal: no client is shown it.
     internal: bool,
 }
@@ -330,6 +332,7 @@ impl Model {
             proposes: op
                 .filter(|_| kind == "op.proposed")
                 .map(|i| (self.ops[i].turn.clone(), self.ops[i].effectful())),
+            write: op.is_some_and(|i| self.ops[i].held_write.is_some()),
             internal: kind == "budget.day_count" || kind.starts_with("store.carried"),
         }
     }
@@ -790,7 +793,7 @@ impl Model {
         self.events
             .iter()
             .filter(|event| self.may_read(&Caller::Owner, event))
-            .filter(|event| !on_the_lists(&event.text))
+            .filter(|event| !on_the_lists(&event.text, event.write))
             .map(|event| event.text.clone())
             .collect()
     }
@@ -1014,10 +1017,9 @@ const TYPES: &[&str] = &[
     "adapter.protocol_violation",
 ];
 
-/// The closed lists of reasons, for the kinds of operation the model has. A
-/// value that only a row of the relay's writes that is not modelled yet can
-/// write is not on a list here. An `op.outcome_unknown` is checked by [`on_the_lists`],
-/// because its reason and its place go together.
+/// The closed lists of reasons. A relay's write has [`WRITE_LISTS`] instead
+/// where it has other values. An `op.outcome_unknown` is checked by
+/// [`on_the_lists`], because its reason and its place go together.
 const LISTS: &[(&str, &str, &[&str])] = &[
     (
         "op.denied",
@@ -1129,6 +1131,45 @@ const LISTS: &[(&str, &str, &[&str])] = &[
     ("budget.cap", "unit", &["requests"]),
 ];
 
+/// What a refused or cancelled write may say (rows 2 to 10 and W2 to W4). A
+/// tool call has none of the values that section 3.12 gives to kind R only,
+/// and a write none that name a turn, a withdrawal or a provider.
+const WRITE_LISTS: &[(&str, &str, &[&str])] = &[
+    (
+        "op.denied",
+        "reason",
+        &[
+            "policy",
+            "approver",
+            "expired",
+            "stale_authority",
+            "kernel_restart",
+            "credential_expired",
+        ],
+    ),
+    (
+        "op.cancelled",
+        "reason",
+        &[
+            "session_stopped",
+            "client_gone",
+            "authority_changed",
+            "not_sent",
+        ],
+    ),
+    (
+        "op.cancelled",
+        "cause",
+        &[
+            "gate_closed",
+            "client_gone",
+            "binding_mismatch",
+            "out_of_scope",
+            "credential_expired",
+        ],
+    ),
+];
+
 const MODES: &[&str] = &["ask", "agent", "auto"];
 const STARTS: &[&str] = &["resume", "fresh"];
 
@@ -1154,16 +1195,18 @@ const UNKNOWN: &[(&str, &[&str])] = &[
 ];
 
 /// Whether an event's type and its values are all on the closed lists.
-fn on_the_lists(text: &str) -> bool {
+/// `write`: it is about a relay's write.
+fn on_the_lists(text: &str, write: bool) -> bool {
     let kind = text.split(' ').next().unwrap_or_default();
     if !TYPES.contains(&kind) {
         return false;
     }
     if kind == "op.outcome_unknown" {
         let (scope, reason) = (field(text, "scope"), field(text, "reason"));
-        return UNKNOWN.iter().any(|(place, reasons)| {
-            scope == Some(*place) && reason.is_some_and(|r| reasons.contains(&r))
-        });
+        return write == (scope == Some("remote"))
+            && UNKNOWN.iter().any(|(place, reasons)| {
+                scope == Some(*place) && reason.is_some_and(|r| reasons.contains(&r))
+            });
     }
     // A failure only may say that nothing was applied.
     let not_applied = field(text, "not_applied").is_some();
@@ -1183,7 +1226,12 @@ fn on_the_lists(text: &str) -> bool {
     if first_launch && field(text, "mode").is_none() {
         return false;
     }
-    LISTS
+    let lists = if write && WRITE_LISTS.iter().any(|(of, _, _)| *of == kind) {
+        WRITE_LISTS
+    } else {
+        LISTS
+    };
+    lists
         .iter()
         .filter(|(of, _, _)| *of == kind)
         .all(|(_, key, values)| match field(text, key) {
@@ -1240,7 +1288,7 @@ mod tests {
             "session.opening s1 instance=1 mode=agent",
             "session.opening s1 instance=2",
         ] {
-            assert!(on_the_lists(good), "{good}");
+            assert!(on_the_lists(good, false), "{good}");
         }
         for wrong in [
             "op.cancelled c1 reason=turn_cancelled cause=deadline",
@@ -1256,7 +1304,35 @@ mod tests {
             "session.unavailable s1 reason=storage",
             "session.vanished s1",
         ] {
-            assert!(!on_the_lists(wrong), "{wrong}");
+            assert!(!on_the_lists(wrong, false), "{wrong}");
+        }
+    }
+
+    /// Section 3.12 gives some values to kind R only.
+    #[test]
+    fn a_writes_values_are_its_own() {
+        for text in [
+            "op.denied w1 reason=credential_expired",
+            "op.cancelled w1 reason=client_gone",
+            "op.cancelled w1 reason=authority_changed",
+            "op.cancelled w1 reason=not_sent cause=client_gone",
+            "op.cancelled w1 reason=not_sent cause=binding_mismatch",
+            "op.cancelled w1 reason=not_sent cause=out_of_scope",
+            "op.cancelled w1 reason=not_sent cause=credential_expired",
+            "op.outcome_unknown w1 reason=kernel_restart scope=remote",
+        ] {
+            assert!(on_the_lists(text, true), "{text}");
+            assert!(!on_the_lists(text, false), "{text}");
+        }
+        for text in [
+            "op.denied c1 reason=provider_unavailable",
+            "op.cancelled c1 reason=turn_ended",
+            "op.cancelled c1 reason=withdrawn",
+            "op.cancelled c1 reason=not_sent cause=deadline",
+            "op.outcome_unknown c1 reason=kernel_restart scope=local",
+        ] {
+            assert!(!on_the_lists(text, true), "{text}");
+            assert!(on_the_lists(text, false), "{text}");
         }
     }
 }

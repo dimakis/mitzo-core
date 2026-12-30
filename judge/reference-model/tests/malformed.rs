@@ -587,6 +587,60 @@ fn a_relays_write_is_checked() {
     }
 }
 
+/// The relay speaks of the writes it holds, and says that it did not send one
+/// only when it was released.
+#[test]
+fn a_relays_report_is_about_a_write_it_holds() {
+    let mut adapter = ModelAdapter::new();
+    let start = "mode = \"auto\"\ngrant = { app = \"write\" }";
+    step(&mut adapter, "start", start).expect("the session starts");
+    step(
+        &mut adapter,
+        "harness.report",
+        "call = \"c1\"\ntool = \"Read\"",
+    )
+    .expect("a tool call");
+    refused(
+        step(&mut adapter, "relay.reading", "session = \"s9\""),
+        "no session 's9'",
+    );
+    for call in ["c1", "w9"] {
+        let named = format!("call = \"{call}\"");
+        refused(
+            step(&mut adapter, "relay.client_gone", &named),
+            "no write the relay holds",
+        );
+        let named = format!("{named}\ncause = \"client_gone\"");
+        refused(
+            step(&mut adapter, "relay.not_sent", &named),
+            "no write the relay holds",
+        );
+    }
+    let gone = "call = \"w1\"\ncause = \"client_gone\"";
+    let push = "call = \"w1\"\npush = [\"create refs/heads/a\"]";
+    step(&mut adapter, "relay.reading", "reading = false").expect("it stops reading");
+    step(&mut adapter, "relay.write", push).expect("the write is held");
+    // Its release has not left the gate.
+    refused(
+        step(&mut adapter, "relay.not_sent", gone),
+        "not a released write",
+    );
+    step(&mut adapter, "relay.reading", "reading = true").expect("it reads");
+    for (input, why) in [
+        ("call = \"w1\"", "needs input 'cause'"),
+        ("call = \"w1\"\ncause = \"withdrawn\"", "the cause is"),
+        ("call = \"w1\"\ncause = \"gate_closed\"", "is reserved"),
+    ] {
+        refused(step(&mut adapter, "relay.not_sent", input), why);
+    }
+    step(&mut adapter, "relay.not_sent", gone).expect("the relay discarded it");
+    // It has ended.
+    refused(
+        step(&mut adapter, "relay.not_sent", gone),
+        "not a released write",
+    );
+}
+
 /// The configuration names check records, and a grant is the owner's.
 #[test]
 fn a_network_grant_is_the_owners() {

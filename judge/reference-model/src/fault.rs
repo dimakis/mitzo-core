@@ -722,4 +722,58 @@ faults! {
     AuthorIgnored,
     /// POL-override: an override may name a class of the relay's writes.
     OverrideNamesWriteClass,
+    /// W2: a write is released while its approval still waits.
+    WriteReleasedWhileAsked,
+    /// W2: the relay is not told that the owner rejected a write.
+    RejectedWriteNotRefused,
+    /// BIND: a release carries the digest of the write held last, not of the
+    /// one it names.
+    ReleaseCarriesOtherDigest,
+    /// BIND-kernel: a write is dispatched on an expired credential.
+    DispatchIgnoresCredential,
+    /// BIND-kernel: at dispatch a credential counts until its very expiry.
+    DispatchJudgesCredentialLate,
+    /// BIND-kernel: an expired credential is recorded as `stale_authority`.
+    ExpiredCredentialIsStale,
+    /// BIND-kernel and row 7: an approval that fails revalidation releases
+    /// the recovery hold it showed.
+    DeniedApprovalReleasesHold,
+    /// W2a: a stop calls a write unknown whose release never left the gate.
+    QueuedReleaseUnknownAtStop,
+    /// W2a: a queued release stays queued when its client goes away.
+    QueuedReleaseOutlivesItsClient,
+    /// W2a: the write is cancelled with its client, and its queued release
+    /// still leaves.
+    ReleaseLeavesAfterClientGone,
+    /// W2b: a change of mode leaves the writes that wait for the owner.
+    ModeChangeKeepsWrite,
+    /// W2b: a change of the overrides leaves them.
+    OverrideChangeKeepsWrite,
+    /// W2b: a change leaves a write that the new policy would ask about too.
+    AuthorityChangeKeepsWriteThatAsks,
+    /// W2b: a change ends the tool calls that wait for the owner as well.
+    AuthorityChangeEndsTools,
+    /// W2b: the writes end in a step of their own, after the change.
+    AuthorityChangeInTwoSteps,
+    /// W2b: a change ends the writes of every session.
+    AuthorityChangeReachesEverySession,
+    /// W2b: a change takes back a release that is still queued.
+    AuthorityChangeTakesReleaseBack,
+    /// W2b: a change to what is already in force ends them too.
+    NoEffectChangeEndsWrite,
+    /// W2b: a revocation ends them as a change of authority, not as a stop.
+    RevocationIsAuthorityChange,
+    /// W3: a write goes on waiting for the owner when its client has gone.
+    WriteOutlivesItsClient,
+    /// W3: a client that has gone is recorded as a withdrawal.
+    LostClientIsWithdrawal,
+    /// W4: a client that goes away after the release left makes the write
+    /// not sent, though the relay has not said so.
+    LostClientIsNotSent,
+    /// W4: a write the relay did not send is called unknown.
+    NotSentIsUnknown,
+    /// W4: every cause is recorded as the client's going away.
+    NotSentNamesOneCause,
+    /// W4: a write the relay did not send is released again.
+    NotSentIsReleasedAgain,
 }

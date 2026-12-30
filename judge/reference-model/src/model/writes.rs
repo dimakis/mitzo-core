@@ -3,11 +3,12 @@
 //! The relay has parsed a request, and the model says what becomes of it: a
 //! refusal by the write grammars (section 4.7.2), a refusal by row W1a, or
 //! an operation of one of the seven classes (row W1), which the rows of
-//! section 3.2 then decide.
+//! section 3.2 then decide (row W2). Until the relay has begun to send it, a
+//! write can still end as not sent: rows W2a, W2b, W3 and W4.
 
 use std::collections::BTreeMap;
 
-use super::{Effect, Mode, Model, Op, OpState, Policy, SessionState};
+use super::{ActionKind, Dest, Effect, Mode, Model, Op, OpState, Policy, SessionState};
 use crate::config::{CheckRecord, Class, Kind, WriteClass};
 use crate::fault::Fault;
 
@@ -219,12 +220,55 @@ pub struct Request {
     pub write: Write,
 }
 
+/// Why the relay did not send a write that was released to it (row W4). The
+/// closed gate, the fifth cause, goes with a stop (README, reserved).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotSent {
+    /// Its client went away before the relay began.
+    ClientGone,
+    /// What the relay holds is not what the release names (`BIND-relay`).
+    BindingMismatch,
+    /// It has no write token for the bound repository.
+    OutOfScope,
+    /// That token has expired.
+    CredentialExpired,
+}
+
+impl NotSent {
+    /// Parse a scenario's cause.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "client_gone" => Some(Self::ClientGone),
+            "binding_mismatch" => Some(Self::BindingMismatch),
+            "out_of_scope" => Some(Self::OutOfScope),
+            "credential_expired" => Some(Self::CredentialExpired),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::ClientGone => "client_gone",
+            Self::BindingMismatch => "binding_mismatch",
+            Self::OutOfScope => "out_of_scope",
+            Self::CredentialExpired => "credential_expired",
+        }
+    }
+}
+
 /// What an operation of kind R keeps beside what every operation has.
 #[derive(Debug, Clone)]
 pub(super) struct Held {
+    /// The repository it is for.
+    repository: String,
     /// The body's length in bytes.
     size: u64,
     proposed_at: u64,
+    /// The policy revision in force then, which an approval binds (section
+    /// 4.7.3).
+    policy_revision: u64,
+    /// The relay has reported its client gone.
+    client_gone: bool,
     /// The turn that was running: information only (section 4.7.1).
     pub(super) turn: Option<String>,
 }
@@ -402,6 +446,7 @@ impl Model {
     ) -> Result<(), &'static str> {
         let sess = self.session(s).ok_or("gate_closed")?;
         let current = sess.instance;
+        let policy_revision = sess.policy_revision;
         let open = sess.state == SessionState::Open && sess.gate_open;
         let of_this_launch =
             instance.is_none_or(|n| n == current) || self.has(Fault::WriteFromAnyLaunch);
@@ -421,8 +466,11 @@ impl Model {
         let op = self.ops.len();
         self.ops.push(Op {
             held_write: Some(Held {
+                repository: request.repository.clone(),
                 size: request.size,
                 proposed_at: self.now,
+                policy_revision,
+                client_gone: false,
                 turn: running.clone(),
             }),
             ..Op::new(s, current, call, Kind::R, Class::Write(class), self.epoch)
@@ -462,6 +510,200 @@ impl Model {
         }
         self.begin(op, record);
         Ok(())
+    }
+
+    // ----- its release, and its end before it is sent ----------------------
+
+    /// Row W2: the release names the write and carries the digest of its wire
+    /// binding, as the relay reported it and `op.proposed` holds it.
+    pub(super) fn release_write(&mut self, op: usize) {
+        let newest = self
+            .ops
+            .iter()
+            .rposition(|o| o.held_write.is_some() && o.session == self.ops[op].session);
+        let binding = if newest != Some(op) && self.has(Fault::ReleaseCarriesOtherDigest) {
+            "other"
+        } else {
+            "same"
+        };
+        let (s, call) = (self.ops[op].session.clone(), self.ops[op].call.clone());
+        self.enqueue(
+            &s,
+            Dest::Relay,
+            format!("relay release {call} binding={binding}"),
+            Some(op),
+            ActionKind::Release,
+        );
+    }
+
+    /// The items of check one (`BIND-kernel`) that the rows of other kinds do
+    /// not have, but for the credential (item 6): the client is still there
+    /// (item 2), and the kernel's own records still say what they said at W1
+    /// (items 3 and 7).
+    pub(super) fn write_stands(&self, op: usize) -> bool {
+        let there = |held: &Held| !held.client_gone;
+        self.ops[op].held_write.as_ref().is_some_and(there) && !self.contradicts_itself(op)
+    }
+
+    /// Items 3 and 7: the policy revision is not the one recorded at W1, or
+    /// the target repository is not in the grant. Row W2b and W1's guard rule
+    /// both out, so either is the kernel's own fault.
+    fn contradicts_itself(&self, op: usize) -> bool {
+        let o = &self.ops[op];
+        o.held_write.as_ref().is_some_and(|held| {
+            held.policy_revision != self.sessions[&o.session].policy_revision
+                || !self.in_scope(&o.session, &held.repository)
+        })
+    }
+
+    /// A write that check one refused for such a fault is also counted as an
+    /// invariant violation, for the kernel's diagnostics.
+    pub(super) fn count_contradiction(&mut self, op: usize) {
+        if self.contradicts_itself(op) {
+            self.count("invariant_violation");
+        }
+    }
+
+    /// Item 6 of check one.
+    pub(super) fn credential_expired_at_dispatch(&self, s: &str) -> bool {
+        let late = self.has(Fault::DispatchJudgesCredentialLate);
+        self.credential_expired(s)
+            && !self.has(Fault::DispatchIgnoresCredential)
+            && !(late
+                && self.sessions[s]
+                    .credential_due
+                    .is_some_and(|due| self.now < due))
+    }
+
+    /// A change of the session's policy revision, by a command that makes
+    /// one. Row W2b: the writes not yet dispatched end in the same step.
+    /// `keeps` is the planted bug that leaves them.
+    pub(super) fn change_authority(&mut self, s: &str, record: String, keeps: Fault) {
+        let everywhere = self.has(Fault::AuthorityChangeReachesEverySession);
+        let tools = self.has(Fault::AuthorityChangeEndsTools);
+        let mut step = Vec::new();
+        if !record.is_empty() {
+            step.push(record);
+        }
+        if self.has(Fault::AuthorityChangeInTwoSteps) {
+            self.commit(std::mem::take(&mut step));
+        }
+        let mut ended = Vec::new();
+        for op in 0..self.ops.len() {
+            let o = &self.ops[op];
+            if !(everywhere || o.session == s) || !(tools || o.held_write.is_some()) {
+                continue;
+            }
+            let reason = match o.state {
+                OpState::Proposed | OpState::Awaiting => "authority_changed",
+                OpState::Dispatching
+                    if self.has(Fault::AuthorityChangeTakesReleaseBack) && self.queued(op) =>
+                {
+                    "not_sent cause=gate_closed"
+                }
+                _ => continue,
+            };
+            let asks = self.has(Fault::AuthorityChangeKeepsWriteThatAsks)
+                && self.policy(op) == Policy::Ask;
+            if self.has(keeps) || asks {
+                continue;
+            }
+            step.push(format!("op.cancelled {} reason={reason}", o.call));
+            self.take_back(op);
+            self.ops[op].state = OpState::Cancelled;
+            ended.push(op);
+        }
+        if step.is_empty() {
+            return;
+        }
+        let pos = self.commit(step);
+        for op in ended {
+            self.ops[op].pos = pos;
+            self.answer_refused(op, "authority_changed");
+        }
+    }
+
+    /// The relay reports that a write's client has gone away: row W3 before
+    /// the dispatch, and row W2a while the release is still queued. Of a
+    /// release that has left, only the relay knows what became of it, and
+    /// this report does not say (section 4.7.1, "Where an R action counts as
+    /// sent"), so nothing changes until it reports that.
+    pub fn client_gone(&mut self, call: &str) -> Effect {
+        self.call(|m| {
+            let op = m.find_op(call).expect("the adapter names known writes");
+            let queued = m.queued(op);
+            if let Some(held) = &mut m.ops[op].held_write {
+                held.client_gone = true;
+            }
+            let how = match m.ops[op].state {
+                OpState::Proposed | OpState::Awaiting if m.has(Fault::WriteOutlivesItsClient) => {
+                    return None;
+                }
+                OpState::Proposed | OpState::Awaiting if m.has(Fault::LostClientIsWithdrawal) => {
+                    "withdrawn"
+                }
+                OpState::Proposed | OpState::Awaiting => "client_gone",
+                OpState::Dispatching if queued && m.has(Fault::QueuedReleaseOutlivesItsClient) => {
+                    return None;
+                }
+                OpState::Dispatching if queued => {
+                    if !m.has(Fault::ReleaseLeavesAfterClientGone) {
+                        m.take_back(op);
+                    }
+                    "not_sent cause=client_gone"
+                }
+                OpState::Dispatching if m.has(Fault::LostClientIsNotSent) => {
+                    "not_sent cause=client_gone"
+                }
+                _ => return None,
+            };
+            // The relay knows its client is gone: there is nothing to tell it.
+            let pos = m.commit(vec![format!("op.cancelled {call} reason={how}")]);
+            m.set_state(op, OpState::Cancelled, pos);
+            None
+        })
+    }
+
+    /// Whether the write was released to the relay and has no outcome yet,
+    /// for the adapter: only then can the relay say that it did not send it.
+    pub fn is_released(&self, call: &str) -> bool {
+        self.find_op(call).is_some_and(|op| {
+            let o = &self.ops[op];
+            o.held_write.is_some() && o.state == OpState::Dispatching && o.sent
+        })
+    }
+
+    /// Row W4: the relay reports that it did not send a released write.
+    pub fn not_sent(&mut self, call: &str, cause: NotSent) -> Effect {
+        self.call(|m| {
+            if !m.is_released(call) {
+                // What was due came first, and ended it (README, reserved).
+                return None;
+            }
+            let op = m.find_op(call).expect("it is released");
+            let cause = if m.has(Fault::NotSentNamesOneCause) {
+                NotSent::ClientGone
+            } else {
+                cause
+            };
+            let (record, state) = if m.has(Fault::NotSentIsUnknown) {
+                (
+                    format!("op.outcome_unknown {call} reason=relay_no_answer scope=remote"),
+                    OpState::Unknown,
+                )
+            } else {
+                (
+                    format!("op.cancelled {call} reason=not_sent cause={}", cause.name()),
+                    OpState::Cancelled,
+                )
+            };
+            let pos = m.commit(vec![record]);
+            m.set_state(op, state, pos);
+            if m.has(Fault::NotSentIsReleasedAgain) {
+                m.release_write(op);
+            }
+            None
+        })
     }
 
     /// What the canonical operation says of the write (section 4.7.3), as
@@ -548,5 +790,72 @@ impl Model {
             Some(Permission::Read) => self.has(Fault::ReadGrantWrites),
             None => self.has(Fault::WriteOutsideGrant),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::super::Caller;
+    use super::*;
+    use crate::config::Config;
+
+    /// A session in Agent mode with one write that waits for the owner.
+    fn asked() -> Model {
+        let mut model = Model::new(Config::default(), BTreeSet::new());
+        let grant = Grant::from([("app".to_owned(), Permission::Write)]);
+        let owner = Caller::Owner;
+        model.open("s1", Mode::Agent, &[], &[], &owner, None, "", None, &grant);
+        model.launch("s1", true);
+        let request = Request {
+            repository: "app".to_owned(),
+            size: 1,
+            write: Write::Push(vec![
+                RefCommand::parse("create refs/heads/topic").expect("a command"),
+            ]),
+        };
+        let held = model.relay_write("s1", None, "w1", &request);
+        assert_eq!(held.reply.as_deref(), Some("held"));
+        assert_eq!(model.op_state("w1"), Some(OpState::Awaiting));
+        model
+    }
+
+    /// The owner approves, check one fails, and the violation is counted
+    /// `violations` times.
+    fn denied(mut model: Model, violations: u64) {
+        let answer = model.answer("w1", true, None);
+        assert_eq!(answer.reply.as_deref(), Some("ok"));
+        assert_eq!(answer.sent, ["relay refuse w1 stale_authority"]);
+        assert_eq!(model.op_state("w1"), Some(OpState::Denied));
+        assert_eq!(model.counter("invariant_violation"), violations);
+    }
+
+    /// Check one (`BIND-kernel`), items 2, 3 and 7. In a correct kernel rows
+    /// W2b and W3 and row W1's guard come first, so no scenario can show
+    /// these; the test puts the model's records at odds by hand.
+    #[test]
+    fn check_one_fails_closed_on_what_no_scenario_can_reach() {
+        let mut model = asked();
+        let approved = model.clone().answer("w1", true, None);
+        assert_eq!(approved.sent, ["relay release w1 binding=same"]);
+
+        model.sess("s1").policy_revision += 1;
+        denied(model, 1);
+
+        let mut model = asked();
+        let read = Permission::Read;
+        model.sess("s1").grant.insert("app".to_owned(), read);
+        denied(model, 1);
+
+        let mut model = asked();
+        model.sess("s1").grant.clear();
+        denied(model, 1);
+
+        // A client that has gone is no contradiction.
+        let mut model = asked();
+        let write = model.ops[0].held_write.as_mut().expect("a write");
+        write.client_gone = true;
+        denied(model, 0);
     }
 }

@@ -16,8 +16,9 @@ use toml::{Table, Value};
 use crate::config::Config;
 use crate::fault::Fault;
 use crate::model::{
-    After, ApiWrite, Caller, Effect, Envelope, GROUPS, Grant, Mode, Model, Page, Permission, Query,
-    RefCommand, Request, Sender, Standing, StartChoice, StartKind, Via, Write, WriteFault,
+    After, ApiWrite, Caller, Effect, Envelope, GROUPS, Grant, Mode, Model, NotSent, Page,
+    Permission, Query, RefCommand, Request, Sender, Standing, StartChoice, StartKind, Via, Write,
+    WriteFault,
 };
 use crate::reserve::{Sizes, Space};
 
@@ -906,6 +907,15 @@ impl ModelAdapter {
         Ok(one("events", strings(events)))
     }
 
+    /// The write of the relay's that a step names in `call`.
+    fn held_write(&mut self, step: &Step) -> Result<String, AdapterError> {
+        let call = text(step, "call", None)?.to_owned();
+        if !self.model().is_write(&call) {
+            return Err(bad(step, &format!("'{call}' is no write the relay holds")));
+        }
+        Ok(call)
+    }
+
     /// The label of a subscription the scenario made.
     fn subscription(&mut self, step: &Step) -> Result<String, AdapterError> {
         let label = text(step, "subscription", None)?.to_owned();
@@ -1179,6 +1189,43 @@ impl Adapter for ModelAdapter {
                     return Err(bad(step, &format!("call label '{call}' is already in use")));
                 }
                 self.model().relay_write(&s, instance, &call, &request)
+            }
+            "relay.reading" => {
+                if !self.model().knows_session(&s) {
+                    return Err(bad(step, &format!("there is no session '{s}'")));
+                }
+                let reading = flag(step, "reading", true)?;
+                self.model().relay_reading(&s, reading)
+            }
+            "relay.client_gone" => {
+                let call = self.held_write(step)?;
+                self.model().client_gone(&call)
+            }
+            "relay.not_sent" => {
+                let call = self.held_write(step)?;
+                let cause = match text(step, "cause", None)? {
+                    "gate_closed" => {
+                        return Err(bad(
+                            step,
+                            "the relay's gate closes only when the session stops, and what a \
+                             stop makes of a released write is reserved",
+                        ));
+                    }
+                    cause => NotSent::parse(cause).ok_or_else(|| {
+                        bad(
+                            step,
+                            "the cause is client_gone, binding_mismatch, out_of_scope or \
+                             credential_expired",
+                        )
+                    })?,
+                };
+                if !self.model().is_released(&call) {
+                    return Err(bad(
+                        step,
+                        &format!("'{call}' is not a released write with no outcome"),
+                    ));
+                }
+                self.model().not_sent(&call, cause)
             }
             "turn.cancel" => {
                 let turn = text(step, "turn", None)?.to_owned();
@@ -1522,6 +1569,13 @@ impl Adapter for ModelAdapter {
                 "nothing paid for: {}",
                 model.unpaid().join("; ")
             )));
+        }
+        // Check one finds the kernel at odds with its own records (section
+        // 4.7.3, items 3 and 7): never in a correct one.
+        if self.faults.is_empty() && model.counter("invariant_violation") > 0 {
+            return Err(AdapterError::Failed(
+                "the kernel contradicted its own records".to_owned(),
+            ));
         }
         let outside = model.outside_lists();
         if self.faults.is_empty() && !outside.is_empty() {

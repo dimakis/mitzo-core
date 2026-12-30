@@ -1,0 +1,63 @@
+format = 1
+id = "w2-owner-answers-a-write"
+row = "W2"
+title = "A held write is released when the owner approves it, and refused when the owner rejects it"
+
+[[step]]
+action = "start"
+input = { mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "approval.approve"
+input = { call = "w1", other_approval = true }
+expect = { reply = "stale" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "approval.approve"
+input = { call = "w1" }
+expect = { reply = "ok", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.dispatching w1"],
+] }
+
+# The answer was used.
+[[step]]
+action = "approval.approve"
+input = { call = "w1" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "approval.reject"
+input = { call = "w2" }
+expect = { reply = "ok", sent = ["relay refuse w2 approver"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.denied w2 reason=approver"],
+] }
+
+[[step]]
+action = "approval.approve"
+input = { call = "w2" }
+expect = { reply = "stale" }
