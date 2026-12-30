@@ -252,7 +252,7 @@ fn main() -> ExitCode {
     if let Err(e) = std::fs::create_dir_all(&work) {
         return usage(&format!("work directory: {e}"));
     }
-    let checks = match mitzo_admission::plan(&args.suites, &args.only) {
+    let checks = match mitzo_admission::plan(harness.as_ref(), &args.suites, &args.only) {
         Ok(c) => c,
         Err(e) => return usage(&e),
     };
@@ -277,7 +277,7 @@ fn main() -> ExitCode {
     let capabilities = fx.harness.descriptor().capabilities;
     let basis = Basis {
         under_profile: matches!(isolation, Isolation::Profile { .. }),
-        required: mitzo_admission::required_checks(),
+        required: mitzo_admission::required_checks(fx.harness.as_ref()),
         capabilities,
     };
     let verdict = run_verdict(&results, &basis);

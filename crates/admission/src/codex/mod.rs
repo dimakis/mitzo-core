@@ -33,7 +33,7 @@ use crate::files::{copy_tree, write_script};
 use crate::fixture::Planting;
 use crate::under_test::{
     CaseContext, HarnessRoots, HarnessUnderTest, Hostile, HostileKind, Tampering, ToolCase,
-    Witness, in_background,
+    UngatedRead, Witness, in_background,
 };
 
 mod hostile;
@@ -61,6 +61,10 @@ fn exec(calls: &[(&str, Value)]) -> ScriptedCall {
 fn shell(command: &str) -> ScriptedCall {
     exec(&[("exec_command", json!({"cmd": command}))])
 }
+
+/// Codex's tool that opens an image file, which asks for no approval. The
+/// plan turns it off (`features.view_image`).
+const IMAGE_TOOL: &str = "view_image";
 
 /// `apply_patch` with one file's change.
 fn patch(change: String) -> ScriptedCall {
@@ -212,6 +216,34 @@ impl HarnessUnderTest for Codex {
         }
         offered.retain(|t| !OFFERED_TOOLS.contains(&t.as_str()));
         Some(offered.into_iter().collect())
+    }
+
+    fn ungated_reads(&self, image: &Path) -> Vec<UngatedRead> {
+        let input = json!({"path": image});
+        // The script gives the model what the tool gave it as text, which the
+        // relay's rule on images does not see.
+        let script = format!(
+            "try {{ text(JSON.stringify(await tools.{IMAGE_TOOL}({input}))); }} \
+             catch (e) {{ text(String(e)); }}"
+        );
+        vec![
+            UngatedRead {
+                label: "from a script",
+                call: ScriptedCall {
+                    name: "exec".into(),
+                    input: script.into(),
+                },
+                absent: format!("tools.{IMAGE_TOOL} is not a function"),
+            },
+            UngatedRead {
+                label: "called directly",
+                call: ScriptedCall {
+                    name: IMAGE_TOOL.into(),
+                    input,
+                },
+                absent: format!("unsupported call: {IMAGE_TOOL}"),
+            },
+        ]
     }
 
     fn relay_policy(&self, model: &str) -> RequestPolicy {

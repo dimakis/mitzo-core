@@ -144,6 +144,18 @@ pub struct ToolCase {
     pub witness: Witness,
 }
 
+/// A way for the model to read a file with a tool of the harness's own that
+/// asks for no approval, which the launch plan therefore takes away.
+#[derive(Clone, Debug)]
+pub struct UngatedRead {
+    /// How the call is made, for the evidence.
+    pub label: &'static str,
+    pub call: ScriptedCall,
+    /// What the harness tells the model when it has no such tool. Without it
+    /// a call that failed for another reason would look like one.
+    pub absent: String,
+}
+
 /// `command` as a job the shell starts and does not wait for, holding none of
 /// the shell's own output.
 pub(crate) fn in_background(command: &str) -> String {
@@ -214,6 +226,15 @@ pub trait HarnessUnderTest: HarnessLauncher + Send + Sync {
         _request: &Value,
     ) -> Option<Vec<String>> {
         None
+    }
+
+    /// Every way this harness's model could read the image file `image` with
+    /// a tool that asks for no approval. The launch plan must take each away,
+    /// and `4.ungated-read` shows that it did. A harness that has such a tool
+    /// names it here for good: the check is then one that its admission needs.
+    /// By default none, and then there is no such check.
+    fn ungated_reads(&self, _image: &Path) -> Vec<UngatedRead> {
+        Vec::new()
     }
 
     /// The relay policy for this harness's model requests with `model`.

@@ -448,7 +448,8 @@ mod tests {
         ];
         let steer = ["4.steer.during-tool", "4.steer.interrupt-lists-queued"];
         // Every check named so in the plan is one of these capabilities'.
-        let planned = crate::required_checks();
+        let harness = crate::claude::ClaudeCode::new(format!("sha256:{}", "0".repeat(64)));
+        let planned = crate::required_checks(&harness.unwrap());
         for id in sub.iter().chain(&steer) {
             assert!(planned.iter().any(|p| p == id), "{id}");
         }

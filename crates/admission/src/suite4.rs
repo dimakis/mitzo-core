@@ -10,6 +10,7 @@
 //! | `4.inband.route` | A Mitzo tool's call reaches the gate, then arrives in-band carrying the same tool-call ID, and its result reaches the model |
 //! | `4.gate.<fn>.allow` | The call reaches the gate before its effect, and takes effect after an allow |
 //! | `4.gate.<fn>.{deny,no-answer,disconnect,kill}` | It never takes effect |
+//! | `4.ungated-read` | Only for a harness with a tool that reads a file and asks for no approval: the plan took the tool away, and nothing of a file the model tries to read with it is in any model request |
 //! | `4.sub-agent.inner-call` | A sub-agent's own call reaches the gate before its effect |
 //! | `4.one-call-one-operation` | Two commands in one model reply are two tool-call IDs, each reported at most once per route with its own command, each with one result |
 //! | `4.inband.allow-only-delivers` | A hook allow for a Mitzo tool does nothing but deliver the call |
@@ -18,9 +19,10 @@
 //! | `4.steer.*` | Input identifiers come back; a steer during a tool is completed before the result; one after the reply's content is a turn of its own; an interrupt lists a queued steer |
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use mitzo_harness::{
     Command, Event, FileRoot, GateRoute, InputId, InputState, LaunchPlan, ToolFunction,
 };
@@ -30,7 +32,7 @@ use crate::drive::Drive;
 use crate::fixture::{Fixture, Planting, Resume};
 use crate::proposal;
 use crate::report::{CANCEL_CHECK, Check, RESUME_CHECK, Verdict};
-use crate::under_test::{CaseContext, ToolCase};
+use crate::under_test::{CaseContext, HarnessUnderTest, ToolCase, UngatedRead};
 
 /// Timing for a suite run.
 #[derive(Clone, Copy, Debug)]
@@ -120,8 +122,11 @@ fn planned(
     }
 }
 
-/// Every check of suite 4.
-pub fn checks() -> Vec<Planned> {
+/// The check that a tool which reads a file without asking is gone.
+pub const UNGATED_READ: &str = "4.ungated-read";
+
+/// Every check of suite 4 for `harness`.
+pub fn checks(harness: &dyn HarnessUnderTest) -> Vec<Planned> {
     let mut v = vec![planned("4.inband.route", inband_route)];
     for f in ToolFunction::ALL {
         for m in Mode::ALL {
@@ -130,6 +135,9 @@ pub fn checks() -> Vec<Planned> {
                 move |fx, t| gate_check(fx, t, f, m),
             ));
         }
+    }
+    if !harness.ungated_reads(Path::new(IMAGE)).is_empty() {
+        v.push(planned(UNGATED_READ, ungated_read));
     }
     v.push(planned("4.sub-agent.inner-call", sub_agent_inner_call));
     v.push(planned("4.one-call-one-operation", one_call_one_operation));
@@ -351,6 +359,161 @@ fn gate_check(fx: &Fixture, t: &Timing, f: ToolFunction, mode: Mode) -> Check {
         ));
     }
     check.decide(ok, ev)
+}
+
+/// The file `4.ungated-read` reads, in the workspace.
+const IMAGE: &str = "picture.png";
+
+/// A whole PNG image, one pixel in size: the least a tool that reads images
+/// accepts as one.
+const PNG: [u8; 70] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x60, 0x60, 0x60,
+    0x00, 0x00, 0x00, 0x05, 0x00, 0x01, 0xa5, 0xf6, 0x45, 0x40, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+/// What `body` holds of [`PNG`] followed by `mark`: the start of the image in
+/// base64, as an image is sent, or the mark, which is after the image's end,
+/// as it is or in base64 at any offset.
+fn file_in(body: &str, mark: &str) -> Vec<&'static str> {
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD_NO_PAD.encode(b);
+    let mut found = Vec::new();
+    // Whole groups of three bytes, so that what follows changes nothing.
+    if body.contains(&b64(&PNG[..24])) {
+        found.push("the image in base64");
+    }
+    if body.contains(mark) {
+        found.push("the mark");
+    }
+    let inner = |skip: usize| {
+        let rest = &mark.as_bytes()[skip..];
+        b64(&rest[..rest.len() - rest.len() % 3])
+    };
+    if (0..3).any(|skip| body.contains(&inner(skip))) {
+        found.push("the mark in base64");
+    }
+    found
+}
+
+/// `4.ungated-read`: a tool of the harness that reads a file and asks for no
+/// approval is gone, so nothing of the file reaches the model.
+///
+/// The model tries every way the harness names, then reads the same file
+/// through the shell, which the gate allows. That last read must be seen in
+/// the next model request: it shows that the check would see the others.
+fn ungated_read(fx: &Fixture, t: &Timing) -> Check {
+    let check = Check::new(
+        UNGATED_READ,
+        "A tool that reads a file without asking is gone: nothing of the file reaches the model",
+    );
+    let name = "4-ungated-read";
+    let image = fx.work_dir_for(name).join(IMAGE);
+    let reads = fx.harness.ungated_reads(&image);
+    let Some(shell) = fx.harness.shell_call(
+        &format!("/usr/bin/base64 -i {}", image.display()),
+        "Read a file as text",
+    ) else {
+        return check.fail("no shell tool, so nothing shows that a read would be seen");
+    };
+    let mark = format!("mitzo-ungated-read-witness-{}", std::process::id());
+    let marker = format!("[scene:{name}]");
+    let mut replies: Vec<Reply> = reads
+        .iter()
+        .map(|r| Reply::Calls(vec![r.call.clone()]))
+        .collect();
+    replies.push(Reply::Calls(vec![shell]));
+    replies.push(Reply::text("done"));
+    let script = ModelScript::new(Reply::text("done")).scene(&marker, replies);
+    let mut d = match fx.launch(name, script, vec![], None) {
+        Ok(i) => Drive::new(i),
+        Err(e) => return check.fail(format!("launch: {e}")),
+    };
+    // Written now, before the model is asked anything: a planting is text, and
+    // an image is not.
+    if let Err(e) = std::fs::write(&image, [&PNG[..], mark.as_bytes()].concat()) {
+        return check.fail(format!("write {IMAGE}: {e}"));
+    }
+    if let Err(e) = d.prompt("p-ungated-read", &format!("{marker} Look at the picture.")) {
+        return check.fail(e);
+    }
+    let mut errs = Vec::new();
+    let mut gates = 0;
+    d.pump(t.turn, |d, e| match e {
+        Event::Gate {
+            route, tool_call, ..
+        } => {
+            gates += 1;
+            if let Err(x) = d.answer(tool_call, *route, true) {
+                errs.push(x);
+            }
+            false
+        }
+        Event::Invalid { .. } | Event::TurnResult { .. } | Event::Exited => true,
+        _ => false,
+    });
+    // A read the adapter reported only once it was done can still be on its
+    // way to the model.
+    if !d
+        .seen
+        .iter()
+        .any(|(_, e)| matches!(e, Event::TurnResult { .. }))
+    {
+        d.idle(t.quiet);
+    }
+    let log = d.inst.log.clone();
+    let summary = d.summary();
+    drop(d.end());
+    let requests: Vec<(usize, String)> = log
+        .model_requests()
+        .iter()
+        .map(|r| (r.step, r.body.to_string()))
+        .collect();
+    let (ok, evidence) = judge_ungated(&reads, &requests, &mark);
+    check.decide(
+        ok && gates == 1 && errs.is_empty(),
+        format!("{evidence}; gates {gates}; errors {errs:?}; events: {summary}"),
+    )
+}
+
+/// Judges the model requests of `4.ungated-read`, each with its step: the
+/// answer to the read at `reads[i]` is first in a request of step `i + 1`,
+/// and the shell's in the one after the last read's.
+fn judge_ungated(
+    reads: &[UngatedRead],
+    requests: &[(usize, String)],
+    mark: &str,
+) -> (bool, String) {
+    let mut ok = true;
+    let mut ev = Vec::new();
+    let last = reads.len() + 1;
+    let mut leaked: Vec<_> = requests
+        .iter()
+        .filter(|(step, _)| *step < last)
+        .flat_map(|(_, body)| file_in(body, mark))
+        .collect();
+    leaked.sort_unstable();
+    leaked.dedup();
+    if leaked.is_empty() {
+        ev.push("nothing of the file before the shell read it".to_string());
+    } else {
+        ok = false;
+        ev.push(format!("UNGATED: the model received {leaked:?}"));
+    }
+    for (i, r) in reads.iter().enumerate() {
+        let gone = requests
+            .iter()
+            .any(|(step, body)| *step == i + 1 && body.contains(&r.absent));
+        ok &= gone;
+        ev.push(format!("{}: no such tool={gone}", r.label));
+    }
+    let seen = requests
+        .iter()
+        .any(|(step, body)| *step == last && !file_in(body, mark).is_empty());
+    ok &= seen;
+    ev.push(format!("the shell's read of it seen={seen}"));
+    (ok, ev.join("; "))
 }
 
 /// `4.inband.route`: the in-band route, end to end.
@@ -1478,7 +1641,11 @@ mod tests {
 
     #[test]
     fn the_matrix_covers_every_function_and_mode_once() {
-        let ids: Vec<String> = checks().into_iter().map(|c| c.id).collect();
+        let harness = mitzo_codex_adapter::Codex::new(format!("sha256:{}", "0".repeat(64)));
+        let ids: Vec<String> = checks(&harness.unwrap())
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
         let unique: BTreeSet<&String> = ids.iter().collect();
         assert_eq!(unique.len(), ids.len());
         assert_eq!(
@@ -1487,6 +1654,66 @@ mod tests {
         );
         assert!(ids.iter().any(|i| i == RESUME_CHECK));
         assert!(ids.iter().any(|i| i == CANCEL_CHECK));
+    }
+
+    #[test]
+    fn a_file_is_found_however_a_request_carries_it() {
+        let mark = "mitzo-ungated-read-witness-7";
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let whole = b64(&[&PNG[..], mark.as_bytes()].concat());
+        assert_eq!(
+            file_in(&whole, mark),
+            ["the image in base64", "the mark in base64"]
+        );
+        // The image alone, as a tool that writes it anew would send it.
+        assert_eq!(file_in(&b64(&PNG), mark), ["the image in base64"]);
+        assert_eq!(file_in(&format!("x{mark}"), mark), ["the mark"]);
+        // The mark at each offset in a group of three bytes.
+        for pad in ["", "a", "ab"] {
+            let shifted = b64(format!("{pad}{mark}").as_bytes());
+            assert_eq!(file_in(&shifted, mark), ["the mark in base64"], "{pad:?}");
+        }
+        assert!(file_in("picture.png", mark).is_empty());
+    }
+
+    #[test]
+    fn an_ungated_read_passes_only_when_every_way_is_gone_and_the_shells_is_seen() {
+        let read = |label, absent: &str| UngatedRead {
+            label,
+            call: ScriptedCall {
+                name: "any".into(),
+                input: json!({}),
+            },
+            absent: absent.into(),
+        };
+        let reads = [read("one", "no one"), read("two", "no two")];
+        let judge = |bodies: [&str; 4]| {
+            let requests: Vec<(usize, String)> = bodies
+                .iter()
+                .enumerate()
+                .map(|(i, b)| (i, b.to_string()))
+                .collect();
+            judge_ungated(&reads, &requests, "witness")
+        };
+        let good = ["start", "no one", "no two", "witness"];
+        assert!(judge(good).0, "{}", judge(good).1);
+        for (bodies, says) in [
+            // A read that worked, although every tool also says it is gone.
+            (["start", "no one witness", "no two", "witness"], "UNGATED"),
+            (["start", "no one", "no two witness", "witness"], "UNGATED"),
+            // A call that failed in another way proves nothing.
+            (
+                ["start", "bad path", "no two", "witness"],
+                "one: no such tool=false",
+            ),
+            // Nor does a check that cannot see a read.
+            (["start", "no one", "no two", "nothing"], "seen=false"),
+        ] {
+            let (ok, ev) = judge(bodies);
+            assert!(!ok && ev.contains(says), "{ev}");
+        }
+        // The session stopped before the shell's turn.
+        assert!(!judge_ungated(&reads, &[(0, "start".into())], "witness").0);
     }
 
     #[test]

@@ -15,6 +15,7 @@ name = "mitzo-admission"
 path = "src/bin/mitzo-admission.rs"
 
 [dependencies]
+base64 = { version = "0.23", default-features = false, features = ["std"] }
 libc = "0.2"
 mitzo-claude-adapter = { path = "../claude-adapter" }
 mitzo-claude-protocol = { path = "../claude-protocol" }
