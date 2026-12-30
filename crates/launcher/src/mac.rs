@@ -1150,7 +1150,9 @@ mod tests {
         };
         let len = |session, port| {
             let p = launch_params(&dirs, SessionId(session), InstanceNo(1), reservation(port));
-            serde_json::to_vec(&p).expect("encodes").len()
+            let named = p.values.iter().map(|(k, v)| k.len() + v.len());
+            let rest = [p.reservation, p.marker_dir].into_iter().flatten();
+            named.sum::<usize>() + rest.map(|v| v.len()).sum::<usize>()
         };
         let largest = len(u64::MAX, u16::MAX);
         for (session, port) in [(1, 1_024), (999, 9_999), (u64::MAX - 1, 49_152)] {
