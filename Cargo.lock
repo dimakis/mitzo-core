@@ -944,6 +944,7 @@ dependencies = [
  "mitzo-journal",
  "mitzo-kernel",
  "mitzo-kerneld",
+ "mitzo-relay-control",
  "rustls",
  "serde",
  "serde_json",

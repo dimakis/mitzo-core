@@ -162,7 +162,9 @@ pub use fold::{Fold, Item, ItemGroup, ItemKind, Resolve};
 /// 4: each chat also carries where its turns start; a format-3 index is
 /// read again from the start, its chats carried over, so that every turn
 /// still in the log is found.
-pub const FORMAT: i32 = 4;
+/// 6: each session also carries its model account; an older index is read
+/// again from the start.
+pub const FORMAT: i32 = 6;
 
 /// The kernel source's code before the index's first read.
 pub const NOT_STARTED: &str = "not_started";

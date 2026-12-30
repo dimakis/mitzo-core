@@ -36,6 +36,12 @@
 //! session launches again or a turn completes, which shows the model
 //! answering.
 //!
+//! A refused model credential names the account the session's launch used,
+//! from `relay.credential_issued`, so that the owner knows where to sign in
+//! again. It is resolved by a new launch: on the same account once he has
+//! signed in again there, or on another account with a fresh context
+//! (application spec, section 4.9).
+//!
 //! An ended session raises only its unknown outcomes: a close does not wait
 //! for a Mitzo tool at its provider (rows 12 and 13), and the owner still
 //! acknowledges it (row 19).
@@ -43,8 +49,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mitzo_client_events::event::{
-    BudgetRefusal, EffectClass, Locality, Mode, OpKind, Outcome, RevokeCause, TurnEndReason,
-    UnavailableReason, UnknownReason, UpstreamRefusal,
+    BudgetRefusal, CredentialProfile, EffectClass, Locality, Mode, OpKind, Outcome, RevokeCause,
+    TurnEndReason, UnavailableReason, UnknownReason, UpstreamRefusal,
 };
 use mitzo_client_events::{
     ApprovalId, Event, LoggedEvent, OperationId, Position, SessionId, TurnId,
@@ -103,6 +109,8 @@ struct SessionFold {
     access: Option<Raised<Access>>,
     budget: Option<u64>,
     spent: u64,
+    /// The model account of its newest launch, by its label.
+    account: Option<String>,
     released: Option<Position>,
     ops: BTreeMap<OperationId, OpFold>,
 }
@@ -119,6 +127,7 @@ impl Default for SessionFold {
             access: None,
             budget: None,
             spent: 0,
+            account: None,
             released: None,
             ops: BTreeMap::new(),
         }
@@ -568,6 +577,11 @@ impl Fold {
                     resets_at: r.resets_at,
                 }));
             }
+            Event::RelayCredentialIssued(c) => {
+                if c.profile == CredentialProfile::Model {
+                    s.account = Some(c.label.clone());
+                }
+            }
             Event::BudgetCount(c) => {
                 s.spent = c.session_count;
                 self.installation.day_count = c.day_count;
@@ -906,15 +920,22 @@ fn session_items(sid: &SessionId, s: &SessionFold, out: &mut Vec<Item>) {
                 )],
             ),
             Access::Upstream { reason, resets_at } => {
-                let restart = command(
-                    json!({"method": "session.restart", "session": session, "expect": expect}),
-                );
-                let resolve = if reason == UpstreamRefusal::LimitReached {
-                    vec![outside("wait_for_reset", resets_at), restart]
-                } else {
-                    vec![restart]
+                let mut resolve = match reason {
+                    UpstreamRefusal::LimitReached => vec![outside("wait_for_reset", resets_at)],
+                    UpstreamRefusal::CredentialRefused | UpstreamRefusal::CredentialExpired => {
+                        vec![outside("sign_in_again", None)]
+                    }
+                    UpstreamRefusal::PermissionRefused => vec![],
                 };
-                (reason.as_str(), json!({"resets_at": resets_at}), resolve)
+                resolve.push(command(
+                    json!({"method": "session.restart", "session": session, "expect": expect}),
+                ));
+                resolve.push(command_needing(
+                    json!({"method": "session.restart", "session": session, "expect": expect, "start": "fresh"}),
+                    &["account"],
+                ));
+                let detail = json!({"resets_at": resets_at, "account": s.account});
+                (reason.as_str(), detail, resolve)
             }
         };
         out.push(item(
