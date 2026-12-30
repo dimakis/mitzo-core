@@ -1709,6 +1709,7 @@ impl<S: Storage> Kernel<S> {
         let label = s.account.clone();
         let model = s.model.clone();
         let write_roots = s.write_roots.clone();
+        let instructions = s.instructions;
         let manifest = self.cfg.manifests.get(&s.harness).cloned();
         let view_kind = self.accounts.get(&label).map(|a| a.kind.clone());
         // Version 1 relays serve one profile, the model account. The
@@ -1781,8 +1782,14 @@ impl<S: Storage> Kernel<S> {
         // (the one write path), and the blocks are dropped here unpassed.
         match self.commit(records, now) {
             Ok(_) => {
-                self.backend
-                    .launch(session, instance, params, &blocks, &write_roots);
+                self.backend.launch(
+                    session,
+                    instance,
+                    params,
+                    &blocks,
+                    &write_roots,
+                    instructions,
+                );
                 Ok(())
             }
             Err(Refusal::StorageFailed) => Err(Refusal::StorageFailed),

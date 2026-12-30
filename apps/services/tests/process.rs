@@ -107,6 +107,16 @@ fn the_serving_process_inherits_no_credential_and_stops_while_starting() {
     assert!(status.success(), "{status}");
 }
 
+/// The installer writes `kerneld.json` from this, so it is JSON and nothing
+/// else.
+#[test]
+fn the_tool_table_is_printed_with_no_configuration() {
+    let printed = Command::new(PROGRAM).arg("tools").output().expect("runs");
+    assert!(printed.status.success(), "{printed:?}");
+    let table: serde_json::Value = serde_json::from_slice(&printed.stdout).expect("JSON");
+    assert_eq!(table, mitzo_services::tools::configured());
+}
+
 /// The mark that stands for a clean start does not excuse an unclean one.
 #[test]
 fn a_marked_start_that_holds_a_credential_is_refused() {
