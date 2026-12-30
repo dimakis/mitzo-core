@@ -377,7 +377,7 @@ list and add none.
 
 | Capability | On means | `claude-code` 2.1.322 can | `codex` 0.171.0 can |
 |---|---|---|---|
-| `steer` | A running turn can be given a further input | Yes [src] | Yes [capture] |
+| `steer` | A running turn can be given a further input | Yes [src] | Codex takes one [capture], but the descriptor says no until suite 4's steering rows pass (section 4.5) |
 | `steer_answered` | Every steer gets exactly one answer, accepted or refused | No | Yes [capture] |
 | `native_resume` | A new instance can resume the harness's own saved state | Yes; not yet run on 2.1.322 | Yes [capture] |
 | `resume_across_accounts` | Native resume still works after the session's account has changed | [NV] | [NV] |
@@ -752,10 +752,20 @@ steer loses that race, and section 3.3's "pending its answer" is the rule
 that fits what Codex does. That is an observation over 40 tries, not a
 proof.
 
+**A steer ends a script's wait** [run]. Codex gives the model its script's
+output so far, says that the script is still running, and hands it the
+steer, whatever time the script was given (section 4.4). So a steer sent
+while a script's command runs leaves that command behind, and one sent
+while an approval waits does the same the moment the approval is given: the
+model can end its turn before there is a result, and the kernel then stops
+the session. A command that the model called itself is not cut short; the
+steer reaches the model after its result.
+
 What is still [NV]: which notifications mark an accepted steer as started
 and as completed, and whether an accepted steer is always consumed before
 its turn ends. Until suite 4's steering rows pass, a Codex manifest
 declares steering off, and the kernel refuses a steer for that session.
+All three fail on 0.171.0, so the descriptor claims no steering.
 The design note already admits a Claude Code manifest with steering off if
 its resume check fails; this is the same switch.
 
