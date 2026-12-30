@@ -67,6 +67,12 @@ action = "session.close"
 input = { old_generation = true }
 expect = { reply = "stale" }
 
+# The only way a revocation can be stale.
+[[step]]
+action = "grant.revoke"
+input = { old_generation = true }
+expect = { reply = "stale" }
+
 [[step]]
 action = "turn.submit"
 input = { session = "s2", turn = "t3", old_generation = true }

@@ -491,6 +491,11 @@ service is cut over to it (section 9, slices 28 to 30).
   names the revision in its answer. It is allowed in every mode.
 - **If no publication can be verified**, opening a session says so, and the
   owner chooses whether to open without it. It is never silently empty.
+- **A chat with a working copy is told to read its repository's
+  `AGENTS.md` and `CLAUDE.md` first**, in one fixed line of its
+  instructions (`crates/kerneld/src/working-copy-instructions.txt`). The
+  model reads the files itself, inside its sandbox: nothing loads them for
+  it, and the application does not read the working copy.
 
 Saving drafts and capturing notes into the knowledge store are writes, are
 not in the prototype, and are named in section 8's order. Where knowledge
@@ -1219,6 +1224,10 @@ the orchestrator. It reads run events from a cursor and sends the owner's
 commands, and keeps no run state. The orchestrator's "needs the owner" items
 appear in Needs you.
 
+Until the orchestrator exists, the tab lists the background runs the kernel
+has: sessions a service writes in and the owner does not
+([mvp.md](mvp.md), line 6.1a, has the rule). They are not in the chat list.
+
 This tab needs nothing from the kernel, so it can be the first part of the
 new application that the owner uses. Where it is built first is a question
 of order, raised by the orchestration proposal's author: its first pipeline
@@ -1266,7 +1275,8 @@ reported it, and where the proposal changes, this section changes with it.
 - **Signing in a personal account works from the phone.** The application
   shows the steps of the kernel's enrolment (started; the link or code the
   owner needs; completed; failed, with a reason) and never holds the
-  secret.
+  secret. *Not built: the kernel has no method for this yet. Until it has
+  one, "sign in again" shows the steps to take at the Mac.*
 - **An API key can be added anywhere, the phone included**, by the
   owner's decision (`docs/harnesses.md`, section 9, item 7). How the
   application handles it is a proposal still to be reviewed
@@ -1297,10 +1307,19 @@ reported it, and where the proposal changes, this section changes with it.
   outcome unknown, so Stop there costs one acknowledgement before the
   next turn. The chat says both where they apply: on the approval card,
   and on Stop.
-- **Usage** is shown from the kernel's budget events: requests today for
-  each account, each session's budget, and the daily cap, which the owner
-  sets, changes or removes here. A spent budget or a refused credential is
-  an item in Needs you with its reason, not a "model error".
+- **Usage** is the kernel's own count, read from its current state: the
+  day's requests and the daily cap, which the owner sets, changes or removes
+  here, and each open session's requests against its budget. A new chat is
+  offered a budget of 1,000 requests (the owner's decision, 2026-12-30). The
+  owner can choose another number when the chat is opened, and change it at
+  any time after: here before it is spent, or in Needs you once it is. The
+  form for a new chat shows the day's count and cap beside the budget. There
+  is no number for each account, because the kernel counts for each session
+  and for the day only (note section 4.3), and a sum made here could differ
+  from what it enforces. A spent budget or a refused credential is an item
+  in Needs you with its reason, not a "model error". A refused credential's
+  item names the account and offers both ways on: sign in again, or continue
+  on another account.
 
 **Parity needs more than version 1 of the kernel carries.** The owner
 decided on 2026-12-14 (section 12.2) that the switch of section 8.4
@@ -2102,7 +2121,7 @@ network relay exists.**
 
 | # | Slice | Acceptance tests |
 |---|---|---|
-| 24 | **Accounts and usage** (needs the model relay reporting to the kernel) | A spent budget and a refused credential each appear in Needs you with their own reason. An expired personal account says "sign in again", and its sign-in can be completed from the phone without the secret reaching the application. "Continue on another account" restarts the same session with a fresh context and the launch record names the new account. Setting, changing and removing the daily cap are owner commands with receipts. Usage shown equals the kernel's count. |
+| 24 | **Accounts and usage** (needs the model relay reporting to the kernel) | A spent budget and a refused credential each appear in Needs you with their own reason. An expired personal account says "sign in again". Its sign-in can be completed from the phone without the secret reaching the application (waits for a kernel method; until then, at the Mac). "Continue on another account" restarts the same session with a fresh context and the launch record names the new account. Setting, changing and removing the daily cap are owner commands with receipts. Usage shown equals the kernel's count. |
 | 25 | **Pull-request watch** (useful once the network relay lets a session open a pull request) | One change on GitHub makes one wake for the session that owns the pull request. A repository is watched exactly while the working copy of a session that is not closed names it. The watch reads with its own read-only credential. When GitHub cannot be read, the list shows the last reading with its age and says it could not check. |
 | 26 | **The merge view** | It is a join made when read: deleting the owner's notes leaves every pull request's state intact. Merge is offered only when the gate is green on the exact head, is made on a signed-in device and is sent by the gateway with the owner's own login. The services process cannot reach that login, and no merge is sent without a device's request. |
 

@@ -224,7 +224,7 @@ fn a_mitzo_tool_keeps_its_own_name_over_codex() {
         let call = format!("call_{n}");
         c.say(json!({"id": n, "method": "item/tool/call", "params": {
             "threadId": THREAD, "turnId": "t-1", "callId": call, "tool": name,
-            "arguments": {"note": "n"}
+            "namespace": mitzo_codex_adapter::IN_BAND_NAMESPACE, "arguments": {"note": "n"}
         }}));
         let heard = c.kernel.until("the call", |r| {
             r.events.iter().find_map(|(_, _, e)| match e {

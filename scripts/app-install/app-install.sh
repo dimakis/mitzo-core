@@ -387,7 +387,7 @@ config = {
             # own working copy, contained.
             "tools": ["read", "write", "edit", "shell"],
         },
-        "relay": {"base_url": "https://api.anthropic.com", "budget": 1000},
+        "relay": {"base_url": "https://api.anthropic.com"},
     },
 }
 print(json.dumps(config, indent=2))
@@ -408,7 +408,7 @@ cmd_enrol() {
     esac
   done
   [[ "$account" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || die "enrol needs a LABEL matching [a-z][a-z0-9-]{0,31}"
-  case "$kind" in anthropic-oauth | anthropic-api-key) ;; *) die "--kind is anthropic-oauth or anthropic-api-key" ;; esac
+  case "$kind" in anthropic-oauth | anthropic-api-key | openai-api-key) ;; *) die "--kind is anthropic-oauth, anthropic-api-key or openai-api-key" ;; esac
   need mitzo-kerneld
   check_root 1
   [ -e "$KD/kerneld.json" ] || die "the kernel is not configured; run: $0 kerneld"

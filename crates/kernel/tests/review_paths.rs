@@ -122,10 +122,10 @@ fn finished_sessions_follow_the_command_table() {
     rig.kernel
         .containment_returned(closed, InstanceNo(1), ContainOutcome::Quiesced, 0)
         .unwrap();
-    let rev = rig.rev(closed);
+    let (rev, policy) = (rig.rev(closed), rig.session(closed).policy);
     for cmd in [
-        json!({"method": "session.set_mode", "session": closed, "expect": rev, "mode": "agent"}),
-        json!({"method": "session.set_overrides", "session": closed, "expect": rev, "tools": ["search"]}),
+        json!({"method": "session.set_mode", "session": closed, "expect_policy": policy, "mode": "agent"}),
+        json!({"method": "session.set_overrides", "session": closed, "expect_policy": policy, "tools": ["search"]}),
         json!({"method": "budget.set_session", "session": closed, "expect": rev, "value": 1}),
         json!({"method": "session.restart", "session": closed, "expect": rev}),
     ] {
@@ -135,13 +135,13 @@ fn finished_sessions_follow_the_command_table() {
     // revocation of a finished session has no effect and writes nothing.
     let steps = rig.events.steps().len();
     assert_eq!(
-        rig.send(json!({"method": "session.revoke", "session": closed, "expect": rev})),
+        rig.send(json!({"method": "session.revoke", "session": closed})),
         Ok(Answer::NoEffect)
     );
     assert!(!rig.session(closed).revoked);
     assert_eq!(rig.events.steps().len(), steps);
     assert_eq!(
-        rig.send(json!({"method": "session.revoke", "session": closed, "expect": rev})),
+        rig.send(json!({"method": "session.revoke", "session": closed})),
         Ok(Answer::NoEffect)
     );
     assert_eq!(
@@ -167,7 +167,7 @@ fn finished_sessions_follow_the_command_table() {
     let rev = rig.rev(abandoned);
     let held = rig.kernel.held();
     assert_eq!(
-        rig.send(json!({"method": "session.revoke", "session": abandoned, "expect": rev})),
+        rig.send(json!({"method": "session.revoke", "session": abandoned})),
         Ok(Answer::NoEffect)
     );
     assert_eq!(rig.kernel.held(), held, "what it kept is untouched");
@@ -413,11 +413,10 @@ fn a_long_owner_is_charged_in_every_record_so_f6_still_holds() {
         assert!(v < 10_000);
     }
     let rev = |k: &mitzo_kernel::Kernel<_>| k.state().sessions[&s].revision;
-    let r = rev(&kernel);
     assert!(matches!(
         send(
             &mut kernel,
-            json!({"method": "session.revoke", "session": s, "expect": r})
+            json!({"method": "session.revoke", "session": s})
         ),
         Ok(Answer::Admitted(_))
     ));

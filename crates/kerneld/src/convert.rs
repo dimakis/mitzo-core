@@ -106,29 +106,28 @@ pub fn command(c: wire::Command) -> K {
         },
         C::SetMode {
             session: s,
-            expect,
+            expect_policy,
             mode: m,
         } => K::SetMode {
             session: session(s),
-            expect: rev(expect),
+            expect_policy: PolicyRevision(expect_policy),
             mode: mode(m),
         },
         C::SetOverrides {
             session: s,
-            expect,
+            expect_policy,
             tools: t,
         } => K::SetOverrides {
             session: session(s),
-            expect: rev(expect),
+            expect_policy: PolicyRevision(expect_policy),
             tools: tools(t),
         },
         C::Close { session: s, expect } => K::Close {
             session: session(s),
             expect: rev(expect),
         },
-        C::Revoke { session: s, expect } => K::Revoke {
+        C::Revoke { session: s } => K::Revoke {
             session: session(s),
-            expect: rev(expect),
         },
         C::Restart {
             session: s,

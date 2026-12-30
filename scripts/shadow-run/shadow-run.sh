@@ -222,7 +222,7 @@ config = {
             # Read the request, write the reply: nothing else.
             "tools": ["read", "write"],
         },
-        "relay": {"base_url": base_url, "budget": 64},
+        "relay": {"base_url": base_url},
     },
 }
 with open(out, "w") as f:

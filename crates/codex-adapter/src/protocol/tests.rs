@@ -680,6 +680,248 @@ fn a_withdrawn_approval_and_a_cancelled_call() {
     assert!(d.take_lines().is_empty());
 }
 
+/// An `item/tool/call` of the tool `mitzo_probe`.
+fn dynamic_call(id: i64, turn: &str, call: &str, namespace: Value) -> Value {
+    json!({"id": id, "method": "item/tool/call", "params": {
+        "threadId": THREAD, "turnId": turn, "callId": call, "namespace": namespace,
+        "tool": "mitzo_probe", "arguments": {"note": "x"}
+    }})
+}
+
+/// How Codex ends the item of a dynamic tool call.
+fn dynamic_item(turn: &str, call: &str, status: &str) -> Value {
+    completed(
+        turn,
+        json!({"type": "dynamicToolCall", "id": call, "namespace": null, "tool": "mitzo_probe",
+            "arguments": {"note": "x"}, "status": status, "contentItems": [],
+            "success": status == "completed"}),
+    )
+}
+
+#[test]
+fn what_is_open_when_its_turn_ends_is_withdrawn_before_the_result() {
+    let mut d = Drive::ready();
+    d.turn("in-1", "t-1");
+    d.codex(approval(
+        0,
+        "item/commandExecution/requestApproval",
+        "t-1",
+        "call_cmd",
+    ));
+    d.codex(file_change_item(
+        "item/started",
+        "t-1",
+        "call_patch",
+        "inProgress",
+    ));
+    d.codex(file_change_approval(1, "t-1", "call_patch"));
+    d.codex(dynamic_call(2, "t-1", "call_dyn", Value::Null));
+    assert_eq!(d.take().len(), 3);
+    d.codex(turn_note("turn/completed", "t-1", "completed"));
+    let withdrawn = |item: &str| Event::Withdraw {
+        tool_call: item.into(),
+        route: GateRoute::Permission,
+    };
+    assert_eq!(
+        d.take(),
+        vec![
+            withdrawn("call_cmd"),
+            withdrawn("call_patch"),
+            Event::InBandCancelled {
+                call: "call_dyn".into()
+            },
+            Event::TurnResult {
+                input: Some(input("in-1")),
+                is_error: false
+            },
+        ]
+    );
+    assert_eq!(
+        (d.p.status().open_gates, d.p.status().open_calls),
+        (0, 0),
+        "{:?}",
+        d.p.status()
+    );
+    // An allow that was on its way is not written.
+    for item in ["call_cmd", "call_patch"] {
+        assert_eq!(
+            d.send(answer(item, true)),
+            Err(SendError::Withdrawn(item.into()))
+        );
+    }
+    let result = Command::InBandResult {
+        call: "call_dyn".into(),
+        ok: true,
+        content: "done".into(),
+        truncated: false,
+    };
+    assert_eq!(
+        d.send(result),
+        Err(SendError::InBandCancelled("call_dyn".into()))
+    );
+    assert!(d.take_lines().is_empty());
+    // What Codex says of them after the turn adds nothing.
+    for id in [0, 1] {
+        d.codex(json!({"method": "serverRequest/resolved",
+            "params": {"threadId": THREAD, "requestId": id}}));
+    }
+    d.codex(command_item("item/completed", "t-1", "call_cmd", "failed"));
+    d.codex(dynamic_item("t-1", "call_dyn", "failed"));
+    assert_eq!(d.take(), vec![]);
+    // They are forgotten once the next turn has ended.
+    d.turn("in-2", "t-2");
+    d.codex(turn_note("turn/completed", "t-2", "completed"));
+    assert!(d.p.withdrawn.is_empty() && d.p.cancelled.is_empty());
+}
+
+#[test]
+fn another_turns_end_withdraws_nothing() {
+    let mut d = Drive::ready();
+    d.turn("in-1", "t-1");
+    d.codex(approval(
+        0,
+        "item/commandExecution/requestApproval",
+        "t-1",
+        "call_1",
+    ));
+    d.codex(dynamic_call(1, "t-1", "call_dyn", Value::Null));
+    d.take();
+    d.codex(turn_note("turn/started", "t-9", "inProgress"));
+    d.codex(turn_note("turn/completed", "t-9", "completed"));
+    assert!(
+        !(d.take().iter())
+            .any(|e| matches!(e, Event::Withdraw { .. } | Event::InBandCancelled { .. }))
+    );
+    d.send(answer("call_1", true)).unwrap();
+    assert_eq!(d.p.status().open_calls, 1);
+}
+
+#[test]
+fn another_turns_end_forgets_nothing_of_a_running_turn() {
+    let mut d = Drive::ready();
+    d.turn("in-1", "t-1");
+    d.codex(approval(
+        0,
+        "item/commandExecution/requestApproval",
+        "t-1",
+        "call_1",
+    ));
+    d.codex(dynamic_call(1, "t-1", "call_dyn", Value::Null));
+    for id in [0, 1] {
+        d.codex(json!({"method": "serverRequest/resolved",
+            "params": {"threadId": THREAD, "requestId": id}}));
+    }
+    d.codex(turn_note("turn/started", "t-9", "inProgress"));
+    d.codex(turn_note("turn/completed", "t-9", "completed"));
+    d.take();
+    // A late answer is told what became of its call.
+    assert_eq!(
+        d.send(answer("call_1", true)),
+        Err(SendError::Withdrawn("call_1".into()))
+    );
+    let late = Command::InBandNotRun {
+        call: "call_dyn".into(),
+        reason: "denied".into(),
+    };
+    assert_eq!(
+        d.send(late),
+        Err(SendError::InBandCancelled("call_dyn".into()))
+    );
+    // The withdrawn command's failed item is not one that ran unasked.
+    d.codex(command_item("item/completed", "t-1", "call_1", "failed"));
+    assert_eq!(d.take(), vec![]);
+}
+
+#[test]
+fn a_call_codex_fails_before_its_answer_is_cancelled() {
+    let mut d = Drive::ready();
+    d.turn("in-1", "t-1");
+    d.codex(dynamic_call(0, "t-1", "call_dyn", Value::Null));
+    d.take();
+    // An item of another turn with the same ID is not this call.
+    d.codex(dynamic_item("t-0", "call_dyn", "failed"));
+    assert_eq!(d.take(), vec![]);
+    d.codex(dynamic_item("t-1", "call_dyn", "failed"));
+    assert_eq!(
+        d.take(),
+        vec![Event::InBandCancelled {
+            call: "call_dyn".into()
+        }]
+    );
+    let late = Command::InBandNotRun {
+        call: "call_dyn".into(),
+        reason: "denied".into(),
+    };
+    assert_eq!(
+        d.send(late),
+        Err(SendError::InBandCancelled("call_dyn".into()))
+    );
+    assert!(d.take_lines().is_empty());
+    // One that was answered is not cancelled by its item's end.
+    d.codex(dynamic_call(1, "t-1", "call_2", Value::Null));
+    d.take();
+    d.send(Command::InBandNotRun {
+        call: "call_2".into(),
+        reason: "denied".into(),
+    })
+    .unwrap();
+    d.codex(dynamic_item("t-1", "call_2", "failed"));
+    assert_eq!(d.take(), vec![]);
+}
+
+#[test]
+fn the_sessions_tools_are_declared_and_called_in_one_namespace() {
+    let mut h = Handshake::new(ThreadOpen::Start);
+    h.namespace = Some(IN_BAND_NAMESPACE.into());
+    h.dynamic_tools = vec![DynamicTool {
+        name: "mitzo_probe".into(),
+        description: "probe".into(),
+        input_schema: json!({"type": "object"}),
+    }];
+    let opened = |open: ThreadOpen| {
+        let mut d = Drive::new(Handshake { open, ..h.clone() });
+        d.codex(json!({"id": 1, "result": init_result()}));
+        d.codex(json!({"id": 2, "result": thread_result("untrusted", "dangerFullAccess")}));
+        assert_eq!(d.take(), vec![Event::Ready]);
+        d
+    };
+    let resume = ThreadOpen::Resume {
+        thread_id: THREAD.into(),
+    };
+    let mut d = opened(ThreadOpen::Start);
+    let start: Value = serde_json::from_str(d.lines.last().unwrap()).unwrap();
+    assert_eq!(
+        start["params"]["dynamicTools"],
+        json!([{"type": "namespace", "name": "mitzo", "description": IN_BAND_NAMESPACE_DESCRIPTION,
+            "tools": [{"type": "function", "name": "mitzo_probe", "description": "probe",
+                "inputSchema": {"type": "object"}}]}])
+    );
+    d.turn("in-1", "t-1");
+    d.take();
+    d.codex(dynamic_call(0, "t-1", "call_1", json!("mitzo")));
+    // The namespace is Codex's; the kernel sees the tool's own name.
+    assert!(
+        matches!(&d.take()[..], [Event::InBand { tool, .. }] if tool == "mitzo_probe"),
+        "{:?}",
+        d.p.status()
+    );
+    // A call that names another namespace, or none, is no tool of the
+    // session, and a resumed thread is held to the same name.
+    for open in [ThreadOpen::Start, resume] {
+        for other in [json!("functions"), Value::Null] {
+            let mut d = opened(open.clone());
+            d.turn("in-1", "t-1");
+            d.take();
+            d.codex(dynamic_call(0, "t-1", "call_1", other));
+            let ev = d.take();
+            assert!(
+                matches!(&ev[..], [Event::Invalid { detail }] if detail.contains("namespace")),
+                "{ev:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn an_in_band_call_round_trips() {
     let mut d = Drive::ready();

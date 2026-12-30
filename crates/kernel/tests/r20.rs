@@ -72,7 +72,7 @@ fn step_3_is_forbidden_for_another_owner_and_for_a_role_that_may_not_send_it() {
     let rev = rig.rev(s);
     for cmd in [
         json!({"method": "session.close", "session": s, "expect": rev}),
-        json!({"method": "session.revoke", "session": s, "expect": rev}),
+        json!({"method": "session.revoke", "session": s}),
         json!({"method": "budget.set_cap", "value": 1}),
         json!({"method": "session.open", "config": open_config()}),
         // A service's submit names no start kind and no seed.

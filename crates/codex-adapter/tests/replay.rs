@@ -227,6 +227,8 @@ fn replay(case: &Case) -> Vec<RunResult> {
             open,
             developer_instructions: None,
             dynamic_tools: case.tools.clone(),
+            // The captures declared their tool bare.
+            namespace: None,
         };
         let stdout: Vec<String> = if case.untrusted_reply.contains(&run) {
             stdout
@@ -532,7 +534,7 @@ fn dynamic_tool_call() {
             input_schema: json!({"properties": {"note": {"type": "string"}}, "type": "object"}),
         }],
     };
-    // No approval precedes the call; it is keyed on the model's call ID.
+    // No approval precedes the call; it is keyed on the ID Codex gives it.
     assert_eq!(
         check(case),
         [[

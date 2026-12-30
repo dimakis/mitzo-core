@@ -42,12 +42,14 @@ pub struct ModelAdapter {
     cursors: BTreeMap<String, Kept>,
 }
 
-/// A cursor a client kept from an answer, and the revision each session had
-/// on the last event about it in that answer.
+/// A cursor a client kept from an answer, the revision each session had on
+/// the last event about it in that answer, and the policy revision, where the
+/// answer tells it.
 #[derive(Debug, Clone, Default)]
 struct Kept {
     cursor: usize,
     revisions: BTreeMap<String, u64>,
+    policies: BTreeMap<String, u64>,
 }
 
 /// A command's scope, its ID and its canonical input.
@@ -60,6 +62,7 @@ struct Named {
     generation: u64,
     revision: Option<u64>,
     policy: Option<u64>,
+    knew: Option<u64>,
     instance: Option<u32>,
 }
 
@@ -306,8 +309,7 @@ const NAMES_SESSION: &[&str] = &[
 ];
 
 /// Commands that name the session revision they expect (section 3.6, step
-/// 6). A restart names it too, unless it names an instance. A revocation and
-/// a change of mode or overrides are left out: the README's readings say why.
+/// 6). A restart names it too, unless it names an instance.
 const NAMES_REVISION: &[&str] = &[
     "turn.submit",
     "session.close",
@@ -316,6 +318,11 @@ const NAMES_REVISION: &[&str] = &[
     "session.retry",
     "session.abandon",
 ];
+
+/// Commands that change the policy: each names the policy revision it
+/// expects, in place of the session revision (section 3.6, step 6; revision
+/// 23).
+const NAMES_POLICY: &[&str] = &["session.mode", "session.overrides"];
 
 /// Whether the action is a command: it may carry a command ID, and comes on
 /// a client's connection.
@@ -448,33 +455,53 @@ impl ModelAdapter {
         if old_revision && !names_revision {
             return Err(bad(step, "'stale' is for a command that names a revision"));
         }
-        let seen = match opt_text(step, "seen")? {
-            None => None,
-            Some(_) if !names_revision || old_revision => {
+        let changes_policy = NAMES_POLICY.contains(&action);
+        // A revocation names neither, and `seen` says only when it was
+        // written.
+        let names_neither = action == "grant.revoke";
+        let mut seen = None;
+        let mut seen_policy = None;
+        if let Some(name) = opt_text(step, "seen")? {
+            let says_which = old_revision || (changes_policy && step.input.contains_key("policy"));
+            if !(names_revision || changes_policy || names_neither) || says_which {
                 return Err(bad(
                     step,
-                    "'seen' is for a command that names a revision, and says which",
+                    "'seen' is for a command that names a revision or for a revocation, and says which",
                 ));
             }
-            Some(name) => Some(
-                self.cursors
-                    .get(name)
-                    .and_then(|kept| kept.revisions.get(s))
+            let kept = self.cursors.get(name);
+            seen = Some(
+                kept.and_then(|kept| kept.revisions.get(s))
                     .copied()
                     .ok_or_else(|| bad(step, "'seen' names a read with an event of the session"))?,
-            ),
-        };
+            );
+            if changes_policy {
+                let known = kept.and_then(|kept| kept.policies.get(s)).copied();
+                seen_policy = Some(known.ok_or_else(|| {
+                    bad(
+                        step,
+                        "that read does not tell the session's policy revision",
+                    )
+                })?);
+            }
+        }
         let old_policy = match opt_text(step, "policy")? {
-            None => None,
-            Some(_) if !matches!(action, "turn.submit" | "turn.steer") => {
+            None => changes_policy.then_some(false),
+            Some(_) if !changes_policy && !matches!(action, "turn.submit" | "turn.steer") => {
                 return Err(bad(
                     step,
-                    "only a submit or a steer names a policy revision",
+                    "only a submit, a steer or a policy change names a policy revision",
                 ));
             }
             Some("current") => Some(false),
             Some("before") => Some(true),
-            Some(_) => return Err(bad(step, "policy is current or before")),
+            Some("none") if changes_policy => None,
+            Some(_) => {
+                return Err(bad(
+                    step,
+                    "policy is current or before, or none for a policy change",
+                ));
+            }
         };
         let before = |old: bool, revision: u64| revision.saturating_sub(u64::from(old));
         let m = self.model();
@@ -484,8 +511,12 @@ impl ModelAdapter {
                 .session_revision(s)
                 .filter(|_| names_revision)
                 .map(|r| seen.unwrap_or(before(old_revision, r))),
-            policy: old_policy
-                .and_then(|old| m.policy_revision(s).map(|revision| before(old, revision))),
+            policy: seen_policy.or(old_policy
+                .and_then(|old| m.policy_revision(s).map(|revision| before(old, revision)))),
+            knew: m
+                .session_revision(s)
+                .filter(|_| changes_policy || names_neither)
+                .map(|r| seen.unwrap_or(r)),
             instance: match opt_number(step, "instance")? {
                 None if action == "turn.steer" => m.newest_instance(s),
                 named => named,
@@ -516,6 +547,7 @@ impl ModelAdapter {
             session: Some(s.to_owned()),
             revision: named.revision,
             policy: named.policy,
+            knew: named.knew,
         };
         Ok(Message {
             envelope,
@@ -632,7 +664,14 @@ impl ModelAdapter {
         };
         let fits = self.fits(step, s, who)?;
         let m = self.model();
-        let invalid = malformed || !fits || envelope.id.as_ref().is_some_and(|id| !m.id_fits(id));
+        // A policy change names the policy revision, and must.
+        let names_too_little = NAMES_POLICY.contains(&action)
+            && opt_text(step, "policy")? == Some("none")
+            && !m.policy_may_be_left_out();
+        let invalid = malformed
+            || !fits
+            || names_too_little
+            || envelope.id.as_ref().is_some_and(|id| !m.id_fits(id));
         let forbidden = other_owner || !m.may_send(who, action);
         if invalid && !(forbidden && m.role_before_schema()) {
             return Ok(Some(m.invalid(connection.as_deref())));
@@ -701,6 +740,12 @@ impl ModelAdapter {
         };
         for (session, revision) in page.events.iter().filter_map(|e| e.revision()) {
             kept.revisions.insert(session.to_owned(), revision);
+        }
+        for (session, policy) in page.events.iter().filter_map(|e| e.policy()) {
+            match policy {
+                Some(revision) => kept.policies.insert(session.to_owned(), revision),
+                None => kept.policies.remove(session),
+            };
         }
         self.cursors.insert(name.to_owned(), kept);
         Ok(())

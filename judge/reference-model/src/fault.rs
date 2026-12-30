@@ -370,6 +370,27 @@ faults! {
     /// ADM-6: a submit or a steer that names an older policy revision is
     /// admitted.
     OldPolicyAccepted,
+    /// Section 3.6, step 6: a revocation names the session revision, so a
+    /// turn that starts or ends while it is on its way makes it stale.
+    RevocationNamesRevision,
+    /// Section 3.6, step 6: a change of mode or of the overrides names the
+    /// session revision too, so a busy session outruns it.
+    PolicyChangeNamesRevision,
+    /// Section 3.6, step 6: the policy revision a change of mode or of the
+    /// overrides names is not checked, so a delayed "Auto" undoes a later
+    /// "Ask".
+    PolicyChangeNamesNothing,
+    /// Section 3.6, step 6: a change of mode or of the overrides may leave
+    /// out the policy revision.
+    PolicyRevisionOptional,
+    /// Section 2: a turn's start or end moves the policy revision.
+    TurnMovesPolicyRevision,
+    /// Section 2: a revocation or a grant's expiry makes no new policy
+    /// revision.
+    RevocationKeepsPolicyRevision,
+    /// Section 3.12: the event of a policy change carries the policy
+    /// revision from before its step.
+    PolicyEventCarriesOld,
     /// ADM-6: the session's state (step 7) is decided before `stale`.
     StateBeforeStale,
     /// ADM-7: `no_effect` is stored as a receipt, so a retry gets it after
