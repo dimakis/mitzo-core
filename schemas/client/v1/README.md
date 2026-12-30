@@ -220,9 +220,9 @@ every later change arrives as an event, and none already in the answer is
 repeated. A read writes nothing and has no receipt.
 
 A session's view carries what the next command needs: `session_revision`
-for `expect`, `policy_revision` for the optional `expect_policy` on
-`turn.submit` and `turn.steer`, and `instance` and the current turn for a
-steer. `powers` lists the names that hold `deliver` or `restart` there,
+for `expect`, `policy_revision` for `expect_policy`, which
+`session.set_mode` and `session.set_overrides` must name and `turn.submit`
+and `turn.steer` may, and `instance` and the current turn for a steer. `powers` lists the names that hold `deliver` or `restart` there,
 with the source (`opened`, `owner` or `grant_all`); none of them gives
 read. The pending seed's text is content: only the owner's read carries
 it, and a service sees only who set it.
