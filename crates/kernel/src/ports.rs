@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{InstanceNo, Position, ProviderName, SessionId, ToolName, TurnId};
 use crate::op::{ApprovalId, OpId, QueryAnswer, ReportKind};
-use crate::record::{LaunchParams, Step};
+use crate::record::{Digest, LaunchParams, Step};
 
 /// The start-up self-test's result (step R1).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -98,6 +98,11 @@ pub trait Backend {
     /// 4: "the session's executable, read and write roots (from the grant,
     /// resolved)"). The backend's containment lets the session write them,
     /// besides the session's own directories, and nothing else.
+    ///
+    /// `instructions` is the digest of the session's instructions, as its
+    /// open gave it and `session.opening` records it (section 4.6). The
+    /// kernel holds no text: the backend knows the texts it can deliver by
+    /// their digests. Every launch of a session gets the same digest.
     fn launch(
         &mut self,
         session: SessionId,
@@ -105,6 +110,7 @@ pub trait Backend {
         params: &LaunchParams,
         credentials: &[CredentialBlock],
         write_roots: &BTreeSet<String>,
+        instructions: Digest,
     );
 
     /// Rows S3, S4 and S7, after `session.stopping` is durable: stop the
