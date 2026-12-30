@@ -9,6 +9,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ActionOutcome } from '../components/chat/ActionOutcome';
 import { Icon } from '../components/chat/Icon';
+import { capText, requests } from '../data/accounts/describe';
 import { useAccounts, type ChatUsage, type DayUsage, type Reading } from '../data/accounts/store';
 import { useChat } from '../data/chat/store';
 import type { NeedsYouItem } from '../data/gateway';
@@ -22,8 +23,6 @@ import '../styles/accounts.css';
 
 /** The action key of the cap's commands: one change at a time. */
 const CAP_KEY = 'cap:installation';
-
-const requests = (n: number) => `${n.toLocaleString()} model request${n === 1 ? '' : 's'}`;
 
 function Unread({ what, reading }: { what: string; reading: Reading<unknown> }) {
   if (!reading.refusal) return null;
@@ -260,11 +259,7 @@ export function Accounts() {
           {day.value && (
             <div className="accounts-item">
               <strong>{requests(day.value.count)}</strong>
-              <p className="accounts-detail">
-                {day.value.cap === undefined
-                  ? 'No daily cap.'
-                  : `Daily cap: ${requests(day.value.cap)}.`}
-              </p>
+              <p className="accounts-detail">{capText(day.value)}</p>
               <Cap day={day.value} />
             </div>
           )}

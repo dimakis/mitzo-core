@@ -1308,11 +1308,12 @@ reported it, and where the proposal changes, this section changes with it.
   here, and each open session's requests against its budget. A new chat is
   offered a budget of 1,000 requests (the owner's decision, 2026-12-30). The
   owner can choose another number when the chat is opened, and change it at
-  any time after: here before it is spent, or in Needs you once it is. There is no
-  number for each account, because the kernel counts for each session and
-  for the day only (note section 4.3), and a sum made here could differ from
-  what it enforces. A spent budget or a refused credential is an item in
-  Needs you with its reason, not a "model error". A refused credential's
+  any time after: here before it is spent, or in Needs you once it is. The
+  form for a new chat shows the day's count and cap beside the budget. There
+  is no number for each account, because the kernel counts for each session
+  and for the day only (note section 4.3), and a sum made here could differ
+  from what it enforces. A spent budget or a refused credential is an item
+  in Needs you with its reason, not a "model error". A refused credential's
   item names the account and offers both ways on: sign in again, or continue
   on another account.
 
