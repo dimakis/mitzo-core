@@ -1715,12 +1715,10 @@ Beyond the experiments of section 4.10:
 - Codex 0.179.0 was compared with 0.171.0 by its schema only (section
   4.11). Nothing was captured on 0.179.0.
 
-- The refresh of 2026-12-28 changed the statuses, sections 4.2, 4.8,
-  5.7, 5.8, 6 and 9, and nothing else. That of 2026-12-30 changed the
-  statuses, item 10 of section 9 and what follows from it, and the order
-  in section 7. The line numbers were last checked
-  at `fdd7423` on 2026-12-22. Read for that: `docs/kernel.md` at revision 21; the kernel's
-  `ports.rs`, `kernel.rs` (approval expiry) and `kerneld/src/main.rs`;
+- The line numbers were last checked at `fdd7423` on 2026-12-22. The
+  refreshes of 2026-12-28 and 2026-12-30 did not check them again; Git
+  shows what each changed. Read for that check: `docs/kernel.md` at
+  revision 21; the kernel's `ports.rs`, `kernel.rs` (approval expiry) and `kerneld/src/main.rs`;
   `crates/claude-driver` (`lib.rs`, `map.rs`); the Claude seam in
   `crates/admission/src/claude/`; `crates/admission`'s suite 4 hold check,
   binary and `KNOWN-GAPS`; `crates/harness`; `crates/session-harness`
@@ -1733,7 +1731,7 @@ Beyond the experiments of section 4.10:
 - The [capture, Claude] claims are other workers' observations, reported
   in messages.
 - The Codex binary was not inspected. Everything about Codex here is from
-  its help text, its generated schema and the captures.
+  its help text, its generated schema, the captures and runs of it.
 - The address of the ChatGPT backend and the lifetime of its access token
   are from memory of Codex's public source and are marked [NV] wherever
   they appear. The account-ID header is from the captures.
