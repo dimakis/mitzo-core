@@ -123,6 +123,7 @@ model call.
 | [schema 0.179] | The same schema for Codex CLI 0.179.0, generated locally on 2026-12-22 and compared with 0.171.0's (section 4.11) |
 | [capture, Claude] | Observed by the admission suites' builder on Claude Code 2.1.322 against a loopback stub, with no sandbox profile yet. Reported to this design in the same way. |
 | [run] | Observed on 2026-12-28 by running the pinned Codex 0.171.0 binary from the launch plan as built (pull request 170), against a scripted stub, with no sandbox profile and no model call. The runs that also go through the relay are tests in the Codex adapter crate (pull request 194), which the T1a job runs (pull request 202). What sections 4.2, 4.4, 4.5, 4.8 and 4.9 say of code mode, sub-agents, web search, `sleep`, namespaces and commands that outlive a turn was observed the same way on 2026-12-30. |
+| [suites] | Observed on 2026-12-30 by running admission suites 4 to 6 against the pinned Codex 0.171.0 under the sandbox profile, on a macOS runner, with a scripted stub and no model call (Admission workflow, runs 52733050003 and 52734319195). The Codex side of the suites was then still on a branch; it lands with slice C6. |
 | [NV] | Not verified. Section 4.10 names the experiment that would settle it. |
 
 The label says where a claim comes from, not that it is settled: [help] and
@@ -498,16 +499,17 @@ no admitted manifest has (lines 305 to 310) [src]. Its comments name only
 Three consequences for Codex:
 
 1. **A Codex manifest needs its own admitted hold**, from suite 4's
-   `4.hold.gate` check (`crates/admission/src/suite4.rs`, line 661). That
-   check has never run on Codex.
+   `4.hold.gate` check (`crates/admission/src/suite4.rs`). Codex passed it
+   at 150 seconds, the hold Claude Code's manifest is admitted with
+   [suites].
 2. **Codex's tools need their own expiry keys**: the command and patch
    functions, and each Mitzo dynamic tool. Because `kerneld` refuses a key
    that no admitted manifest has, these keys can only be configured once a
    Codex manifest is admitted. Section 8 asks the note to say how a second
    manifest's keys are introduced.
-3. **Codex's own hold is known to 95 seconds only** (section 4.2,
-   timers). The hold check must show that Codex keeps an approval open at
-   least as long as the hold it is admitted with. When the kernel expires
+3. **Codex's own hold is known to 150 seconds** (section 4.2, timers).
+   The hold check shows that Codex keeps an approval open at least as long
+   as the hold it is admitted with. When the kernel expires
    an approval, the Codex adapter answers it `decline`: never leaves it
    unanswered, and never sends `cancel`, which would also interrupt the
    turn (section 4.3). The owner has decided how long the check runs
@@ -575,7 +577,7 @@ route by which code runs or state leaks with no gate.
 | Session instructions | `developerInstructions` on `thread/start`. The manifest says so and `session.opening` records their digest, as for Claude Code. | [schema] |
 | Environment | Built from nothing: home, temporary directory, path, Codex home, and the stand-in variable | As for Claude Code |
 | Tools | Section 4.4 | |
-| Timers | The design note requires a harness's own timers to sit above the kernel's. An approval request and an in-band tool call that the client did not answer were each still held after 95 seconds, with nothing emitted and no time-out; no setting for either was found. The kernel's expiry is capped at the admitted hold (section 3.6), so suite 4's hold check sets how long a Codex approval may wait. That holds for a call the model makes itself. A call made from a script in `exec` also runs against the script's own time (the row above). | [capture], to 95 seconds only. A hold of many minutes is [NV]. The script's time: [run]. |
+| Timers | The design note requires a harness's own timers to sit above the kernel's. An approval request and an in-band tool call that the client did not answer were each still held after 95 seconds, with nothing emitted and no time-out; no setting for either was found. In the admission suites a command, a file change and a Mitzo tool were each held for 150 seconds, and each then completed. The kernel's expiry is capped at the admitted hold (section 3.6), so suite 4's hold check sets how long a Codex approval may wait. That holds for a call the model makes itself. A call made from a script in `exec` also runs against the script's own time (the row above). | [capture], to 95 seconds; [suites], to 150. Longer is [NV]. The script's time: [run]. |
 
 ### 4.3 Stopping a tool call before its effect
 
@@ -765,7 +767,7 @@ What is still [NV]: which notifications mark an accepted steer as started
 and as completed, and whether an accepted steer is always consumed before
 its turn ends. Until suite 4's steering rows pass, a Codex manifest
 declares steering off, and the kernel refuses a steer for that session.
-All three fail on 0.171.0, so the descriptor claims no steering.
+All three fail on 0.171.0 [suites], so the descriptor claims no steering.
 The design note already admits a Claude Code manifest with steering off if
 its resume check fails; this is the same switch.
 
@@ -804,9 +806,18 @@ instance up. Section 8 asks for the rule.
 turn itself while an approved command is still running: one it started as a
 server, say. The turn's result then comes before the command's, and the
 kernel stops the session (row 17), because it cannot tell a result that is
-late from one that will never come. That fails closed. Ordinary work could
-meet it, so it is to be measured in the admission suites and put to the
-owner.
+late from one that will never come. That fails closed. Under the profile
+[suites]:
+
+- Codex does it when the command has already given control back to its
+  script, which it does after 10 seconds by default. When the script's
+  shell puts the command in the background itself, with `&`, the call ends
+  first and the session goes on.
+- Claude Code did not do it: its launch plan turns background tasks off.
+
+A model that starts a server and ends its turn would meet this. How often
+real models do is [NV]. The stop stays, and the owner is to be asked before
+Codex is offered.
 
 ### 4.6 Resume
 
@@ -1005,7 +1016,7 @@ runner, as the admission suites already do.
 | X2 | Is a `preToolUse` hook a gate? | No: it fires before the effect for every tool, but fails open on a failed or slow handler. A planted exec-policy rules file was not tested here; X13 since showed that one in the Codex home skips the approval request. Only one in the workspace is still [NV]. | none | none |
 | X3 | Does a patch ask before the write? | Yes, inside and outside the workspace | none | none |
 | X4 | `externalSandbox` against `danger-full-access` | The same. Whether any configuration but the generated one loads: not tested, [NV]. | none | none |
-| X5 | Dynamic tools, and the timers | The call's ID is the model's call ID when the model makes the call itself (section 4.4); no approval first; an error answer fails the tool; no answer waits. No time-out in 95 seconds for a call or an approval; longer is [NV]. | none | none |
+| X5 | Dynamic tools, and the timers | The call's ID is the model's call ID when the model makes the call itself (section 4.4); no approval first; an error answer fails the tool; no answer waits. No time-out in 95 seconds for a call or an approval, nor in 150 [suites]; longer is [NV]. | none | none |
 | X6 | Steer | Accepted at all three moments; identifier echoed; typed refusals. In the end-of-turn race every refusal came after the turn's result. Started and completed marks: [NV]. | none | none |
 | X7 | Interrupt | The process survives; a pending approval is dropped; **a running command is not stopped** | none | none |
 | X8 | Resume after a kill mid-command | Resume works, and nothing started unasked. The thread in this capture had been started under `untrusted`, so it still asked when resumed with only its thread ID; that is not evidence that a bare resume is safe. X12 shows it is not: a resume believes the saved thread unless the gate settings are sent with it (section 4.6). A repeated call after resume: [NV]. | none | none |
@@ -1707,19 +1718,20 @@ was put to the owner as information and drew no objection.
    the owner signs.
 10. **The admitted hold for Codex** (section 3.6). An approval's expiry
     is capped at the manifest's admitted hold, which suite 4 measures.
-    Codex has been seen to hold an approval for 95 seconds only. If it
+    Codex had then been seen to hold an approval for 95 seconds only. If it
     holds for less time than Claude Code's admitted hold, may the first
     Codex manifest be admitted with the shorter hold, so that approvals
     in Codex sessions expire sooner? Recommended at first: yes, with the
     hold shown to the owner on the approval card, rather than holding back
     the manifest. The owner asked why approvals would need to expire
-    sooner. Nothing says they must: 95 seconds is the longest wait tried,
+    sooner. Nothing said they must: 95 seconds was the longest wait tried,
     not a limit that was found. **Decided on 2026-12-30: test Codex at
     Claude Code's hold, and give it the same limit if it passes.** The
     owner's reason: "Consistency across all engines and accounts is
     strongly desired." What to do if Codex does not pass was not decided.
     The failed check then keeps the manifest from being admitted (item 9),
-    and the question comes back to the owner.
+    and the question comes back to the owner. Codex passed at Claude Code's
+    150 seconds the same day [suites], so it gets the same limit.
 11. **Which Codex version** (section 4.11). Keep 0.171.0 through the
     build, and re-pin once to the then-current stable release just before
     admission (slice C7); the first admitted manifest may be at most one
@@ -1767,8 +1779,8 @@ Beyond the experiments of section 4.10:
   for a home an agent has rearranged with links (pull request 170), and
   is run with the pinned binary in the T1a job (pull request 202). It has
   not run under the profile, and the kernel does not call it yet.
-- Whether Codex holds an approval for as long as Claude Code's admitted
-  hold. The longest wait tried is 95 seconds (section 9, item 10).
+- Whether Codex holds an approval for longer than 150 seconds, the longest
+  wait tried (section 9, item 10).
 - What Codex does when its context fills, with compaction off (section 6).
 - Section 5.8 is a proposal: none of it is built or reviewed.
 - For Claude Code, the self-planted row passed under the profile; its
