@@ -11,15 +11,15 @@ what has not been verified.
 
 **Two documents this one cites.** "The kernel design note" is the note as
 its public copy in this repository, [`docs/kernel.md`](kernel.md), records
-it: revision 22, accepted on 2026-12-26 (section 12 says what was read of it).
+it: revision 23, accepted on 2026-12-30 (section 12 says what was read of it).
 The copy keeps the note's section numbers and row names. Citations are by
 section and row, such as "kernel 3.5" and "row T1". The owner decided on
 2026-12-14 that this document cites that public copy, and it lands after
 the copy does. Where this document says what the kernel does, the copy
 governs. This document was written against revision 19; section 12 lists
 where revision 20 says something different, and which parts of revisions
-21 and 22 were read (of 21, only the grant to deliver: sections 5.1, 5.2, 9
-and 12; of 22, only the class that opens a pull request).
+21 to 23 were read (of 21, only the grant to deliver: sections 5.1, 5.2, 9
+and 12; of 22, only the class that opens a pull request; of 23, all of it).
 "The application's design" is
 [`docs/app.md`](app.md), in this repository.
 
@@ -1049,7 +1049,7 @@ session, not a grant of the room's own:
   explicit `deliver` false on a member excludes it. The room relies on
   Add's grant and never on that one.
 
-`docs/kernel.md` now carries revision 22, so this section cites it by
+`docs/kernel.md` now carries revision 23, so this section cites it by
 section, like the rest of this document.
 
 The module depends only on the kernel's published client and these five
@@ -1528,7 +1528,7 @@ row gives the question, what was decided, and what was set aside.
 
 **Where revision 20 says something different.** This document was written
 against revision 19 of the kernel design note. It cites the public copy in
-`docs/kernel.md`, now revision 22, which
+`docs/kernel.md`, now revision 23, which
 keeps the section numbers cited here. The rows cited were read in revision
 19 and were not each checked again in revisions 20 to 22, except row 18
 (revision 20) and the grant to deliver (revision 21, below). In these
@@ -1554,3 +1554,6 @@ Revision 21's optional policy revision on a submit and a steer, which
 came from this design, was not read again for this document. The rest
 of revision 21 was not read, and nothing here cites it. Of revision 22,
 only the class that opens a pull request (kernel 3.11 and 4.7.2) is cited.
+Revision 23 changes what a revocation and a change of mode or overrides
+name (kernel 3.6, step 6). This document sends none of them, so nothing
+here changes: a mode change still does not move the session revision.
