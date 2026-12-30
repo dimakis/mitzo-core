@@ -97,11 +97,16 @@
             "$ref": "#/$defs/account_view"
           },
           "description": "Each enrolled credential, in label order."
+        },
+        "refreshed": {
+          "type": "boolean",
+          "description": "Whether the kernel asked the custodian for this answer and heard about every account (revision 24). False: this is the kernel's last view, and an account added or changed since may be missing or out of date."
         }
       },
       "required": [
         "accounts",
-        "cursor"
+        "cursor",
+        "refreshed"
       ]
     },
     "manifests.list.result": {
@@ -386,6 +391,17 @@
         "renews": {
           "type": "boolean",
           "description": "Whether it renews itself: never, in version 1."
+        },
+        "added_at": {
+          "$ref": "common.schema.json#/$defs/millis",
+          "description": "When the credential was added, by the custodian's clock (revision 24). Absent for one added before that was kept."
+        },
+        "added_by": {
+          "enum": [
+            "mac",
+            "client"
+          ],
+          "description": "Which way it was added: mac, by the command at the Mac; client, by account.add_key over an owner's connection. Present exactly when added_at is."
         }
       },
       "required": [
@@ -394,7 +410,15 @@
         "renews",
         "state"
       ],
-      "description": "The kernel's view of an enrolled credential. Never the secret."
+      "description": "The kernel's view of an enrolled credential. Never the secret, any part of it, its length or a digest of it.",
+      "dependentRequired": {
+        "added_at": [
+          "added_by"
+        ],
+        "added_by": [
+          "added_at"
+        ]
+      }
     },
     "manifest_view": {
       "type": "object",

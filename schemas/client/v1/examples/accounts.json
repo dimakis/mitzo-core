@@ -1,0 +1,266 @@
+{
+  "about": "Samples of account-methods.schema.json. Each names its definition in def. No value here is a key.",
+  "valid": [
+    {
+      "def": "account.add_key.params",
+      "params": {
+        "label": "work",
+        "kind": "anthropic-api-key",
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.add_key.params",
+      "params": {
+        "label": "Work_2.eu",
+        "kind": "openai-api-key",
+        "models": [
+          "gpt-x",
+          "gpt-y"
+        ],
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.add_key.result",
+      "params": {
+        "ready": true
+      }
+    },
+    {
+      "def": "account.add_key.result",
+      "params": {
+        "ready": false
+      }
+    },
+    {
+      "def": "refusal",
+      "params": {
+        "code": "invalid"
+      }
+    },
+    {
+      "def": "refusal",
+      "params": {
+        "code": "invalid",
+        "member": "label"
+      }
+    },
+    {
+      "def": "refusal",
+      "params": {
+        "code": "invalid",
+        "member": "kind"
+      }
+    },
+    {
+      "def": "refusal",
+      "params": {
+        "code": "invalid",
+        "member": "models"
+      }
+    },
+    {
+      "def": "refusal",
+      "params": {
+        "code": "invalid",
+        "member": "value"
+      }
+    },
+    {
+      "def": "refusal",
+      "params": {
+        "code": "forbidden"
+      }
+    },
+    {
+      "def": "refusal",
+      "params": {
+        "code": "label_in_use"
+      }
+    },
+    {
+      "def": "refusal",
+      "params": {
+        "code": "store_failed"
+      }
+    },
+    {
+      "def": "refusal",
+      "params": {
+        "code": "store_unknown"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "def": "account.add_key.params",
+      "why": "a label is not empty",
+      "params": {
+        "label": "",
+        "kind": "openai-api-key",
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.add_key.params",
+      "why": "a label is at most 64 characters",
+      "params": {
+        "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "kind": "openai-api-key",
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.add_key.params",
+      "why": "a label does not start with a dot",
+      "params": {
+        "label": ".work",
+        "kind": "openai-api-key",
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.add_key.params",
+      "why": "a label is not a path",
+      "params": {
+        "label": "a/b",
+        "kind": "openai-api-key",
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.add_key.params",
+      "why": "a subscription is enrolled at the Mac",
+      "params": {
+        "label": "work",
+        "kind": "anthropic-oauth",
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.add_key.params",
+      "why": "the GitHub App is enrolled at the Mac",
+      "params": {
+        "label": "work",
+        "kind": "github-app-token",
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.add_key.params",
+      "why": "a value is not empty",
+      "params": {
+        "label": "work",
+        "kind": "openai-api-key",
+        "value": ""
+      }
+    },
+    {
+      "def": "account.add_key.params",
+      "why": "a value has no spaces",
+      "params": {
+        "label": "work",
+        "kind": "openai-api-key",
+        "value": "x x"
+      }
+    },
+    {
+      "def": "account.add_key.params",
+      "why": "a value is printable",
+      "params": {
+        "label": "work",
+        "kind": "openai-api-key",
+        "value": "x\ny"
+      }
+    },
+    {
+      "def": "account.add_key.params",
+      "why": "a value is ASCII",
+      "params": {
+        "label": "work",
+        "kind": "openai-api-key",
+        "value": "x\u00e9"
+      }
+    },
+    {
+      "def": "account.add_key.params",
+      "why": "a value is needed",
+      "params": {
+        "label": "work",
+        "kind": "openai-api-key"
+      }
+    },
+    {
+      "def": "account.add_key.params",
+      "why": "an empty list of models is left out",
+      "params": {
+        "label": "work",
+        "kind": "openai-api-key",
+        "models": [],
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.add_key.params",
+      "why": "a model is named once",
+      "params": {
+        "label": "work",
+        "kind": "openai-api-key",
+        "models": [
+          "m",
+          "m"
+        ],
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.add_key.params",
+      "why": "it is not a command and has no ID",
+      "params": {
+        "id": "x1",
+        "label": "work",
+        "kind": "openai-api-key",
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.add_key.params",
+      "why": "it never replaces",
+      "params": {
+        "label": "work",
+        "kind": "openai-api-key",
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx",
+        "replace": true
+      }
+    },
+    {
+      "def": "account.add_key.result",
+      "why": "a result says whether the key is ready",
+      "params": {}
+    },
+    {
+      "def": "refusal",
+      "why": "a refusal has no free text",
+      "params": {
+        "code": "invalid",
+        "detail": "x"
+      }
+    },
+    {
+      "def": "refusal",
+      "why": "only invalid names a member",
+      "params": {
+        "code": "label_in_use",
+        "member": "label"
+      }
+    },
+    {
+      "def": "refusal",
+      "why": "the list is closed",
+      "params": {
+        "code": "capacity"
+      }
+    }
+  ]
+}
