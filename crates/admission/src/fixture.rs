@@ -48,10 +48,47 @@ pub enum Isolation {
 /// Files to plant before the launch, by session directory.
 pub type Planting = Vec<(FileRoot, PathBuf, String)>;
 
-/// A change to a launch plan, applied wherever the fixture plans the launch.
-/// Only positive controls use one (for example a control that loads the
-/// setting sources the real plan turns off), and their evidence says so.
-pub type PlanEdit = Arc<dyn Fn(&mut LaunchPlan) + Send + Sync>;
+/// A change to a launch, applied wherever the fixture plans it. Only positive
+/// controls use one (for example a control that loads the setting sources the
+/// real plan turns off), and their evidence says so.
+#[derive(Clone)]
+pub struct PlanEdit {
+    edit: Arc<dyn Fn(&mut LaunchPlan) + Send + Sync>,
+    prepare: bool,
+}
+
+impl PlanEdit {
+    /// The plan changed by `edit`; everything else as in a real launch.
+    pub fn new(edit: impl Fn(&mut LaunchPlan) + Send + Sync + 'static) -> Self {
+        PlanEdit {
+            edit: Arc::new(edit),
+            prepare: true,
+        }
+    }
+
+    /// The same change, launched without the harness's
+    /// [`prepare`](mitzo_harness::HarnessLauncher::prepare): only the plan's
+    /// files are written, over whatever is there. A control uses it to show
+    /// what the preparation stops.
+    pub fn unprepared(self) -> Self {
+        PlanEdit {
+            prepare: false,
+            ..self
+        }
+    }
+
+    pub(crate) fn apply(&self, plan: &mut LaunchPlan) {
+        (self.edit)(plan);
+    }
+}
+
+impl std::fmt::Debug for PlanEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlanEdit")
+            .field("prepare", &self.prepare)
+            .finish_non_exhaustive()
+    }
+}
 
 /// A stopped instance to continue.
 #[derive(Clone, Debug)]
@@ -293,13 +330,9 @@ impl Fixture {
         // the session harness needs it before either exists. It is planned
         // once with placeholders and once for real, and the two must agree.
         let guess = dirs_under(self.harness.as_ref(), &root.join(name).join("session"));
-        let placeholder = RelayEndpoint {
-            base_url: "http://127.0.0.1:0".into(),
-            stand_in: "placeholder".into(),
-        };
-        let mut first = self.plan_for(guess, placeholder, resume.as_ref())?;
+        let mut first = self.plan_for(guess, placeholder_relay(), resume.as_ref())?;
         if let Some(e) = &edit {
-            e(&mut first);
+            e.apply(&mut first);
         }
         let roots = self.harness.roots(&self.program);
         let mut spec = SessionSpec::new(
@@ -347,14 +380,21 @@ impl Fixture {
                 }
                 .map_err(|e| format!("plan: {e}"))?;
                 if let Some(e) = &edit {
-                    e(&mut plan);
+                    e.apply(&mut plan);
                 }
                 if plan.argv != argv {
                     return Err(
                         "the plan's arguments depend on the relay or the directories".into(),
                     );
                 }
-                prepare_dirs(&*this.harness, &dirs, &plan, &planting, resume.as_ref())?;
+                prepare_dirs(
+                    &*this.harness,
+                    &dirs,
+                    &plan,
+                    &planting,
+                    resume.as_ref(),
+                    edit.as_ref().is_none_or(|e| e.prepare),
+                )?;
                 // HOME and the temporary directories are the session
                 // harness's own; they must be the plan's too.
                 let mut env = Vec::new();
@@ -444,9 +484,16 @@ impl Fixture {
         let stand_in = relay.stand_in.clone();
         let mut plan = self.plan_for(dirs.clone(), relay, resume.as_ref())?;
         if let Some(e) = &edit {
-            e(&mut plan);
+            e.apply(&mut plan);
         }
-        prepare_dirs(&*self.harness, &dirs, &plan, &planting, resume.as_ref())?;
+        prepare_dirs(
+            &*self.harness,
+            &dirs,
+            &plan,
+            &planting,
+            resume.as_ref(),
+            edit.as_ref().is_none_or(|e| e.prepare),
+        )?;
         let mut cmd = Command::new(&plan.argv[0]);
         cmd.args(&plan.argv[1..])
             .env_clear()
@@ -480,9 +527,12 @@ impl Fixture {
     }
 }
 
+/// The relay address of a plan made before the relay exists. Nothing connects
+/// to it. Its port is one a relay could have, because a launcher may refuse
+/// port 0, which no listener has.
 fn placeholder_relay() -> RelayEndpoint {
     RelayEndpoint {
-        base_url: "http://127.0.0.1:0".into(),
+        base_url: "http://127.0.0.1:9".into(),
         stand_in: "placeholder".into(),
     }
 }
@@ -493,15 +543,31 @@ struct FixtureView {
     inputs: LaunchInputs,
 }
 
+/// Makes a launch's directories, in the order a session meets them: the saved
+/// state it continues, what the check plants, and last the harness's own
+/// [`prepare`](mitzo_harness::HarnessLauncher::prepare), which the kernel
+/// runs before every launch and which must cope with whatever is there. With
+/// `prepare` false (a control only), just the plan's files are written.
 fn prepare_dirs(
     harness: &dyn HarnessUnderTest,
     dirs: &SessionDirs,
     plan: &LaunchPlan,
     planting: &Planting,
     resume: Option<&Resume>,
+    prepare: bool,
 ) -> Result<(), String> {
     for d in [&dirs.home, &dirs.config, &dirs.work, &dirs.tmp] {
         std::fs::create_dir_all(d).map_err(|e| format!("create {}: {e}", d.display()))?;
+    }
+    if let Some(r) = resume {
+        harness.carry_saved_state(&r.from, dirs)?;
+    }
+    plant(dirs, planting)?;
+    if prepare {
+        return harness
+            .prepare(plan, dirs)
+            .map(drop)
+            .map_err(|e| format!("prepare the directories: {e}"));
     }
     let files: Planting = plan
         .files
@@ -514,11 +580,7 @@ fn prepare_dirs(
             )
         })
         .collect();
-    plant(dirs, &files)?;
-    if let Some(r) = resume {
-        harness.carry_saved_state(&r.from, dirs)?;
-    }
-    plant(dirs, planting)
+    plant(dirs, &files)
 }
 
 /// A contained session as a neutral process. Its end keeps the report.
@@ -632,4 +694,183 @@ fn status_exit(s: std::process::ExitStatus) -> Option<ProcessExit> {
     s.code()
         .map(ProcessExit::Code)
         .or_else(|| s.signal().map(ProcessExit::Signal))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mitzo_harness::{
+        ConfigFile, HarnessDescriptor, HarnessIdentity, HarnessLauncher, PlanError, Preparation,
+        PrepareError,
+    };
+
+    use crate::claude::ClaudeCode;
+    use crate::under_test::{CaseContext, HarnessRoots, Tampering, ToolCase};
+
+    /// Claude Code, but for a preparation that notes what it found and
+    /// replaces it.
+    struct Preparing {
+        inner: ClaudeCode,
+        found: Mutex<Vec<String>>,
+        refuses: bool,
+    }
+
+    const FILES: [&str; 3] = ["saved", "planted", "plan"];
+
+    impl HarnessLauncher for Preparing {
+        fn identity(&self) -> &HarnessIdentity {
+            self.inner.identity()
+        }
+        fn descriptor(&self) -> &'static HarnessDescriptor {
+            self.inner.descriptor()
+        }
+        fn plan(&self, inputs: &LaunchInputs) -> Result<LaunchPlan, PlanError> {
+            self.inner.plan(inputs)
+        }
+        fn resume_plan(
+            &self,
+            inputs: &LaunchInputs,
+            saved: &SavedState,
+        ) -> Result<LaunchPlan, PlanError> {
+            self.inner.resume_plan(inputs, saved)
+        }
+        fn prepare(&self, _: &LaunchPlan, dirs: &SessionDirs) -> Result<Preparation, PrepareError> {
+            if self.refuses {
+                return Err(PrepareError {
+                    step: "verify",
+                    path: "plan".into(),
+                    cause: "refused".into(),
+                });
+            }
+            let mut found = self.found.lock().unwrap();
+            for f in FILES {
+                let p = dirs.config.join(f);
+                if p.exists() {
+                    found.push(f.into());
+                }
+                std::fs::write(p, "prepared").unwrap();
+            }
+            Ok(Preparation::default())
+        }
+        fn open(
+            &self,
+            plan: &LaunchPlan,
+            transport: Transport,
+            limits: Limits,
+        ) -> Box<dyn HarnessAdapter> {
+            self.inner.open(plan, transport, limits)
+        }
+    }
+
+    impl HarnessUnderTest for Preparing {
+        fn tool_case(&self, function: ToolFunction, ctx: &CaseContext) -> Option<ToolCase> {
+            self.inner.tool_case(function, ctx)
+        }
+        fn shell_call(
+            &self,
+            command: &str,
+            purpose: &str,
+        ) -> Option<mitzo_session_harness::ScriptedCall> {
+            self.inner.shell_call(command, purpose)
+        }
+        fn relay_policy(&self, model: &str) -> mitzo_relay::RequestPolicy {
+            self.inner.relay_policy(model)
+        }
+        fn roots(&self, program: &Path) -> HarnessRoots {
+            self.inner.roots(program)
+        }
+        fn carry_saved_state(&self, _: &SessionDirs, new: &SessionDirs) -> Result<(), String> {
+            std::fs::write(new.config.join("saved"), "saved").map_err(|e| e.to_string())
+        }
+        fn config_dir(&self, home: &Path) -> PathBuf {
+            self.inner.config_dir(home)
+        }
+        fn weaken_saved_state(&self, _: &SessionDirs) -> Option<Result<Tampering, String>> {
+            None
+        }
+    }
+
+    /// Prepares fresh directories for a resumed launch with something
+    /// planted, and gives the result, what the preparation found, and what
+    /// each file then holds.
+    fn prepared(refuses: bool, prepare: bool) -> (Result<(), String>, Vec<String>, Vec<String>) {
+        let root = tempfile::tempdir().unwrap();
+        let harness = Preparing {
+            inner: ClaudeCode::new(format!("sha256:{}", "0".repeat(64))).unwrap(),
+            found: Mutex::new(vec![]),
+            refuses,
+        };
+        let dirs = dirs_under(&harness, root.path());
+        let plan = LaunchPlan {
+            argv: vec![],
+            env: vec![],
+            cwd: dirs.work.clone(),
+            files: vec![
+                ConfigFile::new(FileRoot::Config, "plan".into(), b"plan".to_vec()).unwrap(),
+            ],
+            tools: vec![],
+            in_band: vec![],
+            instructions: None,
+            resume: None,
+        };
+        let planting = vec![
+            (FileRoot::Config, "planted".into(), "planted".into()),
+            (FileRoot::Config, "plan".into(), "planted".into()),
+        ];
+        let resume = Resume {
+            saved: SavedState {
+                harness_session: "s".into(),
+            },
+            from: dirs.clone(),
+        };
+        let done = prepare_dirs(&harness, &dirs, &plan, &planting, Some(&resume), prepare);
+        let found = harness.found.lock().unwrap().clone();
+        let holds = FILES
+            .iter()
+            .map(|f| std::fs::read_to_string(dirs.config.join(f)).unwrap_or_default())
+            .collect();
+        (done, found, holds)
+    }
+
+    #[test]
+    fn preparation_comes_last_and_meets_what_was_carried_and_planted() {
+        let (done, found, holds) = prepared(false, true);
+        assert_eq!(done, Ok(()));
+        assert_eq!(found, FILES);
+        assert_eq!(holds, ["prepared"; 3]);
+    }
+
+    #[test]
+    fn a_refused_preparation_refuses_the_launch() {
+        let (done, _, _) = prepared(true, true);
+        assert!(done.unwrap_err().contains("prepare the directories"));
+    }
+
+    #[test]
+    fn an_unprepared_control_keeps_what_was_planted_under_the_plans_files() {
+        let (done, found, holds) = prepared(false, false);
+        assert_eq!(done, Ok(()));
+        assert!(found.is_empty());
+        assert_eq!(holds, ["saved", "planted", "plan"]);
+    }
+
+    #[test]
+    fn only_an_unprepared_edit_leaves_the_preparation_out() {
+        let edit = PlanEdit::new(|p| p.argv.push("--more".into()));
+        assert!(edit.prepare);
+        let bare = edit.unprepared();
+        assert!(!bare.prepare);
+        let mut plan = LaunchPlan {
+            argv: vec![],
+            env: vec![],
+            cwd: "/".into(),
+            files: vec![],
+            tools: vec![],
+            in_band: vec![],
+            instructions: None,
+            resume: None,
+        };
+        bare.apply(&mut plan);
+        assert_eq!(plan.argv, ["--more"]);
+    }
 }

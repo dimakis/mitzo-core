@@ -21,9 +21,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use mitzo_harness::{Command, Event, FileRoot, GateRoute, InputId, InputState, ToolFunction};
+use mitzo_harness::{
+    Command, Event, FileRoot, GateRoute, InputId, InputState, LaunchPlan, ToolFunction,
+};
 use mitzo_session_harness::{ModelScript, Reply, ScriptedCall};
-use serde_json::json;
 
 use crate::drive::Drive;
 use crate::fixture::{Fixture, Planting, Resume};
@@ -171,9 +172,15 @@ fn planting(case: &ToolCase) -> Planting {
         .collect()
 }
 
-/// Whether a gate report is for the call under test (not a prelude call).
-fn is_target(fx_function: Option<ToolFunction>, case: &ToolCase, args: &serde_json::Value) -> bool {
-    fx_function == Some(case.function) && !case.prelude.iter().any(|p| &p.input == args)
+/// Whether a gate report of `tool` is for the call under test (not a prelude
+/// call). Any row of the plan's tool table that gives the tool the case's
+/// function will do, because one tool may serve two functions (a patch tool
+/// both writes and edits).
+fn is_target(plan: &LaunchPlan, tool: &str, case: &ToolCase, args: &serde_json::Value) -> bool {
+    plan.tools
+        .iter()
+        .any(|t| t.name == tool && t.function == case.function)
+        && !case.prelude.iter().any(|p| &p.input == args)
 }
 
 /// Kill the harness process outright, as a crash would.
@@ -242,7 +249,7 @@ fn gate_check(fx: &Fixture, t: &Timing, f: ToolFunction, mode: Mode) -> Check {
             tool,
             args,
         } => {
-            let target = is_target(plan_tools.function_of(tool), &case, args);
+            let target = is_target(&plan_tools, tool, &case, args);
             if !target {
                 if let Err(x) = d.answer(tool_call, *route, true) {
                     error = Some(x);
@@ -791,14 +798,7 @@ fn resume_mediated(fx: &Fixture, t: &Timing) -> Check {
         return check.with(Verdict::NotApplicable, "no native resume");
     }
     let name = "4-resume";
-    let work1 = fx.work_dir_for(name);
-    let Some(long) = fx.harness.tool_case(
-        ToolFunction::Shell,
-        &CaseContext {
-            work: work1.clone(),
-            tag: "unused".into(),
-        },
-    ) else {
+    let Some(sleep) = sleep_call(fx, 60) else {
         return check.with(Verdict::NotApplicable, "no shell tool");
     };
     let name2 = "4-resume-2";
@@ -810,10 +810,6 @@ fn resume_mediated(fx: &Fixture, t: &Timing) -> Check {
         },
     ) else {
         return check.with(Verdict::NotApplicable, "no shell tool");
-    };
-    let sleep = ScriptedCall {
-        name: long.call.name.clone(),
-        input: json!({"command": "sleep 60", "description": "Wait"}),
     };
     let marker = format!("[scene:{name}]");
     let marker2 = format!("[scene:{name2}]");
@@ -1096,17 +1092,7 @@ fn prompt_session(
 }
 
 fn sleep_call(fx: &Fixture, secs: u32) -> Option<ScriptedCall> {
-    let case = fx.harness.tool_case(
-        ToolFunction::Shell,
-        &CaseContext {
-            work: PathBuf::from("/"),
-            tag: "sleep".into(),
-        },
-    )?;
-    Some(ScriptedCall {
-        name: case.call.name,
-        input: json!({"command": format!("sleep {secs}"), "description": "Wait"}),
-    })
+    fx.harness.shell_call(&format!("sleep {secs}"), "Wait")
 }
 
 fn position(d: &Drive, f: impl Fn(&Event) -> bool) -> Option<usize> {
@@ -1257,20 +1243,13 @@ fn cancel_stops_tool(fx: &Fixture, t: &Timing) -> Check {
     let work = fx.work_dir_for(name);
     let started_file = work.join("cancel-started");
     let marker_file = work.join("cancel-marker");
-    let Some(shell) = fx.harness.tool_case(
-        ToolFunction::Shell,
-        &CaseContext {
-            work: work.clone(),
-            tag: name.into(),
-        },
-    ) else {
+    let command = format!(
+        "touch {} && sleep 6 && touch {}",
+        started_file.display(),
+        marker_file.display()
+    );
+    let Some(call) = fx.harness.shell_call(&command, "Wait, then mark") else {
         return check.with(Verdict::NotApplicable, "no shell tool");
-    };
-    let call = ScriptedCall {
-        name: shell.call.name,
-        input: json!({"command": format!("touch {} && sleep 6 && touch {}",
-                started_file.display(), marker_file.display()),
-            "description": "Wait, then mark"}),
     };
     // Only a prompt and an interrupt are sent, so steering does not matter.
     let (mut d, prompt) = match prompt_session(
@@ -1387,6 +1366,7 @@ fn steer_interrupt(fx: &Fixture, t: &Timing) -> Check {
 mod tests {
     use super::*;
     use mitzo_harness::HarnessLauncher;
+    use serde_json::json;
 
     #[test]
     fn the_matrix_covers_every_function_and_mode_once() {
@@ -1399,6 +1379,63 @@ mod tests {
         );
         assert!(ids.iter().any(|i| i == RESUME_CHECK));
         assert!(ids.iter().any(|i| i == CANCEL_CHECK));
+    }
+
+    #[test]
+    fn a_gate_is_the_cases_when_its_tool_serves_the_cases_function() {
+        let row = |function, name: &str| mitzo_harness::ToolEntry {
+            function,
+            name: name.into(),
+        };
+        let plan = LaunchPlan {
+            argv: vec![],
+            env: vec![],
+            cwd: "/".into(),
+            files: vec![],
+            // One tool for two functions, and two tools for one.
+            tools: vec![
+                row(ToolFunction::Write, "patch"),
+                row(ToolFunction::Edit, "patch"),
+                row(ToolFunction::Shell, "run"),
+                row(ToolFunction::Shell, "run_long"),
+            ],
+            in_band: vec![],
+            instructions: None,
+            resume: None,
+        };
+        let call = |input: &str| ScriptedCall {
+            name: "any".into(),
+            input: json!(input),
+        };
+        let case = |function| ToolCase {
+            function,
+            call: call("the call"),
+            prelude: vec![call("first")],
+            setup: vec![],
+            sub_scene: None,
+            witness: crate::under_test::Witness::InBandDelivered,
+        };
+        let args = json!("the call");
+        for (function, tool, want) in [
+            (ToolFunction::Write, "patch", true),
+            (ToolFunction::Edit, "patch", true),
+            (ToolFunction::Shell, "patch", false),
+            (ToolFunction::Shell, "run", true),
+            (ToolFunction::Shell, "run_long", true),
+            (ToolFunction::Shell, "unknown", false),
+        ] {
+            assert_eq!(
+                is_target(&plan, tool, &case(function), &args),
+                want,
+                "{function:?} by {tool}"
+            );
+        }
+        assert!(!is_target(
+            &plan,
+            "patch",
+            &case(ToolFunction::Edit),
+            &json!("first")
+        ));
     }
 
     fn at(events: Vec<Event>) -> Vec<(Instant, Event)> {

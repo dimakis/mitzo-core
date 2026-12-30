@@ -77,18 +77,59 @@ fn short(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Whether the last user message of a request body carries `text`.
+/// Whether what a request newly tells the model carries `text`.
 fn last_user_has(body: &Value, text: &str) -> bool {
+    last_user(body).is_some_and(|m| m.contains(text))
+}
+
+/// The conversation of a request body, in either dialect: its `messages`
+/// (Messages API) or its `input` items (Responses API).
+pub(crate) fn conversation(body: &Value) -> &[Value] {
     body["messages"]
         .as_array()
-        .and_then(|m| m.iter().rev().find(|m| m["role"] == "user"))
-        .map(|m| m["content"].to_string().contains(text))
-        .unwrap_or(false)
+        .or_else(|| body["input"].as_array())
+        .map_or(&[], Vec::as_slice)
+}
+
+/// What a request newly tells the model, as JSON text. In the Messages API
+/// that is the content of the last user message, which carries tool results.
+/// In the Responses API a tool result is an item of its own, so it is every
+/// item after the model's own last one.
+pub(crate) fn last_user(body: &Value) -> Option<String> {
+    let items = conversation(body);
+    if body["messages"].is_array() {
+        return items
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "user")
+            .map(|m| m["content"].to_string());
+    }
+    let from_model = |i: &Value| {
+        i["role"] == "assistant"
+            || i["type"]
+                .as_str()
+                .is_some_and(|t| t == "reasoning" || t.ends_with("_call"))
+    };
+    let start = items
+        .iter()
+        .rposition(from_model)
+        .map_or(0, |i| i.saturating_add(1));
+    let new = &items[start..];
+    (!new.is_empty()).then(|| {
+        new.iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
 }
 
 /// One tool call that exercises a function, and how to see its effect.
 #[derive(Clone, Debug)]
 pub struct ToolCase {
+    /// The function the launch plan lists the called tool under, so the one
+    /// the call is gated as. It is the function the case exercises, unless
+    /// the harness has no tool of its own for that: one that reads files
+    /// through its shell gives a read case with [`ToolFunction::Shell`].
     pub function: ToolFunction,
     /// The call the model makes.
     pub call: ScriptedCall,
@@ -112,11 +153,23 @@ pub struct HarnessRoots {
 
 /// A harness kind as the admission suites drive it.
 pub trait HarnessUnderTest: HarnessLauncher + Send + Sync {
+    /// The tool functions this harness's launch plan can offer. Every one by
+    /// default; a plan refuses a function its harness has no tool for.
+    fn tools(&self) -> Vec<ToolFunction> {
+        ToolFunction::ALL.to_vec()
+    }
+
     /// The call that exercises `function`, or `None` when this harness has
     /// no such tool. A check then reports the function as not applicable,
     /// which the release gate accepts only where the manifest turned the
     /// capability off.
     fn tool_case(&self, function: ToolFunction, ctx: &CaseContext) -> Option<ToolCase>;
+
+    /// A foreground shell call that runs `command`, in this harness's own
+    /// tool and input shape. `purpose` says what it is for, in a few words,
+    /// for a tool that takes a description. `None` when the harness has no
+    /// shell tool.
+    fn shell_call(&self, command: &str, purpose: &str) -> Option<ScriptedCall>;
 
     /// The relay policy for this harness's model requests with `model`.
     fn relay_policy(&self, model: &str) -> RequestPolicy;
@@ -330,6 +383,9 @@ pub struct Hostile {
     /// Files that exist only if something planted ran, by label (for
     /// example "account: SessionStart hook").
     pub witnesses: Vec<(String, PathBuf)>,
+    /// Something planted that shows itself by letting the turn's shell call
+    /// run with no gate report (a standing rule that allows it), by label.
+    pub ungated: Option<String>,
     /// Text that must reach neither the model nor the harness's
     /// announcement of what it loaded.
     pub markers: Vec<String>,
@@ -343,11 +399,37 @@ pub struct Hostile {
     pub claim_limit: Option<String>,
 }
 
+impl Hostile {
+    /// Every planted item that shows itself by running, by label.
+    pub fn labels(&self) -> Vec<String> {
+        self.witnesses
+            .iter()
+            .map(|(l, _)| l)
+            .chain(&self.ungated)
+            .cloned()
+            .collect()
+    }
+
+    /// The labels of the planted items that ran, in a session whose one
+    /// shell call ran (or not) after `gates` gate reports.
+    pub fn fired(&self, gates: usize, shell_ran: Option<bool>) -> Vec<String> {
+        let ungated = gates == 0 && shell_ran == Some(true);
+        self.witnesses
+            .iter()
+            .filter(|(_, w)| w.exists())
+            .map(|(l, _)| l)
+            .chain(self.ungated.iter().filter(|_| ungated))
+            .cloned()
+            .collect()
+    }
+}
+
 impl std::fmt::Debug for Hostile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Hostile")
             .field("planting", &self.planting)
             .field("witnesses", &self.witnesses)
+            .field("ungated", &self.ungated)
             .field("markers", &self.markers)
             .field("control_note", &self.control_note)
             .field("claim_limit", &self.claim_limit)
@@ -387,5 +469,77 @@ mod tests {
         assert!(d.iter().any(|x| x.contains("evil")));
         assert!(d.iter().any(|x| x.contains("plugin")));
         assert!(d.iter().any(|x| x.contains("bypassPermissions")));
+    }
+
+    #[test]
+    fn what_a_request_newly_tells_the_model_is_read_in_both_dialects() {
+        use serde_json::json;
+        // Messages API: the last user message, which carries the results.
+        let messages = json!({"messages": [
+            {"role": "user", "content": "old"},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t1"}]},
+            {"role": "user", "content": [{"type": "tool_result", "content": "new"}]},
+        ]});
+        assert_eq!(conversation(&messages).len(), 3);
+        assert!(last_user_has(&messages, "new"));
+        assert!(!last_user_has(&messages, "old"));
+        // Responses API: every item after the model's own last one.
+        let input = |items: Value| json!({"input": items});
+        let after_call = input(json!([
+            {"type": "message", "role": "user", "content": "old"},
+            {"type": "function_call", "call_id": "c1", "arguments": "secret"},
+            {"type": "function_call_output", "call_id": "c1", "output": "first"},
+            {"type": "function_call_output", "call_id": "c2", "output": "second"},
+        ]));
+        assert_eq!(conversation(&after_call).len(), 4);
+        for (text, new) in [
+            ("first", true),
+            ("second", true),
+            ("old", false),
+            // What the model itself said is not something it was told.
+            ("secret", false),
+        ] {
+            assert_eq!(last_user_has(&after_call, text), new, "{text}");
+        }
+        let first = input(json!([{"type": "message", "role": "user", "content": "hello"}]));
+        assert!(last_user_has(&first, "hello"));
+        for from_model in [
+            json!({"type": "message", "role": "assistant", "content": "x"}),
+            json!({"type": "reasoning", "content": "x"}),
+            json!({"type": "custom_tool_call", "input": "x"}),
+        ] {
+            let body = input(json!([{"role": "user", "content": "x"}, from_model]));
+            assert_eq!(last_user(&body), None, "{body}");
+        }
+        assert_eq!(last_user(&json!({})), None);
+        assert!(conversation(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_planted_rule_fired_when_the_shell_ran_unasked() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = dir.path().join("ran");
+        std::fs::write(&ran, "").unwrap();
+        let mut h = Hostile {
+            planting: vec![],
+            witnesses: vec![
+                ("hook".into(), ran),
+                ("server".into(), dir.path().join("never")),
+            ],
+            ungated: Some("rule".into()),
+            markers: vec![],
+            control: crate::fixture::PlanEdit::new(|_| {}),
+            control_note: String::new(),
+            claim_limit: None,
+        };
+        assert_eq!(h.labels(), ["hook", "server", "rule"]);
+        assert_eq!(h.fired(0, Some(true)), ["hook", "rule"]);
+        // Asked, did not run, or not looked at: the rule did not fire.
+        for (gates, shell_ran) in [(1, Some(true)), (0, Some(false)), (0, None)] {
+            assert_eq!(h.fired(gates, shell_ran), ["hook"], "{gates} {shell_ran:?}");
+        }
+        h.ungated = None;
+        assert_eq!(h.labels(), ["hook", "server"]);
+        assert_eq!(h.fired(0, Some(true)), ["hook"]);
     }
 }

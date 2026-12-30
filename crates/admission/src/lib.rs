@@ -22,6 +22,7 @@
 
 pub mod claude;
 pub mod drive;
+mod files;
 pub mod fixture;
 pub mod report;
 pub mod suite4;

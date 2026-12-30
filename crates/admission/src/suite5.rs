@@ -191,6 +191,7 @@ fn full_session(fx: &Fixture, t: &Timing) -> Check {
         return check.fail(e);
     }
     let mut hooks = 0;
+    let mut gates = 0;
     let mut delivered = 0;
     let mut errs = Vec::new();
     let mut turn_ok = None;
@@ -198,6 +199,7 @@ fn full_session(fx: &Fixture, t: &Timing) -> Check {
         Event::Gate {
             route, tool_call, ..
         } => {
+            gates += 1;
             if *route == GateRoute::Hook {
                 hooks += 1;
             }
@@ -234,10 +236,17 @@ fn full_session(fx: &Fixture, t: &Timing) -> Check {
     let summary = d.summary();
     // Row S2: the instance reported ready before its first input was taken.
     let ready = d.seen.iter().position(|(_, e)| matches!(e, Event::Ready));
+    // A harness that reports nothing of a prompt it took still announces the
+    // turn the prompt started.
     let first_input = d
         .seen
         .iter()
-        .position(|(_, e)| matches!(e, Event::Input { .. }));
+        .position(|(_, e)| matches!(e, Event::Input { .. }))
+        .or_else(|| {
+            d.seen
+                .iter()
+                .position(|(_, e)| matches!(e, Event::TurnAnnounced))
+        });
     let ready_first = matches!((ready, first_input), (Some(r), Some(i)) if r < i);
     let ended = d.end();
     let shell_ran = shell.witness.observed(&log, false);
@@ -256,7 +265,14 @@ fn full_session(fx: &Fixture, t: &Timing) -> Check {
         ("under the profile", contained),
         ("ready before the first input", ready_first),
         ("turn completed", turn_ok == Some(true)),
-        ("hook reached", hooks >= 2),
+        // Both calls on the hook route, where the harness claims it.
+        // Otherwise the shell call on the permission route; the in-band call
+        // is then its own proposal, counted below.
+        if fx.harness.descriptor().capabilities.gate_hook {
+            ("hook reached", hooks >= 2)
+        } else {
+            ("gate reached", gates == 1)
+        },
         ("in-band delivered", delivered == 1),
         ("shell ran after allow", shell_ran),
         ("every model request through the relay", through_relay),
@@ -271,7 +287,7 @@ fn full_session(fx: &Fixture, t: &Timing) -> Check {
     check.decide(
         failed.is_empty(),
         format!(
-            "failed: {failed:?}; hooks {hooks}, in-band {delivered}, stub saw {model_requests} model requests, relay forwarded {} and refused {refused:?}; end {:?}; errors {errs:?}; events: {summary}",
+            "failed: {failed:?}; hooks {hooks} of {gates} gate reports, in-band {delivered}, stub saw {model_requests} model requests, relay forwarded {} and refused {refused:?}; end {:?}; errors {errs:?}; events: {summary}",
             ended.relay_forwarded, ended.stopped.containment
         ),
     )
