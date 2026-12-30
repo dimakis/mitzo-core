@@ -14,7 +14,7 @@ use mitzo_kernel::ports::{
     Account, Backend, BackendError, ContainOutcome, CredentialBlock, Custodian, Delivery, Dest,
     IssueError, IssueRequest, OsRandom, Outbound, SelfTestReport, StatusError, Transport,
 };
-use mitzo_kernel::record::LaunchParams;
+use mitzo_kernel::record::{Digest, LaunchParams};
 
 use crate::daemon::Effects;
 
@@ -54,6 +54,7 @@ impl Backend for NoLauncher {
         _params: &LaunchParams,
         _credentials: &[CredentialBlock],
         _write_roots: &std::collections::BTreeSet<String>,
+        _instructions: Digest,
     ) {
     }
 
