@@ -8,14 +8,14 @@
 //! |---|---|
 //! | Program | `codex app-server --strict-config`, stdio. No socket, no daemon. |
 //! | Codex home | `CODEX_HOME` is the session's configuration directory ([`mitzo_harness::SessionDirs::config`]), never the account's. |
-//! | Configuration | One generated [`CONFIG_TOML`] ([`config_toml`]): the custom provider [`PROVIDER`] at the relay, its key read from the stand-in variable ([`RelayDelivery::codex`]), wire API `responses`; the gate settings; every feature in [`FEATURES_OFF`] off, the update check and analytics off; `skills.include_instructions = false`; memories left off (the default). |
+//! | Configuration | One generated [`CONFIG_TOML`] ([`config_toml`]): the custom provider [`PROVIDER`] at the relay, its key read from the stand-in variable ([`RelayDelivery::codex`]), wire API `responses`; the gate settings; every feature in [`FEATURES_OFF`] off, sub-agents, web search, the update check and analytics off; `skills.include_instructions = false`; memories left off (the default). |
 //! | Hooks | An empty [`HOOKS_JSON`] ([`EMPTY_HOOKS`]). |
 //! | Gate settings | [`crate::APPROVAL_POLICY`] and [`SANDBOX`], sent and checked on every `thread/start` and `thread/resume` by the adapter. The sandbox is in the configuration as well; the policy cannot be: 0.171.0 does not start with `approval_policy = "untrusted"` in it (observed on the pinned binary). |
 //! | Instruction files | `project_doc_max_bytes = 0`, so no `AGENTS.md` of the workspace, or above it, reaches the prompt. It does not cover the Codex home's own, which [`crate::home`] removes. |
 //! | Session instructions | [`LaunchPlan::instructions`], sent as `developerInstructions` on the thread request. |
 //! | Resume | [`LaunchPlan::resume`]: `thread/resume` of the saved thread, with the gate settings. |
 //! | Environment | Built from nothing: `PATH`, `HOME`, `TMPDIR`, `CODEX_HOME` and the stand-in variable. |
-//! | Tools | Shell is [`TOOL_COMMAND`]; write and edit are [`TOOL_FILE_CHANGE`]; in-band tools are dynamic tools under their own names. Codex has no read tool (the model reads through shell) and no sub-agent tool in this plan (`multi_agent` off), so a manifest listing either is refused. |
+//! | Tools | Shell is [`TOOL_COMMAND`]; write and edit are [`TOOL_FILE_CHANGE`]; in-band tools are dynamic tools under their own names. Codex has no read tool (the model reads through shell) and no sub-agent tool in this plan (`agents.enabled` off), so a manifest listing either is refused. [`OFFERED_TOOLS`] is every tool Codex's model is then offered. |
 //!
 //! Before **every** launch, [`HarnessLauncher::prepare`] makes the Codex
 //! home what the plan says ([`crate::home`]): the plan's files written
@@ -47,8 +47,13 @@ pub const HOOKS_JSON: &str = "hooks.json";
 pub const EMPTY_HOOKS: &str = "{\"hooks\": {}}\n";
 /// The features the configuration turns off. With these off, Codex made no
 /// request but the model call \[capture\]; with defaults it tried three other
-/// hosts. `multi_agent` is the captured spelling; 0.171.0 warns that it is
-/// deprecated, and its replacement is not yet captured.
+/// hosts.
+///
+/// `multi_agent` alone does not turn sub-agents off. In 0.171.0 it is
+/// deprecated and covers only the first version of that feature, while Codex's
+/// model catalogue gives most models the second; [`config_toml`] also sets
+/// `agents.enabled = false`, which removes both \[observed\]. `sleep_tool` let
+/// the model hold a turn for up to twelve hours.
 pub const FEATURES_OFF: &[&str] = &[
     "plugins",
     "apps",
@@ -62,6 +67,41 @@ pub const FEATURES_OFF: &[&str] = &[
     "computer_use",
     "browser_use",
     "api_key_model_discovery",
+    "sleep_tool",
+];
+
+/// Every tool Codex 0.171.0 offers a model under this plan, by its own name,
+/// besides the session's in-band tools. Codex's model catalogue decides which
+/// of them a model gets, so no model is offered all of them. A test against
+/// the pinned binary fails on any tool that is not listed here, because a
+/// setting that turned a tool off can stop doing so in a new build without an
+/// error, and a new build can offer a new tool.
+///
+/// | Tool | What stands between its call and an effect |
+/// |---|---|
+/// | `exec_command` | A command approval |
+/// | `apply_patch` | A file-change approval |
+/// | `exec`, `wait` | They run the model's JavaScript, which has no file or network access of its own. A command, a patch or an in-band call it makes comes to the adapter as it would without `exec`, but under an ID Codex makes up, not the model's call ID \[observed\] |
+/// | `write_stdin` | Codex refuses to write to a command that was started without a terminal \[observed\], and the version 1 profile names no terminal device a session may open. Whether a write to a terminal would ask first is not known |
+/// | `view_image` | **No approval** \[observed\]. It reads an image file the profile lets the session read; the relay refuses a request that carries an image |
+/// | `list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource` | Nothing to reach: the plan configures no MCP server |
+/// | `request_user_input` | A request the adapter refuses |
+/// | `request_user_input_async`, `send_message_to_user_async` | Nothing to approve: text for the user |
+/// | `clock__curr_time` | Nothing to approve: the time |
+pub const OFFERED_TOOLS: &[&str] = &[
+    "apply_patch",
+    "clock__curr_time",
+    "exec",
+    "exec_command",
+    "list_mcp_resource_templates",
+    "list_mcp_resources",
+    "read_mcp_resource",
+    "request_user_input",
+    "request_user_input_async",
+    "send_message_to_user_async",
+    "view_image",
+    "wait",
+    "write_stdin",
 ];
 
 /// What Codex 0.171.0 can do, as the kernel relies on it (harness design
@@ -80,7 +120,7 @@ pub static DESCRIPTOR: HarnessDescriptor = HarnessDescriptor {
         native_resume: true,
         // Not shown.
         resume_across_accounts: false,
-        // `multi_agent` is off in this plan.
+        // `agents.enabled` is off in this plan.
         sub_agents: false,
         // Dynamic tools [capture].
         in_band_tools: true,
@@ -270,6 +310,9 @@ pub fn config_toml(model: &str, relay: &str, stand_in_var: &str) -> String {
         format!("sandbox_mode = {}", s(SANDBOX)),
         "check_for_update_on_startup = false".to_string(),
         "project_doc_max_bytes = 0".to_string(),
+        // Codex offers the provider's own search to some models otherwise,
+        // and the relay refuses every request that declares it.
+        "web_search = \"disabled\"".to_string(),
         String::new(),
         format!("[model_providers.{PROVIDER}]"),
         format!("name = {}", s(PROVIDER)),
@@ -283,6 +326,9 @@ pub fn config_toml(model: &str, relay: &str, stand_in_var: &str) -> String {
         "stream_max_retries = 1".to_string(),
         String::new(),
         "[analytics]".to_string(),
+        "enabled = false".to_string(),
+        String::new(),
+        "[agents]".to_string(),
         "enabled = false".to_string(),
         String::new(),
         "[features]".to_string(),
@@ -474,6 +520,7 @@ model_provider = \"mitzo-relay\"
 sandbox_mode = \"danger-full-access\"
 check_for_update_on_startup = false
 project_doc_max_bytes = 0
+web_search = \"disabled\"
 
 [model_providers.mitzo-relay]
 name = \"mitzo-relay\"
@@ -484,6 +531,9 @@ request_max_retries = 1
 stream_max_retries = 1
 
 [analytics]
+enabled = false
+
+[agents]
 enabled = false
 
 [features]
@@ -499,6 +549,7 @@ multi_agent = false
 computer_use = false
 browser_use = false
 api_key_model_discovery = false
+sleep_tool = false
 
 [skills]
 include_instructions = false

@@ -65,6 +65,10 @@
 //!   `a_failed_read_is_tried_again_while_the_kernel_stays_connected`
 //!   (`needs_you.rs`).
 //!
+//! `a_services_run_is_told_from_a_chat` (`state.rs`) runs on the real kernel
+//! only: what it checks is how that kernel records who opened a session and
+//! who wrote in it.
+//!
 //! Outside slices 5 to 11, these stay on the fake as well: the device tests
 //! of slice 2 (`tests.rs`, listed above), slice 3's `work.rs`, slice 13's
 //! `working_copies.rs`, and `deliver.rs`, which tests the deliverer's rules
@@ -79,12 +83,15 @@ use mitzo_client_events::event::{
     OpDenied, OpDispatching, OpKind, OpProposed, SessionModeChanged, TurnStarted,
 };
 use mitzo_client_events::{
-    After, ApprovalId as EvApprovalId, Cursor, LoggedEvent, OperationId, Origin, Position, TurnId,
+    After, ApprovalId as EvApprovalId, Cursor, LoggedEvent, Name, OperationId, Origin, Position,
+    TurnId,
 };
 use mitzo_client_transport::Client;
 use mitzo_client_transport::ids::{ApprovalId, Digest as WireDigest, OpId};
 use mitzo_client_transport::state::{SessionStateParams, SessionStateResult, method};
-use mitzo_client_transport::wire::{CommandResult, Mode as WireMode, ReadParams, SessionConfig};
+use mitzo_client_transport::wire::{
+    Admitted, CommandResult, Mode as WireMode, ReadParams, ServeEntry, SessionConfig,
+};
 use mitzo_journal::FailStop;
 use mitzo_kernel::Config;
 use mitzo_kernel::fake::{FakeBackend, FakeHandle, FakeRandom, FakeTransport};
@@ -473,6 +480,8 @@ pub(super) const ACCOUNT: &str = "acct-a";
 /// A second enrolled account of the same kind, which no rig opens with.
 pub(super) const OTHER_ACCOUNT: &str = "acct-b";
 const ACCOUNT_KIND: &str = "anthropic-api";
+/// The one configured name: a provider's and a service's.
+pub(super) const SERVICE: &str = "mitzo";
 pub(super) const MODEL: &str = "model-a";
 
 /// How long an approval waits: long enough for the longest test's steps
@@ -512,7 +521,7 @@ fn kernel_config() -> Config {
         max_served_names: 4,
         max_grant_all_ms: 3_600_000,
         launch_deadline_ms: 600_000,
-        providers: BTreeSet::from([ProviderName::new("mitzo")]),
+        providers: BTreeSet::from([ProviderName::new(SERVICE)]),
         provider_deadline_ms: 600_000,
         native_deadline_ms: 600_000,
         cancel_deadline_ms: 600_000,
@@ -549,6 +558,8 @@ impl TestClock {
 /// with the owner's credential in its store and the fake backend.
 pub(super) struct Kerneld {
     pub(super) secret: String,
+    /// The credential of `service:mitzo`.
+    service_secret: String,
     pub(super) key: CredentialKey,
     pub(super) daemon: Daemon,
     /// The kernel's random source: each turn's ID is queued on it.
@@ -564,6 +575,9 @@ impl Kerneld {
         let dir = tempfile::tempdir().unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let (id, secret) = Store::new(dir.path()).add(OWNER).unwrap();
+        let (_, service_secret) = Store::new(dir.path())
+            .add(&format!("service:{SERVICE}"))
+            .unwrap();
         let (backend, handle) = FakeBackend::new();
         handle.script(|sc| {
             sc.accounts = [ACCOUNT, OTHER_ACCOUNT]
@@ -602,6 +616,7 @@ impl Kerneld {
         .expect("the daemon starts");
         Self {
             secret,
+            service_secret,
             key: CredentialKey(id),
             daemon,
             random,
@@ -612,12 +627,19 @@ impl Kerneld {
 
     /// A connection of the test's own, as the owner, and its generation.
     pub(super) fn client(&self) -> (Client, u64) {
+        self.connect(CallerName::Owner)
+    }
+
+    /// The same, as the owner or [`SERVICE`].
+    fn connect(&self, caller: CallerName) -> (Client, u64) {
         let (ours, theirs) = UnixStream::pair().unwrap();
         self.daemon.server().attach(theirs).unwrap();
         let c = Client::from_stream(ours).unwrap();
-        let ok = c
-            .authenticate(CallerName::Owner, self.secret.clone())
-            .unwrap();
+        let secret = match caller {
+            CallerName::Owner => &self.secret,
+            _ => &self.service_secret,
+        };
+        let ok = c.authenticate(caller, secret.clone()).unwrap();
         (c, ok.generation)
     }
 
@@ -768,6 +790,21 @@ impl Drop for Gateway {
     }
 }
 
+/// What the rig opens a session with.
+fn session_config() -> SessionConfig {
+    SessionConfig {
+        harness: HARNESS.into(),
+        account: ACCOUNT.into(),
+        model: MODEL.into(),
+        instructions: WireDigest([7; 32]),
+        mode: WireMode::Agent,
+        overrides: None,
+        budget: 100,
+        grant_expiry: None,
+        write_roots: Some(vec!["/workspace".into()]),
+    }
+}
+
 /// The real kernel with a gateway over it.
 pub(super) struct RealRig {
     // First, so the gateway stops before the kernel.
@@ -798,6 +835,72 @@ impl RealRig {
                 other => panic!("{params:?}: {other:?}"),
             }
         });
+    }
+
+    /// A session the owner opens with the command ID `id`, where [`SERVICE`]
+    /// may deliver: open and idle in Agent mode.
+    pub(super) fn open_for_service(&self, id: &str) -> String {
+        let session = tokio::task::block_in_place(|| {
+            let (c, generation) = self.kerneld.client();
+            let params = CommandParams {
+                id: id.parse().unwrap(),
+                owner: OWNER.parse().unwrap(),
+                generation,
+                command: Command::SessionOpen {
+                    config: session_config(),
+                    opened_for: None,
+                    serves: vec![ServeEntry {
+                        name: Name::new(SERVICE).unwrap(),
+                        deliver: true,
+                        restart: false,
+                    }],
+                },
+            };
+            match c.command(&params) {
+                Ok(CommandResult::Admitted { receipt }) => match receipt.admitted {
+                    Admitted::Opened { session } => session.0,
+                    other => panic!("{other:?}"),
+                },
+                other => panic!("{params:?}: {other:?}"),
+            }
+        });
+        self.kerneld.harness(session, HarnessEvent::Ready);
+        session.to_string()
+    }
+
+    /// [`SERVICE`]'s input to `session`, as a turn that starts at once.
+    pub(super) fn service_turn(&self, session: &str, prompt: &str) -> LoggedEvent {
+        let s = session_no(session);
+        let expect = self.revision(s);
+        let turn = u128::from(next(&self.counters.turns));
+        self.kerneld.random.queue(&[turn]);
+        tokio::task::block_in_place(|| {
+            let (c, _) = self
+                .kerneld
+                .connect(CallerName::Service(Name::new(SERVICE).unwrap()));
+            let params = CommandParams {
+                id: format!("service-{}", next(&self.counters.commands))
+                    .parse()
+                    .unwrap(),
+                owner: OWNER.parse().unwrap(),
+                generation: self.kerneld.client().1,
+                command: Command::SubmitTurn {
+                    session: SessionId(s),
+                    expect,
+                    prompt: prompt.into(),
+                    start: None,
+                    seed: None,
+                    operation: None,
+                    expect_policy: None,
+                },
+            };
+            match c.command(&params) {
+                Ok(CommandResult::Admitted { .. }) => {}
+                other => panic!("{params:?}: {other:?}"),
+            }
+        });
+        self.running.lock().unwrap().insert(s, turn);
+        self.last_in(session, |e| matches!(e, Event::TurnStarted(_)))
     }
 
     /// The session's current revision, from the kernel's current state.
@@ -891,17 +994,7 @@ impl TestRig for RealRig {
     async fn open_session(&self) -> String {
         let before = self.log().len();
         self.admit(Command::SessionOpen {
-            config: SessionConfig {
-                harness: HARNESS.into(),
-                account: ACCOUNT.into(),
-                model: MODEL.into(),
-                instructions: WireDigest([7; 32]),
-                mode: WireMode::Agent,
-                overrides: None,
-                budget: 100,
-                grant_expiry: None,
-                write_roots: Some(vec!["/workspace".into()]),
-            },
+            config: session_config(),
             opened_for: None,
             serves: Vec::new(),
         });

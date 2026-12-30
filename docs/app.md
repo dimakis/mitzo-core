@@ -1224,6 +1224,10 @@ the orchestrator. It reads run events from a cursor and sends the owner's
 commands, and keeps no run state. The orchestrator's "needs the owner" items
 appear in Needs you.
 
+Until the orchestrator exists, the tab lists the background runs the kernel
+has: sessions a service writes in and the owner does not
+([mvp.md](mvp.md), line 6.1a, has the rule). They are not in the chat list.
+
 This tab needs nothing from the kernel, so it can be the first part of the
 new application that the owner uses. Where it is built first is a question
 of order, raised by the orchestration proposal's author: its first pipeline

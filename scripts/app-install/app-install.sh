@@ -387,7 +387,7 @@ config = {
             # own working copy, contained.
             "tools": ["read", "write", "edit", "shell"],
         },
-        "relay": {"base_url": "https://api.anthropic.com", "budget": 1000},
+        "relay": {"base_url": "https://api.anthropic.com"},
     },
 }
 print(json.dumps(config, indent=2))

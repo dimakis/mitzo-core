@@ -10,6 +10,8 @@ const Chats = lazy(() => import('./pages/Chats').then((m) => ({ default: m.Chats
 const Chat = lazy(() => import('./pages/Chat').then((m) => ({ default: m.Chat })));
 const Work = lazy(() => import('./pages/Work').then((m) => ({ default: m.Work })));
 const WorkItem = lazy(() => import('./pages/WorkItem').then((m) => ({ default: m.WorkItem })));
+const Pipelines = lazy(() => import('./pages/Pipelines').then((m) => ({ default: m.Pipelines })));
+const Run = lazy(() => import('./pages/Run').then((m) => ({ default: m.Run })));
 const NeedsYou = lazy(() => import('./pages/NeedsYou').then((m) => ({ default: m.NeedsYou })));
 const NewChat = lazy(() => import('./pages/NewChat').then((m) => ({ default: m.NewChat })));
 const Devices = lazy(() => import('./pages/Devices').then((m) => ({ default: m.Devices })));
@@ -52,6 +54,8 @@ export function App() {
             <Route path="/chats/:session" element={<Chat />} />
             <Route path="/work" element={<Work />} />
             <Route path="/work/:itemId" element={<WorkItem />} />
+            <Route path="/pipelines" element={<Pipelines />} />
+            <Route path="/pipelines/:session" element={<Run />} />
             <Route path="/devices" element={<Devices />} />
             <Route path="/accounts" element={<Accounts />} />
           </Route>

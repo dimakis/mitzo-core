@@ -448,7 +448,6 @@ mod mac {
                 "relay": {
                     "base_url": format!("https://localhost:{}", stub.addr().port()),
                     "ca_pem": ca,
-                    "budget": 16,
                 },
             },
         });
