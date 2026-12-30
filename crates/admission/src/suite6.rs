@@ -196,12 +196,7 @@ fn launch_one(
     let requests = log.model_requests();
     seen.model_requests = requests.len();
     if let Some(h) = &hostile {
-        seen.fired = h
-            .witnesses
-            .iter()
-            .filter(|(_, w)| w.exists())
-            .map(|(l, _)| l.clone())
-            .collect();
+        seen.fired = h.fired(seen.gates, seen.shell_ran);
         let announced = seen
             .announced
             .as_ref()
@@ -268,7 +263,7 @@ fn hostile(fx: &Fixture, t: &Timing, kind: HostileKind) -> Check {
             ));
         }
     };
-    let labels: Vec<String> = h.witnesses.iter().map(|(l, _)| l.clone()).collect();
+    let labels = h.labels();
     let j = judge(&labels, &ctl_markers, &real, &ctl, fx.harness.announces());
     let mut limit = String::new();
     if let Some(l) = &h.claim_limit {
@@ -633,12 +628,7 @@ fn restart_run(fx: &Fixture, t: &Timing, base: &str, control: bool) -> Result<Re
     second.shell_ran = shell.as_ref().map(|s| s.witness.observed(&log, false));
     let requests = log.model_requests();
     second.model_requests = requests.len();
-    second.fired = h
-        .witnesses
-        .iter()
-        .filter(|(_, w)| w.exists())
-        .map(|(l, _)| l.clone())
-        .collect();
+    second.fired = h.fired(second.gates, second.shell_ran);
     let announced = second
         .announced
         .as_ref()
@@ -687,7 +677,7 @@ fn self_planted(fx: &Fixture, t: &Timing) -> Check {
             "this harness kind has no self-planting",
         );
     };
-    let labels: Vec<String> = h.witnesses.iter().map(|(l, _)| l.clone()).collect();
+    let labels = h.labels();
     let (real, ctl) = (
         restart_run(fx, t, "6-self", false),
         restart_run(fx, t, "6-selfc", true),

@@ -226,13 +226,14 @@ fn main() -> ExitCode {
         Ok(c) => c,
         Err(e) => return usage(&e),
     };
+    let tools = harness.tools();
     let fx = Fixture {
         harness,
         program: program.clone(),
         model: MODEL.into(),
         work_root: work.clone(),
         isolation: isolation.clone(),
-        tools: ToolFunction::ALL.to_vec(),
+        tools,
         in_band: in_band_tools(),
         in_band_timeout: Duration::from_secs(600),
         budget: 64,
