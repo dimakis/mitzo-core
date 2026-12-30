@@ -34,10 +34,10 @@ that read's cursor. Nothing is read from the start of the log for the list.
   (docs/app.md section 4.5): the gateway's index gives where each of its
   turns starts (`GET /api/sessions/ID/turns`), and the chat reads its events
   after the start of its last page of turns (`PAGE_TURNS`), on the session's
-  read (`GET /api/sessions/ID`). Reaching the top, or "Show earlier messages"
-  there, reads the page before, whole turns, on a stream of its own that
-  closes at the first event shown, and puts it in front; the last one is read
-  from the start of the log and the transcript is then the fold from the
+  read (`GET /api/sessions/ID`). Scrolling up to the top, or "Show earlier
+  messages" there, reads the page before, whole turns, on a stream of its own
+  that closes at the first event shown, and puts it in front; the last one is
+  read from the start of the log and the transcript is then the fold from the
   start. A page the kernel no longer
   keeps says so. A chat with fewer turns, or whose turns or read cannot be
   had, is read from the start (`/api/events?after=start&session=ID`).

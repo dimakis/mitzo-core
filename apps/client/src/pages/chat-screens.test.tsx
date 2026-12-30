@@ -2,7 +2,7 @@
 // gateway client, with only the gateway's HTTP answers (`fetch`) and its event
 // stream (`EventSource`) played by the test, as the gateway would send them.
 
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
@@ -976,6 +976,54 @@ describe('a long chat', () => {
     await open('/chats/1', events);
     expect(questions()).toEqual(range(1, 12));
     expect(screen.getByRole('log', { name: 'Conversation' }).innerHTML).toBe(paged);
+  });
+
+  it('scrolling up near the top reads one page; opening, folding and arriving read none', async () => {
+    const { events, starts } = longChat(12);
+    turnStarts = { '1': starts };
+    views = [wireView('1', { name: 'Question 1', name_source: 'first_input' })];
+    // The log's height, as a browser would lay it out: each row 100 px.
+    let row = 100;
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.className === 'chat-messages' ? this.children.length * row : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(300);
+    window.history.pushState({}, '', '/chats/1');
+    render(<App />);
+    const last = starts[12 - PAGE_TURNS];
+    await send(await streamAt(chatUrl(last.after)), eventsAfter(events, last.after));
+    const log = screen.getByRole('log', { name: 'Conversation' });
+    const scrollTo = async (top: number) => {
+      log.scrollTop = top;
+      fireEvent.scroll(log);
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+    };
+    const pages = () => FakeSource.opened.filter((o) => o.url.includes('session=1')).length;
+    // Opened at its end: only its own stream.
+    expect(pages()).toBe(1);
+    // A reply that folds makes the log shorter: still at the end, nobody scrolled.
+    row = 60;
+    await scrollTo(log.scrollHeight - 300);
+    expect(pages()).toBe(1);
+
+    row = 100;
+    await scrollTo(200);
+    expect(pages()).toBe(2);
+    const middle = starts[12 - 2 * PAGE_TURNS];
+    await send(await streamAt(chatUrl(middle.after)), eventsAfter(events, middle.after));
+    expect(questions()).toEqual(range(13 - 2 * PAGE_TURNS, 12));
+    // The page arrived above and the place was kept: that scroll is not the reader's.
+    fireEvent.scroll(log);
+    expect(pages()).toBe(2);
+    // Down is not towards it.
+    await scrollTo(log.scrollTop + 10);
+    expect(pages()).toBe(2);
+    await scrollTo(100);
+    expect(pages()).toBe(3);
   });
 
   it('a page that can no longer be read says so, and one that failed can be tried again', async () => {

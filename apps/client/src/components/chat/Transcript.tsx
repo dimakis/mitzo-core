@@ -16,7 +16,7 @@ import { messageOfCommand, sendAgainId, sendAgainIds } from '../../data/chat/out
 import { selectChat, useChat } from '../../data/chat/store';
 import { groupActivity } from './activity';
 import { AgentActivity } from './AgentActivity';
-import { EarlierMessages } from './EarlierMessages';
+import { EarlierMessages, readEarlierNear } from './EarlierMessages';
 import { Icon } from './Icon';
 import { AssistantBubble, UserBubble } from './MessageBubble';
 import { OutboxRows, useUnsentCount } from './Outbox';
@@ -176,6 +176,8 @@ const TranscriptRow = memo(function TranscriptRow({
 export function Transcript({ session, items }: { session: string; items: TranscriptItem[] }) {
   const ref = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
+  /** Where it was last scrolled to, by the reader or from here. */
+  const top = useRef(0);
   const shown = useRef<{ first?: string; height: number }>({ height: 0 });
   const unsent = useUnsentCount(session);
   const rows = useMemo(() => groupActivity(items), [items]);
@@ -185,12 +187,14 @@ export function Transcript({ session, items }: { session: string; items: Transcr
     const first = items[0]?.key;
     if (atEnd.current) {
       el.scrollTop = el.scrollHeight;
+      top.current = el.scrollTop;
     } else if (shown.current.first !== undefined && first !== shown.current.first) {
       // An earlier page went in front: stay on the rows being read. Its long
       // replies fold after this, so again before the page is painted.
       const keepPlace = () => {
         el.scrollTop += el.scrollHeight - shown.current.height;
         shown.current.height = el.scrollHeight;
+        top.current = el.scrollTop;
       };
       keepPlace();
       requestAnimationFrame(keepPlace);
@@ -206,9 +210,13 @@ export function Transcript({ session, items }: { session: string; items: Transcr
       onScroll={(e) => {
         const el = e.currentTarget;
         atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+        const up = el.scrollTop < top.current;
+        top.current = el.scrollTop;
+        // Still at the end, it moved because a reply folded, not the reader.
+        if (up && !atEnd.current) readEarlierNear(session, el.scrollTop);
       }}
     >
-      <EarlierMessages session={session} scroller={ref} />
+      <EarlierMessages session={session} />
       {items.length === 0 && unsent === 0 ? (
         <p className="chat-empty">Nothing in this chat yet.</p>
       ) : (

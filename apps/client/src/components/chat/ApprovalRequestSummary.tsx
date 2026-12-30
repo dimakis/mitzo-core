@@ -1,6 +1,7 @@
 // What an approval asks for, from today's components/ApprovalRequestSummary.tsx
 // and lib/approval-presentation.ts: a shell command as its command and
-// directory, and the whole request under "Request details". The details start
+// directory, the agent's reason named as the agent's, never set as the app's
+// own words, and the whole request under "Request details". The details start
 // open unless everything in the request is already shown above them, so an
 // argument this version does not know is never folded away.
 
@@ -17,8 +18,7 @@ const FOLDED_COMMAND = 320;
 
 export interface Presentation {
   facts: { label: string; value: string }[];
-  reason?: string;
-  /** Everything in the request is in the facts and the reason. */
+  /** Everything in the request is in the facts. */
   complete: boolean;
 }
 
@@ -37,16 +37,16 @@ export function presentApproval(tool: string, args: unknown): Presentation {
     else complete = false;
   }
   facts.sort((a, b) => a.label.localeCompare(b.label));
+  if (reason) facts.push({ label: "Agent's reason", value: reason });
   // A long command is cut above, so the details below show it whole.
   complete &&= facts.every((f) => f.value.length <= FOLDED_COMMAND);
-  return { facts, reason, complete: complete && facts.some((f) => f.label === 'Command') };
+  return { facts, complete: complete && facts.some((f) => f.label === 'Command') };
 }
 
 export function ApprovalRequestSummary({ tool, args }: { tool: string; args: unknown }) {
-  const { facts, reason, complete } = presentApproval(tool, args);
+  const { facts, complete } = presentApproval(tool, args);
   return (
     <>
-      {reason && <p className="perm-banner-scope">{reason}</p>}
       {facts.length > 0 && (
         <dl className="approval-request-facts">
           {facts.map((fact) => (

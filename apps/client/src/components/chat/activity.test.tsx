@@ -97,6 +97,12 @@ describe('what the folded activity says', () => {
       /^Command: outcome unknown/,
     );
     expect(says({ status: 'denied', reason: 'owner' })).toMatch(/^Command: denied/);
+    expect(says({ status: 'cancelled' })).toBe('Command: cancelled');
+    // Settled by the kernel as completed or as failed: the transcript is not told which.
+    expect(says({ status: 'reconciled' })).toBe('Command: reconciled');
+    expect(says({ status: 'unknown_acknowledged' })).toBe(
+      'Command: outcome unknown, acknowledged',
+    );
   });
 
   it('names any other tool in words, with its argument unless that is JSON', () => {
@@ -115,9 +121,18 @@ describe('what the folded activity says', () => {
       op({ status: 'denied', reason: 'owner' }),
       op({ status: 'cancelled' }),
       op({ status: 'outcome_unknown' }),
+      op({ status: 'interrupted' }),
+      op({ status: 'reconciled' }),
+      op({ status: 'unknown_acknowledged' }),
     ];
     expect(activityCounts(ops)).toEqual({
-      quiet: ['1 interrupted', '1 expired'],
+      quiet: [
+        '1 interrupted',
+        '1 cancelled',
+        '1 expired',
+        '1 reconciled',
+        '1 outcome unknown, acknowledged',
+      ],
       errors: ['2 failed', '1 denied', '1 outcome unknown'],
     });
     expect(ops.map(opTone)).toEqual([
@@ -128,6 +143,9 @@ describe('what the folded activity says', () => {
       'error',
       'interrupted',
       'error',
+      'interrupted',
+      'interrupted',
+      'interrupted',
     ]);
   });
 });
@@ -208,6 +226,14 @@ describe('one tool call', () => {
     expect(screen.getByRole('group', { name: 'Added' })).toHaveTextContent('after');
   });
 
+  it('shows the arguments its form has no place for', async () => {
+    const edit = { file_path: 'notes.txt', old_string: 'a', new_string: 'b', replace_all: true };
+    await open(op({ tool: 'Edit', arguments: edit }));
+    const other = screen.getByRole('region', { name: 'Other input' });
+    expect(within(other).getByText('Replace all').nextSibling).toHaveTextContent('true');
+    expect(other).not.toHaveTextContent('notes.txt');
+  });
+
   it('JSON reads as fields, page by page, or raw; a long number keeps its digits', async () => {
     const list = Array.from({ length: 12 }, (_, i) => `entry ${i + 1}`);
     await open(
@@ -253,6 +279,8 @@ describe('a tool’s input and result as text', () => {
   it('an input not in its tool’s shape is not guessed at', () => {
     expect(inputDetail('Bash', { command: ['ls'] })).toBeUndefined();
     expect(inputDetail('Edit', { old_string: 'a' })).toBeUndefined();
+    expect(inputDetail('Write', { file_path: 'a.txt', content: 4 })).toBeUndefined();
+    expect(inputDetail('constructor', { file_path: 'a.txt' })).toBeUndefined();
     expect(inputDetail('Read', 'src/a.py')).toBeUndefined();
     expect(inputDetail('Read', { file_path: 'src/a.py' })).toEqual({
       type: 'read',
