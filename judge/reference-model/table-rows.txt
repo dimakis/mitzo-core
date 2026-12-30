@@ -6,10 +6,12 @@
 #
 # Source: kernel design note, revision 21 (accepted 2026-12-14, with its
 # amendment of 2026-12-17; the public copy is docs/kernel.md), section 3,
-# the relay's write rows of section 4.7.1, and the rows of sections 4.3 and
-# 5 that section 3 depends on. Rows with a number or a letter-and-number ID
-# in the note keep that ID. Every rule without a row number has the
-# identifier that section 3.13 gives it, listed under its section below.
+# the relay's write rows of section 4.7.1, the rules of sections 4.7.2 to
+# 4.7.7 that revision 22 (accepted 2026-12-26) added, and the rows of
+# sections 4.3 and 5 that section 3 depends on. Rows with a number or a
+# letter-and-number ID in the note keep that ID. Every rule without a row
+# number has the identifier that section 3.13 gives it, listed under its
+# section below.
 
 # 3.2 Normal operation
 1
@@ -238,11 +240,71 @@ W1
 W1a
 W2
 W2a
+W2b
 W3
 W4
 W5
+W5-not-applied
 W6
 W6a
 W6b
 W7
 W8
+
+# 3.11 The policy table's R lines (new in revision 22)
+POL-R-push
+POL-R-push-delete
+POL-R-push-tag
+POL-R-pr-open
+POL-R-pr-write
+POL-R-pr-review
+POL-R-pr-other
+
+# 4.7.2 The write grammars, as far as they decide whether there is an
+# operation and which class it has, and the ruleset a write grant needs (new
+# in revision 22)
+GRAM-push-class
+GRAM-tag
+GRAM-refused
+GRAM-not-listed
+GRANT-ruleset
+
+# 4.7.3 What an approval binds, and the kernel's check at dispatch (new in
+# revision 22)
+BIND
+BIND-kernel
+
+# 4.7.2 to 4.7.7 The rules of revision 22 that this model cannot show,
+# because they are about bytes on the wire, a real client or a real App.
+# Each is reserved here so that it is not lost, with who tests it (section
+# 15.3).
+# The relay's own tests, slice N7:
+GRAM-push reserved
+GRAM-pr reserved
+GRAM-protected-ref reserved
+GRAM-one-reading reserved
+GRAM-values reserved
+BIND-relay reserved
+# The relay's own tests, slice N5:
+GRAM-resolve reserved
+# The relay's own tests, slice N4, and a real App, slice N3:
+BIND-repo-fence reserved
+# The relay's own tests, slice N4, and the kernel's for its deadline, N6b:
+RENEW reserved
+# The launcher and the manifest, slices N4 and N9, and suite 3, slice N8:
+HELD-client reserved
+# The relay's own tests, slice N10:
+NPM reserved
+# Admission suite 3, slice N8:
+NI1 reserved
+NI2 reserved
+NI3 reserved
+NI4 reserved
+NI5 reserved
+NI6 reserved
+NI7 reserved
+NI8 reserved
+NI9 reserved
+NI10 reserved
+NI11 reserved
+NI12 reserved

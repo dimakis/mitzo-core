@@ -605,4 +605,121 @@ faults! {
     ApprovalWithoutAtRisk,
     /// EV-needs-owner: a failed self-test is not in the log.
     SelfTestNotAnEvent,
+    /// W1: a write is refused when no turn is running.
+    WriteNeedsRunningTurn,
+    /// W1: a write spends one of the day's requests.
+    WriteSpendsRequest,
+    /// Row 10: a write that waits for the owner is cancelled with the turn
+    /// that was running when it came.
+    WriteEndsWithItsTurn,
+    /// Row 9: a write's approval waits as long as a tool's.
+    WriteUsesInstallationExpiry,
+    /// Row 9: the manifest's expiry for writes is not capped at the hold its
+    /// admission showed.
+    WriteExpiryNotCapped,
+    /// Row 3a: a recovery hold does not make a write ask.
+    WriteIgnoresHold,
+    /// LIM-native-pause: the native deadline goes on while a write waits for
+    /// the owner.
+    WriteApprovalRunsNativeClock,
+    /// W1a: a write is held after its session's gate has closed.
+    WriteAfterGateCloses,
+    /// W1a: the relay of an earlier launch may still have a write held.
+    WriteFromAnyLaunch,
+    /// W1a: a refusal is written to the log.
+    RefusedWriteIsRecorded,
+    /// W1a: a refusal is not counted.
+    RefusedWriteNotCounted,
+    /// W1a: one body has no cap.
+    BodyUnbounded,
+    /// W1a: an API write has the cap of a push.
+    ApiBodyHasPushCap,
+    /// W1a: a push has any number of commands.
+    CommandsUnbounded,
+    /// W1a: a session holds any number of bytes.
+    HeldBodiesUnbounded,
+    /// W1a: a body goes on being held when its operation has ended.
+    HeldBodyOutlivesOperation,
+    /// W1a: over the installation's cap on held bodies, the refusal is
+    /// `too_large`.
+    InstallationBodiesTooLarge,
+    /// W1a: `limit` comes before `too_large`.
+    WriteLimitBeforeTooLarge,
+    /// W1a: writes do not count among the operations in flight.
+    WriteNotInFlight,
+    /// W1a: a session makes any number of writes in an hour.
+    HourUnbounded,
+    /// W1a: one session's writes count against another's hour.
+    HourCountsEverySession,
+    /// W1a: the hour's writes are counted for as long as the session lives.
+    HourNeverEnds,
+    /// W1a: a credential counts until its very expiry, not until a minute
+    /// before it.
+    CredentialJudgedAtExpiry,
+    /// W1a: a write goes to a repository the grant only lets the session
+    /// read.
+    ReadGrantWrites,
+    /// W1a: a write goes to a repository outside the grant.
+    WriteOutsideGrant,
+    /// GRANT-ruleset: a repository with no check record keeps its write
+    /// permission.
+    NoCheckRecordCounts,
+    /// GRANT-ruleset: a record of a failed check counts.
+    FailedCheckCounts,
+    /// GRANT-ruleset: a record for another repository that had the name
+    /// counts.
+    CheckOfOtherRepositoryCounts,
+    /// GRANT-ruleset: a record for another App counts.
+    CheckOfOtherAppCounts,
+    /// GRANT-ruleset: `session.opening` records the permission that was asked
+    /// for, not the reduced one.
+    OpeningRecordsAskedGrant,
+    /// GRAM-push-class: only a push's first command is looked at.
+    FirstCommandDecides,
+    /// GRAM-push-class: a push that changes the protected ref is let
+    /// through.
+    ProtectedRefPushed,
+    /// GRAM-push-class: a push to a ref that is neither a branch nor a tag
+    /// is let through.
+    OtherRefPushed,
+    /// GRAM-push-class: a tag's class comes before the refusal of another
+    /// ref in the push.
+    TagBeforeRefusedRef,
+    /// GRAM-push-class: a branch's deletion comes before a tag.
+    DeletionBeforeTag,
+    /// GRAM-tag: a push that deletes a tag has the class of a branch's
+    /// deletion.
+    TagDeletionIsBranchDeletion,
+    /// GRAM-tag: a tag that moves is recorded like a branch's update.
+    TagMoveIsUpdate,
+    /// GRAM-refused: a refused route becomes an operation that asks.
+    RefusedRouteAsks,
+    /// GRAM-refused: an approving review is a review like another.
+    ApprovalIsAReview,
+    /// GRAM-not-listed: a write that is on no list becomes an operation.
+    UnlistedWriteAsks,
+    /// GRAM-not-listed: a write that is on no list is refused as one of the
+    /// refused routes.
+    UnlistedIsRefusedRoute,
+    /// POL-R-push: a push asks in Auto.
+    AutoAsksPush,
+    /// POL-R-push: a push is allowed in Agent.
+    AgentAllowsPush,
+    /// POL-R-push-delete: deleting a branch follows the mode.
+    BranchDeletionFollowsMode,
+    /// POL-R-push-tag: a tag follows the mode.
+    TagFollowsMode,
+    /// POL-R-pr-open: opening a pull request always asks, as in revision 21.
+    OpeningAlwaysAsks,
+    /// POL-R-pr-write: a comment never asks.
+    CommentNeverAsks,
+    /// POL-R-pr-review: a review always asks.
+    ReviewAlwaysAsks,
+    /// POL-R-pr-other: a write to someone else's pull request follows the
+    /// mode.
+    OthersPullRequestFollowsMode,
+    /// POL-R-pr-other: who opened the pull request is not looked at.
+    AuthorIgnored,
+    /// POL-override: an override may name a class of the relay's writes.
+    OverrideNamesWriteClass,
 }

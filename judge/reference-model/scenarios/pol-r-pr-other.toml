@@ -1,0 +1,66 @@
+format = 1
+id = "pol-r-pr-other"
+row = "POL-R-pr-other"
+title = "A write to someone else's pull request, or a review of it, asks in every mode"
+
+[[step]]
+action = "start"
+input = { mode = "ask", grant = { app = "write" } }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2", mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "start"
+input = { session = "s3", turn = "t3", mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "comment", author = "another" }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", session = "s2", operation = "comment", author = "another" }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w3", session = "s3", operation = "comment", author = "another" }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w4", session = "s3", operation = "resolve_thread", author = "another" }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w5", session = "s3", operation = "edit", author = "another" }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w6", session = "s3", operation = "request_changes", author = "another" }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.records"
+expect = { records = [
+  "op.awaiting_approval w1",
+  "op.awaiting_approval w2",
+  "op.awaiting_approval w3",
+  "op.awaiting_approval w4",
+  "op.awaiting_approval w5",
+  "op.awaiting_approval w6",
+  "op.proposed w1 class=R-pr-other repository=app operation=comment author=another turn=t1",
+  "op.proposed w2 class=R-pr-other repository=app operation=comment author=another turn=t2",
+  "op.proposed w3 class=R-pr-other repository=app operation=comment author=another turn=t3",
+  "op.proposed w4 class=R-pr-other repository=app operation=resolve_thread author=another turn=t3",
+  "op.proposed w5 class=R-pr-other repository=app operation=edit author=another turn=t3",
+  "op.proposed w6 class=R-pr-other repository=app operation=request_changes author=another turn=t3",
+] }
