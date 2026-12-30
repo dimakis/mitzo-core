@@ -2,9 +2,12 @@
 //! files in the data directory (kernel design note, section 4.3, "The
 //! custodian" and "The enrolment interface").
 //!
-//! - **Enrolled at the Mac, never over the wire.** Only the local
-//!   `mitzo-kerneld account` command writes the store; the value is read
-//!   from standard input, never from the command line.
+//! - **Written in two ways.** The local `mitzo-kerneld account` command
+//!   enrols, replaces and removes; it reads the value from standard input,
+//!   never from the command line. From revision 24 the daemon also adds an
+//!   API key that the owner sent over a client connection
+//!   (`account.add_key`, rule `ENROL-key`). That only adds. Each account
+//!   says when it was added, and which way.
 //! - **One file per label**: `DIR/accounts/<label>.json`, readable by the
 //!   owner alone, in a directory readable by the owner alone. The data
 //!   directory is among the kernel's records, which every session profile
@@ -12,6 +15,9 @@
 //! - **`status` never carries the value**, and neither does any error or
 //!   diagnostic. `issue` returns it only inside a [`CredentialBlock`],
 //!   whose value never formats.
+//! - **One copy.** A write goes through a file beside the account's own, and
+//!   one that a crash left there is removed by the next write and at the
+//!   daemon's start. What is read into memory is cleared after use.
 //! - **An unreadable store is never "not enrolled"**: `status` answers an
 //!   error and `issue` answers [`IssueError::Unavailable`], so the kernel
 //!   reports it rather than refusing the open as if nothing were enrolled.
@@ -22,17 +28,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
+use mitzo_client_transport::account::KeyValue;
 use mitzo_crypto_provider::digest::sha256;
 use mitzo_kernel::ports::{
-    Account, AccountState, CredentialBlock, CredentialProfile, Custodian, IssueError, IssueRequest,
-    Secret, StatusError,
+    Account, AccountState, Added, AddedBy, CredentialBlock, CredentialProfile, Custodian,
+    IssueError, IssueRequest, Secret, StatusError,
 };
 use mitzo_kernel::record::UpstreamReason;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::daemon::Clock;
 
@@ -47,8 +56,14 @@ pub const MODEL_KINDS: [&str; 3] = ["anthropic-api-key", "anthropic-oauth", "ope
 /// The longest label.
 pub const LABEL_MAX: usize = 64;
 
+/// How the name of a file that is still being written ends.
+const UNFINISHED: &str = ".json.new";
+
+/// How long a write waits for another one.
+const LOCK_WAIT: Duration = Duration::from_secs(5);
+
 /// One enrolled credential, as stored.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stored {
     kind: String,
@@ -56,7 +71,37 @@ struct Stored {
     models: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expiry_ms: Option<u64>,
-    value: String,
+    /// Absent from a file written before revision 24. A daemon from before
+    /// then refuses a file that has it (the note's section 17.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    added: Option<Added>,
+    value: KeyValue,
+}
+
+/// Why no key was added. Never carries any of what was sent.
+#[derive(Debug)]
+pub enum AddError {
+    /// The label is not 1 to 64 of `[A-Za-z0-9._-]`.
+    Label,
+    /// The kind is not one the relay takes.
+    Kind,
+    /// The relay would refuse the value at every launch.
+    Value,
+    /// There is an account under the label. It is unchanged.
+    LabelInUse,
+    /// Nothing was saved.
+    NotSaved(AccountError),
+    /// It may have been saved: it is in place, and that may not outlast a
+    /// crash.
+    Unknown(AccountError),
+}
+
+/// Puts `new` at `path`, unless there is something there already
+/// ([`io::ErrorKind::AlreadyExists`]). One step, with no moment at which the
+/// credential has two names.
+fn rename_new(new: &Path, path: &Path) -> io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    Ok(renameat_with(CWD, new, CWD, path, RenameFlags::NOREPLACE)?)
 }
 
 /// Why the store could not be used. Never carries a value.
@@ -64,6 +109,8 @@ struct Stored {
 pub enum AccountError {
     /// Reading or writing failed.
     Io(&'static str, io::Error),
+    /// Writing failed, and then the unfinished file could not be removed.
+    Leftover(&'static str, io::Error, io::Error),
     /// A file is not an account, or is readable by others.
     Corrupt(String),
     /// The label is not 1 to 64 of `[A-Za-z0-9._-]`.
@@ -80,6 +127,10 @@ impl std::fmt::Display for AccountError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io(stage, e) => write!(f, "account store {stage}: {e}"),
+            Self::Leftover(stage, e, left) => write!(
+                f,
+                "account store {stage}: {e}; an unfinished file that holds the credential could not be removed: {left}"
+            ),
             Self::Corrupt(why) => write!(f, "account store: {why}"),
             Self::Label(l) => write!(f, "label {l:?} is not 1 to {LABEL_MAX} of [A-Za-z0-9._-]"),
             Self::Kind(k) => write!(f, "kind {k:?} is not one of {}", MODEL_KINDS.join(", ")),
@@ -107,7 +158,7 @@ pub fn check_label(label: &str) -> Result<(), AccountError> {
     }
 }
 
-/// What the `account` command enrols. The value is kept out of `Debug`.
+/// What is enrolled. The value is kept out of `Debug`.
 pub struct Enrolment {
     /// The credential's kind, one of [`MODEL_KINDS`].
     pub kind: String,
@@ -115,8 +166,8 @@ pub struct Enrolment {
     pub models: BTreeSet<String>,
     /// When it expires, in milliseconds since the Unix epoch.
     pub expiry_ms: Option<u64>,
-    /// The value.
-    pub value: Secret,
+    /// The value, cleared when dropped.
+    pub value: KeyValue,
 }
 
 impl std::fmt::Debug for Enrolment {
@@ -147,9 +198,10 @@ impl AccountStore {
         self.dir.join(format!("{label}.json"))
     }
 
-    /// Enrols `e` under `label`, replacing what was there. Written to a new
-    /// file readable by the owner alone, flushed, then renamed into place.
-    pub fn enrol(&self, label: &str, e: &Enrolment) -> Result<(), AccountError> {
+    /// Enrols `e` under `label` at the Mac, replacing what was there.
+    /// Written to a new file readable by the owner alone, flushed, then
+    /// renamed into place. `now` is kept as when it was added.
+    pub fn enrol(&self, label: &str, e: &Enrolment, now: u64) -> Result<(), AccountError> {
         check_label(label)?;
         if !MODEL_KINDS.contains(&e.kind.as_str()) {
             return Err(AccountError::Kind(e.kind.clone()));
@@ -161,51 +213,177 @@ impl AccountStore {
         if !value.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
             return Err(AccountError::Value("not printable ASCII"));
         }
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.dir)
-            .map_err(|e| AccountError::Io("directory", e))?;
-        let stored = Stored {
-            kind: e.kind.clone(),
-            models: e.models.clone(),
-            expiry_ms: e.expiry_ms,
-            value: value.to_owned(),
-        };
-        let bytes = serde_json::to_vec_pretty(&stored)
-            .unwrap_or_else(|err| unreachable!("an account encodes: {err}"));
-        let path = self.path(label);
-        let tmp = self.dir.join(format!(".{label}.json.new"));
-        match fs::remove_file(&tmp) {
-            Ok(()) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(AccountError::Io("write", err)),
+        let _held = self.write_lock()?;
+        self.sweep()?;
+        let new = self.write_new(label, e, now, AddedBy::Mac)?;
+        fs::rename(&new, self.path(label)).map_err(|err| self.unwritten("rename", &new, err))?;
+        self.flush()
+    }
+
+    /// Adds the API key `e` under `label` (`account.add_key`, `ENROL-key`).
+    /// It never replaces anything: a label that has a file is in use,
+    /// whatever is in the file. The answer says what is certain:
+    ///
+    /// - `Ok`: the key is saved, and stays saved after a crash.
+    /// - [`AddError::NotSaved`]: there is no account under the label.
+    /// - [`AddError::Unknown`]: there may be one.
+    pub fn add(&self, label: &str, e: &Enrolment, now: u64) -> Result<(), AddError> {
+        check_label(label).map_err(|_| AddError::Label)?;
+        if !MODEL_KINDS.contains(&e.kind.as_str()) {
+            return Err(AddError::Kind);
         }
-        let write = || -> io::Result<()> {
-            let mut f = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&tmp)?;
-            f.write_all(&bytes)?;
-            f.sync_all()?;
-            drop(f);
-            fs::rename(&tmp, &path)?;
-            fs::File::open(&self.dir)?.sync_all()
-        };
-        write().map_err(|err| AccountError::Io("write", err))
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis(now);
+        // The check each launch makes, the kind's known prefixes included.
+        crate::session::model_value(&e.kind, e.value.expose(), e.expiry_ms, at)
+            .map_err(|_| AddError::Value)?;
+        let _held = self.write_lock().map_err(AddError::NotSaved)?;
+        self.sweep().map_err(AddError::NotSaved)?;
+        // Before the key is written anywhere; the rename below decides.
+        match fs::symlink_metadata(self.path(label)) {
+            Ok(_) => return Err(AddError::LabelInUse),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(AddError::NotSaved(AccountError::Io("look up", err))),
+        }
+        let new = self
+            .write_new(label, e, now, AddedBy::Client)
+            .map_err(AddError::NotSaved)?;
+        if let Err(err) = rename_new(&new, &self.path(label)) {
+            let in_use = err.kind() == io::ErrorKind::AlreadyExists;
+            let why = self.unwritten("rename", &new, err);
+            return Err(if in_use {
+                AddError::LabelInUse
+            } else {
+                AddError::NotSaved(why)
+            });
+        }
+        self.flush().map_err(AddError::Unknown)
     }
 
     /// Removes the credential under `label`.
     pub fn remove(&self, label: &str) -> Result<(), AccountError> {
         check_label(label)?;
+        let _held = self.write_lock()?;
         match fs::remove_file(self.path(label)) {
-            Ok(()) => Ok(()),
+            // Flushed, or a crash could bring it back.
+            Ok(()) => self.flush(),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 Err(AccountError::NotEnrolled(label.to_owned()))
             }
             Err(e) => Err(AccountError::Io("remove", e)),
         }
+    }
+
+    /// Removes the unfinished files a crash left behind: each may hold a
+    /// credential. The daemon calls it when it starts, and every write does
+    /// it first.
+    pub fn clean(&self) -> Result<(), AccountError> {
+        let _held = self.write_lock()?;
+        self.sweep()
+    }
+
+    /// [`clean`](Self::clean), for one who holds the lock.
+    fn sweep(&self) -> Result<(), AccountError> {
+        let mut removed = false;
+        for entry in fs::read_dir(&self.dir).map_err(|e| AccountError::Io("list", e))? {
+            let entry = entry.map_err(|e| AccountError::Io("list", e))?;
+            let name = entry.file_name();
+            // No label starts with a dot, so this is never an account.
+            if name
+                .to_str()
+                .is_some_and(|n| n.starts_with('.') && n.ends_with(UNFINISHED))
+            {
+                fs::remove_file(entry.path())
+                    .map_err(|e| AccountError::Io("remove an unfinished file", e))?;
+                removed = true;
+            }
+        }
+        if removed { self.flush() } else { Ok(()) }
+    }
+
+    /// Makes the store's directory, and holds the store's write lock until
+    /// what it returns is dropped. The daemon and the command at the Mac
+    /// both write here, so one never touches the other's unfinished file.
+    /// It waits a bounded time: a connection waits for it. Readers need no
+    /// lock, because a file is only ever put in place whole.
+    fn write_lock(&self) -> Result<fs::File, AccountError> {
+        let failed = |e| AccountError::Io("lock", e);
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.dir)
+            .map_err(|e| AccountError::Io("directory", e))?;
+        let f = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(self.dir.with_extension("lock"))
+            .map_err(failed)?;
+        let deadline = Instant::now() + LOCK_WAIT;
+        loop {
+            match f.try_lock() {
+                Ok(()) => return Ok(f),
+                Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(fs::TryLockError::WouldBlock) => {
+                    return Err(failed(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "another command is writing the accounts",
+                    )));
+                }
+                Err(fs::TryLockError::Error(e)) => return Err(failed(e)),
+            }
+        }
+    }
+
+    /// Writes an account to a new file beside its place, flushed, and
+    /// returns its path. If it fails there is no such file.
+    fn write_new(
+        &self,
+        label: &str,
+        e: &Enrolment,
+        now: u64,
+        by: AddedBy,
+    ) -> Result<PathBuf, AccountError> {
+        let stored = Stored {
+            kind: e.kind.clone(),
+            models: e.models.clone(),
+            expiry_ms: e.expiry_ms,
+            added: Some(Added { at: now, by }),
+            value: e.value.clone(),
+        };
+        let new = self.dir.join(format!(".{label}{UNFINISHED}"));
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&new)
+            .map_err(|err| AccountError::Io("write", err))?;
+        // Straight to the file, with no buffer of our own to clear.
+        serde_json::to_writer_pretty(&mut f, &stored)
+            .map_err(io::Error::from)
+            .and_then(|()| f.sync_all())
+            .map_err(|err| self.unwritten("write", &new, err))?;
+        Ok(new)
+    }
+
+    /// The error of a step that failed before the file was in its place,
+    /// once the unfinished file is gone.
+    fn unwritten(&self, stage: &'static str, new: &Path, err: io::Error) -> AccountError {
+        match fs::remove_file(new) {
+            Ok(()) => AccountError::Io(stage, err),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => AccountError::Io(stage, err),
+            // The next write or start tries again.
+            Err(e) => AccountError::Leftover(stage, err, e),
+        }
+    }
+
+    /// Makes what was put in or taken from the directory durable.
+    fn flush(&self) -> Result<(), AccountError> {
+        fs::File::open(&self.dir)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| AccountError::Io("flush the directory", e))
     }
 
     /// Every enrolled label. An absent store has none.
@@ -235,7 +413,7 @@ impl AccountStore {
         check_label(label)?;
         let path = self.path(label);
         let bytes = match fs::read(&path) {
-            Ok(b) => b,
+            Ok(b) => Zeroizing::new(b),
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(AccountError::Io("read", e)),
         };
@@ -273,6 +451,7 @@ impl AccountStore {
                 kind: s.kind,
                 expiry: s.expiry_ms,
                 models: s.models,
+                added: s.added,
             },
         })
     }
@@ -285,7 +464,7 @@ impl AccountStore {
         for label in self.labels()? {
             match fs::read(self.path(&label)) {
                 Ok(bytes) => {
-                    out.insert(label, sha256(&bytes));
+                    out.insert(label, sha256(&Zeroizing::new(bytes)));
                 }
                 // Removed between the listing and the read.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -326,6 +505,10 @@ impl FileCustodian {
 }
 
 impl Custodian for FileCustodian {
+    fn labels(&mut self) -> Result<BTreeSet<String>, StatusError> {
+        self.store.labels().map_err(|e| StatusError(e.to_string()))
+    }
+
     fn status(&mut self, label: &str) -> Result<Account, StatusError> {
         self.store
             .status(label, (self.clock)())
@@ -357,7 +540,7 @@ impl Custodian for FileCustodian {
             kind: stored.kind,
             expiry: stored.expiry_ms,
             metadata: BTreeMap::new(),
-            value: Secret::new(stored.value),
+            value: Secret::new(stored.value.expose()),
         })
     }
 }
@@ -375,7 +558,7 @@ mod tests {
             kind: kind.into(),
             models: BTreeSet::from(["m".to_owned()]),
             expiry_ms,
-            value: Secret::new(VALUE),
+            value: KeyValue::new(VALUE),
         }
     }
 
@@ -402,7 +585,7 @@ mod tests {
         assert!(store.labels().unwrap().is_empty());
 
         store
-            .enrol("work", &enrolment("anthropic-api-key", None))
+            .enrol("work", &enrolment("anthropic-api-key", None), 7)
             .unwrap();
         let a = c.status("work").unwrap();
         assert_eq!(a.kind, "anthropic-api-key");
@@ -433,7 +616,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = AccountStore::new(dir.path());
         store
-            .enrol("old", &enrolment("anthropic-oauth", Some(5)))
+            .enrol("old", &enrolment("anthropic-oauth", Some(5)), 1)
             .unwrap();
         let mut c = custodian(dir.path(), 5);
         assert_eq!(c.status("old").unwrap().state, AccountState::Expired);
@@ -456,7 +639,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = AccountStore::new(dir.path());
         store
-            .enrol("work", &enrolment("anthropic-api-key", None))
+            .enrol("work", &enrolment("anthropic-api-key", None), 7)
             .unwrap();
         let path = dir.path().join(DIR).join("work.json");
 
@@ -484,26 +667,26 @@ mod tests {
         for bad in ["", ".hidden", "a/b", "../x", &"x".repeat(65)] {
             assert!(
                 matches!(
-                    store.enrol(bad, &enrolment("anthropic-api-key", None)),
+                    store.enrol(bad, &enrolment("anthropic-api-key", None), 7),
                     Err(AccountError::Label(_))
                 ),
                 "{bad:?}"
             );
         }
         assert!(matches!(
-            store.enrol("k", &enrolment("anthropic-api", None)),
+            store.enrol("k", &enrolment("anthropic-api", None), 7),
             Err(AccountError::Kind(_))
         ));
         let mut blank = enrolment("anthropic-api-key", None);
-        blank.value = Secret::new("");
+        blank.value = KeyValue::new("");
         assert!(matches!(
-            store.enrol("k", &blank),
+            store.enrol("k", &blank, 7),
             Err(AccountError::Value(_))
         ));
         let mut spaced = enrolment("anthropic-api-key", None);
-        spaced.value = Secret::new("has space");
+        spaced.value = KeyValue::new("has space");
         assert!(matches!(
-            store.enrol("k", &spaced),
+            store.enrol("k", &spaced, 7),
             Err(AccountError::Value(_))
         ));
     }
@@ -514,15 +697,172 @@ mod tests {
         let store = AccountStore::new(dir.path());
         assert!(store.fingerprints().unwrap().is_empty());
         store
-            .enrol("a", &enrolment("anthropic-api-key", None))
+            .enrol("a", &enrolment("anthropic-api-key", None), 7)
             .unwrap();
         let one = store.fingerprints().unwrap();
         store
-            .enrol("a", &enrolment("anthropic-api-key", Some(99)))
+            .enrol("a", &enrolment("anthropic-api-key", Some(99)), 7)
             .unwrap();
         let two = store.fingerprints().unwrap();
         assert_ne!(one.get("a"), two.get("a"));
         store.remove("a").unwrap();
         assert!(store.fingerprints().unwrap().is_empty());
+    }
+
+    /// The names in the store's directory.
+    fn files(dir: &Path) -> BTreeSet<String> {
+        fs::read_dir(dir.join(DIR))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn an_added_key_is_marked_and_never_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::new(dir.path());
+        let mut c = custodian(dir.path(), 10);
+        let key = enrolment("anthropic-api-key", None);
+        store.add("phone", &key, 7).unwrap();
+        let a = c.status("phone").unwrap();
+        assert_eq!(a.state, AccountState::Usable);
+        let by = |at, by| Some(Added { at, by });
+        assert_eq!(a.added, by(7, AddedBy::Client));
+        let mode = fs::metadata(dir.path().join(DIR).join("phone.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        // A second key under the label, and one under a label whose file
+        // cannot even be read: refused, and both are as they were.
+        let mut second = enrolment("anthropic-api-key", None);
+        second.value = KeyValue::new("sk-ant-api03-another-test-value");
+        assert!(matches!(
+            store.add("phone", &second, 8),
+            Err(AddError::LabelInUse)
+        ));
+        fs::write(dir.path().join(DIR).join("broken.json"), "{").unwrap();
+        assert!(matches!(
+            store.add("broken", &key, 8),
+            Err(AddError::LabelInUse)
+        ));
+        let block = c
+            .issue(&request("phone", CredentialProfile::Model))
+            .unwrap();
+        assert_eq!(block.value.expose(), VALUE);
+        assert_eq!(c.status("phone").unwrap().added, by(7, AddedBy::Client));
+
+        // The command at the Mac still replaces, and is marked as such.
+        store.enrol("phone", &second, 9).unwrap();
+        assert_eq!(c.status("phone").unwrap().added, by(9, AddedBy::Mac));
+        assert_eq!(
+            files(dir.path()),
+            BTreeSet::from(["broken.json".to_owned(), "phone.json".to_owned()])
+        );
+    }
+
+    /// The rename decides, not the look before it: another writer that does
+    /// not take the lock cannot be written over.
+    #[test]
+    fn the_rename_into_place_never_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let (new, path) = (dir.path().join("new"), dir.path().join("there"));
+        fs::write(&new, "second").unwrap();
+        fs::write(&path, "first").unwrap();
+        let e = rename_new(&new, &path).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        fs::remove_file(&path).unwrap();
+        rename_new(&new, &path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        assert!(!new.exists());
+    }
+
+    #[test]
+    fn what_no_launch_would_take_is_not_added() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::new(dir.path());
+        let with = |kind: &str, value: &str| Enrolment {
+            kind: kind.into(),
+            models: BTreeSet::new(),
+            expiry_ms: None,
+            value: KeyValue::new(value),
+        };
+        for (kind, value) in [
+            // A subscription's token, and another provider's key.
+            ("anthropic-api-key", "sk-ant-oat01-a-subscription-token"),
+            ("openai-api-key", "sk-ant-api03-custodian-test-value"),
+            ("openai-api-key", "short"),
+        ] {
+            assert!(
+                matches!(store.add("k", &with(kind, value), 7), Err(AddError::Value)),
+                "{kind} {value}"
+            );
+        }
+        assert!(matches!(
+            store.add(".k", &with("openai-api-key", VALUE), 7),
+            Err(AddError::Label)
+        ));
+        assert!(matches!(
+            store.add("k", &with("github-app-token", VALUE), 7),
+            Err(AddError::Kind)
+        ));
+        assert!(store.labels().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_unfinished_file_is_removed_at_the_start_and_by_the_next_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::new(dir.path());
+        store
+            .enrol("work", &enrolment("anthropic-api-key", None), 7)
+            .unwrap();
+        let left = dir.path().join(DIR).join(".other.json.new");
+        let work = BTreeSet::from(["work.json".to_owned()]);
+
+        fs::write(&left, VALUE).unwrap();
+        store.clean().unwrap();
+        assert_eq!(files(dir.path()), work);
+
+        fs::write(&left, VALUE).unwrap();
+        store
+            .add("phone", &enrolment("anthropic-api-key", None), 8)
+            .unwrap();
+        assert!(!left.exists());
+    }
+
+    /// A write that fails before the account is in its place says that
+    /// nothing was saved, and there is nothing.
+    #[test]
+    fn a_failed_write_saves_nothing_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::new(dir.path());
+        // Where the store's directory should be, there is a file.
+        fs::write(dir.path().join(DIR), "").unwrap();
+        let e = store
+            .add("phone", &enrolment("anthropic-api-key", None), 7)
+            .unwrap_err();
+        assert!(matches!(e, AddError::NotSaved(_)), "{e:?}");
+        assert!(!format!("{e:?}").contains(VALUE));
+        fs::remove_file(dir.path().join(DIR)).unwrap();
+        assert!(store.labels().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_account_from_before_says_neither_when_nor_how() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::new(dir.path());
+        store.clean().unwrap();
+        let path = dir.path().join(DIR).join("old.json");
+        fs::write(
+            &path,
+            format!(r#"{{"kind": "anthropic-api-key", "models": [], "value": "{VALUE}"}}"#),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let a = store.status("old", 9).unwrap();
+        assert_eq!(a.state, AccountState::Usable);
+        assert_eq!(a.added, None);
     }
 }

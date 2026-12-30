@@ -654,6 +654,30 @@ pub struct Account {
     /// accounts read (section 3.12). Step 7 checks the model against the
     /// manifest's list for the account's kind, as section 3.5 names it.
     pub models: BTreeSet<String>,
+    /// When and by which way it was added (revision 24, `ENROL-key`). None
+    /// for one enrolled before that was kept.
+    pub added: Option<Added>,
+}
+
+/// When a credential was added, and by which way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Added {
+    /// In milliseconds since the Unix epoch.
+    pub at: u64,
+    /// The way.
+    pub by: AddedBy,
+}
+
+/// The way a credential was added. It never says which device: every device
+/// reaches the kernel over the gateway's one connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AddedBy {
+    /// The owner's command at the Mac.
+    Mac,
+    /// `account.add_key`, over the owner's client connection.
+    Client,
 }
 
 impl Account {
@@ -664,6 +688,7 @@ impl Account {
             state: AccountState::Usable,
             expiry: None,
             models: BTreeSet::new(),
+            added: None,
         }
     }
 
@@ -674,6 +699,7 @@ impl Account {
             state: AccountState::NotEnrolled,
             expiry: None,
             models: BTreeSet::new(),
+            added: None,
         }
     }
 
@@ -772,6 +798,10 @@ pub struct StatusError(pub String);
 /// channel only the owner's operating-system account can open. In version 1
 /// the only host that asks it is the kernel.
 pub trait Custodian {
+    /// Every enrolled label. The accounts read asks for them first (revision
+    /// 24), so it shows an account that nothing else has told the kernel of.
+    fn labels(&mut self) -> Result<BTreeSet<String>, StatusError>;
+
     /// `account.status {label}`: the label's kind, state, expiry and allowed
     /// models, never the secret. A label with nothing enrolled is answered
     /// [`Account::not_enrolled`]; a custodian that cannot be asked answers

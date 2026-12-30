@@ -73,6 +73,10 @@ fn credential() -> String {
 struct OneAccount(String);
 
 impl Custodian for OneAccount {
+    fn labels(&mut self) -> Result<BTreeSet<String>, StatusError> {
+        Ok(BTreeSet::from([ACCOUNT.to_owned()]))
+    }
+
     fn status(&mut self, label: &str) -> Result<Account, StatusError> {
         Ok(if label == ACCOUNT {
             Account::usable(KIND)

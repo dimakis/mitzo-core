@@ -1657,25 +1657,53 @@ impl<S: Storage> Kernel<S> {
     /// R6 and section 4.3: refresh the kernel's view of one label from the
     /// custodian's `account.status`. Called at each kernel start for every
     /// configured label and every label a session that is neither closed
-    /// nor abandoned runs under or has pending, and by the host when the
-    /// owner enrols or removes an account at the Mac. Writes nothing.
+    /// nor abandoned runs under or has pending, by the host when the owner
+    /// enrols or removes an account at the Mac or adds an API key from a
+    /// client, and before each accounts read (the last two from revision
+    /// 24). Writes nothing. Returns whether the custodian answered.
     ///
     /// A custodian that cannot be asked leaves the label's earlier entry,
     /// if any, and is reported as a diagnostic: it is never taken for "not
     /// enrolled". A label with no entry is refused `account_missing` at the
     /// open, and the diagnostic says why.
-    pub fn account_changed(&mut self, label: &str) {
+    pub fn account_changed(&mut self, label: &str) -> bool {
         match self.custodian.status(label) {
             Ok(status) => {
                 self.accounts.insert(label.to_owned(), status);
+                true
             }
-            Err(e) => self.diagnose(Diagnostic {
-                stage: "account_status",
-                code: "custodian_unavailable",
-                session: None,
-                detail: bounded(&format!("{label}: {}", e.0)),
-            }),
+            Err(e) => {
+                self.custodian_unavailable(&format!("{label}: {}", e.0));
+                false
+            }
         }
+    }
+
+    /// Refreshes the view of every label the kernel knows of and every one
+    /// the custodian holds. Returns whether the custodian answered each
+    /// time.
+    pub(in crate::kernel) fn refresh_accounts(&mut self) -> bool {
+        let (mut labels, mut all) = match self.custodian.labels() {
+            Ok(l) => (l, true),
+            Err(e) => {
+                self.custodian_unavailable(&format!("the list of accounts: {}", e.0));
+                (BTreeSet::new(), false)
+            }
+        };
+        labels.extend(self.accounts.keys().cloned());
+        for label in labels {
+            all &= self.account_changed(&label);
+        }
+        all
+    }
+
+    fn custodian_unavailable(&mut self, detail: &str) {
+        self.diagnose(Diagnostic {
+            stage: "account_status",
+            code: "custodian_unavailable",
+            session: None,
+            detail: bounded(detail),
+        });
     }
 
     /// The kernel's view of the custodian, by label (section 4.3; the

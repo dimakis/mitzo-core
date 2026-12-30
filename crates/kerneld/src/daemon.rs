@@ -34,6 +34,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mitzo_client_events::{Hub, HubConfig, ReadRules, SourceError};
+use mitzo_client_transport::account::{
+    AddKeyParams, AddKeyRefusal, AddKeyRefusalCode, AddKeyResult, Member,
+};
 use mitzo_client_transport::ids::GeneralId;
 use mitzo_client_transport::provider::ProviderService;
 use mitzo_client_transport::state::{StateRequest, StateResult};
@@ -46,13 +49,15 @@ use mitzo_journal::{FailStop, FileStorage};
 use mitzo_kernel::admission::{Answer, Caller, Refusal};
 use mitzo_kernel::ids::{Position, ProviderName, SessionId};
 use mitzo_kernel::log::{DataDirLock, LockError};
-use mitzo_kernel::ports::{Backend, Custodian, RandomSource, StepObserver, Transport};
+use mitzo_kernel::ports::{
+    AccountState, Backend, Custodian, RandomSource, StepObserver, Transport,
+};
 use mitzo_kernel::record::{Record, Step};
 use mitzo_kernel::{Config, Kernel, Ports, StartError, StartReport};
 
 use crate::convert;
 use crate::credentials;
-use crate::custodian::AccountStore;
+use crate::custodian::{AccountStore, AddError, Enrolment};
 use crate::events::Mapper;
 use crate::providers::{Links, ProviderTransport, Providers};
 use crate::source::EventStore;
@@ -336,6 +341,8 @@ struct KernelService {
     kernel: KernelHandle,
     store: Arc<EventStore>,
     creds: credentials::Store,
+    accounts: AccountStore,
+    clock: Clock,
     owner: GeneralId,
     issued: Issued,
     /// The providers `kerneld.json` names.
@@ -443,6 +450,74 @@ impl Service for KernelService {
             cursor: self.store.cursor_at(seq),
             answer,
         })
+    }
+
+    /// `account.add_key` (section 4.3, `ENROL-key`). The store is written
+    /// here, on the connection's own thread, so the kernel never waits for
+    /// the disk; then the kernel refreshes its view of the label. The write
+    /// alone decides the answer. What is reported names neither the label
+    /// nor anything else of the params.
+    fn add_key(&self, params: AddKeyParams) -> Result<AddKeyResult, AddKeyRefusal> {
+        let AddKeyParams {
+            label,
+            kind,
+            models,
+            value,
+        } = params;
+        let enrolment = Enrolment {
+            kind: kind.as_str().to_owned(),
+            models: models.unwrap_or_default().into_iter().collect(),
+            expiry_ms: None,
+            value,
+        };
+        let written = self.accounts.add(&label, &enrolment, (self.clock)());
+        drop(enrolment);
+        let failed = |code, name, detail: String| {
+            (self.diag)(Diagnostic {
+                stage: "add_key",
+                code: name,
+                session: None,
+                step: None,
+                detail,
+            });
+            Err(AddKeyRefusal::bare(code))
+        };
+        match written {
+            Ok(()) => {}
+            Err(AddError::Label) => return Err(AddKeyRefusal::invalid(Some(Member::Label))),
+            Err(AddError::Kind) => return Err(AddKeyRefusal::invalid(Some(Member::Kind))),
+            Err(AddError::Value) => return Err(AddKeyRefusal::invalid(Some(Member::Value))),
+            Err(AddError::LabelInUse) => {
+                return Err(AddKeyRefusal::bare(AddKeyRefusalCode::LabelInUse));
+            }
+            Err(AddError::NotSaved(e)) => {
+                return failed(
+                    AddKeyRefusalCode::StoreFailed,
+                    "store_failed",
+                    e.to_string(),
+                );
+            }
+            Err(AddError::Unknown(e)) => {
+                return failed(
+                    AddKeyRefusalCode::StoreUnknown,
+                    "store_unknown",
+                    e.to_string(),
+                );
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let drive: Drive = Box::new(move |k, _now| {
+            let usable = k.account_changed(&label)
+                && k.accounts()
+                    .get(&label)
+                    .is_some_and(|a| a.state == AccountState::Usable);
+            let _unheard = tx.send(usable);
+        });
+        // The key is saved whatever happens here. Without the kernel, or
+        // without the custodian's answer (which the kernel reports), it
+        // cannot be used yet, and that is what the answer says.
+        let ready = self.kernel.drive(drive).is_ok() && rx.recv().unwrap_or(false);
+        Ok(AddKeyResult { ready })
     }
 
     fn providers(&self) -> Option<&dyn ProviderService> {
@@ -559,6 +634,19 @@ impl Daemon {
                 "the configured owner is not a wire identifier".into(),
             ))
         })?;
+        // A crash can have left a credential in an unfinished file. The
+        // accounts work with it there, so a failure is only reported; the
+        // next write or start tries again.
+        let accounts = AccountStore::new(&opts.data_dir);
+        if let Err(e) = accounts.clean() {
+            diag(Diagnostic {
+                stage: "accounts",
+                code: "unfinished_file_kept",
+                session: None,
+                step: None,
+                detail: e.to_string(),
+            });
+        }
         let issued: Issued = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let links = Links::default();
@@ -566,6 +654,8 @@ impl Daemon {
             kernel: kernel.clone(),
             store: Arc::clone(&store),
             creds: credentials::Store::new(&opts.data_dir),
+            accounts: accounts.clone(),
+            clock: opts.clock.clone(),
             owner,
             issued: Arc::clone(&issued),
             configured: opts.kernel.providers.clone(),
@@ -706,7 +796,6 @@ impl Daemon {
         // the Mac refreshes the kernel's view of that label.
         {
             let stop = Arc::clone(&stop);
-            let accounts = AccountStore::new(&opts.data_dir);
             let (poll, diag, kernel) = (opts.credential_poll, Arc::clone(&diag), kernel.clone());
             threads.push(spawn("kerneld-accounts", move || {
                 watch_accounts(&accounts, &kernel, &stop, poll, &diag);
