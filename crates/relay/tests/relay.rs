@@ -1094,6 +1094,58 @@ fn the_report_says_what_became_of_the_request() {
     assert_eq!(got, want);
 }
 
+/// A client that has read the first byte of a refusal may act on it at once,
+/// and its host may stop the relay: the refusal has been reported by then.
+#[test]
+fn a_refused_credential_is_reported_before_the_agent_sees_the_refusal() {
+    use std::io::{Read, Write};
+    /// Slow to take a report, so a response sent before the report was
+    /// taken is seen first.
+    #[derive(Debug)]
+    struct Slow(LocalBudget);
+    impl RelayHost for Slow {
+        fn ask(&self, a: &Ask) -> Answer {
+            self.0.ask(a)
+        }
+        fn report(&self, r: &Report) {
+            std::thread::sleep(Duration::from_millis(300));
+            self.0.report(r)
+        }
+        fn refused_locally(&self, r: &LocalRefusal) {
+            self.0.refused_locally(r)
+        }
+        fn finish(&self, f: &FinalReport) {
+            self.0.finish(f)
+        }
+    }
+    let host = Arc::new(Slow(LocalBudget::new(10)));
+    let f = with_host(host.clone());
+    f.stub.set(Mode::Status(401));
+    let mut s = std::net::TcpStream::connect(f.relay.local_addr()).unwrap();
+    write!(
+        s,
+        "POST /v1/messages HTTP/1.1\r\nhost: x\r\n{}\r\ncontent-length: {}\r\n\r\n{MSG}",
+        bearer(&f.stand_in),
+        MSG.len()
+    )
+    .unwrap();
+    let mut first = [0u8; 1];
+    s.read_exact(&mut first).unwrap();
+    let reports = host.0.state().reports;
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert!(matches!(
+        reports[0].outcome,
+        ControlOutcome::UpstreamRefused { .. }
+    ));
+    // Reported once, however the response then ends.
+    s.read_to_end(&mut Vec::new()).unwrap();
+    let Fixture { relay, stub, .. } = f;
+    relay.shutdown();
+    assert_eq!(host.0.state().reports.len(), 1);
+    assert_eq!(host.0.state().finals[0].reported, 1);
+    drop(stub);
+}
+
 #[test]
 fn an_upstream_timeout_and_a_cut_response_are_reported() {
     let host = Arc::new(LocalBudget::new(10));

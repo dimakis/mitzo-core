@@ -49,7 +49,7 @@ impl HarnessSink {
         }
     }
 
-    fn diagnose(&self, code: &'static str, session: SessionId, detail: String) {
+    pub(crate) fn diagnose(&self, code: &'static str, session: SessionId, detail: String) {
         (self.diag)(Diagnostic {
             stage: "session",
             code,
@@ -66,14 +66,7 @@ impl HarnessSink {
         what: &'static str,
         f: impl FnOnce(&mut Kernel<FileStorage>, u64) -> Result<(), Refusal> + Send + 'static,
     ) -> Result<(), KernelGone> {
-        let Some(kernel) = self.kernel.get() else {
-            self.diagnose(
-                "kernel_not_started",
-                session,
-                format!("{what} before the kernel started"),
-            );
-            return Err(KernelGone);
-        };
+        let kernel = self.started(session, what)?;
         let diag = self.diag.clone();
         let drive: Drive = Box::new(move |k, now| {
             if let Err(r) = f(k, now) {
@@ -86,10 +79,35 @@ impl HarnessSink {
                 });
             }
         });
-        kernel.drive(drive).map_err(|_| {
-            self.diagnose("kernel_gone", session, format!("{what} not reported"));
+        kernel.drive(drive).map_err(|_| self.gone(session, what))
+    }
+
+    /// Queues `f` to the kernel's thread and does not wait for it.
+    pub(crate) fn post(
+        &self,
+        session: SessionId,
+        what: &'static str,
+        f: impl FnOnce(&mut Kernel<FileStorage>, u64) + Send + 'static,
+    ) -> Result<(), KernelGone> {
+        self.started(session, what)?
+            .post(Box::new(f))
+            .map_err(|_| self.gone(session, what))
+    }
+
+    fn started(&self, session: SessionId, what: &str) -> Result<&KernelHandle, KernelGone> {
+        self.kernel.get().ok_or_else(|| {
+            self.diagnose(
+                "kernel_not_started",
+                session,
+                format!("{what} before the kernel started"),
+            );
             KernelGone
         })
+    }
+
+    fn gone(&self, session: SessionId, what: &str) -> KernelGone {
+        self.diagnose("kernel_gone", session, format!("{what} not reported"));
+        KernelGone
     }
 }
 
