@@ -1743,7 +1743,10 @@ Beyond the experiments of section 4.10:
 - Whether Codex holds an approval for as long as Claude Code's admitted
   hold. The longest wait tried is 95 seconds (section 9, item 10).
 - What Codex does when its context fills, with compaction off (section 6).
-- Section 5.8 is a proposal: none of it is built or reviewed.
+- Adding an API key (section 5.8) is tested from the client connection to
+  the custodian's store (pull request 224). The gateway's route and the
+  application's screen are not built, so their rules are not tested and
+  the marked-value test has not run through the whole path.
 - For Claude Code, the self-planted row passed under the profile; its
   variant with no restart (plant, then another call in the same instance)
   has not been run.
