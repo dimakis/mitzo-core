@@ -101,7 +101,7 @@
   overflow-wrap: anywhere;
 }
 
-.accounts-chat {
+.accounts-chat-line {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -109,7 +109,7 @@
   min-height: var(--control-height);
 }
 
-.accounts-chat a {
+.accounts-chat-line a {
   overflow: hidden;
   min-width: 0;
   color: var(--color-text);
@@ -117,6 +117,6 @@
   white-space: nowrap;
 }
 
-.accounts-chat .accounts-detail {
+.accounts-chat-line .accounts-detail {
   flex: none;
 }

@@ -197,7 +197,7 @@ describe('the new-chat sheet', () => {
           account: 'work-key',
           model: 'model-large',
           mode: 'agent',
-          budget: 200,
+          budget: 1000,
           instructions: NO_INSTRUCTIONS,
           write_roots: [`/copies/project--${String(copy?.body?.request)}`],
         },

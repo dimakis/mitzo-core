@@ -26,6 +26,8 @@ export interface ChatUsage {
   name: string;
   spent: number;
   budget: number;
+  /** The session's revision, which a command about it names. */
+  revision: number;
 }
 
 /** One source: its last answer, and why the newest read of it failed. */
@@ -76,8 +78,15 @@ function parseChat(v: unknown): ChatUsage | null {
     typeof v.session === 'string' &&
     typeof v.name === 'string' &&
     typeof v.spent === 'number' &&
-    typeof v.budget === 'number'
-    ? { session: v.session, name: v.name, spent: v.spent, budget: v.budget }
+    typeof v.budget === 'number' &&
+    typeof v.session_revision === 'number'
+    ? {
+        session: v.session,
+        name: v.name,
+        spent: v.spent,
+        budget: v.budget,
+        revision: v.session_revision,
+      }
     : null;
 }
 

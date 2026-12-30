@@ -100,6 +100,11 @@ beforeEach(() => {
             day = { day_count: 1234 };
             if (sent.command.value !== null) day.daily_cap = sent.command.value;
           }
+          if (sent.command.method === 'budget.set_session') {
+            chats = chats.map((c) =>
+              c.session === sent.command.session ? { ...c, budget: sent.command.value } : c,
+            );
+          }
           return json(200, { result: { answer: 'admitted', receipt: { command: 'c', step: 1 } } });
         }
       }
@@ -142,10 +147,9 @@ describe('the accounts screen', () => {
     expect(t).toHaveTextContent('Daily cap: 2,000 model requests.');
     const rows = within(screen.getByRole('region', { name: 'Chats' })).getAllByRole('listitem');
     // The chat that has used most comes first.
-    expect(rows.map((r) => r.textContent)).toEqual([
-      'Fix the build190 of 200 model requests',
-      'Tidy the notes7 of 200 model requests',
-    ]);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent(/^Fix the build190 of 200 model requests/);
+    expect(rows[1]).toHaveTextContent(/^Tidy the notes7 of 200 model requests/);
     expect(within(rows[0]).getByRole('link')).toHaveAttribute('href', '/chats/2');
     expect(screen.getByText(/not for each account/)).toBeInTheDocument();
   });
@@ -198,6 +202,52 @@ describe('the accounts screen', () => {
     expect(await within(t).findByRole('alert')).toHaveTextContent('could not write its log');
     expect(t).toHaveTextContent('Daily cap: 2,000 model requests.');
     expect(within(t).queryByText('The daily cap is removed.')).toBeNull();
+  });
+
+  it('raises an open chat’s budget before it runs out', async () => {
+    chats[0].session_revision = 9;
+    await open('/accounts');
+    const user = userEvent.setup();
+    const form = await screen.findByRole('form', { name: 'Budget of Tidy the notes' });
+    await user.click(screen.getAllByText('Change the budget')[1]);
+    const input = within(form).getByLabelText('New budget in total');
+    const set = within(form).getByRole('button', { name: 'Set the budget' });
+    await user.type(input, '0');
+    expect(set).toBeDisabled();
+    // A number the chat has already passed is allowed, and says what it does.
+    await user.clear(input);
+    await user.type(input, '7');
+    expect(form).toHaveTextContent('already used 7 model requests, so its next one would be refused');
+    await user.clear(input);
+    await user.type(input, '1500');
+    expect(form).not.toHaveTextContent('would be refused');
+    await user.click(set);
+    expect(await within(form).findByText('The budget is now 1,500 model requests.')).toBeVisible();
+    expect(await screen.findByText('7 of 1,500 model requests')).toBeVisible();
+    expect(commands.map((c) => c.command)).toEqual([
+      { method: 'budget.set_session', session: '1', expect: 9, value: 1500 },
+    ]);
+  });
+
+  it('a chat that moved on meanwhile refuses the budget, says so, and the next try names its new revision', async () => {
+    refuseCommands = 'stale';
+    await open('/accounts');
+    const user = userEvent.setup();
+    const form = await screen.findByRole('form', { name: 'Budget of Fix the build' });
+    await user.click(screen.getAllByText('Change the budget')[0]);
+    await user.type(within(form).getByLabelText('New budget in total'), '500');
+    chats[1].session_revision = 12;
+    await user.click(within(form).getByRole('button', { name: 'Set the budget' }));
+    expect(await within(form).findByRole('alert')).toHaveTextContent('The session changed');
+    expect(within(form).getByLabelText('New budget in total')).toHaveValue(500);
+    expect(screen.getByText('190 of 200 model requests')).toBeVisible();
+    refuseCommands = null;
+    await vi.waitFor(() =>
+      expect(useAccounts.getState().chats.value?.find((c) => c.session === '2')?.revision).toBe(12),
+    );
+    await user.click(within(form).getByRole('button', { name: 'Set the budget' }));
+    expect(await within(form).findByText('The budget is now 500 model requests.')).toBeVisible();
+    expect(commands[1].command).toMatchObject({ expect: 12, value: 500 });
   });
 
   it('names a read that failed and keeps the others', async () => {

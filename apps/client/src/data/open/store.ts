@@ -23,7 +23,7 @@ export const NO_INSTRUCTIONS =
   'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
 /** The budget a new chat is offered, in requests. The owner changes it on the sheet. */
-export const DEFAULT_BUDGET = 200;
+export const DEFAULT_BUDGET = 1000;
 
 export type Mode = 'ask' | 'agent' | 'auto';
 

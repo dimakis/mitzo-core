@@ -1,6 +1,7 @@
 // Accounts and usage (docs/app.md section 4.9; slice 24): the day's model
 // requests and their cap, which the owner sets, changes or removes here;
-// every enrolled account with its state; and each live chat's own count.
+// every enrolled account with its state; and each live chat's own count and
+// budget, which the owner can raise before it runs out.
 // Every number is the kernel's. It counts for each chat and for the day, not
 // for each account, and the screen says so.
 
@@ -8,7 +9,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ActionOutcome } from '../components/chat/ActionOutcome';
 import { Icon } from '../components/chat/Icon';
-import { useAccounts, type DayUsage, type Reading } from '../data/accounts/store';
+import { useAccounts, type ChatUsage, type DayUsage, type Reading } from '../data/accounts/store';
 import { useChat } from '../data/chat/store';
 import type { NeedsYouItem } from '../data/gateway';
 import { ACCESS_REASONS } from '../data/needs-you/describe';
@@ -89,6 +90,87 @@ function Cap({ day }: { day: DayUsage }) {
       )}
       <ActionOutcome actionKey={CAP_KEY} className="chat-status-message" />
     </form>
+  );
+}
+
+/**
+ * One live chat's count, and its budget to change: a new total, not an
+ * addition, as the kernel takes it.
+ */
+function Chat({ chat }: { chat: ChatUsage }) {
+  const key = `budget:${chat.session}`;
+  const [value, setValue] = useState('');
+  const [done, setDone] = useState('');
+  const command = useChat((s) => s.command);
+  const sending = useChat((s) => s.actions[key]?.state === 'sending');
+  const live = useChat((s) => s.sessions[chat.session]?.view.session_revision);
+  const load = useAccounts((s) => s.load);
+  const budget = Number(value);
+  const valid = /^[0-9]+$/.test(value) && Number.isSafeInteger(budget) && budget > 0;
+  const send = async () => {
+    setDone('');
+    const admitted = await command(key, {
+      method: 'budget.set_session',
+      session: chat.session,
+      // A revision only goes up, so the higher of the two is the newer.
+      expect: Math.max(chat.revision, live ?? 0),
+      value: budget,
+    });
+    if (admitted) {
+      setValue('');
+      setDone(`The budget is now ${requests(budget)}.`);
+    }
+    await load();
+  };
+  return (
+    <li className="accounts-chat">
+      <div className="accounts-chat-line">
+        <Link to={`/chats/${encodeURIComponent(chat.session)}`}>{chat.name}</Link>
+        <span className="accounts-detail">
+          {chat.spent.toLocaleString()} of {requests(chat.budget)}
+        </span>
+      </div>
+      <details className="accounts-signin">
+        <summary>Change the budget</summary>
+        <form
+          className="accounts-cap"
+          aria-label={`Budget of ${chat.name}`}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (valid && !sending) void send();
+          }}
+        >
+          <label>
+            New budget in total
+            <input
+              type="number"
+              inputMode="numeric"
+              min={1}
+              step={1}
+              placeholder="Model requests"
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+            />
+          </label>
+          {valid && budget <= chat.spent && (
+            <p className="accounts-detail">
+              This chat has already used {requests(chat.spent)}, so its next one would be refused.
+            </p>
+          )}
+          <div className="accounts-actions">
+            <button type="submit" disabled={sending || !valid}>
+              Set the budget
+            </button>
+          </div>
+          {done && (
+            <p className="chat-status-message" role="status">
+              {done}
+            </p>
+          )}
+          <ActionOutcome actionKey={key} className="chat-status-message" />
+        </form>
+      </details>
+    </li>
   );
 }
 
@@ -203,12 +285,7 @@ export function Accounts() {
           {chats.value?.length === 0 && <p className="accounts-detail">No chat is open.</p>}
           <ul className="accounts-list">
             {used.map((c) => (
-              <li key={c.session} className="accounts-chat">
-                <Link to={`/chats/${encodeURIComponent(c.session)}`}>{c.name}</Link>
-                <span className="accounts-detail">
-                  {c.spent.toLocaleString()} of {requests(c.budget)}
-                </span>
-              </li>
+              <Chat key={c.session} chat={c} />
             ))}
           </ul>
           <p className="accounts-detail">
