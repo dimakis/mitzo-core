@@ -1070,6 +1070,8 @@ dependencies = [
  "libc",
  "mitzo-client-events",
  "mitzo-client-transport",
+ "mitzo-kernel",
+ "mitzo-kerneld",
  "serde",
  "serde_json",
  "tempfile",

@@ -47,7 +47,7 @@ use mitzo_kerneld::relay_host::{KernelRelayHost, kernel_hosted};
 use mitzo_kerneld::session::{HarnessSection, RelaySection, relay_setup};
 use mitzo_kerneld::sink::HarnessSink;
 use mitzo_launcher::RelaySetup;
-use mitzo_relay::control::{Answer, Ask, NoReason, RelayHost, Route};
+use mitzo_relay::control::{Answer, Ask, Decision, NoReason, RelayHost, Route};
 use mitzo_relay::{MemoryLog, Relay, RelayHandle, StandIn};
 use mitzo_session_harness::{StubResponse, StubUpstream};
 use serde_json::{Value, json};
@@ -126,6 +126,7 @@ impl Backend for RelayBackend {
         p: &LaunchParams,
         credentials: &[CredentialBlock],
         roots: &BTreeSet<String>,
+        instructions: KDigest,
     ) {
         let stand_in = StandIn::generate().unwrap();
         let config = (self.setup)(s, i, stand_in.clone(), credentials).expect("the relay is built");
@@ -133,7 +134,7 @@ impl Backend for RelayBackend {
             .and_then(Relay::spawn)
             .expect("the relay runs");
         *self.launched.lock().unwrap() = Some((relay, stand_in));
-        self.inner.launch(s, i, p, credentials, roots)
+        self.inner.launch(s, i, p, credentials, roots, instructions)
     }
     fn stop(&mut self, s: SessionId, i: InstanceNo) {
         self.inner.stop(s, i)
@@ -587,11 +588,13 @@ fn the_kernels_thread_can_stop_a_relay_that_is_asking_it() {
 }
 
 /// Section 4.3: a kernel that does not answer in time refuses the request.
-/// The ask was never put to it, so nothing is counted.
+/// The ask was never put to it, so nothing is counted. Asks that wait
+/// together share the time: none waits for another's to run out first.
 #[test]
 fn an_ask_the_kernel_does_not_answer_in_time_is_refused_and_not_counted() {
     let r = rig(100);
-    let host = KernelRelayHost::new(Arc::clone(&r.sink), r.sid(), I1, Duration::from_millis(50));
+    let bound = Duration::from_millis(500);
+    let host = KernelRelayHost::new(Arc::clone(&r.sink), r.sid(), I1, bound);
     let (go, wait) = mpsc::channel::<()>();
     let (busy_tx, busy) = mpsc::channel();
     std::thread::scope(|scope| {
@@ -605,7 +608,16 @@ fn an_ask_the_kernel_does_not_answer_in_time_is_refused_and_not_counted() {
                 .unwrap();
         });
         busy.recv().unwrap();
-        let answer = host.ask(&Ask::request(1, Route::Messages));
+        let started = Instant::now();
+        let waiting: Vec<_> = (1..=5)
+            .map(|id| host.begin(&Ask::request(id, Route::Messages)))
+            .collect();
+        assert!(started.elapsed() < bound, "taking an ask waited");
+        for w in waiting {
+            assert_eq!(w(), Decision::Unanswered);
+        }
+        assert!(started.elapsed() < bound * 2, "{:?}", started.elapsed());
+        let answer = host.ask(&Ask::request(6, Route::Messages));
         assert_eq!(answer, Answer::No(NoReason::GateClosed));
         go.send(()).unwrap();
         kernel.join().unwrap();
@@ -617,12 +629,12 @@ fn an_ask_the_kernel_does_not_answer_in_time_is_refused_and_not_counted() {
         r.codes()
     );
     // Answered in time, the same host's next ask is counted.
-    assert_eq!(host.ask(&Ask::request(2, Route::Messages)), Answer::Yes);
+    assert_eq!(host.ask(&Ask::request(7, Route::Messages)), Answer::Yes);
     assert_eq!(r.state().session.spent, 1);
     // Once it is closing, nothing more is asked.
     host.closing();
     assert_eq!(
-        host.ask(&Ask::request(3, Route::Messages)),
+        host.ask(&Ask::request(8, Route::Messages)),
         Answer::No(NoReason::GateClosed)
     );
     assert_eq!(r.state().session.spent, 1);

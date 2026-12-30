@@ -3,10 +3,15 @@
 //! through the mapper.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, BufReader, Write};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
+use mitzo_claude_driver::{Diagnostic, Driver, DriverConfig, InstanceIo, KernelGone, KernelSink};
 use mitzo_client_events::event::{DispatchTarget, StartKind};
 use mitzo_client_events::ids::Day;
 use mitzo_client_events::{Event, LoggedEvent};
+use mitzo_harness::LaunchPlan;
 use mitzo_journal::FailStop;
 use mitzo_journal::sim::SimStorage;
 use mitzo_kernel::fake::{FakeBackend, FakeRandom, FakeTransport, Recorder};
@@ -817,6 +822,120 @@ fn of_type(events: &[LoggedEvent], ty: &str) -> Vec<(Option<String>, Value)> {
             )
         })
         .collect()
+}
+
+/// What the driver reports for the kernel, passed to the test.
+struct Reports(mpsc::Sender<HarnessEvent>);
+
+impl KernelSink for Reports {
+    fn harness(&self, _: SessionId, _: InstanceNo, e: HarnessEvent) -> Result<(), KernelGone> {
+        self.0.send(e).map_err(|_| KernelGone)
+    }
+
+    fn transport_ready(&self, _: SessionId) -> Result<(), KernelGone> {
+        Ok(())
+    }
+
+    fn diagnostic(&self, d: Diagnostic) {
+        // The worker says that it ended; anything else shows in the output
+        // of a failed test.
+        eprintln!("{d:?}");
+    }
+}
+
+/// The `assistant` lines of a capture of Claude Code.
+fn assistant_lines(capture: &str) -> Vec<Value> {
+    capture
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("a line of JSON"))
+        .filter(|v: &Value| v["type"] == "assistant")
+        .collect()
+}
+
+/// What the owner reads is what the model wrote. Claude Code's own
+/// `assistant` messages, as captured, go through the driver and the admitted
+/// seam, the kernel and the mapper; each `turn.content` body is a message's
+/// text, never the API message around it.
+#[test]
+fn a_claude_code_reply_reaches_the_client_as_its_text() {
+    // A message with only a tool call, then a reply; then the message Claude
+    // Code makes up itself for a failed model request.
+    let mut said = assistant_lines(include_str!(
+        "../../claude-protocol/fixtures/2.1.322/hook_allow/stdout.jsonl"
+    ));
+    assert_eq!(said[0]["message"]["content"][0]["type"], "tool_use");
+    said.extend(assistant_lines(include_str!(
+        "../../claude-protocol/fixtures/2.1.322/api_error/stdout.jsonl"
+    )));
+    assert_eq!(said.len(), 3);
+
+    let mut rig = Rig::new(false);
+    let (s, _, _, _) = rig.open();
+    let (tx, reports) = mpsc::channel();
+    let plan = LaunchPlan {
+        argv: vec![],
+        env: vec![],
+        cwd: "/".into(),
+        files: vec![],
+        tools: vec![],
+        in_band: vec![],
+        instructions: None,
+        resume: None,
+    };
+    let driver = Driver::new(DriverConfig::new(plan), Arc::new(Reports(tx)));
+    let (stdin, to_harness) = std::io::pipe().expect("a pipe");
+    let (from_harness, mut stdout) = std::io::pipe().expect("a pipe");
+    driver.attach(
+        s,
+        InstanceNo(1),
+        InstanceIo {
+            stdin: Box::new(to_harness),
+            stdout: Box::new(from_harness),
+            pid: None,
+        },
+    );
+    let mut stdin = BufReader::new(stdin);
+    let mut line = String::new();
+    stdin.read_line(&mut line).expect("initialize");
+    let initialize: Value = serde_json::from_str(&line).expect("a line of JSON");
+    let ready = json!({"type": "control_response", "response": {"subtype": "success",
+        "request_id": initialize["request_id"],
+        "response": {"commands": [], "pid": 1, "hook_on_failure_supported": true}}});
+    for line in std::iter::once(&ready).chain(&said) {
+        writeln!(stdout, "{line}").expect("written");
+    }
+    drop(stdout);
+
+    let next = || {
+        reports
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a report")
+    };
+    assert_eq!(next(), HarnessEvent::Ready);
+    rig.harness(s, HarnessEvent::Ready);
+    let rev = rig.rev(s);
+    rig.admitted(json!({"method": "turn.submit", "session": s, "expect": rev, "prompt": "hello"}));
+    loop {
+        match next() {
+            HarnessEvent::Exited => break,
+            e => drop(rig.harness(s, e)),
+        }
+    }
+
+    let shown: Vec<Value> = of_type(&rig.events, "turn.content")
+        .into_iter()
+        .map(|(_, data)| json!([data["kind"], data["content"]["body"]]))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            json!(["assistant", "stub-tool-done"]),
+            json!([
+                "assistant",
+                "API Error: 400 stub: this request is refused on purpose"
+            ]),
+        ]
+    );
 }
 
 /// Rows S6 and S11 with the marker directory the kernel recorded, rows B5,

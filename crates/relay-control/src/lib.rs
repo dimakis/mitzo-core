@@ -275,6 +275,21 @@ pub struct FinalReport {
     pub in_flight: u64,
 }
 
+/// What became of an ask, as the relay sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    /// The host answered in time.
+    Answer(Answer),
+    /// The host did not answer in time.
+    Unanswered,
+    /// The host has gone, or the relay is stopping.
+    Closed,
+}
+
+/// The wait for the answer to an ask its host has taken: see
+/// [`RelayHost::begin`].
+pub type Waiting = Box<dyn FnOnce() -> Decision + Send>;
+
 /// The host side of one relay launch. The kernel implements it.
 ///
 /// One `RelayHost` serves exactly one relay launch (one session's instance),
@@ -285,6 +300,12 @@ pub struct FinalReport {
 ///   write (a periodic count or a new accounting day) before answering, and
 ///   a yes and its count are one step. A relay run as its own process
 ///   refuses a request whose answer does not arrive in time.
+/// - [`RelayHost::begin`] takes an ask and returns the wait for its answer.
+///   The relay begins asks one at a time, in the order of their IDs, and
+///   waits for several at once. A host whose answers take time implements
+///   it so that taking an ask waits for nothing: the bound is then each
+///   ask's own, however many ask together. Unless implemented, it is
+///   [`RelayHost::ask`].
 /// - [`RelayHost::report`] is called once for each yes: before any of the
 ///   response reaches the caller when the upstream refused the credential,
 ///   and after the request otherwise.
@@ -292,10 +313,14 @@ pub struct FinalReport {
 ///   launch.
 /// - [`RelayHost::closing`] is called when the relay starts to stop. Its
 ///   final report waits for asks in progress, so a host whose answers take
-///   time answers no to those still waiting.
+///   time ends the wait of those still waiting.
 /// - [`RelayHost::finish`] is called once, last, when the relay stops.
 pub trait RelayHost: Send + Sync {
     fn ask(&self, ask: &Ask) -> Answer;
+    fn begin(&self, ask: &Ask) -> Waiting {
+        let answer = self.ask(ask);
+        Box::new(move || Decision::Answer(answer))
+    }
     fn report(&self, report: &Report);
     fn refused_locally(&self, refusal: &LocalRefusal);
     fn closing(&self) {}

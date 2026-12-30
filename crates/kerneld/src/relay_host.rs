@@ -3,7 +3,9 @@
 //! and the kernel counts, refuses and records on its own thread.
 //!
 //! - **An ask waits, within a bound.** The kernel's thread answers it. If it
-//!   does not in [`ANSWER_TIMEOUT`], the request is refused. An ask given up
+//!   does not in [`ANSWER_TIMEOUT`], the request is refused. The bound is
+//!   each ask's own: the kernel's queue takes them in order, and they wait
+//!   side by side. An ask given up
 //!   before the kernel took it is never put to the kernel, so it is not
 //!   counted. A yes that comes too late is reported as not forwarded: the
 //!   count can run ahead of what was forwarded, never behind.
@@ -13,10 +15,10 @@
 //!   harness then does.
 //! - **A stopping relay waits for nobody.** The kernel's thread itself stops
 //!   every relay on a fail-stop, and could not answer an ask meanwhile:
-//!   [`RelayHost::closing`] answers no to every ask still waiting.
+//!   [`RelayHost::closing`] ends the wait of every ask.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mitzo_journal::FileStorage;
 use mitzo_kernel::Kernel;
@@ -24,7 +26,8 @@ use mitzo_kernel::ids::{InstanceNo, SessionId};
 use mitzo_kernel::ports::CredentialBlock;
 use mitzo_launcher::{RelaySetup, launch_name};
 use mitzo_relay::control::{
-    Answer, Ask, FinalReport, LocalRefusal, NoReason, NotForwarded, Outcome, RelayHost, Report,
+    Answer, Ask, Decision, FinalReport, LocalRefusal, NoReason, NotForwarded, Outcome, RelayHost,
+    Report, Waiting,
 };
 use mitzo_relay::{HostLink, RelayConfig, StandIn};
 
@@ -100,28 +103,23 @@ impl Pending {
         *lock(&self.phase) == Phase::GivenUp
     }
 
-    /// Waits for the answer, giving up at `timeout`.
-    fn wait(&self, timeout: Duration) -> Waited {
+    /// Waits for the answer, giving up at `deadline`. It is closed if the
+    /// relay is stopping or the kernel's thread ended.
+    fn wait(&self, deadline: Instant) -> Decision {
+        let left = deadline.saturating_duration_since(Instant::now());
         let (mut phase, _) = self
             .changed
-            .wait_timeout_while(lock(&self.phase), timeout, |p| *p == Phase::Waiting)
+            .wait_timeout_while(lock(&self.phase), left, |p| *p == Phase::Waiting)
             .unwrap_or_else(PoisonError::into_inner);
         match *phase {
-            Phase::Answered(a) => Waited::Answer(a),
-            Phase::GivenUp => Waited::GivenUp,
+            Phase::Answered(a) => Decision::Answer(a),
+            Phase::GivenUp => Decision::Closed,
             Phase::Waiting => {
                 *phase = Phase::GivenUp;
-                Waited::TimedOut
+                Decision::Unanswered
             }
         }
     }
-}
-
-enum Waited {
-    Answer(Answer),
-    /// The relay is stopping, or the kernel's thread ended.
-    GivenUp,
-    TimedOut,
 }
 
 /// Gives its ask up when dropped: a kernel thread that ends with the ask in
@@ -147,7 +145,7 @@ pub struct KernelRelayHost {
     sink: Arc<HarnessSink>,
     session: SessionId,
     instance: InstanceNo,
-    asks: Mutex<Asks>,
+    asks: Arc<Mutex<Asks>>,
     timeout: Duration,
 }
 
@@ -164,7 +162,7 @@ impl KernelRelayHost {
             sink,
             session,
             instance,
-            asks: Mutex::default(),
+            asks: Arc::default(),
             timeout,
         }
     }
@@ -182,12 +180,20 @@ impl KernelRelayHost {
 
 impl RelayHost for KernelRelayHost {
     fn ask(&self, ask: &Ask) -> Answer {
-        let refused = Answer::No(NoReason::GateClosed);
+        match self.begin(ask)() {
+            Decision::Answer(a) => a,
+            Decision::Unanswered | Decision::Closed => Answer::No(NoReason::GateClosed),
+        }
+    }
+
+    /// Queues the ask to the kernel's thread. Its time starts now.
+    fn begin(&self, ask: &Ask) -> Waiting {
+        let deadline = Instant::now() + self.timeout;
         let pending = Pending::new();
         {
             let mut asks = lock(&self.asks);
             if asks.closed {
-                return refused;
+                return Box::new(|| Decision::Closed);
             }
             asks.waiting.push(Arc::clone(&pending));
         }
@@ -205,28 +211,24 @@ impl RelayHost for KernelRelayHost {
                 k.relay_report(session, instance, &Report::request(ask.id, late), now);
             }
         });
-        let waited = match posted {
-            Ok(()) => pending.wait(self.timeout),
-            Err(_diagnosed) => Waited::GivenUp,
-        };
-        lock(&self.asks)
-            .waiting
-            .retain(|p| !Arc::ptr_eq(p, &pending));
-        match waited {
-            Waited::Answer(a) => a,
-            Waited::GivenUp => refused,
-            Waited::TimedOut => {
-                self.sink.diagnose(
+        if let Err(_diagnosed) = posted {
+            pending.settle(Phase::GivenUp);
+        }
+        let (asks, sink, timeout) = (Arc::clone(&self.asks), Arc::clone(&self.sink), self.timeout);
+        Box::new(move || {
+            let decision = pending.wait(deadline);
+            lock(&asks).waiting.retain(|p| !Arc::ptr_eq(p, &pending));
+            if decision == Decision::Unanswered {
+                sink.diagnose(
                     "relay_ask_unanswered",
                     session,
                     format!(
-                        "instance {instance}: the kernel did not answer in {:?}; the request was refused",
-                        self.timeout
+                        "instance {instance}: the kernel did not answer in {timeout:?}; the request was refused"
                     ),
                 );
-                refused
             }
-        }
+            decision
+        })
     }
 
     fn report(&self, report: &Report) {

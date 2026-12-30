@@ -1402,8 +1402,11 @@ where
 }
 
 /// A sessions answer with each session's name, where the name comes from
-/// (`name_source`) and when the owner last wrote (`last_input_at`, absent
-/// when he never has), from the gateway's index (the `chats` module). They
+/// (`name_source`), when the owner last wrote (`last_input_at`, absent when
+/// the owner never has), when it last had an input or a turn's end
+/// (`last_activity_at`, absent when neither is known) and, for a service's
+/// background run only, `run: {service}`, from the gateway's index (the
+/// `chats` module). They
 /// are as of the answer's `cursor` or later: the index is waited for, up to
 /// [`App::index_wait`], and a gateway refusal (`index_behind`) answers if it
 /// has not reached that cursor, never a name it cannot vouch for.
@@ -1452,6 +1455,12 @@ async fn with_chats(app: &App, cursor: Cursor, result: impl Serialize) -> Respon
             v.insert("name_source".into(), json!(source));
             if let Some(at) = chats.last_input_at(&id) {
                 v.insert("last_input_at".into(), json!(at));
+            }
+            if let Some(at) = chats.last_activity_at(&id) {
+                v.insert("last_activity_at".into(), json!(at));
+            }
+            if let Some(service) = chats.run(&id) {
+                v.insert("run".into(), json!({ "service": service }));
             }
         }
     }

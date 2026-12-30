@@ -10,7 +10,14 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Icon } from '../components/chat/Icon';
 import { describeRefusal } from '../data/refusals';
 import { kindName, MISSING_CAPABILITY, pickerChoices, type Capability } from '../data/open/picker';
-import { DEFAULT_BUDGET, NO_INSTRUCTIONS, useOpen, type Mode, type Source } from '../data/open/store';
+import {
+  DEFAULT_BUDGET,
+  WORKING_COPY_INSTRUCTIONS,
+  instructionsDigest,
+  useOpen,
+  type Mode,
+  type Source,
+} from '../data/open/store';
 import type { Refusal } from '../data/gateway';
 import { useSession } from '../data/store';
 import '../styles/chat-shared.css';
@@ -293,7 +300,9 @@ export function NewChat() {
         </fieldset>
 
         <p className="new-chat-option-detail">
-          No knowledge publication is attached yet: this chat opens without standing instructions.
+          {repository
+            ? "This chat is told to read its repository's AGENTS.md and CLAUDE.md first. No knowledge publication is attached yet."
+            : 'No knowledge publication is attached yet: this chat opens without standing instructions.'}
         </p>
 
         {attempt?.state === 'refused' && attempt.refusal && (
@@ -320,9 +329,15 @@ export function NewChat() {
         <details className="new-chat-details">
           <summary>Details</summary>
           <dl>
+            {repository && (
+              <>
+                <dt>Instructions</dt>
+                <dd>{WORKING_COPY_INSTRUCTIONS.text}</dd>
+              </>
+            )}
             <dt>Instructions digest</dt>
             <dd>
-              <code>{NO_INSTRUCTIONS}</code>
+              <code>{instructionsDigest(repository !== '')}</code>
             </dd>
             {attempt?.copy && (
               <>

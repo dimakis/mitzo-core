@@ -4,7 +4,7 @@
 // against schemas/client/v1. An unknown value is named, never blank.
 
 import { describeRefusal } from '../refusals';
-import type { ChatSession, OpStatus, SteerStatus, TranscriptItem } from './model';
+import type { ChatSession, OpStatus, SessionView, SteerStatus, TranscriptItem } from './model';
 import {
   stopMethod,
   stopOutcome,
@@ -257,9 +257,18 @@ export interface StopReport {
 const stopWhat = (c: StopCommand) =>
   stopMethod(c) === 'session.restart' ? 'the restart' : 'the cancel of the turn';
 
-export function describeStop(h: Hold, s: ChatSession | undefined): StopReport {
+export function describeStop(
+  h: Hold,
+  s: ChatSession | undefined,
+  /** The service whose background run this is, if it is one. */
+  run?: string,
+): StopReport {
   const lines = [
-    'Held: nothing from other chats or services starts this chat, and your waiting messages are kept back, until you write or lift the hold.',
+    // The hold is the gateway's. A run's service sends its work straight to
+    // the kernel, which has no hold, so a stop ends only what runs now.
+    run
+      ? `Stopped for now. The hold does not reach ${run}: it can start another turn here.`
+      : 'Held: nothing from other chats or services starts this chat, and your waiting messages are kept back, until you write or lift the hold.',
   ];
   let canComplete = false;
   let refused = false;
@@ -367,6 +376,13 @@ export function chatStateText(s: ChatSession): string {
     return tool ? `Working: ${tool}` : 'Working';
   }
   return 'Idle';
+}
+
+/** What a session has spent of its budget, in words. A part not known is said so. */
+export function budgetText(v: SessionView): string {
+  if (v.budget === undefined) return 'Budget not known';
+  const of = `${v.budget} ${v.budget === 1 ? 'request' : 'requests'}`;
+  return v.spent === undefined ? `Budget ${of}, spent not known` : `${v.spent} of ${of} used`;
 }
 
 /** Whether a chat's state is one the owner must act on. */

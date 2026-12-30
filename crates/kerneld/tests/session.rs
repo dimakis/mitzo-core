@@ -19,8 +19,12 @@
 //!    intact, a reader's cursor sees no gap and no duplicate, and the launch
 //!    the kill left is recovered.
 //! 5. A second turn reopens the session (row S8) and completes.
-//! 6. The session is closed: it quiesces, and none of its processes is left.
-//! 7. The credential's value is nowhere in the events, the journal or the
+//! 6. A second session is opened with a working copy and the digest of the
+//!    working-copy line, as the client opens a chat on a repository: its
+//!    harness has the line, and the first session's has not. It is closed.
+//! 7. The first session is closed: it quiesces, and no harness process is
+//!    left.
+//! 8. The credential's value is nowhere in the events, the journal or the
 //!    daemon's standard error.
 
 #[cfg(not(target_os = "macos"))]
@@ -52,6 +56,7 @@ mod mac {
     };
     use mitzo_containment::macos::self_is_sandboxed;
     use mitzo_crypto_provider::digest::sha256 as digest;
+    use mitzo_kerneld::session::WORKING_COPY_INSTRUCTIONS;
     use mitzo_session_harness::{STUB_CREDENTIAL, StubUpstream, messages_responder};
 
     const BIN: &str = env!("CARGO_BIN_EXE_mitzo-kerneld");
@@ -331,10 +336,56 @@ mod mac {
         }
     }
 
-    /// Process IDs whose command line names the harness binary.
+    /// Opens a session, and waits until its harness runs.
+    fn open(
+        owner: &mut Owner,
+        instructions: Digest,
+        write_roots: Option<Vec<String>>,
+        stderr: &Path,
+    ) -> Result<SessionId, String> {
+        let at = mark(owner)?;
+        let opened = owner.command(
+            "open",
+            Command::SessionOpen {
+                config: SessionConfig {
+                    harness: "claude-code".into(),
+                    account: ACCOUNT.into(),
+                    model: MODEL.into(),
+                    instructions,
+                    mode: Mode::Agent,
+                    overrides: None,
+                    budget: 100,
+                    grant_expiry: None,
+                    write_roots,
+                },
+                opened_for: None,
+                serves: Vec::new(),
+            },
+        )?;
+        let session = match opened {
+            CommandResult::Admitted { receipt } => match receipt.admitted {
+                Admitted::Opened { session } => session,
+                other => return Err(format!("open: {other:?}")),
+            },
+            other => return Err(format!("open: {other:?}")),
+        };
+        wait_for(owner, "session.open", 1, at, stderr)?;
+        Ok(session)
+    }
+
+    /// Closes a session, and waits until it is closed.
+    fn close(owner: &mut Owner, session: SessionId, stderr: &Path) -> Result<(), String> {
+        let at = mark(owner)?;
+        let expect = revision(&owner.read_all(After::Start)?, &session);
+        owner.command("close", Command::Close { session, expect })?;
+        wait_for(owner, "session.closed", 1, at, stderr)
+    }
+
+    /// Processes whose command line names the harness binary, each with its
+    /// whole command line.
     fn harness_processes(program: &Path) -> Vec<String> {
         let out = Process::new("/bin/ps")
-            .args(["-axo", "pid=,command="])
+            .args(["-axww", "-o", "pid=,command="])
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .unwrap_or_default();
@@ -428,33 +479,7 @@ mod mac {
         }
 
         // 3. Open, and one turn.
-        let at = mark(&owner)?;
-        let opened = owner.command(
-            "open",
-            Command::SessionOpen {
-                config: SessionConfig {
-                    harness: "claude-code".into(),
-                    account: ACCOUNT.into(),
-                    model: MODEL.into(),
-                    instructions: Digest([0; 32]),
-                    mode: Mode::Agent,
-                    overrides: None,
-                    budget: 100,
-                    grant_expiry: None,
-                    write_roots: None,
-                },
-                opened_for: None,
-                serves: Vec::new(),
-            },
-        )?;
-        let sid = match opened {
-            CommandResult::Admitted { receipt } => match receipt.admitted {
-                Admitted::Opened { session } => session,
-                other => return Err(format!("open: {other:?}")),
-            },
-            other => return Err(format!("open: {other:?}")),
-        };
-        wait_for(&owner, "session.open", 1, at, &stderr)?;
+        let sid = open(&mut owner, Digest(digest(b"")), None, &stderr)?;
         let at = mark(&owner)?;
         submit(&mut owner, &sid, "first")?;
         wait_for(&owner, "turn.ended", 1, at, &stderr)?;
@@ -510,23 +535,39 @@ mod mac {
             return Err(format!("expected a reopen, saw {opens} session.open"));
         }
 
-        // 6. Close: it quiesces, and nothing of it is left.
-        let at = mark(&owner)?;
-        let expect = revision(&owner.read_all(After::Start)?, &sid);
-        owner.command(
-            "close",
-            Command::Close {
-                session: sid,
-                expect,
-            },
+        // 6. A chat with a working copy is told to read the repository's
+        // instruction files, and one without is not.
+        let copy = root.path().join("copy");
+        fs::create_dir_all(copy.join(".git")).map_err(|e| e.to_string())?;
+        let copy = fs::canonicalize(&copy).map_err(|e| e.to_string())?;
+        let with_copy = open(
+            &mut owner,
+            Digest(digest(WORKING_COPY_INSTRUCTIONS.as_bytes())),
+            Some(vec![copy.display().to_string()]),
+            &stderr,
         )?;
-        wait_for(&owner, "session.closed", 1, at, &stderr)?;
+        let (told, untold): (Vec<_>, Vec<_>) = harness_processes(harness)
+            .into_iter()
+            .partition(|p| p.contains(WORKING_COPY_INSTRUCTIONS));
+        if told.len() != 1 || untold.is_empty() {
+            return Err(format!(
+                "one harness should have the working-copy line and the other not: {told:?}, {untold:?}"
+            ));
+        }
+        close(&mut owner, with_copy, &stderr)?;
+        let log = fs::read_to_string(&stderr).unwrap_or_default();
+        if log.contains("instructions_unknown") {
+            return Err(format!("a digest the client sends was not known: {log}"));
+        }
+
+        // 7. Close: it quiesces, and nothing of it is left.
+        close(&mut owner, sid, &stderr)?;
         let left = harness_processes(harness);
         if !left.is_empty() {
             return Err(format!("processes left after close: {left:?}"));
         }
 
-        // 7. The credential's value is nowhere but the custodian's store.
+        // 8. The credential's value is nowhere but the custodian's store.
         //
         // A hand run only: with Claude Code itself (`MITZO_CLAUDE_BIN`), both
         // turns reached the model only through the session's relay, each
