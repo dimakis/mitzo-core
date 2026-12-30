@@ -62,6 +62,7 @@ use mitzo_kernel::ids::{ProviderName, ToolName};
 use mitzo_kernel::policy::{Mark, ToolSpec, ToolTable};
 use mitzo_kernel::ports::{Capabilities, CredentialBlock, CredentialProfile, Manifest};
 use mitzo_kernel::record::Digest;
+use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_launcher::{Program, RESERVED_ENV};
 use mitzo_relay::{
     BaseUrl, Credential, CredentialKind, EnrolError, RelayConfig, RequestPolicy, Upstream,
@@ -695,6 +696,25 @@ pub fn prepare(
     })
 }
 
+/// Section 3.8 (`LIM-call-size`): whether the harness's channel, which
+/// reads lines of at most `max_line` bytes, carries a call at the call
+/// limit. A harness may write each character of a call longer than the
+/// kernel's encoding does, though at most three times: a two-byte character
+/// as a six-byte escape.
+pub fn harness_carries(max_line: usize, cfg: &ReserveConfig) -> Result<(), String> {
+    let largest = cfg
+        .call_limit
+        .saturating_mul(3)
+        .saturating_add(cfg.record_bound);
+    if largest > max_line as u64 {
+        return Err(format!(
+            "a call at the call limit of {} bytes may take a line of {largest} bytes, and the harness's channel reads {max_line}",
+            cfg.call_limit
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 pub use mac::effects;
 
@@ -707,6 +727,7 @@ mod mac {
     use mitzo_claude_driver::{Driver, DriverConfig, InstanceIo, KernelSink};
     use mitzo_kernel::ids::{InstanceNo, SessionId};
     use mitzo_kernel::ports::{ContainOutcome, OsRandom};
+    use mitzo_kernel::reserve::ReserveConfig;
     use mitzo_launcher::{Launcher, LauncherConfig, Reporter, SessionIo};
 
     use super::{LauncherSection, Prepared};
@@ -768,14 +789,14 @@ mod mac {
     pub fn effects(
         section: &LauncherSection,
         prepared: Prepared,
+        reserve: &ReserveConfig,
         data_dir: &Path,
         diag: DiagnosticSink,
     ) -> Result<EffectsFactory, String> {
         let sink = Arc::new(HarnessSink::new(diag));
-        let driver = Driver::new(
-            DriverConfig::new(prepared.plan),
-            Arc::clone(&sink) as Arc<dyn KernelSink>,
-        );
+        let config = DriverConfig::new(prepared.plan);
+        super::harness_carries(config.limits.max_line, reserve)?;
+        let driver = Driver::new(config, Arc::clone(&sink) as Arc<dyn KernelSink>);
         let reports = Arc::new(Reports {
             sink: Arc::clone(&sink),
             driver: driver.clone(),

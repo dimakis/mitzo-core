@@ -283,6 +283,20 @@ impl Backend for FakeBackend {
         Ok(p)
     }
 
+    fn largest_launch(&self) -> LaunchParams {
+        let s = SessionId(u64::MAX);
+        let mut p = LaunchParams::default();
+        p.values
+            .insert("profile".into(), format!("fake-{s}-{}", InstanceNo(1)));
+        if let Some(w) = &self.0.inner().script.work_dir {
+            p.values
+                .insert(LaunchParams::WORK_DIR.into(), format!("{w}/{s}"));
+        }
+        p.reservation = Some(u16::MAX.to_string());
+        p.marker_dir = Some(format!("markers/{s}"));
+        p
+    }
+
     fn unreserve(&mut self, params: &LaunchParams) {
         self.log(BackendCall::Unreserve(params.reservation.clone()));
     }

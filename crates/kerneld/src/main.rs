@@ -270,23 +270,25 @@ fn serve_effects(
     kernel
         .manifests
         .insert(session::HARNESS.to_owned(), prepared.manifest.clone());
-    launcher_effects(&section, prepared, dir, diag)
+    launcher_effects(&section, prepared, &kernel.reserve, dir, diag)
 }
 
 #[cfg(target_os = "macos")]
 fn launcher_effects(
     section: &LauncherSection,
     prepared: session::Prepared,
+    reserve: &ReserveConfig,
     dir: &Path,
     diag: DiagnosticSink,
 ) -> Result<EffectsFactory, String> {
-    session::effects(section, prepared, dir, diag)
+    session::effects(section, prepared, reserve, dir, diag)
 }
 
 #[cfg(not(target_os = "macos"))]
 fn launcher_effects(
     _section: &LauncherSection,
     _prepared: session::Prepared,
+    _reserve: &ReserveConfig,
     _dir: &Path,
     _diag: DiagnosticSink,
 ) -> Result<EffectsFactory, String> {

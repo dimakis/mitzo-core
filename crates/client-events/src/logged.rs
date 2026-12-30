@@ -135,7 +135,29 @@ impl<'de> Deserialize<'de> for LoggedEvent {
     }
 }
 
+/// Counts what is written to it.
+#[derive(Default)]
+struct Counter(usize);
+
+impl std::io::Write for Counter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 impl LoggedEvent {
+    /// Its size in bytes in the encoding a client receives.
+    pub fn encoded_len(&self) -> usize {
+        let mut n = Counter::default();
+        serde_json::to_writer(&mut n, self).unwrap_or_else(|e| unreachable!("event encodes: {e}"));
+        n.0
+    }
+
     /// Checks the envelope's rules and the data's ([`Event::check`]). The
     /// kernel core runs this on what it emits, and decoding runs it on what
     /// a client receives; the judge checks the same rules.

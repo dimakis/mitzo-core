@@ -300,7 +300,15 @@ fn row_9_an_approval_expires_and_stays_listable() {
             reason: DenyReason::Expired
         }
     );
-    assert_eq!(rig.kernel.state().ops[&op].args, json!({"cmd": "c1"}));
+    // What was asked stays readable, from the log: a finished operation's
+    // arguments are not kept in memory (revision 24).
+    let asked = rig.events.steps().into_iter().find_map(|(_, st)| {
+        st.records.into_iter().find_map(|r| match r {
+            mitzo_kernel::Record::OpProposed { op: o, args, .. } if o == op => Some(args),
+            _ => None,
+        })
+    });
+    assert_eq!(asked, Some(json!({"cmd": "c1"})));
 }
 
 /// Sections 3.8 and 4.6: the configured expiry is capped at the hold the
