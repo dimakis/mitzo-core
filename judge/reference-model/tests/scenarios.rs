@@ -42,15 +42,6 @@ const PENDING: &[&str] = &[
     "HOLD-subagent",
     "HOLD-release",
     "HOLD-late-result",
-    // 4.7.1 and 4.7.3 What becomes of a write once it is decided: its release
-    // and its end before that, and the kernel's check at dispatch.
-    "W2",
-    "W2a",
-    "W2b",
-    "BIND",
-    "BIND-kernel",
-    "W3",
-    "W4",
     // 4.7.1 The relay's reports: the answer, or none.
     "W5",
     "W5-not-applied",

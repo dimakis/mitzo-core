@@ -1,0 +1,47 @@
+format = 1
+id = "w2a-lost-client-takes-a-queued-release-back"
+row = "W2a"
+title = "A release still queued when its client goes away never leaves, and the writes behind it do"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "relay.reading"
+input = { reading = false }
+expect = {}
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.client_gone"
+input = { call = "w1" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.cancelled w1 reason=not_sent cause=client_gone"],
+] }
+
+[[step]]
+action = "relay.reading"
+input = { reading = true }
+expect = { sent = ["relay release w2 binding=same"] }
+
+[[step]]
+action = "observe.op"
+input = { call = "w1" }
+expect = { state = "cancelled" }

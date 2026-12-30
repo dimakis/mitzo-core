@@ -1,0 +1,38 @@
+format = 1
+id = "w2b-change-ends-a-write-it-would-ask-about-again"
+row = "W2b"
+title = "The change ends a held write whether or not the new mode would decide it otherwise"
+
+[[step]]
+action = "start"
+input = { mode = "ask", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "agent" }
+expect = { reply = "ok", sent = ["relay refuse w1 authority_changed"] }
+
+[[step]]
+action = "observe.op"
+input = { call = "w1" }
+expect = { state = "cancelled" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/tags/v1"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "ok", sent = ["relay refuse w2 authority_changed"] }
+
+[[step]]
+action = "observe.op"
+input = { call = "w2" }
+expect = { state = "cancelled" }

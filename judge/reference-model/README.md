@@ -10,7 +10,7 @@ it, and the planted bugs they must catch.
 | `src/model.rs` | The model: a pure state machine with no I/O, no threads and no clock of its own |
 | `src/model/admission.rs` | Admitting a command (section 3.6): command IDs and receipts, what a message names, callers' credentials and connections |
 | `src/model/events.rs` | Events (section 3.12): reads and subscriptions, who may read, the closed lists, and what a client finds there that needs the owner |
-| `src/model/writes.rs` | The writes a session's relay holds (section 4.7): the write grammars, their classes, and rows W1 and W1a |
+| `src/model/writes.rs` | The writes a session's relay holds (section 4.7): the write grammars, their classes, and rows W1 to W4 with W1a, W2a and W2b |
 | `src/model/rotation.rs` | Rotating the log (section 3.10), and the part of the day's budget a rotation carries |
 | `src/adapter.rs` | `ModelAdapter`, which drives the model through the runner's `Adapter` trait |
 | `src/config.rs` | The manifest's tool table and the limits of section 3.8, with defaults |
@@ -58,8 +58,9 @@ cite it, and the coverage report lists it apart. The note reserves `S10`
 (until the boot identity is checked). The others are rules of revision 22
 about bytes on the wire, a real client or a real App, which this model cannot
 show; `table-rows.txt` names who tests each (section 15.3). Of the relay's
-write rows the model has `W1` and `W1a`, and what becomes of an operation of
-kind R where another row ends it; the rest are pending. The `fresh` start kind, reserved in revision 19,
+write rows the model has `W1` to `W4` with `W1a`, `W2a` and `W2b`, and what
+becomes of an operation of kind R where another row ends it; the rows for the
+relay's answer, or none (`W5` to `W8`), are pending. The `fresh` start kind, reserved in revision 19,
 is cited as `START-kind`.
 
 The test fails unless the uncovered rows are exactly the `PENDING` list in
@@ -279,6 +280,30 @@ operation (its body is held, for an instant or until the owner answers), or
 `no` and the reason, from row W1a or from the grammars. A refusal is counted
 as `write_refused_<reason>`.
 
+What the relay does with a write it holds:
+
+| Action | Meaning |
+|---|---|
+| `relay.reading {session, reading}` | The relay stops reading its control channel, or reads again. Meanwhile a release stays queued at the gate. What the relay itself reports still arrives |
+| `relay.client_gone {call}` | The relay reports that the client of that write has gone. Before the dispatch that ends the write (row W3), and so it does while the release is queued (row W2a). Once the release has left it changes nothing: only the relay's report that it did not send the write says so (section 4.7.1) |
+| `relay.not_sent {call, cause}` | `relay.not_sent` for a released write (row W4). `cause` is `client_gone`, or what the relay's own check at release found: `binding_mismatch`, `out_of_scope` or `credential_expired`. The fifth cause, `gate_closed`, goes with a stop and is reserved (below) |
+
+**Reserved: a released write whose session stops.** Rows W4 and W6 can be read
+two ways about when such a write gets its outcome, and a later revision of the
+note is to settle it. Until then no scenario encodes one of these, and
+`relay.not_sent` refuses the cause `gate_closed`:
+
+- the gate closes while the relay holds a release it has not begun, and the
+  relay reports it not sent;
+- the relay had begun to send, and its final report does not list the write;
+- the relay had begun to send, and the connection is reported lost before the
+  final report;
+- the relay never sends its final report;
+- the relay contradicts itself about one write, and then answers another.
+
+A release that is still queued at the gate when it closes is not one of them:
+row W2a settles it.
+
 **Seams the judge owns** (section 7.1). `clock.advance {ms, timers_late}`
 (the clock starts at a midnight in the installation's time zone; with
 `timers_late = true` the time has passed and the kernel's own timers have
@@ -336,7 +361,7 @@ judge's witnesses received:
 | `harness prompt t2 seed=sd1` | A first prompt with a `fresh` seed in front of it, in the same input |
 | `harness steer st1` | A steer written to the instance |
 | `relay release w1 binding=same` | `relay.release` for that write. An adapter compares the digest it carries with the wire binding the relay reported and `op.proposed` holds, and writes `same`, or `other` if either differs |
-| `relay refuse w1 <reason>` | The relay is told that a held write will not be sent: it deletes the body and refuses the client. The reason is a deny's |
+| `relay refuse w1 <reason>` | The relay is told that a held write will not be sent: it deletes the body and refuses the client. The reason is a deny's, or `authority_changed` (row W2b). An adapter leaves this out for a write the relay has given up itself: one it reported not sent, or whose client it reported gone |
 | `mitzo invoke c1`, `mitzo cancel c1`, `mitzo query c1` | An invoke, a request to cancel, and `provider.query`, to the provider named first |
 
 **Observation.** `observe.log` returns `{ steps = [[...], ...] }`: the
@@ -415,8 +440,13 @@ writes about something that gave its reservation back, or goes over the
 store's bound, and if it writes an event type or a value that is on none of
 section 3.12's closed lists, lacks one the record needs, or has two that do
 not go together (a cancel's reason and cause, an unknown outcome's reason and
-where its effect may be, `not_applied` without a failure). The lists leave out
-the values that only a pending row of the relay's writes can write.
+where its effect may be, `not_applied` without a failure). A relay's write has
+lists of its own, since some values are for kind R only and others never are.
+The lists leave out the values that only a pending row of the relay's writes can
+write. A scenario also fails if the model counts an `invariant_violation`: the
+kernel's check at dispatch found that its own records contradict each other
+(section 4.7.3, items 3 and 7). An adapter reads that from the kernel's
+diagnostics at the end of every scenario.
 
 ## Readings
 
@@ -722,3 +752,21 @@ the question is with the Mitzo Core seat for the note's next revision.
     of it. That is what the model does. A change is proposed under which the
     write waits for that report, so no scenario encodes a stop with a
     released write, here or for rows W4 and W6.
+50. **What the relay is told of a write it has given up.** Rows W2a, W3 and W4
+    have the held body deleted, and the client refused if it is still there.
+    They do not say whether the kernel sends the relay anything for that. The
+    model sends nothing, and an adapter leaves such a message out, so no
+    scenario depends on it.
+51. **A not-sent report out of place.** The note does not say what the kernel
+    does when the relay reports not sent a write that was never released to it,
+    or one that has ended. Row W6b is about a second answer only. Here either
+    is a malformed scenario.
+52. **What of check one a scenario can show.** `BIND-kernel` has seven items.
+    A stop, a lost client, a policy change and an expiry each end the write
+    first, by rows 10, W3, W2b and 9, and nothing changes a grant within a
+    session. So in a correct kernel only item 6, the credential, can fail. The
+    model checks the others too, and a unit test puts its records at odds by
+    hand (`check_one_fails_closed_on_what_no_scenario_can_reach`).
+53. **An expired credential beside another failure.** The note gives check one
+    no order. The model says `stale_authority` if anything else fails too. By
+    reading 52 no scenario can have both.

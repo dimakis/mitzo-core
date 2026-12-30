@@ -1,0 +1,48 @@
+format = 1
+id = "w4-lost-client-does-not-say-not-sent"
+row = "W4"
+title = "After the release has left, a lost client says nothing of whether the write was sent: only the relay's own report does"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.client_gone"
+input = { call = "w1" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "w1" }
+expect = { state = "dispatching" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.not_sent"
+input = { call = "w1", cause = "client_gone" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.cancelled w1 reason=not_sent cause=client_gone"],
+] }
