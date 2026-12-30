@@ -22,12 +22,18 @@
 //! launch plan offers a search (section 3.11). Each entry already says which
 //! it is to be, and nothing passes that mark on to the harness yet.
 
+use mitzo_client_events::Name;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 /// The provider that runs every tool in [`TABLE`], as `kerneld.json` names it.
 pub const PROVIDER: &str = "mitzo";
+
+/// [`PROVIDER`], as a name on the kernel's wire.
+pub fn provider_name() -> Name {
+    Name::new(PROVIDER).unwrap_or_else(|e| unreachable!("the provider's name is one: {e}"))
+}
 
 /// The areas a tool's name may start with.
 pub const AREAS: &[&str] = &["handover"];
