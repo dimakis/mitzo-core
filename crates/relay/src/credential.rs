@@ -19,6 +19,14 @@ const ANTHROPIC_PREFIX: &str = "sk-ant-";
 /// GitHub's token prefixes: installation, personal, OAuth, user-to-server,
 /// refresh and fine-grained personal tokens.
 const GITHUB_PREFIXES: &[&str] = &["ghs_", "ghp_", "gho_", "ghu_", "ghr_", "github_pat_"];
+/// OpenAI's key prefixes, longest first where one starts another.
+const OPENAI_PREFIXES: &[&str] = &["sk-proj-", "sk-svcacct-", "sk-admin-", "sk-"];
+
+/// This many characters of a credential in a row, after its known prefix,
+/// count as a quote of it.
+const QUOTE_LEN: usize = 8;
+/// So do this many at its end: a masked key keeps its tail.
+const TAIL_LEN: usize = 4;
 
 /// The kind of account a credential belongs to. Always declared at
 /// enrolment, never inferred from the value. The kind alone fixes how the
@@ -53,6 +61,18 @@ impl CredentialKind {
     /// Whether a credential of this kind must declare an expiry.
     pub fn expiry_required(self) -> bool {
         self == CredentialKind::GithubAppToken
+    }
+
+    /// What values of this kind are known to start with, longest first where
+    /// one starts another. It is the same for every such value, so it says
+    /// nothing about one.
+    fn known_prefixes(self) -> &'static [&'static str] {
+        match self {
+            Self::AnthropicApiKey => &[API_KEY_PREFIX, ANTHROPIC_PREFIX],
+            Self::AnthropicOauth => &[OAUTH_PREFIX, ANTHROPIC_PREFIX],
+            Self::OpenAiApiKey => OPENAI_PREFIXES,
+            Self::GithubAppToken => GITHUB_PREFIXES,
+        }
     }
 
     /// Parse the enrolment spelling: `anthropic-api-key`, `anthropic-oauth`,
@@ -251,6 +271,30 @@ impl Credential {
 
     pub(crate) fn secret(&self) -> &str {
         &self.secret
+    }
+
+    /// Whether `text` quotes this credential (crate policy, section 3c): any
+    /// eight characters in a row of it after its kind's known prefix, or its
+    /// last four. A shorter quote from its start or middle, or a changed one,
+    /// is not seen.
+    pub(crate) fn quoted_in(&self, text: &[u8]) -> bool {
+        fn word(w: &[u8]) -> u64 {
+            w.iter().fold(0, |n, &b| n << 8 | u64::from(b))
+        }
+        let whole = self.secret.as_bytes();
+        let own = self
+            .kind
+            .known_prefixes()
+            .iter()
+            .find_map(|p| whole.strip_prefix(p.as_bytes()))
+            .unwrap_or(whole);
+        let mut quotes = Zeroizing::new(own.windows(QUOTE_LEN).map(word).collect::<Vec<u64>>());
+        quotes.sort_unstable();
+        let tail = &whole[whole.len() - TAIL_LEN..];
+        text.windows(TAIL_LEN).any(|w| w == tail)
+            || text
+                .windows(QUOTE_LEN)
+                .any(|w| quotes.binary_search(&word(w)).is_ok())
     }
 }
 

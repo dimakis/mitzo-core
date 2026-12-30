@@ -1,0 +1,110 @@
+format = 1
+id = "w2a-stop-takes-a-queued-release-back"
+row = "W2a"
+title = "A release still queued when the gate closes never leaves: the step of the stop, the revocation or the expiry records it as not sent"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2", mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "start"
+input = { session = "s3", turn = "t3", mode = "auto", grant_expires = 60000, grant = { app = "write" } }
+
+[[step]]
+action = "relay.reading"
+input = { reading = false }
+expect = {}
+
+[[step]]
+action = "relay.reading"
+input = { session = "s2", reading = false }
+expect = {}
+
+[[step]]
+action = "relay.reading"
+input = { session = "s3", reading = false }
+expect = {}
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", session = "s2", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w3", session = "s3", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.exit"
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  [
+    "op.cancelled w1 reason=not_sent cause=gate_closed",
+    "session.stopping s1 cause=harness_lost",
+    "turn.ended t1 reason=failed",
+  ],
+] }
+
+[[step]]
+action = "grant.revoke"
+input = { session = "s2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  [
+    "grant.revoked s2 cause=owner",
+    "op.cancelled w2 reason=not_sent cause=gate_closed",
+    "session.stopping s2 cause=revoked",
+    "turn.ended t2 reason=cancelled",
+  ],
+] }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 60000 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  [
+    "grant.revoked s3 cause=expiry",
+    "op.cancelled w3 reason=not_sent cause=gate_closed",
+    "session.stopping s3 cause=grant_expired",
+    "turn.ended t3 reason=cancelled",
+  ],
+] }
+
+[[step]]
+action = "relay.reading"
+input = { reading = true }
+expect = {}
+
+[[step]]
+action = "relay.reading"
+input = { session = "s2", reading = true }
+expect = {}
+
+[[step]]
+action = "relay.reading"
+input = { session = "s3", reading = true }
+expect = {}

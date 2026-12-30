@@ -46,6 +46,11 @@ pub enum Outcome {
     UpstreamError,
     UpstreamTimeout,
     ResponseTooLarge,
+    /// The provider answered 401; the relay answered in its place.
+    CredentialRefused,
+    /// The provider answered with an error the relay could not show to be
+    /// free of the credential, so the agent got its status and no more.
+    AnswerWithheld,
 }
 
 impl Outcome {
@@ -86,6 +91,8 @@ impl Outcome {
             Outcome::UpstreamError => "upstream_error",
             Outcome::UpstreamTimeout => "upstream_timeout",
             Outcome::ResponseTooLarge => "response_too_large",
+            Outcome::CredentialRefused => "credential_refused",
+            Outcome::AnswerWithheld => "answer_withheld",
         }
     }
 }

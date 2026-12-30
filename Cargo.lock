@@ -871,6 +871,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]
@@ -997,11 +998,13 @@ dependencies = [
  "mitzo-launcher",
  "mitzo-relay",
  "mitzo-session-harness",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",
  "subtle",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]

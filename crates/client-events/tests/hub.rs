@@ -637,6 +637,151 @@ fn a_subscriber_that_falls_behind_is_dropped_and_loses_nothing() {
     assert_eq!(got, src.all());
 }
 
+/// An event's size is that of the JSON a client is sent.
+#[test]
+fn an_events_size_is_what_a_client_receives() {
+    let (src, hub) = setup(ReadRules::default(), HubConfig::default());
+    seed(&src, &hub);
+    let quoted = proposed("g1.9", "t-1", "echo \"caf\u{e9}\"\n");
+    src.commit(&hub, vec![s("1", quoted)]).unwrap();
+    for e in src.all() {
+        assert_eq!(e.encoded_len(), serde_json::to_string(&e).unwrap().len());
+    }
+}
+
+/// Section 3.12 (revision 24): a page ends at its bytes too, never in the
+/// middle of an event, and reading on gives everything once.
+#[test]
+fn a_page_is_bounded_in_bytes_and_reading_on_loses_nothing() {
+    let call = |n: usize| proposed(&format!("g1.{n}"), "t-1", &"w".repeat(1_000));
+    let (src, _) = setup(ReadRules::default(), HubConfig::default());
+    let quiet = Hub::new(src.clone(), ReadRules::default(), HubConfig::default());
+    for n in 0..7 {
+        src.commit(&quiet, vec![s("1", call(n))]).unwrap();
+    }
+    let one = src.all()[0].encoded_len();
+    // Exactly two fit; one byte less, and one does.
+    for (max_page_bytes, per_page) in [(2 * one, 2), (2 * one - 1, 1), (one - 1, 1)] {
+        let config = HubConfig {
+            max_page_bytes,
+            ..HubConfig::default()
+        };
+        let hub = Hub::new(src.clone(), ReadRules::default(), config);
+        let mut got = Vec::new();
+        let mut after = After::Start;
+        loop {
+            let request = ReadRequest {
+                after,
+                filter: Filter::all(),
+                limit: None,
+            };
+            let page = hub.read(&Reader::Owner, &request).unwrap();
+            assert!(!page.events.is_empty() && page.events.len() <= per_page);
+            got.extend(page.events);
+            if page.next == page.head {
+                break;
+            }
+            assert_eq!(page.next, Cursor::At(got[got.len() - 1].position));
+            after = After::from(page.next);
+        }
+        assert_eq!(got, src.all());
+    }
+}
+
+/// A delivery is bounded in bytes, both while catching up and live.
+#[test]
+fn a_delivery_is_bounded_in_bytes() {
+    let call = |n: usize| proposed(&format!("g1.{n}"), "t-1", &"w".repeat(1_000));
+    let config = HubConfig {
+        max_page_bytes: 3_000,
+        ..HubConfig::default()
+    };
+    let (src, hub) = setup(ReadRules::default(), config);
+    for n in 0..5 {
+        src.commit(&hub, vec![s("1", call(n))]).unwrap();
+    }
+    let request = SubscribeRequest {
+        after: After::Start,
+        filter: Filter::all(),
+    };
+    let mut sub = hub.subscribe(&Reader::Owner, &request).unwrap();
+    for n in 5..10 {
+        src.commit(&hub, vec![s("1", call(n))]).unwrap();
+    }
+    let mut got = Vec::new();
+    while let Some(Delivery::Events(es)) = sub.next(NOW).unwrap() {
+        let bytes: usize = es.iter().map(LoggedEvent::encoded_len).sum();
+        assert!(bytes <= 3_000, "{bytes}");
+        got.extend(es);
+    }
+    assert_eq!(got, src.all());
+}
+
+/// A subscriber's buffer is bounded in bytes: over it the subscriber is
+/// dropped and resumes from its cursor. What it has taken no longer counts,
+/// and an event alone is held whatever its size, so a resume always moves.
+#[test]
+fn a_subscribers_buffer_is_bounded_in_bytes() {
+    let call = |n: usize, size| proposed(&format!("g1.{n}"), "t-1", &"w".repeat(size));
+    let config = HubConfig {
+        subscriber_bytes: 4_000,
+        ..HubConfig::default()
+    };
+    let (src, hub) = setup(ReadRules::default(), config);
+    let request = |after| SubscribeRequest {
+        after,
+        filter: Filter::all(),
+    };
+    let mut sub = hub
+        .subscribe(&Reader::Owner, &request(After::Start))
+        .unwrap();
+    // Taken as they come, far more than the buffer goes through it.
+    for n in 0..10 {
+        let live = src.commit(&hub, vec![s("1", call(n, 1_000))]).unwrap();
+        assert_eq!(sub.next(T).unwrap(), Some(Delivery::Events(live)));
+    }
+    // Not taken, what fits is delivered and the subscriber is dropped.
+    let waiting: Vec<_> = (10..15)
+        .flat_map(|n| src.commit(&hub, vec![s("1", call(n, 1_000))]).unwrap())
+        .collect();
+    let Some(Delivery::Events(held)) = sub.next(T).unwrap() else {
+        panic!("what fitted is delivered")
+    };
+    assert_eq!(held[..], waiting[..held.len()]);
+    let bytes: usize = held.iter().map(LoggedEvent::encoded_len).sum();
+    assert!(bytes <= 4_000 && bytes + held[0].encoded_len() > 4_000);
+    let Some(Delivery::Dropped { resume_after }) = sub.next(T).unwrap() else {
+        panic!("dropped")
+    };
+    let mut sub = hub
+        .subscribe(&Reader::Owner, &request(After::from(resume_after)))
+        .unwrap();
+    let rest = waiting[held.len()..].to_vec();
+    assert_eq!(sub.next(T).unwrap(), Some(Delivery::Events(rest)));
+
+    let large = src.commit(&hub, vec![s("1", call(20, 9_000))]).unwrap();
+    assert_eq!(sub.next(T).unwrap(), Some(Delivery::Events(large)));
+}
+
+/// The check a kernel makes when it starts.
+#[test]
+fn the_byte_bounds_must_hold_the_largest_event() {
+    let config = HubConfig {
+        max_page_bytes: 5_000,
+        subscriber_bytes: 6_000,
+        ..HubConfig::default()
+    };
+    assert_eq!(config.carries(5_000), Ok(()));
+    let page = config.carries(5_001).unwrap_err();
+    assert!(page.contains("a page or a delivery"), "{page}");
+    let config = HubConfig {
+        max_page_bytes: 9_000,
+        ..config
+    };
+    let buffer = config.carries(6_001).unwrap_err();
+    assert!(buffer.contains("a subscriber's buffer"), "{buffer}");
+}
+
 #[test]
 fn publish_never_waits_for_a_subscriber() {
     let (src, hub) = setup(

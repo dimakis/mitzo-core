@@ -1,0 +1,43 @@
+format = 1
+id = "w3-lost-client-gives-its-body-back"
+row = "W3"
+title = "The body of a write whose client has gone is deleted, so it no longer counts against the session's cap"
+
+[[step]]
+action = "start"
+input = { mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", size = 134217728, push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", size = 134217728, push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w3", size = 134217728, push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w4", size = 134217728, push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w5", push = ["create refs/heads/topic"] }
+expect = { reply = "no too_large" }
+
+[[step]]
+action = "relay.client_gone"
+input = { call = "w1" }
+expect = {}
+
+[[step]]
+action = "relay.write"
+input = { call = "w5", size = 134217728, push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
