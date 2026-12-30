@@ -73,7 +73,10 @@ impl Service for FakeService {
                 reserve_free: 4096,
                 grants_all: Vec::new(),
             }),
-            StateRequest::Accounts => StateAnswer::Accounts(Vec::new()),
+            StateRequest::Accounts => StateAnswer::Accounts {
+                accounts: Vec::new(),
+                refreshed: true,
+            },
             StateRequest::Manifests => StateAnswer::Manifests(Vec::new()),
         };
         Ok(StateResult {
