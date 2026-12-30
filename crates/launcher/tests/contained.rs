@@ -41,7 +41,7 @@ mod mac {
         Backend, ContainOutcome, CredentialBlock, CredentialProfile, Secret,
     };
     use mitzo_launcher::{
-        Diagnostic, Launcher, LauncherConfig, Program, RelaySetup, Reporter, SessionIo,
+        Diagnostic, Launcher, LauncherConfig, Program, RelaySetup, Reporter, SessionIo, launch_name,
     };
     use mitzo_relay::{Credential, CredentialKind, RelayConfig, RequestPolicy};
     use mitzo_session_harness::{STUB_CREDENTIAL, StubUpstream, messages_responder};
@@ -276,7 +276,7 @@ mod mac {
         let stub =
             Arc::new(StubUpstream::start(messages_responder(REPLY)).map_err(|e| e.to_string())?);
         let upstream = stub.upstream().map_err(|e| e.to_string())?;
-        let relay: RelaySetup = Arc::new(move |name, stand_in, blocks| {
+        let relay: RelaySetup = Arc::new(move |session, instance, stand_in, blocks| {
             if relay_fails {
                 return Err("relay refused by the test".into());
             }
@@ -293,7 +293,7 @@ mod mac {
             )
             .map_err(|e| e.to_string())?;
             Ok(RelayConfig::new(
-                name,
+                &launch_name(session, instance),
                 stand_in,
                 credential,
                 upstream.clone(),

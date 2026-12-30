@@ -62,11 +62,13 @@ use mitzo_kernel::ids::{ProviderName, ToolName};
 use mitzo_kernel::policy::{Mark, ToolSpec, ToolTable};
 use mitzo_kernel::ports::{Capabilities, CredentialBlock, CredentialProfile, Manifest};
 use mitzo_kernel::record::Digest;
-use mitzo_launcher::{Program, RESERVED_ENV, RelaySetup};
+use mitzo_launcher::{Program, RESERVED_ENV};
 use mitzo_relay::{
     BaseUrl, Credential, CredentialKind, EnrolError, RelayConfig, RequestPolicy, Upstream,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::relay_host::RelayBuild;
 
 /// The harness kind an open names for Claude Code (section 4.6).
 pub const HARNESS: &str = "claude-code";
@@ -278,9 +280,12 @@ pub struct RelaySection {
     /// verified against. Absent: the public roots.
     #[serde(default)]
     pub ca_pem: Option<PathBuf>,
-    /// The relay's own per-launch request budget. The kernel-hosted budget
-    /// (section 4.3) replaces it when the relay port is built.
-    pub budget: u64,
+    /// Read and not used, so that a `kerneld.json` written for an earlier
+    /// build still loads: it was the relay's own request budget for one
+    /// launch. The kernel now answers every ask, from the session's budget
+    /// and the daily cap (section 4.3).
+    #[serde(default)]
+    pub budget: Option<u64>,
 }
 
 /// Everything built from the section at start.
@@ -292,8 +297,8 @@ pub struct Prepared {
     pub program: Program,
     /// The `claude-code` manifest.
     pub manifest: Manifest,
-    /// Each launch's relay.
-    pub relay: RelaySetup,
+    /// Each launch's relay, but for the host it asks.
+    pub relay: RelayBuild,
 }
 
 impl std::fmt::Debug for Prepared {
@@ -534,8 +539,10 @@ pub fn upstream(r: &RelaySection) -> Result<Upstream, String> {
     }
 }
 
-/// The relay setup: the issued model credential, the upstream, Claude
-/// Code's request policy for the installation's model, and the budget.
+/// The relay setup: the issued model credential, the upstream and Claude
+/// Code's request policy for the installation's model. The caller names the
+/// host the relay asks: in the daemon, the kernel
+/// ([`relay_host`](crate::relay_host)).
 ///
 /// It runs on each launch's worker before anything of the launch starts, so
 /// it also checks, for every launch, that the harness binary is still the
@@ -543,21 +550,20 @@ pub fn upstream(r: &RelaySection) -> Result<Upstream, String> {
 /// reinstall) fails the launch instead of running under a manifest that
 /// names another build. A replacement between this check and the exec is
 /// not caught; that window is the launcher's to close.
-pub fn relay_setup(r: &RelaySection, h: &HarnessSection) -> Result<RelaySetup, String> {
+pub fn relay_setup(r: &RelaySection, h: &HarnessSection) -> Result<RelayBuild, String> {
     let upstream = upstream(r)?;
     let policy =
         RequestPolicy::new(&[h.model.as_str()]).apply(&mitzo_relay::policy::CLAUDE_CODE_2_1_322);
-    let budget = r.budget;
     let (program, digest) = (h.program.clone(), h.digest.clone());
-    Ok(Arc::new(move |name, stand_in, blocks| {
+    Ok(Arc::new(move |name, stand_in, blocks, host| {
         check_digest(&program, &digest)?;
         let credential = model_credential(blocks, SystemTime::now())?;
-        Ok(RelayConfig::new(
+        Ok(RelayConfig::with_host(
             name,
             stand_in,
             credential,
             upstream.clone(),
-            budget,
+            host,
             policy.clone(),
         ))
     }))
@@ -651,6 +657,7 @@ mod mac {
     use super::{LauncherSection, Prepared};
     use crate::custodian::FileCustodian;
     use crate::daemon::{Diagnostic, DiagnosticSink, Effects, EffectsFactory, KernelHandle};
+    use crate::relay_host::kernel_hosted;
     use crate::sink::HarnessSink;
 
     /// The launcher's reporter: the program's pipes go to the driver; the
@@ -725,7 +732,7 @@ mod mac {
                 gate: section.gate.clone(),
                 records,
                 program: prepared.program,
-                relay: prepared.relay,
+                relay: kernel_hosted(prepared.relay, Arc::clone(&sink)),
                 ready_timeout: Duration::from_millis(section.ready_timeout_ms),
                 stderr_limit: section.stderr_limit,
                 end_policy: mitzo_containment::terminate::EndPolicy::default(),
@@ -750,8 +757,26 @@ mod mac {
 mod tests {
     use super::*;
     use mitzo_kernel::ports::Secret;
+    use mitzo_relay::HostLink;
+    use mitzo_relay::control::LocalBudget;
 
     const PROVIDER_DEADLINE_MS: u64 = 60_000;
+
+    /// A `kerneld.json` written for an earlier build named a budget for the
+    /// relay. It still loads, and `serve` says the number is not used.
+    #[test]
+    fn a_relay_section_loads_with_or_without_the_old_budget() {
+        for (text, budget) in [
+            (r#"{"base_url": "https://api.anthropic.com"}"#, None),
+            (
+                r#"{"base_url": "https://api.anthropic.com", "budget": 1000}"#,
+                Some(1000),
+            ),
+        ] {
+            let r: RelaySection = serde_json::from_str(text).unwrap();
+            assert_eq!(r.budget, budget);
+        }
+    }
 
     fn harness(program: &Path, digest: &str) -> HarnessSection {
         HarnessSection {
@@ -1099,14 +1124,15 @@ mod tests {
         let relay = RelaySection {
             base_url: "https://api.anthropic.com".into(),
             ca_pem: None,
-            budget: 1,
+            budget: None,
         };
         let setup = relay_setup(&relay, &harness(&p, &d)).unwrap();
         let blocks = [block(CredentialProfile::Model, "anthropic-api-key", VALUE)];
         let stand_in = || mitzo_relay::StandIn::generate().unwrap();
-        assert!(setup("s1-i1", stand_in(), &blocks).is_ok());
+        let host = || HostLink::embedded(Arc::new(LocalBudget::new(0)));
+        assert!(setup("s1-i1", stand_in(), &blocks, host()).is_ok());
         std::fs::write(&p, b"another build").unwrap();
-        let refused = setup("s1-i2", stand_in(), &blocks)
+        let refused = setup("s1-i2", stand_in(), &blocks, host())
             .err()
             .unwrap_or_default();
         assert!(refused.contains("not the configured"), "{refused}");
@@ -1174,7 +1200,7 @@ mod tests {
             relay: RelaySection {
                 base_url: "https://api.anthropic.com".into(),
                 ca_pem: None,
-                budget: 10,
+                budget: None,
             },
             ready_timeout_ms: 1,
             stderr_limit: 1,

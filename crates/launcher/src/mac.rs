@@ -604,7 +604,7 @@ impl Inner {
                 return Err(release("stand-in: random generation failed".into()));
             }
         };
-        let relay = match (self.cfg.relay)(&name, stand_in.clone(), credentials)
+        let relay = match (self.cfg.relay)(session, instance, stand_in.clone(), credentials)
             .and_then(|config| {
                 Relay::on_listener(listener, config, Arc::clone(&self.access))
                     .map_err(|e| format!("relay: {e}"))

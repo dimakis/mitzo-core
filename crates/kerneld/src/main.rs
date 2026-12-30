@@ -77,7 +77,10 @@ struct FileConfig {
     owner: String,
     /// The log's bound, in bytes.
     capacity: u64,
-    /// Section 4.3: a budget count is written every this many requests.
+    /// Section 4.3: a budget count is written every this many requests. After
+    /// each start of the kernel, every open session's count resumes this
+    /// many higher than last written, so a session loses up to this much of
+    /// its budget to each restart.
     #[serde(default = "default_budget_interval")]
     budget_interval: u64,
     /// Section 4.3: the installation's time zone, minutes east of UTC.
@@ -113,7 +116,7 @@ struct FileConfig {
 }
 
 fn default_budget_interval() -> u64 {
-    100
+    10
 }
 
 /// One hour: the owner's default (note section 14.22). Until a longer hold
@@ -243,6 +246,17 @@ fn serve_effects(
     let Some(section) = launcher else {
         return Ok(no_effects());
     };
+    if let Some(n) = section.relay.budget {
+        diag(Diagnostic {
+            stage: "config",
+            code: "relay_budget_ignored",
+            session: None,
+            step: None,
+            detail: format!(
+                "kerneld.json launcher.relay.budget ({n}) is no longer used: the session's budget and the daily cap apply; remove it"
+            ),
+        });
+    }
     let prepared = session::prepare(
         &section,
         dir,

@@ -90,8 +90,9 @@ What each configuration holds:
   the configured service name the owner may grant. Its `launcher` section has
   `gate` (the containment gate), `harness` (Claude Code's path and SHA-256,
   model `claude-haiku-5-5`, tools `read` and `write` only, and exec roots
-  `/bin` and `/usr/bin`) and `relay` (`https://api.anthropic.com`, with a
-  per-launch budget of 64 requests).
+  `/bin` and `/usr/bin`) and `relay` (`https://api.anthropic.com`). How
+  many requests the session may run is its own budget, which the kernel
+  counts: `kernel_owner.py open` sets 1,000 unless given `--budget`.
 - **Caller credentials** are made with `mitzo-kerneld credential add`, each
   shown once and piped straight into its file. `owner` is made twice: once
   for the gateway and once for this script's owner client. There is also

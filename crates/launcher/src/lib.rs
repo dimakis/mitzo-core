@@ -112,14 +112,17 @@ pub const RESERVED_ENV: &[&str] = &[
 ];
 
 /// Makes the relay configuration for one launch: its credential, upstream,
-/// model policy and budget. Given the launch's name (the relay's name), the
-/// stand-in the session will present, and the credential blocks the
-/// custodian issued for this launch (revision 21, section 4.3), each
-/// already recorded as `relay.credential_issued`. The relay's credential is
-/// made from those blocks, and their values go nowhere else.
+/// model policy and host. Given the session and instance the launch is for
+/// (the relay's name is their [`launch_name`], and its host counts and
+/// records for them), the stand-in the session will present, and the
+/// credential blocks the custodian issued for this launch (revision 21,
+/// section 4.3), each already recorded as `relay.credential_issued`. The
+/// relay's credential is made from those blocks, and their values go nowhere
+/// else.
 pub type RelaySetup = Arc<
     dyn Fn(
-            &str,
+            SessionId,
+            InstanceNo,
             mitzo_relay::StandIn,
             &[CredentialBlock],
         ) -> Result<mitzo_relay::RelayConfig, String>

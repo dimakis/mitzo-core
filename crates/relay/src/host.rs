@@ -30,6 +30,9 @@ pub(crate) trait Gate: Send + Sync {
     fn ask(&self, route: Route) -> (u64, Decision);
     fn report(&self, report: &Report);
     fn refused_locally(&self, refusal: &LocalRefusal);
+    /// The relay is stopping: see [`RelayHost::closing`]. A pipe's asks end
+    /// with the pipe or at the answer timeout, so it needs nothing here.
+    fn closing(&self) {}
     fn finish(&self, last: &FinalReport);
 }
 
@@ -82,6 +85,9 @@ impl Gate for Embedded {
     }
     fn refused_locally(&self, refusal: &LocalRefusal) {
         self.host.refused_locally(refusal)
+    }
+    fn closing(&self) {
+        self.host.closing()
     }
     fn finish(&self, last: &FinalReport) {
         self.host.finish(last)

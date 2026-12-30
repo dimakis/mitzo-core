@@ -285,14 +285,20 @@ pub struct FinalReport {
 ///   write (a periodic count or a new accounting day) before answering, and
 ///   a yes and its count are one step. A relay run as its own process
 ///   refuses a request whose answer does not arrive in time.
-/// - [`RelayHost::report`] is called once for each yes, after the request.
+/// - [`RelayHost::report`] is called once for each yes: before any of the
+///   response reaches the caller when the upstream refused the credential,
+///   and after the request otherwise.
 /// - [`RelayHost::refused_locally`] is called once for each reason in a
 ///   launch.
+/// - [`RelayHost::closing`] is called when the relay starts to stop. Its
+///   final report waits for asks in progress, so a host whose answers take
+///   time answers no to those still waiting.
 /// - [`RelayHost::finish`] is called once, last, when the relay stops.
 pub trait RelayHost: Send + Sync {
     fn ask(&self, ask: &Ask) -> Answer;
     fn report(&self, report: &Report);
     fn refused_locally(&self, refusal: &LocalRefusal);
+    fn closing(&self) {}
     fn finish(&self, last: &FinalReport);
 }
 
