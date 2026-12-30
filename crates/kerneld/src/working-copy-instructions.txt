@@ -1,0 +1,1 @@
+Before anything else, read AGENTS.md at the root of your working copy, the directory you start in, and CLAUDE.md beside it if there is one, and follow what they say about working in this repository.

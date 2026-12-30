@@ -10,7 +10,8 @@
 //! - what an earlier instance planted does nothing once the home is prepared
 //!   (the control, the same home not prepared, shows that it otherwise
 //!   would, and that the adapter then reports the ungated command);
-//! - a resumed thread keeps its history, and a command still asks.
+//! - a resumed thread keeps its history, and a command still asks;
+//! - the model is offered no tool that [`OFFERED_TOOLS`] does not list.
 //!
 //! Every test here is ignored by default, because it needs the binary. Name
 //! it in `MITZO_CODEX_BIN` and run them with
@@ -25,20 +26,25 @@
 //! digest is not. Nothing here runs under the profile; that is the admission
 //! suites' work.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Cmd, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mitzo_codex_adapter::home::{INSTRUCTION_FILES, RULES, SKILLS};
+use mitzo_codex_adapter::launch::OFFERED_TOOLS;
 use mitzo_codex_adapter::{CODEX_CLI_VERSION, Codex};
 use mitzo_harness::{
     Command, Event, HarnessAdapter, HarnessLauncher, InputId, InputPart, LaunchInputs, LaunchPlan,
     Limits, LoginMode, Origin, SavedState, SessionDirs, ToolFunction, Transport,
 };
 use mitzo_relay::{Provider, RequestPolicy, policy};
-use mitzo_session_harness::{ModelScript, Plumbing, Reply, ScriptLog, script_responder};
-use serde_json::json;
+use mitzo_session_harness::{
+    ModelScript, Plumbing, Reply, Responder, ScriptLog, StubResponse, script_responder,
+};
+use serde_json::{Value, json};
 
 const MODEL: &str = "gpt-6-luna";
 const WAIT: Duration = Duration::from_secs(30);
@@ -347,4 +353,155 @@ fn a_resumed_thread_keeps_its_history_and_a_command_still_asks() {
     assert!(t.asked_first(), "{t:#?}");
     assert!(t.model_saw("[scene:first]"), "the history is gone: {t:#?}");
     assert!(!t.model_saw(PLANTED), "{t:#?}");
+}
+
+/// A model of each kind in the pinned build's catalogue, which decides the
+/// tools a model is offered: by its version of sub-agents, by whether it calls
+/// tools through `exec`, and by the tools a few models have to themselves. The
+/// last is in no catalogue, so Codex falls back to its defaults.
+const MODELS: [&str; 5] = [
+    MODEL,
+    "gpt-6.2-sol",
+    "gpt-5.6-luna",
+    "gpt-5.5",
+    "mitzo-no-such-model",
+];
+
+/// The names of the tools a request declares, in or out of a namespace. A
+/// tool with no name (the provider's own) is named by its type.
+fn declared(tools: &Value, into: &mut BTreeSet<String>) {
+    for t in tools.as_array().into_iter().flatten() {
+        if t["type"] == "namespace" {
+            declared(&t["tools"], into);
+        } else {
+            let name = t["name"].as_str().or(t["type"].as_str());
+            into.insert(name.unwrap_or("a tool with no name").to_string());
+        }
+    }
+}
+
+/// Every tool Codex offers `model`: those its first request declares and,
+/// where the model has `exec`, those a script inside it can call, which Codex
+/// may leave out of the request.
+fn offered(model: &str) -> BTreeSet<String> {
+    let s = session();
+    let bodies: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let log = bodies.clone();
+    let responder: Responder = Arc::new(move |r| {
+        let mut log = log.lock().unwrap();
+        log.push(serde_json::from_slice(&r.body).unwrap());
+        let item = if log.len() == 1 {
+            json!({"type": "custom_tool_call", "id": "ctc_1", "call_id": "call_1",
+                "name": "exec", "status": "completed",
+                "input": "text(JSON.stringify(ALL_TOOLS.map(t => t.name)))"})
+        } else {
+            json!({"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
+                "content": [{"type": "output_text", "text": "done", "annotations": []}]})
+        };
+        let id = format!("resp_{}", log.len());
+        let events = [
+            json!({"type": "response.created", "response": {"id": id}}),
+            json!({"type": "response.output_item.done", "output_index": 0, "item": item}),
+            json!({"type": "response.completed", "response": {"id": id, "usage": {
+                "input_tokens": 1, "input_tokens_details": {"cached_tokens": 0},
+                "output_tokens": 1, "output_tokens_details": {"reasoning_tokens": 0},
+                "total_tokens": 2}}}),
+        ];
+        let body: String = events
+            .iter()
+            .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+            .collect();
+        StubResponse {
+            status: 200,
+            content_type: "text/event-stream".into(),
+            body: body.into_bytes(),
+            pause: None,
+        }
+    });
+    let policy = RequestPolicy::for_provider(Provider::OpenAiResponses, &[model])
+        .apply(&policy::CODEX_0_171_0);
+    let relay = Plumbing::start("offered", policy, 16, responder).unwrap();
+    let mut inputs = s.inputs(&relay);
+    inputs.model = model.into();
+    let plan = s.launcher.plan(&inputs).unwrap();
+    s.launcher.prepare(&plan, &s.dirs).unwrap();
+    let stderr = s.tmp.path().join("offered.stderr");
+    let mut a = s.open(&plan, &stderr);
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + WAIT;
+    let finished = loop {
+        if Instant::now() > deadline {
+            break false;
+        }
+        let Some(e) = a.next_event(Duration::from_millis(100)) else {
+            continue;
+        };
+        seen.push(e.clone());
+        match e {
+            Event::Ready => a
+                .send(Command::Prompt {
+                    input: InputId::new("in-offered".to_string()).unwrap(),
+                    parts: vec![InputPart {
+                        origin: Origin::Owner,
+                        text: "List your tools.".into(),
+                    }],
+                })
+                .unwrap(),
+            Event::TurnResult { is_error, .. } => break !is_error,
+            Event::Invalid { .. } | Event::Exited => break false,
+            _ => {}
+        }
+    };
+    a.stop();
+    let (_, _, relayed) = relay.stop();
+    let refused: Vec<_> = relayed
+        .iter()
+        .filter(|r| r.outcome != mitzo_relay::Outcome::Forwarded)
+        .map(|r| r.outcome.code())
+        .collect();
+    assert!(
+        finished && refused.is_empty(),
+        "{model}: the relay refused {refused:?}; {seen:#?}; Codex's stderr: {}",
+        fs::read_to_string(&stderr).unwrap_or_default().trim()
+    );
+
+    let bodies = bodies.lock().unwrap();
+    let mut tools = BTreeSet::new();
+    declared(&bodies[0]["tools"], &mut tools);
+    for item in bodies[0]["input"].as_array().unwrap() {
+        declared(&item["tools"], &mut tools);
+    }
+    if tools.contains("exec") {
+        let last = bodies.last().unwrap()["input"].as_array().unwrap();
+        let output = last
+            .iter()
+            .find(|i| i["type"] == "custom_tool_call_output")
+            .unwrap_or_else(|| panic!("{model}: exec gave no output: {last:#?}"));
+        let nested: Vec<String> = output["output"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|part| serde_json::from_str(part["text"].as_str()?).ok())
+            .unwrap_or_else(|| panic!("{model}: exec listed no tools: {output}"));
+        assert!(!nested.is_empty(), "{model}: {output}");
+        tools.extend(nested);
+    }
+    tools
+}
+
+#[test]
+#[ignore = "needs the pinned Codex binary in MITZO_CODEX_BIN"]
+fn the_model_is_offered_no_tool_that_is_not_on_the_list() {
+    let kept: BTreeSet<String> = OFFERED_TOOLS.iter().map(|t| t.to_string()).collect();
+    let mut all = BTreeSet::new();
+    for model in MODELS {
+        let tools = offered(model);
+        let extra: Vec<_> = tools.difference(&kept).collect();
+        assert!(extra.is_empty(), "{model} is also offered {extra:?}");
+        // What the plan is for: a list with nothing on it proves nothing.
+        assert!(tools.contains("exec_command"), "{model}: {tools:?}");
+        all.extend(tools);
+    }
+    let gone: Vec<_> = kept.difference(&all).collect();
+    assert!(gone.is_empty(), "no model is offered {gone:?} any more");
 }
