@@ -107,7 +107,7 @@ struct Seen {
     /// cannot say.
     ///
     /// [`HarnessUnderTest::undeclared_tools`]: crate::HarnessUnderTest::undeclared_tools
-    undeclared: Option<Vec<String>>,
+    undeclared: Option<BTreeSet<String>>,
     errors: Vec<String>,
     /// The session's stand-in credential appeared in the announcement,
     /// which must carry names only.

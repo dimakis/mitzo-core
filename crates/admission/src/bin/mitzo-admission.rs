@@ -204,7 +204,7 @@ fn main() -> ExitCode {
             (
                 Arc::new(c) as Arc<dyn HarnessUnderTest>,
                 CODEX_MODEL,
-                "none: dynamic tools",
+                "none: dynamic tools in the namespace mitzo",
             )
         }),
     };
