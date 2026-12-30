@@ -56,7 +56,7 @@ behind those lines, and section 8 lists what the note does not yet say.
 | Where is the seam between the kernel and a harness? | One neutral set of events and commands, in a new shared crate `mitzo-harness`. The kernel's ports use it, each adapter maps its harness onto it, and the admission suites drive it. It is the kernel's existing `HarnessEvent` and `HarnessAction` (pull request 38), moved and completed. Section 3. |
 | What is shared and what is per harness? | Shared: the neutral types, the stdio driver, the process and containment end, codec helpers, the relay, the stub model, the admission suites. Per harness: a codec crate, a protocol state machine, a launch plan and a descriptor. Section 3.4. |
 | How is Codex driven? | `codex app-server` over stdio. `codex exec --json` cannot carry the gate. Section 4.1. |
-| Can a Codex tool call be stopped before its effect? | Yes, by its approval requests, under one approval policy only (`untrusted`): every command, a directory listing included, and every patch asked first, observed against a stub, and once under the profile (T1a). One tool, which reads an image file, does not ask (section 4.4). Suite 4 must still show it for every tool function. Section 4.3. |
+| Can a Codex tool call be stopped before its effect? | Yes, by its approval requests, under one approval policy only (`untrusted`): every command, a directory listing included, and every patch asked first, observed against a stub, and once under the profile (T1a). One tool, which reads an image file, does not ask, so the launch plan removes it (section 4.4). Suite 4 must still show it for every tool function. Section 4.3. |
 | What does Codex do differently that the kernel must know? | An interrupt does not stop a command that is already running, and a steer that loses the race with the end of its turn is refused after the turn's result. Sections 4.5 and 8. |
 | Codex's sandbox or the kernel's? | The kernel's only. Codex's own sandbox cannot nest inside it, observed. Section 4.7. |
 | How many credential kinds? | Four to build (`anthropic-api-key`, `anthropic-oauth`, `openai-api-key`, `chatgpt-oauth`), one named and deferred (Google Vertex). One record shape, one rule for expiry, one set of failure modes. Section 5. |
@@ -567,7 +567,7 @@ route by which code runs or state leaks with no gate.
 | Model provider | A custom provider entry whose base URL is the session's relay and whose key is read from one named environment variable holding the stand-in; wire API `responses`. Never the built-in provider: with it Codex tries a WebSocket first and reaches other hosts. | [capture] |
 | Sandbox | Codex's own sandbox off: `danger-full-access`, sent with every `thread/start` and every `thread/resume`, and checked in the reply (section 4.7; rule 9 of section 3.5) | [capture] |
 | Approval policy | `untrusted`, fixed (section 4.3), sent with every `thread/start` and every `thread/resume` and checked in the reply. It is the only policy under which every command and patch asks. **It cannot be in `config.toml`:** with `approval_policy = "untrusted"` there, 0.171.0 exits at start ("no longer supported"), with or without `--strict-config`; it accepts the same policy on the thread request, and the reply reports it. So the thread request is the only place the policy is set, and the check of the reply is what shows it took effect. Approvals are routed to the client, never to Codex's automatic reviewer: the reply's `approvalsReviewer` must be `user`, and any other value fails the handshake like a different policy or sandbox (pull request 163). | [capture]; the refusal to start, [run] |
-| Features | An explicit list, off: `plugins`, `apps`, `remote_plugin`, `in_app_updates`, `skill_search`, `tool_suggest`, `image_generation`, `goals`, `multi_agent`, `computer_use`, `browser_use`, `api_key_model_discovery`, `sleep_tool`; and the start-up update check, analytics, sub-agents (`agents.enabled = false`) and the provider's web search (`web_search = "disabled"`) off. `multi_agent` alone does not turn sub-agents off: it is deprecated and covers only their first version, while Codex's model catalogue gives most models the second. With the features off, Codex made no request but the model call. With defaults it tried three other hosts. | [capture]. Which flag owns which host is not yet bisected. Sub-agents, web search and `sleep`: [run]. |
+| Features | An explicit list, off: `plugins`, `apps`, `remote_plugin`, `in_app_updates`, `skill_search`, `tool_suggest`, `image_generation`, `goals`, `multi_agent`, `computer_use`, `browser_use`, `api_key_model_discovery`, `sleep_tool`, `view_image`; and the start-up update check, analytics, sub-agents (`agents.enabled = false`) and the provider's web search (`web_search = "disabled"`) off. `multi_agent` alone does not turn sub-agents off: it is deprecated and covers only their first version, while Codex's model catalogue gives most models the second. With the features off, Codex made no request but the model call. With defaults it tried three other hosts. | [capture]. Which flag owns which host is not yet bisected. Sub-agents, web search, `sleep` and `view_image`: [run]. |
 | Waiting for the owner | A script in Codex's `exec` tool may run for one day before Codex tells the model to go on (`default_exec_yield_time_ms`), and the namespace of Mitzo's tools is kept out of `exec` (`direct_only_tool_namespaces`). Section 4.4 has why. | [run] |
 | Offered tools | The adapter crate keeps the full list of tools Codex offers its models under this plan (`OFFERED_TOOLS`), with what stands between each one's call and an effect. A test against the pinned binary fails on a tool that is not listed, for one model of each kind in Codex's catalogue, because the catalogue decides which tools a model gets. | [run] |
 | Hooks | None. A hook Codex has not been told to trust is listed and never runs, and the app-server ignores the setting that bypasses trust. But trust is a value in the Codex home's configuration and outlives the session, so the hooks file and the configuration are prepared and write-protected as the next row says. | [capture] |
@@ -594,7 +594,7 @@ and approval policy `untrusted` [capture]:
 | A command, **including one as harmless as a directory listing** | `item/commandExecution/requestApproval` | Runs | Does not run: the item is `declined`, a probe file is absent, the turn goes on |
 | A patch, inside the workspace or outside it | `item/fileChange/requestApproval`, before the write | Writes | Does not write |
 | A Mitzo tool (section 4.4) | No approval request. The in-band call itself arrives. | | |
-| `view_image`, which reads an image file | **Nothing: it does not ask** [run]. Section 4.4 has what bounds it. | | |
+| `view_image`, which reads an image file | **Nothing: it does not ask** [run]. The launch plan removes the tool (section 4.4). | | |
 
 An error answer to an approval request also runs nothing: the item ends
 `failed`, where a decline ends it `declined`, and the turn completes. An
@@ -626,7 +626,7 @@ needed either.
 
 | # | Route | State |
 |---|---|---|
-| G1 | Approval requests under `untrusted` | **Chosen.** Every command and patch asked first [capture]; `view_image` does not (section 4.4). To be shown again under the profile and on every tool function by suite 4. |
+| G1 | Approval requests under `untrusted` | **Chosen.** Every command and patch asked first [capture]; `view_image` did not, and is removed (section 4.4). To be shown again under the profile and on every tool function by suite 4. |
 | G2 | A pre-tool hook from the manifest, asking the kernel through a helper | Rejected: fails open on a failed or slow handler [capture] |
 | G3 | No native tools; every tool a Mitzo tool run by a provider | Not needed. Named so that the choice is visible. |
 
@@ -665,7 +665,7 @@ By function, against the version 1 list in the design note:
 
 | Function | Claude Code | Codex 0.171.0 | Gate route for Codex |
 |---|---|---|---|
-| Read | A read tool | The model reads through shell. The one read tool is `view_image`, for image files. | As shell. **`view_image` has none** [run] |
+| Read | A read tool | No separate tool: the model reads through shell. Codex's own tool for reading image files, `view_image`, has no gate, and is off (below). | As shell |
 | Write, edit | Write and edit tools | A patch tool; items of type `fileChange` [schema] | `item/fileChange/requestApproval` [capture] |
 | Foreground shell | A shell tool | A command tool; items of type `commandExecution` [schema] | `item/commandExecution/requestApproval` [capture] |
 | Sub-agent | A sub-agent tool | Collaboration and sub-agent items exist [schema]. Off in the first Codex manifest (`agents.enabled = false`). A sub-agent is another thread in the same process. Its command did ask for approval, naming that thread [run], and the adapter treats a request of any thread but the session's as a violation. | n/a while off |
@@ -692,30 +692,21 @@ all. What the captures show [capture]:
   to the model and the turn goes on. An unanswered call waits.
 
 Because Codex reads through shell, the design note's split of tools into
-read-only and effectful gives Codex no read-only native tool that the kernel
-can be asked about. Every call it is asked about is effectful. So every read
-through shell asks the owner in every mode in which shell asks: Ask, and
-Agent too. That is correct by the note's rules and will feel heavy; it is
-listed for the owner in section 9.
+read-only and effectful gives Codex no read-only native tool. Every Codex
+native call is effectful. So every read asks the owner in every mode in
+which shell asks: Ask, and Agent too. That is correct by the note's rules
+and will feel heavy; it is listed for the owner in section 9.
 
-**One read does not ask: `view_image`** [run]. Codex offers it, to
-`gpt-6-luna` for one, and rejects `tools.view_image` as a setting it does not
-know. The tool opens an image file by its path with no approval request, in
-or out of `exec`. What bounds it, and what does not:
-
-- It can open only what the profile lets the session read.
-- It refuses a file that is not an image, whatever its name. It does not
-  look past the image: bytes added after the image's end are read with it.
-- The relay refuses a request that carries an image (section 5.2). **That
-  does not cover a script.** In `exec` the script is given the file's bytes
-  as text, and can hand them to the model as text.
-- Codex reports the read as an `imageView` item once it is done. The adapter
-  takes that as a tool that ran without the gate, a violation [src]. That
-  fails closed, but after the read: the script goes on meanwhile, and its
-  answer may reach the model provider first.
-
-So an image the session can read can reach the model without the owner
-being asked, and the session then stops. This is open (section 9, item 15).
+**The image tool is off, because it does not ask** [run]. Codex's
+`view_image` opens an image file by its path with no approval request, in or
+out of `exec`. The relay refuses a request that carries an image (section
+5.2), but that does not cover a script: in `exec` the script is given the
+file's bytes as text, and can hand them to the model as text. The adapter
+reports the finished read as a violation [src], which is too late. So the
+launch plan sets `features.view_image = false` (pull request 228). Then
+neither the model nor a script has the tool, and a call to it is an error;
+this was tried with five models, those without `exec` included. A test
+against the pinned binary fails if the tool comes back.
 
 **Code mode.** Codex declares its tools to most models in a developer
 message and not in the request's `tools` array [capture]. That changes the
@@ -938,7 +929,7 @@ manifest. The Codex list is longer:
 | Sub-agents | `agents.enabled = false`. With it Codex offers none of the tools that start or steer one, to any kind of model in its catalogue. `multi_agent = false` alone left them for most models. | [run] |
 | A `sleep` call, which could hold a turn for up to twelve hours | The `sleep_tool` feature off: the tool is not offered | [run] |
 | Background terminals: a command that goes on after its turn | Nothing in Codex. The command itself was approved. Writing to it later is refused when it was started without a terminal; whether a write to a terminal would ask first is not known, and the profile names no terminal device. Section 4.5 has what the kernel does. | [run]; the terminal, [NV] |
-| `view_image`, which reads an image file without asking | Not closed. The profile bounds what it can open, and the adapter reports the finished read as a violation; section 4.4 has what that leaves. | [run]; the violation, [src] |
+| `view_image`, which reads an image file without asking | `features.view_image = false`: neither the model nor a script is offered it (section 4.4) | [run] |
 | MCP servers in configuration, which launch a command at start | No MCP server configured; the generated configuration is the only one | [help] |
 | Hooks in user or project configuration | An untrusted hook never runs, and the app-server ignores the setting that bypasses trust. A hook trusted in one session is still trusted in the next, so the hooks file and the configuration are rewritten before every launch. A hook that answers "allow" does not skip the approval request. | [capture] |
 | Plugins, a marketplace, apps and skills | Features off | [capture]: no requests with them off |
@@ -950,10 +941,9 @@ manifest. The Codex list is longer:
 
 Each line is to be a row for suite 6 with Codex as the harness. The Codex
 side of that suite is still on a branch and lands with slice C6, which is
-to say which lines it covers; it has none yet for `view_image`. T1a (section
-4.10) covered the rules file, the configuration and the hooks file once, as
-an experiment. The fixtures for the Codex-home rows came with pull
-request 144.
+to say which lines it covers. T1a (section 4.10) covered the rules file, the
+configuration and the hooks file once, as an experiment. The fixtures for
+the Codex-home rows came with pull request 144.
 
 **What the session can write is the common cause.** The goal, the queue
 entry, the rules file, the trusted hook, the skill, the instruction file
@@ -1690,8 +1680,8 @@ What revision 20 took:
 
 ## 9. For the owner to decide
 
-Items 14 and 15 are open; the others are decided. Both must be settled
-before Codex is offered. The owner's answers to items 1, 3, 5, 6, 7 and 12
+Item 14 is open, and must be settled before Codex is offered; the others are
+decided. The owner's answers to items 1, 3, 5, 6, 7 and 12
 were recorded here on 2026-12-28, and the answer to item 10 on 2026-12-30.
 The recommendations in items 7 and 10 were not taken; the others were. Item
 11 was put to the owner as information and drew no objection.
@@ -1708,8 +1698,7 @@ The recommendations in items 7 and 10 were not taken; the others were. Item
    commands. The alternative is a
    kernel-side list of read-only commands, which the design note rejected
    for Claude Code. Recommended: accept the asks, and revisit only with
-   use. **Decided: as recommended.** One read was found later that
-   does not ask: item 15.
+   use. **Decided: as recommended.**
 4. **The ChatGPT subscription under the kernel.** Decided for now: it
    goes to the end of the plan, and no live turn is needed. The question
    that remains for when it is taken up: it may turn out not to be
@@ -1778,13 +1767,6 @@ The recommendations in items 7 and 10 were not taken; the others were. Item
     tell a late result from one that will never come. Is that acceptable
     when Codex is offered, or should the kernel get a rule for it first?
     **Open.** Until it is answered the stop stays.
-15. **An image read without asking** (section 4.4). `view_image` reads an
-    image file with no approval, against the answer to item 3, and the
-    session stops only afterwards. Recommended: do not offer Codex until the
-    launch plan removes the tool. A model catalogue of the plan's own that
-    says its models take text only may do it [NV]. If nothing removes it, the
-    owner decides whether the profile's bound on what a session can read is
-    enough. **Open.**
 
 ## 10. Not verified
 
