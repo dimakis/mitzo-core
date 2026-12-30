@@ -42,7 +42,7 @@ first version: it can run flow version 1 with what it already has, and tag
 each worker with it (section 8), but it does not get a flow engine.
 
 **Which kernel text.** `docs/kernel.md` is the public copy of revision 23
-of the kernel design note, on the owner's decisions of 2026-12-28; this
+of the kernel design note, which the owner accepted on 2026-12-30; this
 document was written against revision 21. Where this document cites a kernel decision
 (revision 20's D1 to D7, revision 21's E1 and E2, or V10), it means the
 decision as that copy records it (its sections 13.1, 13.16, 14.1 and

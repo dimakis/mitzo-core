@@ -2331,8 +2331,8 @@ says where this document follows it.
   public copy.** It merged in the owner's private workspace at commit
   9c485aec, was amended on 2026-12-17, and supersedes revision 20.
   Revision 22, accepted on 2026-12-26, adds the network writes.
-  Revision 23, of 2026-12-28, changes what a revocation and a change of
-  mode name, and `docs/kernel.md` is now its reviewed copy. The decision
+  Revision 23, accepted on 2026-12-30, changes what a revocation and a
+  change of mode name, and `docs/kernel.md` is now its reviewed copy. The decision
   on the knowledge store's upkeep (section 12.2) is one of its options.
   This document was written against revision 20. Its citations by
   section number still find the same sections, and where revision 21

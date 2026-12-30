@@ -11,7 +11,7 @@ what has not been verified.
 
 **Two documents this one cites.** "The kernel design note" is the note as
 its public copy in this repository, [`docs/kernel.md`](kernel.md), records
-it: revision 23, of 2026-12-28 (section 12 says what was read of it).
+it: revision 23, accepted on 2026-12-30 (section 12 says what was read of it).
 The copy keeps the note's section numbers and row names. Citations are by
 section and row, such as "kernel 3.5" and "row T1". The owner decided on
 2026-12-14 that this document cites that public copy, and it lands after

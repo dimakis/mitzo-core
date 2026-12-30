@@ -1,12 +1,13 @@
 # Mitzo kernel, version 1: scope and lifecycle
 
-**Public copy of kernel design note revision 23, the current contract. Pinned to
-the private source at commit 4cf7846e. Normative where it states rules.**
+**Public copy of kernel design note revision 23 (accepted). Pinned to
+the private source at commit d8e36ac2. Normative where it states rules.**
 
 The kernel design note is written and reviewed in the owner's private
 workspace. Revision 23 carries out two decisions the owner made on
 2026-12-28 (decision V21; section 16), and its text was written after he
-decided. Revision 23 is the contract the builders code to. It replaces
+decided. He accepted it on 2026-12-30 (section 16.7). Revision 23 is the
+contract the builders code to. It replaces
 revision 22, which the owner accepted on 2026-12-26 with answers that
 changed its text (decision V20; section 15.7). This file
 is a reviewed copy of revision 23, for this
@@ -112,7 +113,7 @@ its revision where it is made.
 | 13 | The list of inputs; sections 13.2 to 13.11 (one disposition for each builder's question); sections 13.13 to 13.15 and 13.17 (the answers to the reviews of revision 20); in 13.1, the reviewer's view of each question and a note on approvals to be asked for later; in 13.18, one review finding. Kept: 13.1, 13.12, 13.16 and 13.18. |
 | 14 | The list of inputs; in 14.2, every row but the Adopted rows that name no text change (the others' changes are in sections 1 to 9); sections 14.2a to 14.7 (one disposition for each builder's question, and what each builder changes); 14.9 (what this copy takes); 14.10 to 14.16, 14.20, 14.21 and 14.23 (the answers to the reviews of revision 21 and of its amendment); in 14.17 to 14.19, the conversations the decisions were made and relayed in. Kept: 14.1, those rows of 14.2, 14.8, 14.17, 14.18, 14.19 and 14.22. |
 | 15 | The list of inputs; in 15.1, one finding's number in a private report; 15.5 (what this copy takes); 15.6 (the answers to the reviews of revision 22); in 15.7, which commits were accepted and reviewed, and where the last checks are recorded. Kept: 15.1 to 15.4 and 15.7. |
-| 16 | The list of inputs; 16.5 (what this copy takes); 16.6 (the answers to the review of revision 23). Kept: the head of the section and 16.1 to 16.4. |
+| 16 | The list of inputs; 16.5 (what this copy takes); 16.6 (the answers to the review of revision 23). In 16.7, where the acceptance was given. Kept: the head of the section, 16.1 to 16.4 and 16.7. |
 | Throughout | Identifiers of private conversations, messages, work items and reports, and the names of reviewers. |
 
 ## 1. What version 1 is
@@ -5362,7 +5363,7 @@ covers sections 3.2 to 3.12.
 | V18 | The other four of revision 20's questions, D8 to D11 of section 13.1 | **Decided** by the owner, 2026-12-11. D8: design the ChatGPT-subscription route at lower priority, by the supported route if it passes a live run and otherwise by the host-login route that OpenAI marks internal, and never with Codex holding the real token; no live ChatGPT turn is planned. D9: no token renewal in version 1, confirmed. D10: a reviewed public-safe copy of the contract, pinned to the accepted revision. D11: the admission suites are protected both ways, their paths first and then by running them at the pinned judging revision against a protected list of required checks. His acceptance of the revision followed (decision V19). |
 | V19 | Revision 20 as a whole | **Accepted** by the owner, 2026-12-11: "I accept r20." It follows his decisions on all eleven questions (V17 and V18). It replaces revision 19 as the contract the builders code to. |
 | V20 | Revision 22's three questions, npm install scripts, and revision 22 as a whole | **Decided and accepted** by the owner, 2026-12-26, in these words: "1.c 2. B 3. A I want npm install scripts. Accept r22". G1 (c): a network prototype follows the policy table in full, which replaces "every write asks" in decision 4 of the MVP plan. G2 (b): tags, as their own class, always asking. G3 (a): 600 seconds and at most 540, capped at the admitted hold. **npm install scripts run**, which replaces the first half of D5 (scripts off, with a named list). The seat that coordinates the builders reads this as every package, with the hosts still a closed list; he has not confirmed that reading in words this author has seen. Section 15.7. |
-| V21 | What a revocation and a policy change name | **Decided** by the owner, 2026-12-28, in these words: "Yes on all your recommendations". (1) A revocation of a session's grant names only the session and the store generation, and is decided by the session's state alone. (2) A change of mode, or of the grant's named-tool overrides, names the policy revision in place of the session revision, and is `stale` only when that has moved. The check is kept because such a change can loosen permissions. Section 16. |
+| V21 | What a revocation and a policy change name | **Decided** by the owner, 2026-12-28, in these words: "Yes on all your recommendations". (1) A revocation of a session's grant names only the session and the store generation, and is decided by the session's state alone. (2) A change of mode, or of the grant's named-tool overrides, names the policy revision in place of the session revision, and is `stale` only when that has moved. The check is kept because such a change can loosen permissions. Section 16. **Revision 23 as a whole: accepted** by the owner, 2026-12-30, in these words: "Yes. I accept r23". Section 16.7. |
 | K15 | Choosing a model account is shown as authorising disclosure | **Decided** by the owner, 2026-12-10: yes, as narrowed. Choosing an account consents to disclosing what the session can read when it opens; widening that asks again. |
 
 ## 9. Not verified
@@ -6151,3 +6152,10 @@ not what it names.
   delayed retry of one that was `no_effect` has the same shape as the
   mode change in step 6. It was not part of this decision and is not
   changed here.
+
+### 16.7 Acceptance
+
+The owner accepted revision 23 on 2026-12-30: "Yes. I accept r23". No rule
+changed with it. The automated review had asked for it on this copy: the
+note recorded his two decisions, and not his acceptance of the text that
+carries them out.
