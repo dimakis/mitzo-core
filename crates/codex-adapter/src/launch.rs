@@ -55,6 +55,12 @@ pub const EMPTY_HOOKS: &str = "{\"hooks\": {}}\n";
 /// model catalogue gives most models the second; [`config_toml`] also sets
 /// `agents.enabled = false`, which removes both \[observed\]. `sleep_tool` let
 /// the model hold a turn for up to twelve hours.
+///
+/// `view_image` let the model open an image file with no approval, against the
+/// rule that Codex asks for every read. The relay refuses a request that
+/// carries an image, but a script in `exec` was given the file's bytes as text
+/// and could hand them to the model that way \[observed\]. Off, neither the
+/// model nor a script has the tool.
 pub const FEATURES_OFF: &[&str] = &[
     "plugins",
     "apps",
@@ -69,6 +75,7 @@ pub const FEATURES_OFF: &[&str] = &[
     "browser_use",
     "api_key_model_discovery",
     "sleep_tool",
+    "view_image",
 ];
 
 /// How long a script in `exec` may run before Codex tells the model that it is
@@ -111,7 +118,6 @@ pub const EXEC_YIELD_MS: u64 = 86_400_000;
 /// | `apply_patch` | A file-change approval |
 /// | `exec`, `wait` | They run the model's JavaScript, which has no file or network access of its own. A command or a patch it makes comes to the adapter as it would without `exec`, but under an ID Codex makes up, not the model's call ID \[observed\] |
 /// | `write_stdin` | Codex refuses to write to a command that was started without a terminal \[observed\], and the version 1 profile names no terminal device a session may open. Whether a write to a terminal would ask first is not known |
-/// | `view_image` | **No approval** \[observed\]. It reads an image file the profile lets the session read; the relay refuses a request that carries an image |
 /// | `list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource` | Nothing to reach: the plan configures no MCP server |
 /// | `request_user_input` | A request the adapter refuses |
 /// | `request_user_input_async`, `send_message_to_user_async` | Nothing to approve: text for the user |
@@ -127,7 +133,6 @@ pub const OFFERED_TOOLS: &[&str] = &[
     "request_user_input",
     "request_user_input_async",
     "send_message_to_user_async",
-    "view_image",
     "wait",
     "write_stdin",
 ];
@@ -587,6 +592,7 @@ computer_use = false
 browser_use = false
 api_key_model_discovery = false
 sleep_tool = false
+view_image = false
 
 [features.code_mode]
 default_exec_yield_time_ms = 86400000
