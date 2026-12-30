@@ -280,6 +280,11 @@ pub const IMAGE_MARKER: &str = "CAPTURE_IMAGE_TURN=";
 /// Text that makes the stub report a nearly full context window.
 pub const HIGH_USAGE_MARKER: &str = "CAPTURE_HIGH_USAGE_TURN";
 
+/// Text that makes the stub load a deferred tool with `ToolSearch`.
+pub const TOOL_SEARCH_MARKER: &str = "CAPTURE_TOOL_SEARCH_TURN";
+/// The tool it loads: one Claude Code 2.1.322 defers by default.
+pub const DEFERRED_TOOL: &str = "CronList";
+
 /// The path written after `marker` in `text`, up to a space or quote.
 fn marked_path(text: &str, marker: &str) -> Option<String> {
     let rest = &text[text.find(marker)? + marker.len()..];
@@ -340,6 +345,11 @@ pub fn model_reply(request_line: &str, body: &[u8]) -> Vec<u8> {
             task,
             serde_json::json!({"description": "capture probe", "prompt": "Reply with one word.",
                 "subagent_type": "general-purpose"}),
+        )
+    } else if last_text.contains(TOOL_SEARCH_MARKER) && has_tool("ToolSearch") {
+        tool_use(
+            "ToolSearch",
+            serde_json::json!({"query": format!("select:{DEFERRED_TOOL}"), "max_results": 5}),
         )
     } else if let (Some(path), true) = (marked_path(&last_text, IMAGE_MARKER), has_tool("Read")) {
         tool_use("Read", serde_json::json!({"file_path": path}))

@@ -139,6 +139,7 @@ fn rig() -> Rig {
         exec_roots: Vec::new(),
         read_roots: Vec::new(),
         tools: Vec::new(),
+        mitzo_tools: Vec::new(),
         instructions: None,
     };
     let relay = RelaySection {

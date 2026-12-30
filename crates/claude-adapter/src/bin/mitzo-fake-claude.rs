@@ -16,6 +16,7 @@
 //! | `[fake:exit:N]` | exits with code N mid-turn |
 //! | `[fake:then-exit:N]` | a text reply and its result, then exits with code N at once |
 //! | `[fake:hang]` | never answers the turn, and ignores the end of its input: only a kill ends it |
+//! | `[fake:then-hang]` | a text reply and its result, then hangs as `[fake:hang]` does |
 //!
 //! Before a tool runs it calls the first `PreToolUse` hook registered in
 //! `initialize`, then asks `can_use_tool` when started with
@@ -297,6 +298,20 @@ impl Fake {
         }
     }
 
+    /// A hung process ignores the end of its input too: only a kill ends it.
+    /// Exiting on EOF raced the host's stop, which closes input before it
+    /// kills, so the stop sometimes saw exit 0 instead of the kill it is
+    /// tested to send.
+    fn hang(&mut self) -> ! {
+        loop {
+            if let Input::Eof = self.input(None) {
+                loop {
+                    std::thread::sleep(Duration::from_secs(3600));
+                }
+            }
+        }
+    }
+
     fn turn(&mut self, prompt: &str, uuid: Option<String>) {
         self.interrupted = false;
         emit(&self.init());
@@ -304,17 +319,7 @@ impl Fake {
             std::process::exit(code.parse().unwrap_or(3));
         }
         if prompt.contains("[fake:hang]") {
-            // A hung process ignores the end of its input too: only a kill
-            // ends it. Exiting on EOF raced the host's stop, which closes
-            // input before it kills, so the stop sometimes saw exit 0
-            // instead of the kill it is tested to send.
-            loop {
-                if let Input::Eof = self.input(None) {
-                    loop {
-                        std::thread::sleep(Duration::from_secs(3600));
-                    }
-                }
-            }
+            self.hang();
         }
         if prompt.contains("[fake:fail]") {
             let mut a = self.assistant(
@@ -355,6 +360,9 @@ impl Fake {
         if let Some(code) = marker_arg(prompt, "[fake:then-exit:") {
             // The turn's last lines are written; exit straight after them.
             std::process::exit(code.parse().unwrap_or(3));
+        }
+        if prompt.contains("[fake:then-hang]") {
+            self.hang();
         }
     }
 

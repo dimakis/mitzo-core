@@ -182,8 +182,9 @@ impl Drop for Rig {
 ///
 /// On macOS a read that is already waiting can miss the other end's
 /// `shutdown` for as long as that end keeps another handle to the socket, as
-/// a [`Client`] and a [`ProviderLink`] do. The next read sees it. So this
-/// waits in short reads, and only one that timed out is tried again.
+/// a [`Client`] does, and the server until the connection has ended. The
+/// next read sees it. So this waits in short reads, and only one that timed
+/// out is tried again.
 fn read_the_end(reader: &mut BufReader<UnixStream>) -> std::io::Result<String> {
     let short = Duration::from_millis(100);
     reader.get_ref().set_read_timeout(Some(short)).unwrap();

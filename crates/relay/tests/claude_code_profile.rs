@@ -89,6 +89,9 @@ fn the_profile_adds_nothing_that_was_not_recorded() {
         profile_items(|w| w.source_types),
         &r.source_types,
     );
+    // Not a block type the profile adds: it is allowed in one place only.
+    assert!(r.block_types.contains("tool_reference"));
+    assert!(CLAUDE_CODE_2_1_322.parts.iter().any(|w| w.tool_references));
     // Only user-defined tools (no `type`) were recorded.
     assert_eq!(r.tool_types, BTreeSet::from(["<none>".to_string()]));
     assert!(profile_items(|w| w.tool_types).is_empty());
@@ -131,6 +134,10 @@ fn recorded_request(r: &Recorded, stand_in: &str, model: &str) -> Vec<u8> {
             "tool_result" => {
                 json!({"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "ok"}]})
             }
+            "tool_reference" => {
+                json!({"type": "tool_result", "tool_use_id": "t2",
+                    "content": [{"type": "tool_reference", "tool_name": DEFERRED_TOOL}]})
+            }
             other => panic!("no example for recorded block type {other}; add one"),
         });
     }
@@ -144,7 +151,8 @@ fn recorded_request(r: &Recorded, stand_in: &str, model: &str) -> Vec<u8> {
             "system" => json!([{"type": "text", "text": "s"}]),
             "stream" => json!(false),
             "thinking" => json!({"type": "adaptive", "display": "omitted"}),
-            "tools" => json!([{"name": "Bash", "input_schema": {"type": "object"}}]),
+            "tools" => json!([{"name": "Bash", "input_schema": {"type": "object"}},
+                {"name": DEFERRED_TOOL, "input_schema": {"type": "object"}, "defer_loading": true}]),
             "context_management" => {
                 json!({"edits": [{"type": "clear_thinking_20251015", "keep": "all"}]})
             }

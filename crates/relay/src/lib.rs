@@ -140,7 +140,14 @@
 //!   results, document content): only [`policy::DEFAULT_BLOCK_TYPES`] plus
 //!   enabled extras. This refuses `tool_addition` (which can define a server
 //!   tool or MCP toolset inside the conversation), server-tool and MCP result
-//!   blocks, and `container_upload` (403).
+//!   blocks, and `container_upload` (403). A profile may also allow
+//!   `tool_reference`, in one place and one shape: a tool result directly in
+//!   a message whose content is only
+//!   `{"type": "tool_reference", "tool_name": <name>}` blocks, each naming a
+//!   client tool the same request defines. A reference carries no definition
+//!   and no address: it loads a definition the relay has already checked, of
+//!   a tool the client runs. Anywhere else, with any other member, or naming
+//!   any other tool, it is refused.
 //! - **Content sources**: only inline `base64`, `text` and `content`
 //!   ([`policy::DEFAULT_SOURCE_TYPES`]). `url` sources, which the provider
 //!   fetches, and `file` sources are refused (403).
@@ -204,6 +211,10 @@
 //!   `x-claude-code-agent-id` header;
 //! - `compact` (compacting with an Opus or Sonnet main model): one more
 //!   beta, which Haiku's compaction does not send;
+//! - `tool-search` (loading a tool on demand with Claude Code's own
+//!   `ToolSearch`, then a resumed turn and `/compact`): the `tool_reference`
+//!   blocks above. Claude Code runs the search; the provider's tool-search
+//!   tools are server tools, and were not sent;
 //! - an Opus or Sonnet main model with a tool call, and reading a local PNG
 //!   (an inline `base64` image) needed nothing more.
 //!
