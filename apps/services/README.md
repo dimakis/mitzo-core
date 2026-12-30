@@ -37,6 +37,14 @@ crate: nothing under `crates/` may depend on it.
   running on this machine can. Health answers 503 while the store does not
   answer.
 
+- **It holds the table of Mitzo's own tools** (`src/tools.rs`; `docs/app.md`
+  section 3.11): each tool's name, class, description, arguments, result
+  limit, and whether it is to be loaded up front. A test over the whole table
+  runs in CI and prints its size. The first two are `handover_write` and
+  `handover_read`: what a session wants to know again once its context is
+  gone. The provider that runs them is not built yet, so until it is the
+  kernel denies a call to either as `provider_unavailable`.
+
 **Not built yet: recovery from a rotated log.** When the kernel's log is
 rotated past a service's cursor, `docs/app.md` section 3.4 has the gateway
 send each session's current state as of a new cursor. The gateway's feed
@@ -71,7 +79,13 @@ psql -v ON_ERROR_STOP=1 -d mitzo -f apps/services/migrations/provision.sql
 
 ```text
 mitzo-services serve --config FILE
+mitzo-services tools
 ```
+
+`tools` prints the tool table as `kerneld.json` takes it, for
+`launcher.harness.mitzo_tools`; `providers` there must name `mitzo`. Print it
+again after an update that changes a tool, and do not edit it by hand. Any
+change to it, a description included, changes the launch manifest's digest.
 
 `FILE` (see the `config` module's docs for the full shape) names the
 loopback listener, the PostgreSQL connection (as `mitzo_services`, over a

@@ -446,7 +446,11 @@ impl Rig {
     }
 
     /// Every operation event in the log, as `(type, data)`.
+    /// The kernel sends an invoke or a result before its publisher has made
+    /// that step's events readable, so this first waits for the publisher: a
+    /// drive returns once it has every step noted before.
     fn op_events(&self) -> Vec<(String, Value)> {
+        self.drive(|_, _| ());
         self.watchdog.at("a read of the events began");
         let c = self.connect();
         c.authenticate(CallerName::Owner, self.owner.as_str())
