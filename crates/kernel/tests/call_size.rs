@@ -4,16 +4,19 @@
 
 mod common;
 
-use common::{Rig, config, open_config, receipt};
+use common::{CANCEL_DEADLINE, NATIVE_DEADLINE, Rig, config, open_config, receipt};
 use mitzo_journal::sim::SimStorage;
 use mitzo_kernel::fake::{FakeBackend, FakeRandom, FakeTransport, Recorder};
-use mitzo_kernel::ids::{SessionId, ToolName, TurnId};
+use mitzo_kernel::ids::{InstanceNo, SessionId, ToolName, TurnId};
 use mitzo_kernel::log::DataDirLock;
 use mitzo_kernel::op::{CancelCause, OpState, TurnCancelCause, TurnEndReason, TurnState};
-use mitzo_kernel::ports::{DenyCode, HarnessAction, HarnessEvent, Oversize, ProviderAction};
-use mitzo_kernel::record::{ContentKind, Digest, Mode, Record};
+use mitzo_kernel::ports::{
+    ContainOutcome, DenyCode, HarnessAction, HarnessEvent, Oversize, ProviderAction,
+};
+use mitzo_kernel::record::{ContentKind, Digest, Mode, Record, StopCause};
 use mitzo_kernel::reserve::ReserveConfig;
-use mitzo_kernel::{Config, Kernel, Ports, StartError};
+use mitzo_kernel::state::SessionState;
+use mitzo_kernel::{Answer, Config, Kernel, Ports, Refusal, StartError};
 use serde_json::{Value, json};
 
 /// The default call limit: 256 KiB (section 3.8).
@@ -375,6 +378,92 @@ fn what_is_set_aside_does_not_depend_on_the_call_limit() {
         held
     };
     assert_eq!(history(2_000), history(8 << 20));
+}
+
+/// A store at its bound, filled by calls at the call limit that are all still
+/// live: native ones in flight, and Mitzo ones waiting for the owner. Commands
+/// take the space that is left.
+fn filled_by_large_calls() -> (Rig, SessionId, TurnId) {
+    let (mut rig, s, t) = ready_with(|c| {
+        c.capacity = 6 << 20;
+        c.max_in_flight = 32;
+    });
+    let asking = config(0).max_pending_approvals;
+    let mut n = 0;
+    loop {
+        let call = format!("c{n}");
+        if n >= asking {
+            let args = args_of("Bash", "command", CALL_LIMIT);
+            hook(&mut rig, s, &call, "Bash", &args);
+        } else {
+            let args = args_of("publish", "text", CALL_LIMIT);
+            inband(&mut rig, s, &call, "publish", &args);
+        }
+        match reason(&rig, &call) {
+            None => n += 1,
+            Some(DenyCode::Capacity) => break,
+            other => panic!("{other:?}"),
+        }
+    }
+    let live = |f: fn(&OpState) -> bool| {
+        let ops = rig.kernel.state().ops.values();
+        ops.filter(|o| f(&o.state)).count()
+    };
+    assert!(live(|s| matches!(s, OpState::Dispatching)) > 3, "{n} calls");
+    assert_eq!(live(|s| matches!(s, OpState::AwaitingApproval)), asking);
+    let mut cap = 1u64;
+    loop {
+        match rig.send(json!({"method": "budget.set_cap", "value": cap})) {
+            Ok(Answer::Admitted(_)) => cap += 1,
+            Err(Refusal::Capacity) => break,
+            other => panic!("{other:?}"),
+        }
+        assert!(cap < 100_000, "the store never filled");
+    }
+    assert!(rig.kernel.free() >= rig.kernel.held());
+    (rig, s, t)
+}
+
+/// Section 3.10's promise with large calls: whichever of them comes first, a
+/// cancel, a revoke and a close succeed in a store that large calls filled,
+/// though the harness never answers. The next start has room for its recovery
+/// pass.
+#[test]
+fn a_store_filled_by_large_calls_still_cancels_revokes_and_closes() {
+    const { assert!(CANCEL_DEADLINE < NATIVE_DEADLINE) };
+    for first in ["cancel", "revoke", "close"] {
+        let (mut rig, s, t) = filled_by_large_calls();
+        match first {
+            "cancel" => receipt(rig.cancel(s, t)),
+            "revoke" => receipt(rig.send(json!({"method": "session.revoke", "session": s}))),
+            _ => receipt(
+                rig.send(json!({"method": "session.close", "session": s, "expect": rig.rev(s)})),
+            ),
+        };
+        // A revoke stops the session at once. The others cancel the turn, and
+        // the cancel's deadline stops it, before any other deadline passes.
+        let cause = if first == "revoke" {
+            StopCause::Revoked
+        } else {
+            assert_eq!(rig.session(s).state, SessionState::Open, "{first}");
+            rig.at(rig.now + CANCEL_DEADLINE);
+            StopCause::CancelDeadline
+        };
+        assert_eq!(rig.session(s).state, SessionState::Stopping, "{first}");
+        let stopping = Record::SessionStopping { session: s, cause };
+        assert!(records(&rig).contains(&stopping), "{first}");
+        if first != "close" {
+            let rev = rig.rev(s);
+            receipt(rig.send(json!({"method": "session.close", "session": s, "expect": rev})));
+        }
+        rig.kernel
+            .containment_returned(s, InstanceNo(1), ContainOutcome::Quiesced, rig.now)
+            .unwrap();
+        assert_eq!(rig.session(s).state, SessionState::Closed, "{first}");
+        assert_eq!(rig.kernel.state().ledger.overdrawn(), 0, "{first}");
+        let rig = rig.restart().expect("restarts");
+        assert_eq!(rig.session(s).state, SessionState::Closed, "{first}");
+    }
 }
 
 /// A finished operation keeps its digest and not its arguments.
