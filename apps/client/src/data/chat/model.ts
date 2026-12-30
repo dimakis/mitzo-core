@@ -37,6 +37,10 @@ export interface SessionView {
   mode: Mode;
   awaiting_approval: boolean;
   outcome_unknown: boolean;
+  /** The session's budget, in requests. Unknown until the gateway's read. */
+  budget?: number;
+  /** What it has spent of it, in requests. Unknown until the gateway's read or a count. */
+  spent?: number;
 }
 
 /** What became of a steer, from the kernel's record (docs/app.md section 4.5). */
@@ -136,6 +140,15 @@ export interface ChatSession {
   lastAt: number;
   /** When the owner last wrote to it, for the list's order. */
   lastOwnerInputAt: number;
+  /** Its latest input, whoever wrote it, or turn's end; 0 if neither is known. */
+  lastActivityAt: number;
+  /**
+   * Set when the session is a service's background run, which the Pipelines
+   * tab lists and the chat list leaves out. The gateway decides
+   * (`apps/gateway/src/chats.rs`), so it is known only from its reads; an
+   * input of the owner's makes the session a chat at once.
+   */
+  run?: { service: string };
   /** The first line of its first input, the fallback name (section 4.4). */
   firstLine?: string;
   items: TranscriptItem[];
@@ -157,6 +170,8 @@ export interface ChatSession {
   nameSource?: string;
   /** An input made this client ask the gateway for the session's name once. */
   nameAsked?: boolean;
+  /** A service's input made this client ask the gateway once whether the session is a run. */
+  runAsked?: boolean;
   /**
    * The session was first read from the gateway's current state, not folded
    * from its opening: operations from before the read are not in `opRows`, so
@@ -219,6 +234,7 @@ function newSession(id: string, data: Data, at: number, revision: number): ChatS
     openedAt: at,
     lastAt: at,
     lastOwnerInputAt: at,
+    lastActivityAt: 0,
     items: [],
     opRows: {},
     steerRows: {},
@@ -305,6 +321,14 @@ class Draft {
   }
 }
 
+/** An input arrived in `s`: when, and what it changes if the owner wrote it. */
+function inputArrived(s: ChatSession, origin: string, at: number) {
+  s.lastActivityAt = Math.max(s.lastActivityAt, at);
+  if (origin !== 'owner') return;
+  s.lastOwnerInputAt = at;
+  delete s.run;
+}
+
 const STEER_OUTCOMES: Record<string, SteerStatus> = {
   'steer.written': 'written',
   'steer.taken': 'taken',
@@ -380,7 +404,7 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number, comman
       }
       const text = str(contentOf(data)?.prompt);
       const origin = str(data.origin) ?? 'owner';
-      if (origin === 'owner') s.lastOwnerInputAt = at;
+      inputArrived(s, origin, at);
       if (s.firstLine === undefined) s.firstLine = firstLineOf(text);
       // A session named only by its number may now have a name: the gateway
       // names it from the first input with a non-empty line, so read it
@@ -392,6 +416,12 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number, comman
         firstLineOf(text) !== undefined
       ) {
         s.nameAsked = true;
+        d.needsRead = true;
+      }
+      // A service wrote in a session not known as a run, and the owner has
+      // not: only the gateway can tell which it is, so read it again, once.
+      if (origin !== 'owner' && !s.run && s.lastOwnerInputAt === 0 && !s.runAsked) {
+        s.runAsked = true;
         d.needsRead = true;
       }
       d.push(
@@ -414,6 +444,7 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number, comman
       return;
     case 'turn.ended':
       if (!turn) return;
+      s.lastActivityAt = Math.max(s.lastActivityAt, at);
       if (v.turn?.turn === turn) v.turn = { turn, state: 'ended' };
       d.push({ kind: 'turn_end', key: e.cursor, turn, reason: str(data.reason) ?? 'completed', at });
       return;
@@ -423,7 +454,7 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number, comman
       v.steer_pending = true;
       const text = str(contentOf(data)?.text);
       const origin = str(data.origin) ?? 'owner';
-      if (origin === 'owner') s.lastOwnerInputAt = at;
+      inputArrived(s, origin, at);
       d.push(
         {
           kind: 'steer',
@@ -493,6 +524,15 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number, comman
       return;
     }
   }
+  if (e.type === 'budget.session') {
+    v.budget = num(data.value) ?? v.budget;
+    return;
+  }
+  if (e.type === 'budget.count') {
+    // Written every few requests: a read may already know a later count.
+    v.spent = Math.max(v.spent ?? 0, num(data.session_count) ?? 0);
+    return;
+  }
   if (Object.hasOwn(STEER_OUTCOMES, e.type)) {
     const steer = str(data.steer);
     if (!steer) return;
@@ -544,7 +584,7 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number, comman
     return;
   }
   if (!e.known) d.push({ kind: 'unknown', key: e.cursor, type: e.type, at });
-  // Every other known session event (budget counts, served names, op queries,
+  // Every other known session event (served names, op queries,
   // credential issues, clean-up) changes nothing the chat screens show.
 }
 
@@ -642,6 +682,9 @@ export interface SessionRead {
   name: string;
   nameSource: string;
   lastInputAt?: number;
+  lastActivityAt?: number;
+  /** Only on a service's background run. */
+  run?: { service: string };
 }
 
 const SESSION_STATES_READ = new Set<string>([
@@ -689,6 +732,7 @@ export function parseSessionRead(v: unknown): SessionRead | null {
     turn = { turn: str(t.turn)!, state: str(t.state) as TurnState };
   }
   const reason = str(o.unavailable_reason);
+  const service = str((o.run as Data | undefined | null)?.service);
   return {
     view: {
       session,
@@ -701,10 +745,14 @@ export function parseSessionRead(v: unknown): SessionRead | null {
       mode: mode as Mode,
       awaiting_approval: o.awaiting_approval,
       outcome_unknown: o.outcome_unknown,
+      ...(typeof o.budget === 'number' ? { budget: o.budget } : {}),
+      ...(typeof o.spent === 'number' ? { spent: o.spent } : {}),
     },
     name,
     nameSource,
     ...(typeof o.last_input_at === 'number' ? { lastInputAt: o.last_input_at } : {}),
+    ...(typeof o.last_activity_at === 'number' ? { lastActivityAt: o.last_activity_at } : {}),
+    ...(service ? { run: { service } } : {}),
   };
 }
 
@@ -743,8 +791,10 @@ export function applyRead(
     view: read.view,
     name: read.name,
     nameSource: read.nameSource,
-    // Both only move forward (the gateway's index, and live events).
+    // These only move forward (the gateway's index, and live events).
     lastOwnerInputAt: Math.max(base.lastOwnerInputAt, read.lastInputAt ?? 0),
+    lastActivityAt: Math.max(base.lastActivityAt, read.lastActivityAt ?? 0),
+    run: read.run,
     lastCursor: cursor,
   };
   return { chats: { ...chats, sessions: { ...chats.sessions, [id]: next } }, stale: false };

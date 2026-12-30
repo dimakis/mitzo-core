@@ -33,11 +33,28 @@
 //! after the last one known, so applying the log again adds nothing; and the
 //! list is kept to [`TURNS_MAX`] by dropping every other one of its older
 //! half, so pages of older turns grow and no turn is ever split.
+//!
+//! **Which sessions are background runs** (section 4.8, slice 4a): the
+//! Pipelines tab lists them, and the chat list leaves them out. The kernel
+//! records who opened a session, but a service cannot open one: the owner's
+//! own tools do, and grant the service `deliver`. So [`Chats::run`] is a
+//! stand-in until the kernel records a run's origin. A session is a run of
+//! service `x` when all of this is known from the log:
+//! - the owner opened it, but not from the application
+//!   ([`opened_in_app`]);
+//! - its first input came from `x`;
+//! - the owner has never written in it.
+//!
+//! What the index does not know makes a session a chat, so a chat is never
+//! hidden: one whose opening the log no longer held when it was read is a
+//! chat, and any input of the owner's makes a run a chat for good.
 
 use std::collections::BTreeMap;
 
 use mitzo_client_events::event::Event;
-use mitzo_client_events::{Cursor, LoggedEvent, Origin, Position, SessionId, TurnId};
+use mitzo_client_events::{
+    Cursor, LoggedEvent, Name, Origin, Position, Principal, SessionId, TurnId,
+};
 use serde::{Deserialize, Serialize};
 
 /// The longest name, in characters. A longer first line is cut and ends
@@ -89,9 +106,40 @@ pub struct Chat {
     /// Where its turns start, oldest first, at most [`TURNS_MAX`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub turns: Vec<TurnStart>,
+    /// Its first launch was read, and the owner opened it with something
+    /// other than the application. `false` also when that is not known.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opened_outside_app: bool,
+    /// Who its first input came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_from: Option<Origin>,
+    /// The kernel's clock at its latest input, whoever wrote it, or turn's
+    /// end, in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: Option<u64>,
+}
+
+/// Whether a `session.open` with this command ID was made in the
+/// application: its client names every command it makes with a bare UUID
+/// (`apps/client/src/data/open/store.ts`), and always has. Any other tool of
+/// the owner's names its commands some other way, as the memory-maintenance
+/// set-up does (`shadow-…`, `scripts/shadow-run/kernel_owner.py`); one that
+/// used bare UUIDs would only have its sessions listed as chats.
+pub fn opened_in_app(command_id: &str) -> bool {
+    let b = command_id.as_bytes();
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => *c == b'-',
+            _ => c.is_ascii_hexdigit(),
+        })
 }
 
 impl Chat {
+    /// Something happened in it at `at`: its last activity only grows.
+    fn active_at(&mut self, at: u64) {
+        self.last_activity_at = self.last_activity_at.max(Some(at));
+    }
+
     /// Adds a turn start after the last one known; one at or before it (the
     /// log applied again) or the same turn again (its `turn.started` after
     /// its `turn.waiting`) adds nothing.
@@ -129,22 +177,49 @@ pub struct Chats {
 }
 
 impl Chats {
-    /// Applies one event. Only an input changes anything:
+    /// Applies one event. An input, a session's first launch and a turn's end
+    /// change something:
     /// - the first `turn.waiting` or `turn.started` of any origin with a
     ///   non-empty line names the chat, once;
     /// - an owner's `turn.waiting`, `turn.started` not begun as a steer, or
     ///   `turn.steer` moves the last input time to the event's;
     /// - a `turn.waiting`, or a `turn.started` not begun as a steer, starts a
     ///   turn ([`TurnStart`]); `after` is the cursor of the event before `e`
-    ///   in the log, as the follower read it.
+    ///   in the log, as the follower read it;
+    /// - the first launch says whether the application opened the session,
+    ///   and the first input who wrote it (what [`Chats::run`] is made of);
+    /// - any input and a turn's end move the last activity to the event's
+    ///   time.
     ///
-    /// `true` when it named a chat: a change worth writing at once, since
-    /// the input may later be rotated out of the log.
+    /// `true` when it learned something the log gives once (a name, how the
+    /// session was opened, who wrote first): a change worth writing at once,
+    /// since the event may later be rotated out of the log.
     pub fn apply(&mut self, e: &LoggedEvent, after: Cursor) -> bool {
         let Some(session) = &e.session else {
             return false;
         };
         let (origin, prompt, counts, turn) = match &e.event {
+            Event::SessionOpening(o) => {
+                // Later launches carry the command that made them, not the
+                // one that opened the session.
+                let outside = o.instance == 1
+                    && o.opened_by == Principal::Owner
+                    && e.command_id
+                        .as_ref()
+                        .is_some_and(|c| !opened_in_app(c.as_str()));
+                if !outside {
+                    return false;
+                }
+                let chat = self.sessions.entry(session.clone()).or_default();
+                return !std::mem::replace(&mut chat.opened_outside_app, true);
+            }
+            Event::TurnEnded(_) => {
+                self.sessions
+                    .entry(session.clone())
+                    .or_default()
+                    .active_at(e.at);
+                return false;
+            }
             Event::TurnWaiting(t) => (
                 &t.origin,
                 t.content.as_ref().map(|c| &*c.prompt),
@@ -168,30 +243,40 @@ impl Chats {
                 turn: turn.clone(),
             });
         }
-        let mut named = false;
+        chat.active_at(e.at);
+        let mut learned = false;
+        if chat.first_from.is_none() {
+            chat.first_from = Some(origin.clone());
+            learned = true;
+        }
         if chat.first_input.is_none() {
             chat.first_input = prompt.and_then(first_line);
-            named = chat.first_input.is_some();
+            learned |= chat.first_input.is_some();
         }
         if counts && *origin == Origin::Owner {
             chat.last_input_at = Some(chat.last_input_at.map_or(e.at, |t| t.max(e.at)));
         }
-        named
+        learned
     }
 
-    /// Whether [`Chats::apply`] can change anything for `e`: an input to a
-    /// session. The rest (most events, and all streamed content) are passed
-    /// over without touching the chats.
+    /// Whether [`Chats::apply`] can change anything for `e`: a launch of a
+    /// session, an input to it or a turn's end. The rest (most events, and
+    /// all streamed content) are passed over without touching the chats.
     pub fn concerns(e: &LoggedEvent) -> bool {
         e.session.is_some()
             && matches!(
                 e.event,
-                Event::TurnWaiting(_) | Event::TurnStarted(_) | Event::TurnSteer(_)
+                Event::SessionOpening(_)
+                    | Event::TurnWaiting(_)
+                    | Event::TurnStarted(_)
+                    | Event::TurnSteer(_)
+                    | Event::TurnEnded(_)
             )
     }
 
     /// Takes in what an older copy knew: its first input came first, so it
-    /// names the chat; the later of the two last input times stays; and the
+    /// names the chat and says who wrote first; the later of the two last
+    /// input times, and of the last activity times, stays; and the
     /// turn starts are the two lists together, in order, each turn once,
     /// the older copy's taken for a start both know (it read the log before
     /// any rotation, so its `after` is the event before the turn).
@@ -201,10 +286,13 @@ impl Chats {
             if old.first_input.is_some() {
                 chat.first_input = old.first_input;
             }
-            chat.last_input_at = match (chat.last_input_at, old.last_input_at) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                (a, b) => a.or(b),
-            };
+            if old.first_from.is_some() {
+                chat.first_from = old.first_from;
+            }
+            chat.opened_outside_app |= old.opened_outside_app;
+            // `None` is less than any time.
+            chat.last_input_at = chat.last_input_at.max(old.last_input_at);
+            chat.last_activity_at = chat.last_activity_at.max(old.last_activity_at);
             if !old.turns.is_empty() {
                 let mut turns = old.turns;
                 turns.append(&mut chat.turns);
@@ -221,7 +309,25 @@ impl Chats {
         }
     }
 
-    /// The chat's part, if it has had an input.
+    /// The service whose background run the session is, or `None` for a
+    /// chat (the module's documentation has the rule).
+    pub fn run(&self, session: &SessionId) -> Option<&Name> {
+        let c = self.get(session)?;
+        match &c.first_from {
+            Some(Origin::Service(name)) if c.opened_outside_app && c.last_input_at.is_none() => {
+                Some(name)
+            }
+            _ => None,
+        }
+    }
+
+    /// When the session last had an input, whoever wrote it, or a turn's
+    /// end, if the index knows.
+    pub fn last_activity_at(&self, session: &SessionId) -> Option<u64> {
+        self.get(session).and_then(|c| c.last_activity_at)
+    }
+
+    /// The chat's part, if the index knows anything of it.
     pub fn get(&self, session: &SessionId) -> Option<&Chat> {
         self.sessions.get(session)
     }
@@ -264,9 +370,10 @@ fn first_line(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use mitzo_client_events::event::{
-        InputContent, SteerContent, TurnStarted, TurnSteer, TurnWaiting,
+        InputContent, Mode, SessionOpening, StartKind, SteerContent, TurnEndReason, TurnEnded,
+        TurnStarted, TurnSteer, TurnWaiting,
     };
-    use mitzo_client_events::{Digest, Name, Position, SteerId, TurnId};
+    use mitzo_client_events::{CommandId, Digest, Name, Position, SteerId, TurnId};
 
     use super::*;
 
@@ -559,8 +666,189 @@ mod tests {
         assert_eq!(now.name(&sid("9")).0, "Only now");
     }
 
+    /// The command IDs of the two openers there are today: the application's
+    /// bare UUID (made up, and in two parts so that no scan takes it for a
+    /// real one), and the maintenance setup's.
+    const APP: &str = concat!("00000000-0000-4000-8000", "-000000000001");
+    const SETUP: &str = "shadow-0123456789abcdef01234567";
+
+    /// A launch of session 7: its `instance`, opened by `by` with `command`.
+    fn launch(n: u64, instance: u32, by: Principal, command: Option<&str>) -> LoggedEvent {
+        let mut e = logged(
+            n,
+            n * 10,
+            "7",
+            Event::SessionOpening(SessionOpening {
+                instance,
+                backend: "macos-local".into(),
+                manifest_digest: digest(),
+                launch_digest: digest(),
+                instructions_digest: None,
+                mode: Mode::Agent,
+                overrides: vec![],
+                opened_by: by,
+                opened_for: None,
+                start_kind: StartKind::Fresh,
+            }),
+        );
+        e.command_id = command.map(|c| CommandId::new(c).unwrap());
+        e
+    }
+
+    fn maintenance() -> Origin {
+        Origin::Service(Name::new("maintenance").unwrap())
+    }
+
+    /// Session 7 after `events`.
+    fn after_all(events: &[LoggedEvent]) -> Chats {
+        let mut c = Chats::default();
+        for e in events {
+            c.apply1(e);
+        }
+        c
+    }
+
     #[test]
-    fn only_inputs_concern_the_chats() {
+    fn a_session_the_owners_tool_opened_for_a_service_is_that_services_run() {
+        let opened = launch(1, 1, Principal::Owner, Some(SETUP));
+        let mut c = after_all(std::slice::from_ref(&opened));
+        assert_eq!(c.run(&sid("7")), None, "no input yet");
+        assert!(
+            c.apply1(&logged(
+                2,
+                20,
+                "7",
+                waiting(maintenance(), "Read the request")
+            )),
+            "written at once"
+        );
+        assert_eq!(c.run(&sid("7")).unwrap().as_str(), "maintenance");
+        // It stays one through later turns and launches.
+        c.apply1(&logged(3, 30, "7", started(maintenance(), "Again", false)));
+        c.apply1(&launch(4, 2, Principal::Owner, Some(APP)));
+        assert_eq!(c.run(&sid("7")).unwrap().as_str(), "maintenance");
+        assert_eq!(c.run(&sid("8")), None, "a session never seen");
+    }
+
+    #[test]
+    fn a_chat_opened_in_the_application_is_never_a_run() {
+        // Opened and left empty; a service then writes first.
+        let c = after_all(&[
+            launch(1, 1, Principal::Owner, Some(APP)),
+            logged(2, 20, "7", waiting(maintenance(), "Reminder")),
+            // A later launch by another tool does not change who opened it.
+            launch(3, 2, Principal::Owner, Some(SETUP)),
+        ]);
+        assert_eq!(c.run(&sid("7")), None);
+        assert!(opened_in_app(APP));
+        for other in [
+            SETUP,
+            "",
+            "rig-1",
+            &APP[1..],
+            "0b9e7f0c_5a53-4a5e-9f0e-6f3f2d1c4b7a",
+        ] {
+            assert!(!opened_in_app(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn any_input_of_the_owners_makes_it_a_chat() {
+        for (n, input) in [
+            waiting(Origin::Owner, "Me"),
+            started(Origin::Owner, "Me", false),
+            steer(Origin::Owner),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut c = after_all(&[
+                launch(1, 1, Principal::Owner, Some(SETUP)),
+                logged(2, 20, "7", waiting(maintenance(), "First")),
+            ]);
+            assert!(c.run(&sid("7")).is_some());
+            c.apply1(&logged(3, 30, "7", input));
+            assert_eq!(c.run(&sid("7")), None, "input {n}");
+            // For good, whoever writes next.
+            c.apply1(&logged(4, 40, "7", waiting(maintenance(), "Next")));
+            assert_eq!(c.run(&sid("7")), None, "input {n}");
+        }
+    }
+
+    #[test]
+    fn what_the_index_does_not_know_is_a_chat() {
+        let first = logged(2, 20, "7", waiting(maintenance(), "First"));
+        // The opening was never read, or does not say what opened it.
+        assert_eq!(after_all(std::slice::from_ref(&first)).run(&sid("7")), None);
+        let unnamed = launch(1, 1, Principal::Owner, None);
+        assert_eq!(after_all(&[unnamed, first.clone()]).run(&sid("7")), None);
+        // Only a later launch was read.
+        let later = launch(1, 2, Principal::Owner, Some(SETUP));
+        assert_eq!(after_all(&[later, first.clone()]).run(&sid("7")), None);
+        // Another chat's session, through a provider, is that chat's.
+        let mitzo = Principal::Provider(Name::new("mitzo").unwrap());
+        let nested = launch(1, 1, mitzo, Some(SETUP));
+        assert_eq!(after_all(&[nested, first]).run(&sid("7")), None);
+        // Another chat wrote first.
+        let agent = Origin::Agent(sid("3"));
+        let c = after_all(&[
+            launch(1, 1, Principal::Owner, Some(SETUP)),
+            logged(2, 20, "7", waiting(agent, "From a chat")),
+            logged(3, 30, "7", waiting(maintenance(), "Then a service")),
+        ]);
+        assert_eq!(c.run(&sid("7")), None);
+    }
+
+    #[test]
+    fn a_run_outlives_a_rotation_and_an_unreadable_start() {
+        let older = after_all(&[
+            launch(1, 1, Principal::Owner, Some(SETUP)),
+            logged(2, 20, "7", waiting(maintenance(), "First")),
+        ]);
+        let text = serde_json::to_string(&older).unwrap();
+        let back: Chats = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, older);
+        // Started without the stored copy, on a log that no longer holds the
+        // session's beginning; then the stored copy is read.
+        let mut now = after_all(&[logged(9, 90, "7", waiting(maintenance(), "Ninth"))]);
+        assert_eq!(now.run(&sid("7")), None);
+        now.absorb(back);
+        assert_eq!(now.run(&sid("7")).unwrap().as_str(), "maintenance");
+        assert_eq!(now.last_activity_at(&sid("7")), Some(90));
+        // The owner's input is remembered from either copy.
+        let mut wrote = older.clone();
+        wrote.apply1(&logged(3, 30, "7", steer(Origin::Owner)));
+        now.absorb(wrote);
+        assert_eq!(now.run(&sid("7")), None);
+    }
+
+    #[test]
+    fn the_last_activity_is_the_latest_input_or_turns_end() {
+        let ended = Event::TurnEnded(TurnEnded {
+            turn: TurnId::from_bits(1),
+            reason: TurnEndReason::Completed,
+        });
+        let mut c = after_all(&[launch(1, 1, Principal::Owner, Some(SETUP))]);
+        assert_eq!(c.last_activity_at(&sid("7")), None, "a launch is not one");
+        c.apply1(&logged(2, 20, "7", waiting(maintenance(), "First")));
+        assert_eq!(c.last_activity_at(&sid("7")), Some(20));
+        c.apply1(&logged(3, 35, "7", ended));
+        assert_eq!(c.last_activity_at(&sid("7")), Some(35));
+        // Applied again, it does not go back.
+        c.apply1(&logged(2, 20, "7", waiting(maintenance(), "First")));
+        assert_eq!(c.last_activity_at(&sid("7")), Some(35));
+        assert_eq!(c.last_input_at(&sid("7")), None, "not the owner's");
+    }
+
+    #[test]
+    fn only_launches_inputs_and_turn_ends_concern_the_chats() {
+        assert!(Chats::concerns(&launch(1, 1, Principal::Owner, None)));
+        assert!(!Chats::concerns(&logged(
+            1,
+            1,
+            "7",
+            Event::SessionOpen(mitzo_client_events::event::SessionOpen { instance: 1 })
+        )));
         assert!(Chats::concerns(&logged(1, 1, "7", steer(Origin::Owner))));
         assert!(Chats::concerns(&logged(
             1,

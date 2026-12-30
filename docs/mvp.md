@@ -120,8 +120,20 @@ network but the model relay, and it is marked a prototype.
 
 | # | Must be true | Status | Owner |
 |---|---|---|---|
-| 6.1a | **The Pipelines tab, first cut (slice 4a, decision 1):** the background runs that exist on the kernel today. The memory-maintenance client opens a kernel session as a service, and each session records who opened it (`opened_by`, `service:<name>`). The tab lists the sessions a service opened, with state, last activity and budget, opens a run's transcript read-only, and offers the owner's Stop and the recovery controls Needs you already has. The chat list stops showing them as chats | not merged. Needs nothing new from the kernel or the gateway (`/api/sessions` carries `opened_by`) | a worker, assigned by the seat |
+| 6.1a | **The Pipelines tab, first cut (slice 4a, decision 1):** the background runs that exist on the kernel today, with the memory-maintenance run first. The tab lists the sessions whose first input came from a service, with state, last activity and budget, opens a run's transcript read-only, and offers the owner's Stop and the recovery controls Needs you already has. The chat list stops showing them as chats. A chat the owner opened in the application, or has written in, is never one of them (below) | not merged. Needs nothing new from the kernel; the gateway tells a run from a chat | a worker, assigned by the seat |
 | 6.1b | The tab against the orchestrator's commands and events (slice 4 as written) **(moved past MVP 2, decision 1)** | not merged. The orchestrator interface does not exist. No slice of the orchestrator ([orchestration.md](orchestration.md), section 10) is built; its slice 11, commands and events, follows slices 1 and 2; its slice 18, hosting it on the kernel, is not a build slice yet. The client's tab bar says "Pipelines joins when it is built", and the gateway has no route for it | **none** |
+
+**What counts as a run (corrected 2026-12-30).** This line first said that a
+service opens the session and `opened_by` is `service:<name>`. No session is
+like that: a service may not send `session.open`
+([kernel.md](kernel.md), section 3.5), so `opened_by` is `owner` or
+`provider:<name>`, and the maintenance client opens its session with the
+owner's credential. A tab built on that rule would have stayed empty. The rule
+in its place: a run is a session whose first input came from a service, which
+the application did not open, and in which the owner has never written. The
+gateway knows a session the application opened by its command's ID, and treats
+anything it cannot tell as a chat. The rule is a stand-in until the kernel
+records a run's origin.
 
 The owner decided on 2026-12-11 that the Pipelines tab is built once, in
 the new application, first. Slice 4a keeps that: it is the tab, built once,

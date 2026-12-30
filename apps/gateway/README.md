@@ -72,9 +72,12 @@ See the `http` module's documentation: `POST /api/sign-in`, `POST /api/sign-out`
 `GET /api/sessions` (`?live_only=true`), `GET /api/sessions/ID`,
 `GET /api/installation`, `GET /api/accounts` and `GET /api/manifests`. A read's
 `cursor` is where to start the event stream to miss nothing since it. Each
-session in the two sessions reads also carries its `name`, `name_source` and,
-once the owner has written in it, `last_input_at`, from the gateway's index
-(the `chats` module).
+session in the two sessions reads also carries its `name`, `name_source`,
+`last_activity_at` (its latest input or turn's end) and, once the owner has
+written in it, `last_input_at`, from the gateway's index (the `chats`
+module). A service's background run, which the Pipelines tab lists and the
+chat list leaves out, also carries `run: {"service": NAME}`; that module has
+the rule.
 And `POST /api/work/{operation}`, the owner's reads and edits of work items
 passed through to the work-item service (the `work_items` module: a closed
 list of operations, the body and the service's answer unchanged, nothing
