@@ -1071,6 +1071,8 @@ dependencies = [
  "libc",
  "mitzo-client-events",
  "mitzo-client-transport",
+ "mitzo-crypto-provider",
+ "mitzo-journal",
  "mitzo-kernel",
  "mitzo-kerneld",
  "serde",
