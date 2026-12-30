@@ -370,6 +370,7 @@
   justify-content: flex-end;
   gap: var(--space-2);
   flex-shrink: 0;
+  min-width: calc(var(--control-height) * 3 + var(--space-2) * 2);
   min-height: var(--control-height);
 }
 
@@ -520,10 +521,6 @@
   margin-bottom: 0.4em;
 }
 
-.msg-bubble--assistant p:last-child {
-  margin-bottom: 0;
-}
-
 .msg-bubble--assistant :is(ul, ol) {
   padding-left: 1.3em;
 }
@@ -634,6 +631,7 @@
   padding: 0.35em 0.6em;
   text-align: left;
   overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .msg-bubble--assistant th {
@@ -790,7 +788,10 @@
 }
 
 .perm-banner-scope {
+  margin-top: var(--space-2);
+  color: var(--text-dim);
   font-size: var(--text-xs);
+  line-height: 1.5;
 }
 
 .approval-request-details {

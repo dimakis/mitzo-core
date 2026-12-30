@@ -30,7 +30,10 @@ export const Composer = memo(function Composer({ session }: { session: string })
   const setText = (t: string) => setDraft(session, t);
   const summary = useChat((s) => {
     const c = selectChat(s, session);
-    return c ? chatStateText(c) : 'Unknown chat';
+    if (!c) return 'Unknown chat';
+    const state = chatStateText(c);
+    // The rail says whether a message can go (today's ComposerStatus).
+    return state === 'Idle' ? 'Ready' : state;
   });
   const turnState = useChat((s) => selectChat(s, session)?.view.turn?.state);
   // What this chat's harness cannot do (its manifest's capabilities):

@@ -534,7 +534,7 @@ describe('a chat', () => {
     const s = script();
     await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })]);
     const status = await screen.findByRole('region', { name: 'Conversation status' });
-    expect(status).toHaveTextContent('Idle');
+    expect(status).toHaveTextContent('Ready');
     const chatStream = FakeSource.opened.find((o) => o.url.includes('&session=1'))!;
     await act(async () => {
       chatStream.closeFromServer();
@@ -945,7 +945,7 @@ describe('a long chat', () => {
     expect(questions()).toEqual(range(13 - PAGE_TURNS, 12));
     expect(screen.queryByText(`Answer ${12 - PAGE_TURNS}`)).toBeNull();
     // Its state is the session's, from the read and the events after it.
-    expect(screen.getByRole('region', { name: 'Conversation status' })).toHaveTextContent('Idle');
+    expect(screen.getByRole('region', { name: 'Conversation status' })).toHaveTextContent('Ready');
 
     // Earlier: the page before, whole turns, read on a stream of its own up to the page shown.
     await userEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }));
@@ -1085,7 +1085,7 @@ describe('a long chat', () => {
     expect(screen.queryByText('Earlier messages are no longer kept.')).toBeNull();
     // Its view is the session's read, not one made up for a missing opening.
     await vi.waitFor(() => expect(useChat.getState().transcripts['1'].chats.sessions['1'].view.mode).toBe('auto'));
-    expect(screen.getByRole('region', { name: 'Conversation status' })).toHaveTextContent('Idle');
+    expect(screen.getByRole('region', { name: 'Conversation status' })).toHaveTextContent('Ready');
     expect(console.warn).toHaveBeenCalledWith(
       '[mitzo] transcript page rotated out; read from the start',
       expect.objectContaining({ stage: 'transcript_page', code: 'history_rotated', session: '1' }),
@@ -1111,7 +1111,7 @@ describe('a long chat', () => {
     expect(questions()).toEqual(range(2, 8));
     // The view is the session's read again, not one guessed for the missing opening.
     await vi.waitFor(() => expect(useChat.getState().transcripts['1'].chats.sessions['1'].view.mode).toBe('auto'));
-    expect(screen.getByRole('region', { name: 'Conversation status' })).toHaveTextContent('Idle');
+    expect(screen.getByRole('region', { name: 'Conversation status' })).toHaveTextContent('Ready');
   });
 
   it('a chat whose turn starts cannot be read is read from the start, as before', async () => {
