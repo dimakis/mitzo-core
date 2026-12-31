@@ -1,0 +1,56 @@
+format = 1
+id = "w1a-gate-closed"
+row = "W1a"
+title = "A write before the gate opens or after it closes makes no operation: the client is told, and it is counted"
+
+[[step]]
+action = "session.open"
+input = { mode = "agent", grant = { app = "write" } }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "no gate_closed" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "launch.ready"
+expect = {}
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "grant.revoke"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/heads/topic"] }
+expect = { reply = "no gate_closed" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.op"
+input = { call = "w2" }
+expect = { state = "none" }
+
+[[step]]
+action = "observe.counter"
+input = { name = "write_refused_gate_closed" }
+expect = { count = 2 }

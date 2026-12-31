@@ -1,0 +1,53 @@
+format = 1
+id = "w2b-change-leaves-a-dispatched-write"
+row = "W2b"
+title = "A change after the dispatch takes nothing back, even a release that is still queued"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "relay.reading"
+input = { reading = false }
+expect = {}
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.mode"
+input = { mode = "ask" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.overrides"
+input = { tools = ["mitzo.note"] }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["session.mode_changed s1 mode=ask"],
+  ["session.overrides_changed s1 tools=mitzo.note"],
+] }
+
+[[step]]
+action = "observe.op"
+input = { call = "w1" }
+expect = { state = "dispatching" }
+
+[[step]]
+action = "relay.reading"
+input = { reading = true }
+expect = { sent = ["relay release w2 binding=same"] }

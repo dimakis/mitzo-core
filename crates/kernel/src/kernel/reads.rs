@@ -1,7 +1,8 @@
 //! Section 3.12 (revision 21): the current-state reads, as the kernel
 //! answers them. The views and the closed refusal list are in
-//! [`read`](crate::read). Nothing here writes, and nothing changes the
-//! state a later step reads.
+//! [`read`](crate::read). Nothing here writes. Nothing changes the state a
+//! later step reads, but for the accounts read, which first refreshes the
+//! kernel's view of the custodian.
 
 use std::collections::BTreeSet;
 
@@ -13,8 +14,8 @@ use crate::ids::{Position, ProviderName, SessionId};
 use crate::op::OpState;
 use crate::ports::AccountState;
 use crate::read::{
-    AccountView, AsOf, GrantAllView, InstallationView, ManifestView, NamePowers, PendingView,
-    ReadRefusal, SessionFilter, SessionView, TurnView,
+    AccountView, AccountsView, AsOf, GrantAllView, InstallationView, ManifestView, NamePowers,
+    PendingView, ReadRefusal, SessionFilter, SessionView, TurnView,
 };
 use crate::record::{Opener, UpstreamReason};
 use crate::serve::Power;
@@ -133,10 +134,12 @@ impl<S: Storage> Kernel<S> {
     }
 
     /// The accounts read, from the kernel's view of the custodian (section
-    /// 4.3). Owner only. Never the secret.
-    pub fn read_accounts(&self, caller: &Caller) -> Result<AsOf<Vec<AccountView>>, ReadRefusal> {
+    /// 4.3). It asks the custodian first, and says when it could not
+    /// (revision 24). Owner only. Never the secret.
+    pub fn read_accounts(&mut self, caller: &Caller) -> Result<AsOf<AccountsView>, ReadRefusal> {
         self.owner_reads(caller)?;
-        let value = self
+        let refreshed = self.refresh_accounts();
+        let accounts = self
             .accounts
             .iter()
             .map(|(label, a)| AccountView {
@@ -150,11 +153,15 @@ impl<S: Storage> Kernel<S> {
                 },
                 expiry: a.expiry,
                 renews: false,
+                added: a.added,
             })
             .collect();
         Ok(AsOf {
             cursor: self.cursor(),
-            value,
+            value: AccountsView {
+                accounts,
+                refreshed,
+            },
         })
     }
 

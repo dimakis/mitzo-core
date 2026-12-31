@@ -25,7 +25,7 @@
 //!   or credentials.
 
 use std::collections::HashMap;
-use std::io::{self, BufReader};
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -39,6 +39,7 @@ use mitzo_client_events::{Filter, Hub, Name, ReadRequest, SubscribeRequest, Subs
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::account::{self, AddKeyParams, AddKeyRefusal, AddKeyRefusalCode, AddKeyResult};
 use crate::closer::{Closer, Steps};
 use crate::frame::{self, Line};
 use crate::ids::GeneralId;
@@ -47,6 +48,7 @@ use crate::provider::{
 };
 use crate::rpc::{self, BadRequest, Request, RequestId};
 use crate::state::{StateRequest, StateResult};
+use crate::wipe::{Wiped, WipingReader};
 use crate::wire::{
     AuthenticateParams, AuthenticateResult, CallerName, CallerRefusal, CallerRefusalCode,
     CommandParams, CommandRefusal, CommandRefusalCode, CommandResult, EndReason, EventBatch,
@@ -95,6 +97,16 @@ pub trait Service: Send + Sync + 'static {
     /// subscription after it misses nothing.
     fn state(&self, caller: &CallerName, request: StateRequest)
     -> Result<StateResult, ReadRefusal>;
+
+    /// Adds an API key (kernel note revision 24, section 4.3, `ENROL-key`).
+    /// The server calls it for the owner only. The outcome is what the
+    /// custodian's write came to: once the key is saved, nothing that
+    /// follows is a refusal. A service that keeps no accounts saves nothing
+    /// and says so.
+    fn add_key(&self, params: AddKeyParams) -> Result<AddKeyResult, AddKeyRefusal> {
+        drop(params);
+        Err(AddKeyRefusal::bare(AddKeyRefusalCode::StoreFailed))
+    }
 
     /// The provider side, if this service has one. Without it a connection
     /// that authenticates as a provider can only send commands.
@@ -628,7 +640,7 @@ fn run_link(inner: &Inner, name: &Name, link: &ProviderLink, writer: &Writer) {
 }
 
 fn run_conn(inner: &Arc<Inner>, id: u64, steps: Steps, writer: &Arc<Writer>, revoked: Arc<Gate>) {
-    let mut reader = BufReader::new(steps);
+    let mut reader = WipingReader::new(steps);
     let mut session = Session {
         id,
         caller: None,
@@ -694,6 +706,9 @@ fn run_conn(inner: &Arc<Inner>, id: u64, steps: Steps, writer: &Arc<Writer>, rev
                 ),
             }),
             Ok(req) if req.method == method::AUTHENTICATE => authenticate(inner, &mut session, req),
+            Ok(req) if req.method == account::ADD_KEY => {
+                Outcome::Answer(add_key(inner, &session, req))
+            }
             Ok(req) => {
                 dispatch(inner, &session, writer, req).map_or(Outcome::Written, Outcome::Answer)
             }
@@ -773,6 +788,34 @@ fn invalid(detail: impl Into<String>) -> CommandRefusal {
     CommandRefusal {
         code: CommandRefusalCode::Invalid,
         detail: Some(detail.into()),
+    }
+}
+
+/// The answer to `account.add_key`. It is apart from [`dispatch`] so that
+/// the params are cleared whatever the answer is. Nothing here reports them.
+fn add_key(inner: &Inner, session: &Session, req: Request) -> Value {
+    let rid = req.id;
+    let params = Wiped::new(req.params);
+    let Some(caller) = &session.caller else {
+        return caller_refusal(&rid, CallerRefusalCode::Unauthenticated);
+    };
+    // As for any request (see `dispatch`).
+    let _running = session
+        .revoked
+        .running
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    if session.revoked.revoked.load(Ordering::SeqCst) {
+        return caller_refusal(&rid, CallerRefusalCode::Unauthenticated);
+    }
+    let added = if *caller == CallerName::Owner {
+        AddKeyParams::decode(params.take()).and_then(|p| inner.service.add_key(p))
+    } else {
+        Err(AddKeyRefusal::bare(AddKeyRefusalCode::Forbidden))
+    };
+    match added {
+        Ok(result) => rpc::result(&rid, to_value(&result)),
+        Err(refusal) => rpc::refusal(&rid, to_value(&refusal)),
     }
 }
 

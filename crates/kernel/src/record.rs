@@ -1485,8 +1485,9 @@ impl Record {
 
     /// The largest encoded size this record may have (section 3.10,
     /// "Bounded records"): a result-bearing record may hold a result at the
-    /// result bound, a turn's input up to the content limit, and every other
-    /// record the record bound.
+    /// result bound, a turn's input up to the content limit, a tool call up
+    /// to the call limit (revision 24), and every other record the record
+    /// bound. A bound on what is written, never applied at replay.
     pub fn bound(&self, cfg: &ReserveConfig) -> u64 {
         use Record::*;
         match self {
@@ -1497,6 +1498,7 @@ impl Record {
             | ContentSeed { .. }
             | ContentSteer { .. }
             | ContentOutput { .. } => cfg.content_limit + cfg.record_bound,
+            OpProposed { .. } => cfg.call_limit.saturating_add(cfg.record_bound),
             _ => cfg.record_bound,
         }
     }

@@ -1,0 +1,42 @@
+format = 1
+id = "w2-policy-allows-a-write"
+row = "W2"
+title = "A write that policy allows is recorded, then dispatched, then released, with a turn running or not"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed w1 class=R-push repository=app refs=create:refs/heads/topic turn=t1"],
+  ["op.dispatching w1"],
+] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w2 binding=same"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed w2 class=R-push repository=app refs=create:refs/heads/topic"],
+  ["op.dispatching w2"],
+] }

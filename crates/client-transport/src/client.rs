@@ -26,6 +26,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::account::{self, AddKeyParams, AddKeyRefusal, AddKeyResult};
 use crate::frame::{self, Line};
 use crate::ids::GeneralId;
 use crate::provider::{
@@ -56,6 +57,8 @@ pub enum ClientError {
     Command(CommandRefusal),
     /// A read refusal.
     Read(ReadRefusal),
+    /// Why no key was added.
+    AddKey(AddKeyRefusal),
     /// The kernel's answer did not fit the schema.
     Protocol(String),
 }
@@ -68,6 +71,7 @@ impl std::fmt::Display for ClientError {
             Self::Caller(r) => write!(f, "refused: {:?}", r.code),
             Self::Command(r) => write!(f, "refused: {}", r.code.code()),
             Self::Read(r) => write!(f, "refused: {}", r.code.code()),
+            Self::AddKey(r) => write!(f, "refused: {:?}", r.code),
             Self::Protocol(why) => write!(f, "protocol: {why}"),
         }
     }
@@ -248,6 +252,7 @@ enum Kind {
     Command,
     Read,
     Subscribe,
+    AddKey,
 }
 
 struct Pending {
@@ -344,6 +349,18 @@ impl Client {
     ) -> Result<T, ClientError> {
         let params =
             serde_json::to_value(params).map_err(|e| ClientError::Protocol(e.to_string()))?;
+        self.exchange(kind, |w, id| {
+            frame::write_line(w, &rpc::request(&json!(id), name, params))
+        })
+    }
+
+    /// Sends one request, written by `send` with its ID, and waits for the
+    /// answer.
+    fn exchange<T: DeserializeOwned>(
+        &self,
+        kind: Kind,
+        send: impl FnOnce(&mut UnixStream, u64) -> io::Result<()>,
+    ) -> Result<T, ClientError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
         {
@@ -353,8 +370,7 @@ impl Client {
             }
             st.pending.insert(id, Pending { kind, reply: tx });
         }
-        let line = rpc::request(&json!(id), name, params);
-        if let Err(e) = frame::write_line(&mut *lock(&self.shared.writer), &line) {
+        if let Err(e) = send(&mut lock(&self.shared.writer), id) {
             lock(&self.shared.state).pending.remove(&id);
             return Err(ClientError::Io(e));
         }
@@ -425,6 +441,35 @@ impl Client {
     /// unknown: send the same params again on a new connection.
     pub fn command(&self, params: &CommandParams) -> Result<CommandResult, ClientError> {
         self.call(Kind::Command, method::COMMAND, params)
+    }
+
+    /// `account.add_key`, on the owner's connection: adds an API key. The
+    /// line it is sent in is cleared; `params` is the caller's to drop.
+    ///
+    /// After [`ClientError::Disconnected`] or [`ClientError::Io`] it is not
+    /// known whether the key was saved, as with `store_unknown`: read the
+    /// accounts, and never send it again without the owner. A kernel from
+    /// before revision 24 answers [`ClientError::Protocol`], and has saved
+    /// nothing.
+    pub fn add_key(&self, params: &AddKeyParams) -> Result<AddKeyResult, ClientError> {
+        #[derive(Serialize)]
+        struct Request<'a> {
+            jsonrpc: &'static str,
+            id: u64,
+            method: &'static str,
+            params: &'a AddKeyParams,
+        }
+        self.exchange(Kind::AddKey, |w, id| {
+            frame::write_secret_line(
+                w,
+                &Request {
+                    jsonrpc: "2.0",
+                    id,
+                    method: account::ADD_KEY,
+                    params,
+                },
+            )
+        })
     }
 
     /// `event.read`.
@@ -616,6 +661,15 @@ fn refusal(kind: Kind, code: i64, data: Option<Value>) -> ClientError {
             .and_then(|r| match r.check() {
                 Ok(()) => Ok(ClientError::Read(r)),
                 Err(rule) => Err(format!("a read refusal broke a rule: {rule}")),
+            }),
+        Kind::AddKey => serde_json::from_value::<AddKeyRefusal>(data)
+            .map_err(|e| e.to_string())
+            .and_then(|r| {
+                if r.check() {
+                    Ok(ClientError::AddKey(r))
+                } else {
+                    Err("only an invalid key names a member".to_owned())
+                }
             }),
     };
     decoded.unwrap_or_else(ClientError::Protocol)

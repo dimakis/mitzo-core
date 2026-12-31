@@ -1,0 +1,69 @@
+format = 1
+id = "w2b-mode-change-ends-a-held-write"
+row = "W2b"
+title = "A change of mode cancels the session's writes that wait for the owner, in its own step, and leaves its tool calls and other sessions' writes"
+
+[[step]]
+action = "start"
+input = { mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2", mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash" }
+expect = {}
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", session = "s2", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "ok", sent = ["relay refuse w1 authority_changed"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  [
+    "op.cancelled w1 reason=authority_changed",
+    "session.mode_changed s1 mode=auto",
+  ],
+] }
+
+[[step]]
+action = "approval.approve"
+input = { call = "w1" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "observe.needs_owner"
+expect = { needs = ["approval c1 expires=120000", "approval w2 expires=150000"] }
+
+# The client's retry is a new request, decided under the new mode.
+[[step]]
+action = "relay.write"
+input = { call = "w3", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w3 binding=same"] }
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "approval.approve"
+input = { call = "w2" }
+expect = { reply = "ok", sent = ["relay release w2 binding=same"] }

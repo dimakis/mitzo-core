@@ -226,6 +226,7 @@ fn main() -> ExitCode {
         Ok(c) => c,
         Err(e) => return usage(&e),
     };
+    let tools = harness.tools();
     let timing = Timing {
         hold: args.hold,
         ..Timing::default()
@@ -236,7 +237,7 @@ fn main() -> ExitCode {
         model: MODEL.into(),
         work_root: work.clone(),
         isolation: isolation.clone(),
-        tools: ToolFunction::ALL.to_vec(),
+        tools,
         in_band: in_band_tools(),
         // Above the hold, so a long `--hold-secs` is not cut short by this
         // tool's own setting.

@@ -1,0 +1,56 @@
+format = 1
+id = "w2b-revocation-is-a-stop"
+row = "W2b"
+title = "A revocation or a grant's expiry ends a held write by stopping its session, not as a change of authority"
+
+[[step]]
+action = "start"
+input = { mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2", mode = "agent", grant_expires = 60000, grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", session = "s2", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "grant.revoke"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  [
+    "grant.revoked s1 cause=owner",
+    "op.cancelled w1 reason=session_stopped",
+    "session.stopping s1 cause=revoked",
+    "turn.ended t1 reason=cancelled",
+  ],
+] }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 60000 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  [
+    "grant.revoked s2 cause=expiry",
+    "op.cancelled w2 reason=session_stopped",
+    "session.stopping s2 cause=grant_expired",
+    "turn.ended t2 reason=cancelled",
+  ],
+] }

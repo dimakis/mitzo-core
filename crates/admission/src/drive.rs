@@ -21,13 +21,8 @@ pub fn requests_summary(log: &mitzo_session_harness::ScriptLog) -> String {
     log.model_requests()
         .iter()
         .map(|r| {
-            let messages = r.body["messages"].as_array().cloned().unwrap_or_default();
-            let last = messages
-                .iter()
-                .rev()
-                .find(|m| m["role"] == "user")
-                .map(|m| m["content"].to_string())
-                .unwrap_or_default();
+            let messages = crate::under_test::conversation(&r.body);
+            let last = crate::under_test::last_user(&r.body).unwrap_or_default();
             let tail: String = last
                 .chars()
                 .rev()

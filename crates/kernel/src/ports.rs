@@ -78,6 +78,13 @@ pub trait Backend {
         quarantined: &[String],
     ) -> Result<LaunchParams, BackendError>;
 
+    /// The launch parameters [`reserve`](Self::reserve) renders for a new
+    /// session, at their largest. Row 1 checks a call that opens a session
+    /// against them (`LIM-call-size`, revision 24), so that the owner is
+    /// never asked to approve a session that could not be opened. Reserves
+    /// nothing.
+    fn largest_launch(&self) -> LaunchParams;
+
     /// Give back a reservation whose step was not written.
     fn unreserve(&mut self, params: &LaunchParams);
 
@@ -202,6 +209,16 @@ pub enum DenyCode {
     StaleInstance,
     /// Row 1a.
     UnknownTool,
+    /// Row 1a (revision 24, `LIM-call-size`): the call is too large to
+    /// record. The model is told both sizes, so that it can split the work.
+    TooLarge {
+        /// What was too large.
+        what: Oversize,
+        /// Its size, in bytes.
+        size: u64,
+        /// The most it may be, in bytes.
+        limit: u64,
+    },
     /// Row 1a.
     Limit,
     /// Row 1a.
@@ -221,6 +238,21 @@ pub enum DenyCode {
     /// Row 1b: a second report of a kind already seen, or a report for an
     /// operation that is finished.
     Repeat,
+}
+
+/// What was too large in a call denied `too_large`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Oversize {
+    /// The canonical operation, the tool's name and its arguments: over the
+    /// call limit.
+    Call,
+    /// The rest of the call's record, for example its tool-call ID: over a
+    /// control record's bound.
+    Record,
+    /// For a tool that opens a session, the `session.opening` its arguments
+    /// would make: over a control record's bound.
+    Opening,
 }
 
 /// An action for the harness instance.
@@ -654,6 +686,30 @@ pub struct Account {
     /// accounts read (section 3.12). Step 7 checks the model against the
     /// manifest's list for the account's kind, as section 3.5 names it.
     pub models: BTreeSet<String>,
+    /// When and by which way it was added (revision 24, `ENROL-key`). None
+    /// for one enrolled before that was kept.
+    pub added: Option<Added>,
+}
+
+/// When a credential was added, and by which way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Added {
+    /// In milliseconds since the Unix epoch.
+    pub at: u64,
+    /// The way.
+    pub by: AddedBy,
+}
+
+/// The way a credential was added. It never says which device: every device
+/// reaches the kernel over the gateway's one connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AddedBy {
+    /// The owner's command at the Mac.
+    Mac,
+    /// `account.add_key`, over the owner's client connection.
+    Client,
 }
 
 impl Account {
@@ -664,6 +720,7 @@ impl Account {
             state: AccountState::Usable,
             expiry: None,
             models: BTreeSet::new(),
+            added: None,
         }
     }
 
@@ -674,6 +731,7 @@ impl Account {
             state: AccountState::NotEnrolled,
             expiry: None,
             models: BTreeSet::new(),
+            added: None,
         }
     }
 
@@ -772,6 +830,10 @@ pub struct StatusError(pub String);
 /// channel only the owner's operating-system account can open. In version 1
 /// the only host that asks it is the kernel.
 pub trait Custodian {
+    /// Every enrolled label. The accounts read asks for them first (revision
+    /// 24), so it shows an account that nothing else has told the kernel of.
+    fn labels(&mut self) -> Result<BTreeSet<String>, StatusError>;
+
     /// `account.status {label}`: the label's kind, state, expiry and allowed
     /// models, never the secret. A label with nothing enrolled is answered
     /// [`Account::not_enrolled`]; a custodian that cannot be asked answers

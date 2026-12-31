@@ -141,7 +141,7 @@ struct Shared {
     /// Whether the host has been told the credential expired.
     expiry_told: AtomicBool,
     active: AtomicUsize,
-    busy_closers: AtomicUsize,
+    busy_closers: BusyClosers,
     stop: AtomicBool,
 }
 
@@ -244,7 +244,10 @@ fn refused_outcome(status: u16) -> Option<control::Outcome> {
 fn report_outcome(fwd: &upstream::Forwarded) -> control::Outcome {
     use control::Outcome as C;
     match (fwd.outcome, fwd.upstream_status) {
-        (Outcome::Forwarded, Some(s)) => C::Completed { upstream_status: s },
+        // What the agent was shown of the answer changes nothing here.
+        (Outcome::Forwarded | Outcome::AnswerWithheld, Some(s)) => {
+            C::Completed { upstream_status: s }
+        }
         (Outcome::UpstreamTimeout, _) => C::UpstreamTimeout,
         (Outcome::ClientError, _) => C::ClientGone,
         (Outcome::ResponseTooLarge, _) => C::ResponseTooLarge,
@@ -360,7 +363,7 @@ impl Relay {
                 finished: RwLock::new(false),
                 expiry_told: AtomicBool::new(false),
                 active: AtomicUsize::new(0),
-                busy_closers: AtomicUsize::new(0),
+                busy_closers: BusyClosers::default(),
                 stop: AtomicBool::new(false),
             }),
         }
@@ -434,20 +437,7 @@ impl Relay {
                 );
                 shared.log.record(&shared.config.name, &rec);
                 drop(guard);
-                // Drain off the accept thread so the refusal is not lost to a
-                // reset, with at most MAX_BUSY_CLOSERS such threads at once.
-                // Beyond that, or if no thread can start, the socket drops.
-                if shared.busy_closers.fetch_add(1, Ordering::SeqCst) < MAX_BUSY_CLOSERS {
-                    let closer = CloserGuard(shared.clone());
-                    let _ = std::thread::Builder::new()
-                        .name("mitzo-relay-busy".into())
-                        .spawn(move || {
-                            let _closer = closer;
-                            close_gracefully(sock);
-                        });
-                } else {
-                    shared.busy_closers.fetch_sub(1, Ordering::SeqCst);
-                }
+                shared.busy_closers.close(sock);
                 continue;
             }
             let spawned = std::thread::Builder::new()
@@ -527,10 +517,12 @@ fn reason(status: u16) -> &'static str {
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
+        404 => "Not Found",
         405 => "Method Not Allowed",
         408 => "Request Timeout",
         413 => "Content Too Large",
         429 => "Too Many Requests",
+        500 => "Internal Server Error",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
         504 => "Gateway Timeout",
@@ -542,10 +534,12 @@ fn error_type(status: u16) -> &'static str {
     match status {
         401 => "authentication_error",
         403 => "permission_error",
+        404 => "not_found_error",
         408 => "timeout_error",
         413 => "request_too_large",
         429 => "rate_limit_error",
-        502..=504 => "api_error",
+        529 => "overloaded_error",
+        500..=599 => "api_error",
         _ => "invalid_request_error",
     }
 }
@@ -577,6 +571,38 @@ fn refuse_named(
         Some(i) => format!("mitzo-relay refused the request: {} ({i})", outcome.code()),
         None => format!("mitzo-relay refused the request: {}", outcome.code()),
     };
+    send_error(p, sock, rec, status, outcome, &message, false);
+}
+
+/// Answer in the provider's place, with its own status, an error it sent and
+/// the agent may not read (crate policy, section 3c). Unlike a refusal of the
+/// relay's, it does not tell the agent whether to try again: that follows from
+/// the status, as it would have from the provider's answer.
+fn replace_answer(
+    p: Provider,
+    sock: &mut TcpStream,
+    rec: &mut AccessRecord,
+    status: u16,
+    outcome: Outcome,
+) {
+    let message = match outcome {
+        Outcome::CredentialRefused => "the provider refused the credential",
+        _ => "the provider answered with an error whose text mitzo-relay did not pass on",
+    };
+    let message = format!("{message}: {}", outcome.code());
+    send_error(p, sock, rec, status, outcome, &message, true);
+}
+
+/// Send the agent an error of the relay's own, in the provider's error shape.
+fn send_error(
+    p: Provider,
+    sock: &mut TcpStream,
+    rec: &mut AccessRecord,
+    status: u16,
+    outcome: Outcome,
+    message: &str,
+    may_retry: bool,
+) {
     // In the provider's own error shape, so its clients read the refusal.
     // `code` carries the typed reason for clients that branch on it.
     let body = match p {
@@ -595,8 +621,13 @@ fn refuse_named(
         }),
     }
     .to_string();
+    let retry = if may_retry {
+        ""
+    } else {
+        "x-should-retry: false\r\n"
+    };
     let resp = format!(
-        "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nx-should-retry: false\r\nconnection: close\r\n\r\n{}",
+        "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{retry}connection: close\r\n\r\n{}",
         status,
         reason(status),
         body.len(),
@@ -648,13 +679,13 @@ pub(crate) const CLOSE_DRAIN_DEADLINE: Duration = Duration::from_secs(1);
 /// Most bytes drained from a closing connection.
 const CLOSE_DRAIN_BYTES: usize = 1024 * 1024;
 /// Most busy refusals being drained at once; beyond this they are dropped.
-pub(crate) const MAX_BUSY_CLOSERS: usize = 4;
+const MAX_BUSY_CLOSERS: usize = 4;
 
 /// Half-close and discard unread request data for at most
 /// [`CLOSE_DRAIN_DEADLINE`] and [`CLOSE_DRAIN_BYTES`], so a refusal sent
 /// before the body was read is not lost to a connection reset. A client
 /// trickling bytes cannot extend it.
-fn close_gracefully(mut sock: TcpStream) {
+pub(crate) fn close_gracefully(mut sock: TcpStream) {
     use std::io::Read;
     let deadline = Instant::now() + CLOSE_DRAIN_DEADLINE;
     let _ = sock.shutdown(std::net::Shutdown::Write);
@@ -672,11 +703,33 @@ fn close_gracefully(mut sock: TcpStream) {
     }
 }
 
-struct CloserGuard(Arc<Shared>);
+/// The connections refused because a relay is busy that are being drained.
+#[derive(Default)]
+pub(crate) struct BusyClosers(Arc<AtomicUsize>);
+
+impl BusyClosers {
+    /// Close `sock` gracefully off the accept thread, with at most
+    /// [`MAX_BUSY_CLOSERS`] such threads at once. Beyond that, or if no
+    /// thread can start, the socket drops.
+    pub(crate) fn close(&self, sock: TcpStream) {
+        let prior = self.0.fetch_add(1, Ordering::SeqCst);
+        let guard = CloserGuard(self.0.clone());
+        if prior < MAX_BUSY_CLOSERS {
+            let _ = std::thread::Builder::new()
+                .name("mitzo-relay-busy".into())
+                .spawn(move || {
+                    let _guard = guard;
+                    close_gracefully(sock);
+                });
+        }
+    }
+}
+
+struct CloserGuard(Arc<AtomicUsize>);
 
 impl Drop for CloserGuard {
     fn drop(&mut self) {
-        self.0.busy_closers.fetch_sub(1, Ordering::SeqCst);
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -829,8 +882,14 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
         shared.report(id, report_outcome(&fwd));
     }
     if fwd.response_bytes == 0 && fwd.outcome != Outcome::Forwarded {
-        // Nothing reached the agent yet, so it can still get a clean refusal.
-        refuse(p, sock, &mut rec, fwd.status_to_agent, fwd.outcome);
+        // Nothing reached the agent yet, so it can still get a clean refusal,
+        // or the provider's status with a text of the relay's own.
+        let send = if fwd.upstream_status == Some(fwd.status_to_agent) {
+            replace_answer
+        } else {
+            refuse
+        };
+        send(p, sock, &mut rec, fwd.status_to_agent, fwd.outcome);
     } else {
         rec.status = fwd.status_to_agent;
         rec.outcome = fwd.outcome;
