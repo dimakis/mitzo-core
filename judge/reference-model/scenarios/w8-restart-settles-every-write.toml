@@ -1,0 +1,69 @@
+format = 1
+id = "w8-restart-settles-every-write"
+row = "W8"
+title = "A kernel restart denies the writes that were not dispatched, and calls the rest unknown, whatever the relay had reported"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w2 binding=same"] }
+
+[[step]]
+action = "relay.sent"
+input = { call = "w2" }
+expect = {}
+
+[[step]]
+action = "relay.reading"
+input = { reading = false }
+expect = {}
+
+# Dispatched, and queued at the gate.
+[[step]]
+action = "relay.write"
+input = { call = "w3", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+# It waits for the owner.
+[[step]]
+action = "relay.write"
+input = { call = "w4", push = ["create refs/tags/v1"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.op"
+input = { call = "w4" }
+expect = { state = "awaiting_approval" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "op.denied w4 reason=kernel_restart", "op.outcome_unknown w1 reason=kernel_restart scope=remote", "op.outcome_unknown w2 reason=kernel_restart scope=remote", "op.outcome_unknown w3 reason=kernel_restart scope=remote", "session.cleaned_up s1", "session.quiesced s1", "turn.ended t1 reason=kernel_restart"] }
+
+[[step]]
+action = "observe.hold"
+expect = { shown = ["w1", "w2", "w3"] }
+
+[[step]]
+action = "provider.connect"
+expect = {}
+
+[[step]]
+action = "op.acknowledge"
+input = { call = "w1" }
+expect = { reply = "ok" }

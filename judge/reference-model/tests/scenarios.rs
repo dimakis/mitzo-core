@@ -42,14 +42,6 @@ const PENDING: &[&str] = &[
     "HOLD-subagent",
     "HOLD-release",
     "HOLD-late-result",
-    // 4.7.1 The relay's reports: the answer, or none.
-    "W5",
-    "W5-not-applied",
-    "W6",
-    "W6a",
-    "W6b",
-    "W7",
-    "W8",
 ];
 
 fn model_dir() -> PathBuf {

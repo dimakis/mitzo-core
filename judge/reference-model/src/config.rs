@@ -198,6 +198,11 @@ pub struct Config {
     pub held_installation: u64,
     /// Commands in one push.
     pub push_commands: usize,
+    /// How long the upstream has to answer a push that the relay has begun
+    /// to send, in milliseconds (row W6; section 4.7.5, rule 9).
+    pub push_deadline: u64,
+    /// The same for an API write.
+    pub api_deadline: u64,
     /// How long after its launch a session's credential block expires, where
     /// the judge's issuer refuses to renew it (section 4.7.4). `None`: it is
     /// always renewed in time.
@@ -267,6 +272,8 @@ impl Default for Config {
             held_session: 512 * MIB,
             held_installation: 2_048 * MIB,
             push_commands: 32,
+            push_deadline: 300_000,
+            api_deadline: 60_000,
             credential_life: None,
         }
     }

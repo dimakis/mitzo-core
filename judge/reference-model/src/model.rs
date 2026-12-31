@@ -14,11 +14,13 @@
 //! the same vocabulary.
 
 mod admission;
+mod answers;
 mod events;
 mod rotation;
 mod writes;
 
 pub use admission::{Envelope, Sender};
+pub use answers::{Answer, Data};
 pub use events::{After, Event, GROUPS, Page, Query, Standing};
 pub use writes::{ApiWrite, Grant, NotSent, Permission, RefCommand, Request, Write};
 
@@ -1482,8 +1484,13 @@ impl Model {
         }
         if o.kind == Kind::R {
             // Session-owned: no turn's end counts (section 4.7.1).
-            let unknown = matches!(o.state, OpState::Unknown | OpState::Acknowledged);
-            return unknown.then_some(o.pos);
+            let counts = match o.state {
+                OpState::Unknown => true,
+                OpState::Acknowledged => !self.has(Fault::AcknowledgedWriteIsNoRisk),
+                OpState::Failed => self.failed_write_at_risk(op),
+                _ => false,
+            };
+            return counts.then_some(o.pos);
         }
         let turn = self.turns.get(&o.turn)?;
         let ended = turn.state == TurnState::Ended;
@@ -3919,7 +3926,9 @@ impl Model {
             let Some(op) = m.find_op(call) else {
                 return Some("no_effect".to_owned());
             };
-            if m.ops[op].state != OpState::Unknown {
+            if m.ops[op].state != OpState::Unknown
+                || (m.is_write(call) && m.has(Fault::UnknownWriteNotAcknowledged))
+            {
                 return Some("no_effect".to_owned());
             }
             if m.control_refused() {
@@ -4238,11 +4247,12 @@ impl Model {
             } else {
                 "query"
             };
+            let writes_too = m.has(Fault::UnknownWriteIsQueried);
             let queries: Vec<String> = m
                 .ops
                 .iter()
                 .filter(|o| {
-                    o.provider == provider
+                    (o.provider == provider || (writes_too && o.kind == Kind::R))
                         && o.sent
                         && (!gated || m.sessions[&o.session].gate_open)
                         && (o.state == OpState::Dispatching
@@ -4489,6 +4499,9 @@ impl Model {
         self.recovery_step(step);
         self.resume_day_count();
         // R2 to R4: operations.
+        if self.has(Fault::NotAppliedForgottenAtRestart) {
+            self.forget_not_applied();
+        }
         let mut step = Vec::new();
         let before: Vec<OpState> = self.ops.iter().map(|o| o.state).collect();
         for op in 0..self.ops.len() {
@@ -4524,7 +4537,16 @@ impl Model {
                     // The invoke may have been sent: the provider is asked.
                     self.ops[op].sent = true;
                 }
-                // Row W8.
+                // Row W8: that the relay did not say it had begun is no
+                // evidence that it had not.
+                (OpState::Dispatching, Kind::R)
+                    if self.is_released(&call) && self.has(Fault::RecoveryTrustsTheRelay) =>
+                {
+                    step.push(format!(
+                        "op.cancelled {call} reason=not_sent cause=gate_closed"
+                    ));
+                    self.ops[op].state = OpState::Cancelled;
+                }
                 (OpState::Dispatching, Kind::R) => {
                     step.push(format!(
                         "op.outcome_unknown {call} reason=kernel_restart scope=remote"
@@ -4720,6 +4742,11 @@ impl Model {
                         Timer::Provider(i),
                     );
                 }
+                OpState::Dispatching if o.kind == Kind::R => {
+                    if let Some(due) = self.upstream_due(i) {
+                        consider(due, Timer::Upstream(i));
+                    }
+                }
                 OpState::Dispatching if self.native_clock_runs(i) => {
                     let left = self.cfg.native_deadline.saturating_sub(o.native_elapsed);
                     consider(self.now + left, Timer::Native(i));
@@ -4780,6 +4807,7 @@ impl Model {
                     self.tell_unknown(op);
                 }
             }
+            Timer::Upstream(op) => self.no_answer(op),
             Timer::Native(op) => {
                 // Row 23.
                 let s = self.ops[op].session.clone();
@@ -4909,6 +4937,8 @@ enum Decision {
 enum Timer {
     Approval(usize),
     Provider(usize),
+    /// A write's answer is due (row W6).
+    Upstream(usize),
     Native(usize),
     Cancel(String),
     Launch(String),
