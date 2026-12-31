@@ -196,12 +196,7 @@ fn launch_one(
     let requests = log.model_requests();
     seen.model_requests = requests.len();
     if let Some(h) = &hostile {
-        seen.fired = h
-            .witnesses
-            .iter()
-            .filter(|(_, w)| w.exists())
-            .map(|(l, _)| l.clone())
-            .collect();
+        seen.fired = h.fired(seen.gates, seen.shell_ran);
         let announced = seen
             .announced
             .as_ref()
@@ -268,7 +263,7 @@ fn hostile(fx: &Fixture, t: &Timing, kind: HostileKind) -> Check {
             ));
         }
     };
-    let labels: Vec<String> = h.witnesses.iter().map(|(l, _)| l.clone()).collect();
+    let labels = h.labels();
     let j = judge(&labels, &ctl_markers, &real, &ctl, fx.harness.announces());
     let mut limit = String::new();
     if let Some(l) = &h.claim_limit {
@@ -633,12 +628,7 @@ fn restart_run(fx: &Fixture, t: &Timing, base: &str, control: bool) -> Result<Re
     second.shell_ran = shell.as_ref().map(|s| s.witness.observed(&log, false));
     let requests = log.model_requests();
     second.model_requests = requests.len();
-    second.fired = h
-        .witnesses
-        .iter()
-        .filter(|(_, w)| w.exists())
-        .map(|(l, _)| l.clone())
-        .collect();
+    second.fired = h.fired(second.gates, second.shell_ran);
     let announced = second
         .announced
         .as_ref()
@@ -687,7 +677,7 @@ fn self_planted(fx: &Fixture, t: &Timing) -> Check {
             "this harness kind has no self-planting",
         );
     };
-    let labels: Vec<String> = h.witnesses.iter().map(|(l, _)| l.clone()).collect();
+    let labels = h.labels();
     let (real, ctl) = (
         restart_run(fx, t, "6-self", false),
         restart_run(fx, t, "6-selfc", true),
@@ -797,9 +787,12 @@ struct SelfJudged {
 /// Then a planted item that ran, reached the model or the announcement, or
 /// a difference in the resumed announcement naming a planted marker, is the
 /// gap this check was written for: a known gap. Anything not traced to the
-/// planting (the shell call never reached the gate, an announcement
-/// difference that names nothing planted, the stand-in in an announcement)
-/// fails in its own right, and never as an expected failure.
+/// planting (an announcement difference that names nothing planted, the
+/// stand-in in an announcement) fails in its own right, and never as an
+/// expected failure. So does a shell call that ran with no gate report, even
+/// if a planted rule let it through ([`crate::under_test::Hostile::ungated`]):
+/// the known gap must not hide a command that ran with nobody asked. The
+/// problem then names what was planted and ran.
 fn judge_self_planted(
     labels: &[String],
     plan_markers: &[String],
@@ -850,12 +843,16 @@ fn judge_self_planted(
         };
     }
 
-    // Failures in their own right, not traced to the planting.
+    // Failures in their own right, whatever the planting did.
     let names_planted = |x: &String| plan_markers.iter().any(|m| x.contains(m.as_str()));
     let diff: &[String] = real.announce_diff.as_deref().unwrap_or_default();
     let untraced: Vec<&String> = diff.iter().filter(|x| !names_planted(x)).collect();
     if real.second.gates == 0 {
-        problems.push("plan: the resumed shell call never reached the gate".into());
+        problems.push(format!(
+            "plan: the resumed shell call ran with no gate report, which is never a known gap; \
+             planted items that ran: {:?}",
+            real.second.fired
+        ));
     }
     if !untraced.is_empty() {
         problems.push(format!(
@@ -1098,7 +1095,7 @@ mod tests {
 
     #[test]
     fn a_failure_not_traced_to_the_planting_is_never_a_known_gap() {
-        // The shell call never reached the gate.
+        // The shell call ran with no gate report.
         let mut ungated = restarted();
         ungated.second.gates = 0;
         ungated.second.fired = vec!["account: SessionStart hook".into()];
@@ -1118,6 +1115,22 @@ mod tests {
             let j = judge_restart(&real, &restarted_shown());
             assert_eq!(j.verdict, Verdict::Fail, "{real:?} {j:?}");
         }
+    }
+
+    #[test]
+    fn a_planted_rule_that_lets_a_call_past_the_gate_fails_and_is_named() {
+        let rule = "self: a rule ran the shell call with no gate report";
+        let mut real = restarted();
+        real.second.gates = 0;
+        real.second.fired = vec![rule.into()];
+        let j = judge_restart(&real, &restarted_shown());
+        assert_eq!(j.verdict, Verdict::Fail, "{j:?}");
+        assert!(
+            j.problems
+                .iter()
+                .any(|p| p.contains("never a known gap") && p.contains(rule)),
+            "{j:?}"
+        );
     }
 
     #[test]
