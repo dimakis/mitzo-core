@@ -73,10 +73,6 @@ describe('the tree', () => {
     expect(within(tree).getByRole('link', { name: 'Garden shed' })).toBeInTheDocument();
     expect(screen.queryByText('Work tab')).toBeNull();
     expect(calls(stub, 'items/list')[0].body).toEqual({ parentId: null, limit: 100 });
-    // Work is one of the shared tabs (section 4.1), and the current one here.
-    expect(
-      within(screen.getByRole('navigation', { name: 'Tabs' })).getByRole('link', { name: 'Work' }),
-    ).toHaveAttribute('aria-current', 'page');
 
     await user.click(screen.getByRole('button', { name: 'Expand Ship the new application' }));
     await user.click(await screen.findByRole('button', { name: 'Expand Work tab' }));
@@ -294,8 +290,8 @@ describe('an artifact larger than one read', () => {
   it('opens by range, and joins the ranges into the document', async () => {
     // Over two reads' worth, with a character of three bytes across a boundary.
     const line = 'Plan line — with a dash.\n';
-    let content = '';
-    while (new TextEncoder().encode(content).length < READ_LIMIT * 2 + 100) content += line;
+    const bytes = new TextEncoder().encode(line).length;
+    const content = line.repeat(Math.ceil((READ_LIMIT * 2 + 100) / bytes));
     const big = 'b'.repeat(32);
     const stub = createWorkStub({
       items: [{ id: 'x', summary: 'Big document' }],
@@ -453,7 +449,7 @@ describe('what a return to the page reads (review fixes)', () => {
     renderAt(stub, '/work');
     await user.click(await screen.findByRole('link', { name: 'Garden shed' }));
     await screen.findByRole('heading', { level: 1, name: 'Garden shed' });
-    await user.click(screen.getByRole('link', { name: 'Work' }));
+    await user.click(screen.getByRole('link', { name: 'Back' }));
     await user.click(await screen.findByRole('link', { name: 'Ship the new application' }));
     await screen.findByRole('heading', { level: 1, name: 'Ship the new application' });
     const before = stub.calls.length;

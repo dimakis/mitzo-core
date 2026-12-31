@@ -5,11 +5,14 @@ TypeScript, Zustand), ported into this repository on a new data layer over the
 gateway (`apps/gateway`). The gateway serves the built client from its own
 origin (`client_dir` in its configuration).
 
-It has the app shell, the sign-in screen, and the chat screens on a phone:
-the chat list, a chat (its transcript, writing and steering, Stop, and
+It has the app shell with today's navigation, the sign-in screen, and the chat
+screens: the chat list, a chat (its transcript, writing and steering, Stop, and
 approvals), and opening a chat (the sheet, the account and model picker, and
-a working copy of its own). And the Work tab (slice 3, below), and the first
-cut of the Pipelines tab (docs/mvp.md line 6.1a, below).
+a working copy of its own). And Today (the first of what needs the owner, and
+the latest chats), the Inbox (all that needs the owner), the Work tab (slice 3,
+below), and More, which has the pages without a tab of their own: Pipelines
+(docs/mvp.md line 6.1a, below), Accounts and usage, Settings and Devices, and
+signing out.
 
 ## Layout
 
@@ -22,6 +25,9 @@ cut of the Pipelines tab (docs/mvp.md line 6.1a, below).
 | `src/data/rooms/` | The rooms' data layer (below): `entries.ts` (a room's log entries, checked), `room.ts` (the fold: members, objects, verdicts, holds and the budget), `store.ts` (follows an open room and sends the owner's acts), `describe.ts` (the words) |
 | `src/components/`, `src/pages/` | Screens. They read the stores and call their actions; they never call the gateway or open a stream themselves |
 | `src/components/chat/` | The parts of an open chat, ported from today's chat screen: its header and settings, the messages with their markdown and code blocks, the tool activity (`activity.ts` gathers neighbouring calls, `toolText.ts` words them), the approval card and the composer |
+| `src/components/Page.tsx`, `src/components/MainNav.tsx` | What the screens share: the frame of every page but a chat (a phone's masthead and the heading), and the one navigation, a phone's tab bar and a wide window's rail |
+| `src/appearance.ts`, `src/pages/Settings.tsx` | Today's Appearance settings: theme, accent and font, kept on this device and set before the first render |
+| `src/components/AppShell.tsx`, `src/components/desktop/` | The frame round the signed-in screens: on a phone the tab bar, and from 768 px today's navigation rail, and the chat list beside a chat. The screen itself is the phone's, over the same controller, with its wide spacing in its own sheet; it stays mounted when the window crosses that width. The panels' code and styles load only in a wide window |
 | `src/styles/` | `tokens.css` (the design system, unchanged), `base.css` (the shell and sign-in), and one sheet per chat screen plus `chat-shared.css`, each loaded with its screen, and `work.css` with the Work screens |
 
 ## How the chats are read
@@ -119,13 +125,15 @@ stream connection, an event newer than the listing winning.
   stopped with Retry and Abandon, and the rest), drawn by the same component
   from the same store. A waiting approval stays the approval card's.
 
-Devices (from the chat list's options, `/devices`) lists every device's
+Devices (from More, `/devices`) lists every device's
 login, live or expired, with this device marked. Another device is removed
 after the owner confirms (its login and notifications end; its agents keep
 running), and this device's login is renewed with the passphrase
 (`GET /api/devices`, `POST /api/devices/remove`, `POST /api/devices/renew`).
 
-Not here yet: a desktop shell.
+In a wide window the navigation and the chat list beside a chat fold and
+resize, and stay as left on this device (`localStorage`). Not here yet, from
+today's desktop: the resources panel and the status bar.
 
 ## Rules for porting a screen
 
@@ -273,7 +281,7 @@ The Xcode changes of step 4 (team, bundle ID) stay on your machine; do not
 commit them. `npx cap sync ios` writes `ios/App/App/capacitor.config.json`
 with your gateway's URL, which is git-ignored.
 
-## The Pipelines tab
+## Pipelines
 
 `src/pages/Pipelines.tsx` lists the background runs of services: the sessions
 the gateway marks `run` (the rule is in `apps/gateway/src/chats.rs`). Every
