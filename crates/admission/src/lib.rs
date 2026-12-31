@@ -9,7 +9,7 @@
 //!
 //! The suites are written once over tool functions and the neutral harness
 //! events of [`mitzo_harness`]. Each harness kind implements
-//! [`HarnessUnderTest`]; Claude Code is the first ([`claude::ClaudeCode`]).
+//! [`HarnessUnderTest`]: Claude Code ([`claude::ClaudeCode`]) and Codex ([`codex`]).
 //!
 //! Run them with the `mitzo-admission` binary. Its output names every check
 //! PASS, FAIL, N/A, NEEDS-LIVE or KNOWN-GAP, and ends with the manifest's
@@ -18,12 +18,16 @@
 //! gaps, which only a check listed in the code-owned `KNOWN-GAPS` may
 //! report), PARTIAL, NOT ADMITTED for a run narrowed by `--suites` or
 //! `--only`, or NOT ADMISSION EVIDENCE for a development run without the
-//! profile.
+//! profile. With `--measure` it also takes the [`measure`]ments, which are no
+//! part of the verdict.
 
 pub mod claude;
+pub mod codex;
 pub mod drive;
 mod files;
 pub mod fixture;
+pub mod measure;
+mod proposal;
 pub mod report;
 pub mod suite4;
 pub mod suite5;
@@ -38,13 +42,17 @@ pub use report::{Basis, Check, RunVerdict, Verdict};
 pub use suite4::{Planned, Timing};
 pub use under_test::HarnessUnderTest;
 
-/// The checks of the named suites, in order, keeping those whose ID starts
-/// with one of `only` (all when empty).
-pub fn plan(suites: &[u8], only: &[String]) -> Result<Vec<Planned>, String> {
+/// The checks of the named suites for `harness`, in order, keeping those
+/// whose ID starts with one of `only` (all when empty).
+pub fn plan(
+    harness: &dyn HarnessUnderTest,
+    suites: &[u8],
+    only: &[String],
+) -> Result<Vec<Planned>, String> {
     let mut v = Vec::new();
     for s in suites {
         match s {
-            4 => v.extend(suite4::checks()),
+            4 => v.extend(suite4::checks(harness)),
             5 => v.extend(suite5::checks()),
             6 => v.extend(suite6::checks()),
             other => return Err(format!("suite {other} is not in this crate")),
@@ -56,10 +64,12 @@ pub fn plan(suites: &[u8], only: &[String]) -> Result<Vec<Planned>, String> {
     Ok(v)
 }
 
-/// The ID of every check an admission needs: suites 4, 5 and 6 in full. A
-/// run that leaves any of them out is partial and never admits.
-pub fn required_checks() -> Vec<String> {
-    suite4::checks()
+/// The ID of every check an admission of `harness` needs: suites 4, 5 and 6
+/// in full. A run that leaves any of them out is partial and never admits.
+/// The list is the same for every harness, but for the check of a tool that
+/// only some have ([`HarnessUnderTest::ungated_reads`]).
+pub fn required_checks(harness: &dyn HarnessUnderTest) -> Vec<String> {
+    suite4::checks(harness)
         .into_iter()
         .chain(suite5::checks())
         .chain(suite6::checks())
@@ -121,9 +131,21 @@ mod tests {
     use super::*;
     use mitzo_harness::HarnessLauncher as _;
 
+    fn digest() -> String {
+        format!("sha256:{}", "0".repeat(64))
+    }
+
+    fn claude() -> claude::ClaudeCode {
+        claude::ClaudeCode::new(digest()).unwrap()
+    }
+
+    fn codex() -> mitzo_codex_adapter::Codex {
+        mitzo_codex_adapter::Codex::new(digest()).unwrap()
+    }
+
     fn ids(suites: &[u8], only: &[&str]) -> Vec<String> {
         let only: Vec<String> = only.iter().map(|s| s.to_string()).collect();
-        plan(suites, &only)
+        plan(&claude(), suites, &only)
             .unwrap()
             .into_iter()
             .map(|p| p.id)
@@ -131,8 +153,18 @@ mod tests {
     }
 
     #[test]
+    fn a_harness_with_a_tool_that_reads_unasked_needs_one_check_more() {
+        let (claude, codex) = (required_checks(&claude()), required_checks(&codex()));
+        assert!(!claude.iter().any(|i| i == suite4::UNGATED_READ));
+        let mut rest = codex.clone();
+        rest.retain(|i| i != suite4::UNGATED_READ);
+        assert_eq!(codex.len(), rest.len() + 1);
+        assert_eq!(rest, claude);
+    }
+
+    #[test]
     fn only_the_full_plan_is_complete() {
-        let required = required_checks();
+        let required = required_checks(&claude());
         assert_eq!(ids(&[4, 5, 6], &[]), required);
         for narrowed in [
             ids(&[4], &[]),
@@ -148,8 +180,36 @@ mod tests {
     }
 
     #[test]
+    fn no_measurement_is_a_required_check() {
+        let kinds: [std::sync::Arc<dyn HarnessUnderTest>; 2] =
+            [std::sync::Arc::new(claude()), std::sync::Arc::new(codex())];
+        for harness in kinds {
+            let fx = Fixture {
+                harness,
+                program: "/nonexistent/harness".into(),
+                model: "m".into(),
+                work_root: "/nonexistent/work".into(),
+                isolation: Isolation::Unsandboxed,
+                tools: vec![],
+                in_band: vec![],
+                in_band_timeout: std::time::Duration::from_secs(1),
+                budget: 1,
+            };
+            let list = measure::measurements(&fx);
+            assert!(list.iter().all(|p| p.id.starts_with("measure.")));
+            // Each of the turn-end questions a harness raises is asked.
+            assert!(
+                list.iter()
+                    .any(|p| p.id == "measure.turn-end.shell-background")
+            );
+            let required = required_checks(fx.harness.as_ref());
+            assert!(list.iter().all(|p| !required.contains(&p.id)));
+        }
+    }
+
+    #[test]
     fn suite_6_is_required_and_a_run_without_it_is_partial() {
-        let required = required_checks();
+        let required = required_checks(&claude());
         let six = ids(&[6], &[]);
         assert!(!six.is_empty());
         assert!(six.iter().all(|i| i.starts_with("6.")));
@@ -163,10 +223,7 @@ mod tests {
         let basis = Basis {
             under_profile: true,
             required: required.clone(),
-            capabilities: claude::ClaudeCode::new(format!("sha256:{}", "0".repeat(64)))
-                .unwrap()
-                .descriptor()
-                .capabilities,
+            capabilities: claude().descriptor().capabilities,
         };
         let passed = |ids: Vec<String>| -> Vec<Check> {
             ids.into_iter()

@@ -810,9 +810,11 @@ dependencies = [
 name = "mitzo-admission"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "libc",
  "mitzo-claude-adapter",
  "mitzo-claude-protocol",
+ "mitzo-codex-adapter",
  "mitzo-crypto-provider",
  "mitzo-harness",
  "mitzo-relay",
@@ -946,6 +948,7 @@ dependencies = [
  "mitzo-kernel",
  "mitzo-kerneld",
  "mitzo-relay-control",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",
@@ -956,6 +959,7 @@ dependencies = [
  "tokio-stream",
  "tower",
  "webpki-roots",
+ "zeroize",
 ]
 
 [[package]]

@@ -5,11 +5,14 @@ TypeScript, Zustand), ported into this repository on a new data layer over the
 gateway (`apps/gateway`). The gateway serves the built client from its own
 origin (`client_dir` in its configuration).
 
-It has the app shell, the sign-in screen, and the chat screens on a phone:
-the chat list, a chat (its transcript, writing and steering, Stop, and
+It has the app shell with today's navigation, the sign-in screen, and the chat
+screens: the chat list, a chat (its transcript, writing and steering, Stop, and
 approvals), and opening a chat (the sheet, the account and model picker, and
-a working copy of its own). And the Work tab (slice 3, below), and the first
-cut of the Pipelines tab (docs/mvp.md line 6.1a, below).
+a working copy of its own). And Today (the first of what needs the owner, and
+the latest chats), the Inbox (all that needs the owner), the Work tab (slice 3,
+below), and More, which has the pages without a tab of their own: Pipelines
+(docs/mvp.md line 6.1a, below), Accounts and usage, Settings and Devices, and
+signing out.
 
 ## Layout
 
@@ -18,8 +21,14 @@ cut of the Pipelines tab (docs/mvp.md line 6.1a, below).
 | `src/data/` | The data layer. No components. `gateway.ts` (plain requests), `events.ts` (the kernel's events by cursor), `refusals.ts` (display text), `store.ts` (sign-in state) |
 | `src/data/chat/` | The chat controller. `model.ts` folds the kernel's events into each session's view and transcript, `store.ts` follows the event stream and sends the owner's messages and stops, `outbox.ts` holds the gateway's outbox and its changes, `lists.ts` groups the sessions into the chat list and the runs, `describe.ts` gives the words for states and reasons |
 | `src/data/open/` | Opening a chat. `picker.ts` turns the kernel's admitted manifests and enrolled accounts into the picker's choices, each unusable account with its reason; `store.ts` reads them, asks the gateway for a working copy, makes the `session.open`, and says which capabilities a chat's harness lacks |
+| `src/data/accounts/` | Accounts and usage. `store.ts` reads them; `add-key.ts` sends an API key the owner adds, once and outside the command path, and keeps it nowhere; `tries.ts` reads the gateway's record of keys added from a device; `signal.ts` says that there may be a new account |
 | `src/data/work/` | The Work tab's data layer: `types.ts` (the work-item service's interface), `service.ts` (its requests through the gateway), `store.ts` (the one Work controller), `stub.ts` (the service's stub, for tests and by-hand runs) |
 | `src/components/`, `src/pages/` | Screens. They read the stores and call their actions; they never call the gateway or open a stream themselves |
+| `src/components/chat/` | The parts of an open chat, ported from today's chat screen: its header and settings, the messages with their markdown and code blocks, the tool activity (`activity.ts` gathers neighbouring calls, `toolText.ts` words them), the approval card and the composer |
+| `src/components/accounts/` | The form that adds an API key, and the notice, over every screen, of a key added on another device |
+| `src/components/Page.tsx`, `src/components/MainNav.tsx` | What the screens share: the frame of every page but a chat (a phone's masthead and the heading), and the one navigation, a phone's tab bar and a wide window's rail |
+| `src/appearance.ts`, `src/pages/Settings.tsx` | Today's Appearance settings: theme, accent and font, kept on this device and set before the first render |
+| `src/components/AppShell.tsx`, `src/components/desktop/` | The frame round the signed-in screens: on a phone the tab bar, and from 768 px today's navigation rail, and the chat list beside a chat. The screen itself is the phone's, over the same controller, with its wide spacing in its own sheet; it stays mounted when the window crosses that width. The panels' code and styles load only in a wide window |
 | `src/styles/` | `tokens.css` (the design system, unchanged), `base.css` (the shell and sign-in), and one sheet per chat screen plus `chat-shared.css`, each loaded with its screen, and `work.css` with the Work screens |
 
 ## How the chats are read
@@ -35,10 +44,11 @@ cursor. Nothing is read from the start of the log for the list.
   (docs/app.md section 4.5): the gateway's index gives where each of its
   turns starts (`GET /api/sessions/ID/turns`), and the chat reads its events
   after the start of its last page of turns (`PAGE_TURNS`), on the session's
-  read (`GET /api/sessions/ID`). "Earlier messages" reads the page before,
-  whole turns, on a stream of its own that closes at the first event shown,
-  and puts it in front; the last one is read from the start of the log and
-  the transcript is then the fold from the start. A page the kernel no longer
+  read (`GET /api/sessions/ID`). Scrolling up to the top, or "Show earlier
+  messages" there, reads the page before, whole turns, on a stream of its own
+  that closes at the first event shown, and puts it in front; the last one is
+  read from the start of the log and the transcript is then the fold from the
+  start. A page the kernel no longer
   keeps says so. A chat with fewer turns, or whose turns or read cannot be
   had, is read from the start (`/api/events?after=start&session=ID`).
 - A stream that closes is opened again after the last cursor it folded, so
@@ -101,28 +111,30 @@ stream connection, an event newer than the listing winning.
   everything"). The hold and its commands' answers are shown in words, with
   "Complete the stop", "Stop again" and "Lift the hold" as they apply, and it
   lifts when the owner next writes.
-- The header's mode (Ask, Agent, Auto) is a control: choosing one sends one
-  `session.set_mode` with the policy revision of the mode shown, so a turn
-  that starts or ends does not refuse it, and the header shows the
-  kernel's mode, changing on its `session.mode_changed` event, not on the
-  tap. A closed or abandoned chat shows its mode as text.
-- "Close" in the header asks first, because closing discards work; "Close
-  the chat" then sends one `session.close` with the session's revision. The
-  chat shows "Closed" from the kernel's `session.closed` event, not from the
-  answer.
+- The header's "Settings" hold what the kernel lets the owner change in an
+  open chat. Choosing a mode (Ask, Agent, Auto) sends one `session.set_mode`
+  with the policy revision of the mode shown, so a turn that starts or ends
+  does not refuse it, and the header shows the kernel's mode, changing on
+  its `session.mode_changed` event, not on the tap. "Close chat"
+  asks first, because closing discards work; "Close the chat" then sends one
+  `session.close` with the session's revision, and the chat shows "Closed"
+  from the kernel's `session.closed` event, not from the answer. A closed or
+  abandoned chat has no settings; its mode stays in the header.
 - What the chat needs from the owner is shown in the chat, above the
   composer: the Needs-you list's own items for that session (an unknown
   outcome with Acknowledge, a recovery hold, a chat that could not be shown
   stopped with Retry and Abandon, and the rest), drawn by the same component
   from the same store. A waiting approval stays the approval card's.
 
-Devices (from the chat list's options, `/devices`) lists every device's
+Devices (from More, `/devices`) lists every device's
 login, live or expired, with this device marked. Another device is removed
 after the owner confirms (its login and notifications end; its agents keep
 running), and this device's login is renewed with the passphrase
 (`GET /api/devices`, `POST /api/devices/remove`, `POST /api/devices/renew`).
 
-Not here yet: a desktop shell.
+In a wide window the navigation and the chat list beside a chat fold and
+resize, and stay as left on this device (`localStorage`). Not here yet, from
+today's desktop: the resources panel and the status bar.
 
 ## Rules for porting a screen
 
@@ -270,7 +282,7 @@ The Xcode changes of step 4 (team, bundle ID) stay on your machine; do not
 commit them. `npx cap sync ios` writes `ios/App/App/capacitor.config.json`
 with your gateway's URL, which is git-ignored.
 
-## The Pipelines tab
+## Pipelines
 
 `src/pages/Pipelines.tsx` lists the background runs of services: the sessions
 the gateway marks `run` (the rule is in `apps/gateway/src/chats.rs`). Every

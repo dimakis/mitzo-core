@@ -103,7 +103,7 @@ beforeEach(() => {
 
 beforeAll(async () => {
   // Load the lazily loaded screens once, so no test waits on their first transform.
-  await Promise.all([import('./Pipelines'), import('./Run'), import('./Chats'), import('./Chat')]);
+  await Promise.all([import('./Pipelines'), import('./Run'), import('./Chats'), import('./Chat'), import('./More')]);
 });
 
 afterEach(() => {
@@ -161,11 +161,12 @@ function working() {
 
 describe('the Pipelines tab', () => {
   it('lists a service’s runs with their state, last activity and budget, and the chat list does not', async () => {
-    await open('/');
+    await open('/chats');
     expect(await screen.findByRole('link', { name: 'Open My chat' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Open Read request 12' })).toBeNull();
 
-    await userEvent.click(screen.getByRole('link', { name: 'Pipelines' }));
+    await userEvent.click(screen.getByRole('link', { name: 'More' }));
+    await userEvent.click(await screen.findByRole('link', { name: 'Pipelines' }));
     const runs = await screen.findByRole('region', { name: 'Runs' });
     const row = within(runs).getByRole('link', { name: 'Open Read request 12' });
     expect(row).toHaveTextContent('Idle');
@@ -292,6 +293,30 @@ describe('a run', () => {
     expect(window.location.pathname).toBe('/chats/4');
     await userEvent.click(screen.getByRole('link', { name: 'Back to chats' }));
     expect(await screen.findByRole('link', { name: 'Open Read request 12' })).toBeInTheDocument();
+  });
+
+  it('a run opened straight from another starts with its own scroll position and folds', async () => {
+    views = [maintenance(), maintenance({ session: '5', name: 'Other run' })];
+    const move = (path: string) =>
+      act(async () => {
+        window.history.pushState({}, '', path);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+        await settle();
+      });
+    await openRun(...working().log);
+    const s = script('5');
+    await move('/pipelines/5');
+    await events(
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', prompt(TURN_2, 'Check the index', SERVICE)),
+    );
+    // Both are read by now, so the page goes from one to the other in one step.
+    const other = (await screen.findByText('Check the index')).closest('.chat-messages');
+    expect(other).not.toBeNull();
+    await move('/pipelines/4');
+    const first = (await screen.findByText('Reading it now.')).closest('.chat-messages');
+    expect(first).not.toBe(other);
   });
 
   it('a chat is never shown as a run, though a service wrote in it first', async () => {

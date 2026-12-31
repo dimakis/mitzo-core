@@ -3,10 +3,17 @@
 // no timer of its own: it shows when the kernel will deny it, and goes away on
 // the event that answers it, from this device or another (docs/app.md 4.3).
 
+import { useEffect, useMemo, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useChat, actionKey, modeChanging } from '../../data/chat/store';
-import type { Mode, TranscriptItem } from '../../data/chat/model';
-import { asText } from './Transcript';
+import {
+  pendingApprovals,
+  type ChatSession,
+  type Mode,
+  type TranscriptItem,
+} from '../../data/chat/model';
 import { ActionOutcome } from './ActionOutcome';
+import { ApprovalRequestSummary } from './ApprovalRequestSummary';
 
 type OpRow = Extract<TranscriptItem, { kind: 'op' }>;
 
@@ -25,10 +32,27 @@ export function expiry(at: number, now: Date = new Date()): string {
 
 /** The harnesses' shell tools: a native call of one of these runs a shell command. */
 const SHELL_TOOLS = new Set(['Bash', 'shell', 'exec_command', 'local_shell']);
+/** And those that edit a file. */
+const EDIT_TOOLS = new Set(['Write', 'Edit', 'StrReplace', 'NotebookEdit', 'apply_patch']);
 
 /** Whether the card offers "Switch this chat to Auto" (docs/app.md section 4.3). */
 export function offersAuto(op: OpRow, mode: Mode): boolean {
   return mode === 'agent' && op.native && SHELL_TOOLS.has(op.tool);
+}
+
+/** What kind of tool asks, in the words and colours of today's card. */
+const TIERS = {
+  safe: 'Read only',
+  standard: 'File edit',
+  elevated: 'Shell Access',
+  unknown: 'External tool',
+};
+
+export function tierOf(op: OpRow): keyof typeof TIERS {
+  if (!op.effectful) return 'safe';
+  if (op.native && SHELL_TOOLS.has(op.tool)) return 'elevated';
+  if (op.native && EDIT_TOOLS.has(op.tool)) return 'standard';
+  return 'unknown';
 }
 
 export function ApprovalCard({
@@ -36,6 +60,7 @@ export function ApprovalCard({
   op,
   count,
   mode,
+  opened = false,
 }: {
   session: string;
   op: OpRow;
@@ -43,6 +68,8 @@ export function ApprovalCard({
   count: number;
   /** The chat's mode. */
   mode: Mode;
+  /** Opened from a link that names it: focused. */
+  opened?: boolean;
 }) {
   const key = actionKey.op(session, op.op);
   const modeKey = actionKey.modeCard(session);
@@ -53,11 +80,18 @@ export function ApprovalCard({
   // A change from the header or from here: one mode change at a time.
   const switching = useChat((s) => modeChanging(s, session));
   const sending = action?.state === 'sending';
-  const args = op.arguments === undefined ? undefined : asText(op.arguments);
+  const tier = tierOf(op);
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (opened) ref.current?.focus();
+  }, [opened]);
   return (
     <section
-      className={`perm-banner${op.effectful ? ' perm-banner--elevated' : ''}`}
+      ref={ref}
+      tabIndex={-1}
+      className={`perm-banner perm-banner--${tier}`}
       aria-label="Approval required"
+      aria-busy={sending}
     >
       <div className="perm-banner-heading">
         <span className="perm-banner-eyebrow">
@@ -67,13 +101,9 @@ export function ApprovalCard({
       </div>
       <div className="perm-banner-info">
         <h2 className="perm-banner-tool">{op.tool}</h2>
-        <span className={`perm-banner-tier${op.effectful ? ' perm-banner-tier--elevated' : ''}`}>
-          {op.effectful ? 'Changes things' : 'Read only'}
-        </span>
-        <details className="approval-request-details perm-banner-details" open>
-          <summary>Request details</summary>
-          <pre className="perm-banner-input">{args ?? '(arguments not shown to this reader)'}</pre>
-        </details>
+        <span className={`perm-banner-tier perm-banner-tier--${tier}`}>{TIERS[tier]}</span>
+        <ApprovalRequestSummary key={op.op} tool={op.tool} args={op.arguments} />
+        <p className="perm-banner-scope">Approve covers only the displayed request.</p>
       </div>
       <div className="perm-banner-actions">
         {sending && (
@@ -103,7 +133,7 @@ export function ApprovalCard({
             {/* A mode change: the kernel then revalidates this approval under Auto. */}
             <button
               type="button"
-              className="perm-banner-btn"
+              className="perm-banner-btn perm-banner-btn--auto"
               disabled={sending || switching}
               onClick={() => void setMode(session, 'auto', modeKey)}
             >
@@ -115,4 +145,23 @@ export function ApprovalCard({
       </div>
     </section>
   );
+}
+
+/** The card of a session's approvals: the one `?approval=` names, else the oldest. */
+export function PendingApproval({ session, mode }: { session: string; mode: Mode }) {
+  const chat: ChatSession | undefined = useChat(
+    (s) => s.transcripts[session]?.chats.sessions[session],
+  );
+  const approvals = useMemo(() => (chat ? pendingApprovals(chat) : []), [chat]);
+  const named = useSearchParams()[0].get('approval');
+  const op = approvals.find((a) => a.op === named) ?? approvals[0];
+  return op ? (
+    <ApprovalCard
+      session={session}
+      op={op}
+      count={approvals.length}
+      mode={mode}
+      opened={op.op === named}
+    />
+  ) : null;
 }

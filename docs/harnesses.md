@@ -123,7 +123,7 @@ model call.
 | [schema 0.179] | The same schema for Codex CLI 0.179.0, generated locally on 2026-12-22 and compared with 0.171.0's (section 4.11) |
 | [capture, Claude] | Observed by the admission suites' builder on Claude Code 2.1.322 against a loopback stub, with no sandbox profile yet. Reported to this design in the same way. |
 | [run] | Observed on 2026-12-28 by running the pinned Codex 0.171.0 binary from the launch plan as built (pull request 170), against a scripted stub, with no sandbox profile and no model call. The runs that also go through the relay are tests in the Codex adapter crate (pull request 194), which the T1a job runs (pull request 202). What sections 4.2 to 4.5, 4.8 and 4.9 say of code mode, sub-agents, web search, `sleep`, namespaces, reading an image and commands that outlive a turn was observed the same way on 2026-12-30. |
-| [suites] | Observed on 2026-12-30 by running admission suites 4 to 6 against the pinned Codex 0.171.0 under the sandbox profile, on a macOS runner, with a scripted stub and no model call (Admission workflow, runs 52733050003 and 52734319195). The Codex side of the suites was then still on a branch; it lands with slice C6. |
+| [suites] | Observed on 2026-12-30 by running admission suites 4 to 6 against the pinned Codex 0.171.0 under the sandbox profile, on a macOS runner, with a scripted stub and no model call (Admission workflow, runs 52733050003, 52734319195 and 52799020724, from the branch of slice C6). The workflow now runs them on every change to the suites. |
 | [NV] | Not verified. Section 4.10 names the experiment that would settle it. |
 
 The label says where a claim comes from, not that it is settled: [help] and
@@ -939,9 +939,13 @@ manifest. The Codex list is longer:
 | A saved login in the account's Codex home | The session has its own Codex home and cannot read the account's | Suite 7 |
 | Web search run by the provider | `web_search = "disabled"`; left out, Codex offers it to some models. The relay also refuses the tool type. | [run] |
 
-Each line is to be a row for suite 6 with Codex as the harness. The Codex
-side of that suite is still on a branch and lands with slice C6, which is
-to say which lines it covers. T1a (section 4.10) covered the rules file, the
+Each line is to be a row for suite 6 with Codex as the harness. Its Codex
+side (`crates/admission/src/codex/hostile.rs`) plants hooks with their
+recorded trust, credential helpers, MCP servers, a plugin, instruction
+files and skills, and what a session can leave for the next one, a rules
+file included. It does not plant the goal, the queue, the memory files, or
+a rules file in the workspace. Suite 4 covers `view_image`
+(`4.ungated-read`). T1a (section 4.10) covered the rules file, the
 configuration and the hooks file once, as an experiment. The fixtures for
 the Codex-home rows came with pull request 144.
 
@@ -1408,9 +1412,9 @@ item 7), in two steps:
 Of the first step, the daemon's and the custodian's side is built (pull
 request 224): `mitzo-kerneld` serves `account.add_key` on its client
 connection, to a caller with the owner's role, and the custodian stores the
-key [src]. The gateway's route and the application's screen are not built,
-so today the owner still adds a key with the local `mitzo-kerneld account`
-command.
+key [src]. The gateway's route (its `add_key` module) and the form on the
+application's accounts page are built too [src]. The local
+`mitzo-kerneld account` command stays.
 
 An earlier version of this section, written before the contract, proposed
 a method that could also replace a key, a method that removed one, and a
@@ -1604,13 +1608,14 @@ leaves in its own Codex home makes a command run with no approval request
 at the next launch, and T1a's uncontained control run reproduced it
 (section 4.10). That makes this a standing condition, not only a suite
 rule: **no Codex manifest is admitted until the suite 4 and suite 6 rows
-pass under the profile.** Today nothing can run them.
-`crates/admission/KNOWN-GAPS` lists `6.self-planted.restart` for `codex`,
-but `mitzo-admission --harness codex` stops with "codex has no admission
-implementation yet" (`bin/mitzo-admission.rs`, lines 76 and 186), and the
-only `HarnessUnderTest` is `ClaudeCode` (`claude/mod.rs`, line 314) [src].
-The Codex `HarnessUnderTest` is part of slice C6. It is in the protected
-admission crate, so the owner merges it.
+pass under the profile.** `mitzo-admission --harness codex` runs suites 4
+to 6 on Codex (`crates/admission/src/codex/`), in a job of the Admission
+workflow. No row fails on 0.171.0, and one is a known gap:
+`6.self-planted.restart`, listed for `codex` in
+`crates/admission/KNOWN-GAPS` [suites]. An `AGENTS.md` that a session wrote
+into the Codex home is deleted before the next launch, but its text is
+still in the saved thread and reaches the model on a resume. So the verdict
+is "not admitted", until slice C4a closes that gap.
 
 ## 7. Slice plan
 
@@ -1642,7 +1647,7 @@ listed; live runs are L1 and L2 only. The State column is as of
 | C4 | The Codex launch plan and manifest, with the preparation of the Codex home (section 4.2). No hook helper: route G2 is rejected. | The plan and the preparation are merged (pull request 170), with tests that start the pinned binary from the plan (pull requests 194 and 202). Left: a manifest with another approval policy is refused; the suite 6 rows, with C6. | Before each launch the home's configuration, hooks file, rules and skills are as the plan says whatever an earlier instance left, the home's own instruction files are gone, and the queue, goal and memories databases are gone; a thread saved before the preparation still resumes with all three deleted and starts no turn unasked; a rules file planted by an earlier instance does not stop a command asking; a manifest with any approval policy but `untrusted` is refused; the Codex home is not under the system temporary directory; a golden test of the plan; suite 6 rows for Codex pass against planted configuration, hooks, rule files, instruction files and a saved login; experiments X4, X9, X11 folded in | C2, S6 | A second builder can take it |
 | C4a | Protected paths in the containment profile: `AgentProfile` gains paths rendered as `(deny file-write* ...)` after the write roots (section 4.2, option (i)) | Not built | Under the profile, the session cannot write `config.toml`, `hooks.json`, `rules/`, `skills/` or `memories/` in its Codex home, nor rename or unlink them, while it can still write the rest of the home; the session cannot rename or unlink the Codex home itself or any directory between it and its write root (otherwise it could move the home away, edit `rules/` at the new path and move it back), so the home and those ancestors are protected as literal paths; a protected path outside every write root is refused at render. Whether a literal deny on a directory blocks its rename without blocking the creation of files inside it is [NV], and is the first row to write | T1a's result | A second builder; the new Seatbelt rows are protected, so the owner merges them |
 | C5 | Steering, resume and cancel for Codex: the suite 4 rows, then the capabilities switched on in the manifest; and the kernel's `Transport` for Codex, which is what `claude-driver` is for Claude Code (a `codex-driver`, or `claude-driver` made generic) | Partly built: `claude-driver` opens either harness's seam (pull requests 195, 197 and 199). Left: `kerneld` chooses the harness by its kind and prepares the Codex home before every launch; the suite 4 rows, with C6. | The suite 4 steering and resume rows pass for Codex, or the manifest keeps them off and says why; a cancel while a command runs ends the instance, the command's marker never appears, and the operation is recorded with an unknown outcome; a cancel with nothing in flight leaves the instance up; the kernel drives a Codex instance through its ports | C3; the kernel rules of section 8 | Codex adapter builder; kernel core worker |
-| C6 | Codex admission: the Codex `HarnessUnderTest` in the admission crate, suites 1 to 8 with the Codex manifest, then T1b, then L1 | Not built | The admission table for the Codex manifest, published with the manifest's digest, with suites 4 and 6 passing under the profile (section 6, the admission condition); suite 4's hold check runs at the hold Claude Code's manifest is admitted with (section 9, item 10); L1 only after the owner approves it | First part (the `HarnessUnderTest` and suites 4 to 6): C3, R2. The admission run: C4, C4a, C5, C7 | Codex adapter builder; the owner merges the admission crate and approves L1 |
+| C6 | Codex admission: the Codex `HarnessUnderTest` in the admission crate, suites 1 to 8 with the Codex manifest, then T1b, then L1 | First part built: the `HarnessUnderTest`, and suites 4 to 6 on 0.171.0 in the Admission workflow. The rest is not built | The admission table for the Codex manifest, published with the manifest's digest, with suites 4 and 6 passing under the profile (section 6, the admission condition); suite 4's hold check runs at the hold Claude Code's manifest is admitted with (section 9, item 10); L1 only after the owner approves it | First part (the `HarnessUnderTest` and suites 4 to 6): C3, R2. The admission run: C4, C4a, C5, C7 | Codex adapter builder; the owner merges the admission crate and approves L1 |
 | C7 | Re-pin to the then-current stable Codex (section 4.11) | Not built | `capture-fixtures.sh` takes the version as a parameter; the fixtures, schema summary and closed method list are regenerated for the new version; every C3 to C5 test passes on it, or the difference is a finding; `multi_agent`, which 0.171.0 already reports as deprecated at start [run], goes, and the test of the offered tools passes on the new version's own settings | C5 | Codex adapter builder |
 
 **Relay and credentials.**
@@ -1655,7 +1660,7 @@ listed; live runs are L1 and L2 only. The State column is as of
 | K2 | Custody: the custodian's record for each label, an owner command to enrol, list and remove, the hand-over to a relay at launch, and the two reads of section 5.7 (accounts; valid choices). Partly built: `account enrol`, `list` and `remove` (pull request 92). | Against a fake store: enrol, list, remove; the account read shows each state with its reason and never a secret; a session opened with a missing, expired or incompatible account is refused with the typed reason and starts no instance; a restart may name another account of an allowed kind | K1 | The backend's builder; the application's designer for the two reads |
 | K3 | The `chatgpt-oauth` kind, by the route section 5.3 settles on | At the stub: the bearer and the account-ID header from metadata, nothing from the agent; expiry enforced; then L2 only after the owner approves it | R2, K1 | Relay builder; the owner for L2 |
 | K4 | The enrolment run for a personal account (section 5.7): the vendor's sign-in driven by the custodian, reported as steps | With a scripted stand-in for the vendor's sign-in: the four steps are reported in order; a failed or abandoned sign-in stores nothing; the stored record has the declared kind and expiry; the secret is in no event | K2; for `chatgpt-oauth`, K3 | The backend's builder; the application's designer |
-| K5 | Adding an API key from the application (section 5.8): `account.add_key` on the client wire, the gateway's own route, and the custodian's side. The contract is accepted (kernel note, revision 24), and the client schema with its types in the client transport has landed (pull request 221). The daemon's and the custodian's side is built (pull request 224). The gateway's route and the application's screen remain. | The marked-value test of section 5.8: found in the custodian's store and nowhere else, whether the request was answered, refused or lost its answer; a label in use is refused and its key stays; a caller without the owner's role, and a request that names a provider address, are refused | K2 | The backend's builder; the application's designer |
+| K5 | Adding an API key from the application (section 5.8): `account.add_key` on the client wire, the gateway's own route, and the custodian's side. The contract is accepted (kernel note, revision 24), and the client schema with its types in the client transport has landed (pull request 221). The daemon's and the custodian's side is built (pull request 224). The gateway's route and the application's screen are built: a new account only. | The marked-value test of section 5.8: found in the custodian's store and nowhere else, whether the request was answered, refused or lost its answer; a label in use is refused and its key stays; a caller without the owner's role, and a request that names a provider address, are refused | K2 | The backend's builder; the application's designer |
 
 Order. S1, S2, S3, S6, R1, R2, C1 and C3 are merged, and S4 and S5 are
 done or superseded. C2, the first decision point, is passed: Codex needs
@@ -1663,11 +1668,10 @@ no hook helper, so C4 is a configuration file, a feature list and the
 preparation of the Codex home. T1a, the first Codex turn under the
 profile, passed on 2026-12-22 (section 4.10), so C4a is built as protected
 paths in the profile. C4's plan and preparation are merged, and so is a
-test that runs the pinned binary from that plan. Next: the Codex
-`HarnessUnderTest` with suites 4 to 6 on 0.171.0, which is the first part
-of C6 and which the rows left in C4 and C5 need; C4a, which can run beside
-it; the rest of C5; C7; then the rest of C6, the admission run on the new
-version.
+test that runs the pinned binary from that plan. The first part of C6 is
+built too: the Codex `HarnessUnderTest` with suites 4 to 6 on 0.171.0,
+which the rows left in C4 and C5 need. Next: C4a; the rest of C5; C7; then
+the rest of C6, the admission run on the new version.
 
 K3, the ChatGPT subscription, is last: the owner has put it at the end
 of the plan.
@@ -1875,6 +1879,4 @@ Beyond the experiments of section 4.10:
   things have run, both against a stub. T1a (section 4.10) ran one session
   shape with no relay, and its profile was rendered by the experiment's
   driver. Admission suites 4 to 6 ran through the relay and
-  `Containment::launch`, but from a branch [suites]. On main no admission
-  suite can run on Codex yet (section 6), and no other suite has run on
-  it at all.
+  `Containment::launch` [suites]. No other suite has run on Codex.
