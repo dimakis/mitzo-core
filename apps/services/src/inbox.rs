@@ -38,7 +38,7 @@ use mitzo_client_events::Name;
 use mitzo_client_transport::ids::{GeneralId, OpId, SessionId, TurnId};
 
 use crate::store::Store;
-use tables::{Only, Tables};
+use tables::Tables;
 
 /// The most bytes a row's text may have: the kernel's own limit on the
 /// content of one input. The kernel counts more than the text, so it may
@@ -246,9 +246,7 @@ impl Store {
         creator: &Name,
         group: &GeneralId,
     ) -> Result<Vec<Row>, String> {
-        let tables = Tables::read(self).await?;
-        let rows = tables.group(creator, group, Only::Undelivered).await?;
-        Ok(rows.into_iter().map(|(row, _)| row).collect())
+        Tables::read(self).await?.undelivered(creator, group).await
     }
 
     /// Cancels `creator`'s `key`, whether or not it has a row: from here on a
@@ -259,7 +257,7 @@ impl Store {
             Some(answer) => answer,
             None => {
                 let answer = match t.row(creator, key).await? {
-                    Some(row) => withdraw(&mut t, &row).await?,
+                    Some(row) => withdraw(&mut t, &row.id, &row.state).await?,
                     None => Withdrawn::Prevented,
                 };
                 t.set_cancelled(creator, key, answer).await?;
@@ -285,17 +283,16 @@ impl Store {
             _ => return Ok(Err(Refusal::UnknownGroup)),
         };
         let mut answers = Vec::new();
-        let rows = t.group(creator, group, Only::Generation(generation));
-        for (row, removed) in rows.await? {
-            let answer = match removed {
+        for member in t.members(creator, group, generation).await? {
+            let answer = match member.removed {
                 Some(answer) => answer,
                 None => {
-                    let answer = withdraw(&mut t, &row).await?;
-                    t.set_removed(&row.id, answer).await?;
+                    let answer = withdraw(&mut t, &member.id, &member.state).await?;
+                    t.set_removed(&member.id, answer).await?;
                     answer
                 }
             };
-            answers.push((row.given.key, answer));
+            answers.push((member.key, answer));
         }
         if generation == current {
             t.set_generation(creator, group, current + 1).await?;
@@ -331,13 +328,8 @@ async fn accept(
     if let Some(limit) = given.limit {
         // Rows of a removed generation count too: one that may have been
         // delivered is not settled by the removal.
-        let undelivered = t.group(creator, &given.group, Only::Undelivered);
-        let undelivered = undelivered
-            .await?
-            .iter()
-            .filter(|(row, _)| row.given.session == given.session)
-            .count();
-        if undelivered >= usize::try_from(limit).unwrap_or(usize::MAX) {
+        let undelivered = t.count_undelivered(creator, &given.group, given.session);
+        if undelivered.await? >= u64::from(limit) {
             return Ok(Err(Refusal::OverLimit));
         }
     }
@@ -352,12 +344,13 @@ async fn accept(
     Ok(Ok(row))
 }
 
-/// Withdraws `row`. One that waits is cancelled; any other stays as it is.
-async fn withdraw(t: &mut Tables, row: &Row) -> Result<Withdrawn, String> {
-    if row.state == State::Pending {
-        t.set_state(&row.id, &State::Cancelled).await?;
+/// Withdraws the row `id`, which is in `state`. One that waits is cancelled;
+/// any other stays as it is.
+async fn withdraw(t: &mut Tables, id: &str, state: &State) -> Result<Withdrawn, String> {
+    if *state == State::Pending {
+        t.set_state(id, &State::Cancelled).await?;
     }
-    Ok(row.state.withdrawn())
+    Ok(state.withdrawn())
 }
 
 #[cfg(test)]

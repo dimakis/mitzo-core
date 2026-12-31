@@ -25,9 +25,12 @@ const BEGIN: &str = "BEGIN; \
      SET LOCAL statement_timeout = '10s'; \
      LOCK TABLE services.inbox_rows IN SHARE ROW EXCLUSIVE MODE;";
 
-/// A row's columns, in the order [`decode`] reads them.
+/// The columns [`decode`] reads.
 const COLUMNS: &str = "id, key, group_name, generation, session, text, operation, may_steer, \
-     not_before, undelivered_limit, state, refusal, input_kind, input, removal_answer";
+     not_before, undelivered_limit, state, refusal, input_kind, input";
+
+/// What [`State::undelivered`] says, as a condition on a row.
+const UNDELIVERED: &str = "state IN ('pending', 'unanswered')";
 
 /// The tables in memory, for tests.
 #[derive(Debug, Default)]
@@ -53,13 +56,14 @@ pub(super) enum Tables {
     Memory(OwnedMutexGuard<MemoryInbox>),
 }
 
-/// Which rows of a group to read.
-#[derive(Debug, Clone, Copy)]
-pub(super) enum Only {
-    /// Those that [`State::undelivered`] says are, of every generation.
-    Undelivered,
-    /// Those of this generation.
-    Generation(u64),
+/// A row as the removal of its group needs it. Its text may be long, and is
+/// not read while the lock is held.
+pub(super) struct Member {
+    pub(super) id: String,
+    pub(super) key: GeneralId,
+    pub(super) state: State,
+    /// What was answered of it when its group was removed, if it was.
+    pub(super) removed: Option<Withdrawn>,
 }
 
 /// An answer as its column has it.
@@ -109,54 +113,62 @@ fn number(n: u64) -> Result<i64, String> {
     i64::try_from(n).map_err(|_| format!("{n} is out of range"))
 }
 
-/// A row as [`COLUMNS`] names it, and what was answered of it when its group
-/// was removed.
-fn decode(r: &tokio_postgres::Row) -> Result<(Row, Option<Withdrawn>), String> {
-    fn stored<T: std::str::FromStr<Err: std::fmt::Display>>(text: String) -> Result<T, String> {
-        text.parse().map_err(|e| format!("a stored value: {e}"))
-    }
-    let unsigned = |n: i64| u64::try_from(n).map_err(|e| format!("a stored number: {e}"));
-    let state = match r.get::<_, &str>(10) {
+fn unsigned(n: i64) -> Result<u64, String> {
+    u64::try_from(n).map_err(|e| format!("a stored number: {e}"))
+}
+
+fn stored<T: std::str::FromStr<Err: std::fmt::Display>>(text: &str) -> Result<T, String> {
+    text.parse().map_err(|e| format!("a stored value: {e}"))
+}
+
+/// The state that a row's four columns for it hold.
+fn decode_state(r: &tokio_postgres::Row) -> Result<State, String> {
+    Ok(match r.get::<_, &str>("state") {
         "pending" => State::Pending,
         "unanswered" => State::Unanswered,
-        "refused" => State::Refused(r.get(11)),
+        "refused" => State::Refused(r.get("refusal")),
         "cancelled" => State::Cancelled,
         "delivered" => State::Delivered(Input {
-            kind: match r.get::<_, &str>(12) {
+            kind: match r.get::<_, &str>("input_kind") {
                 "turn" => InputKind::Turn,
                 "steer" => InputKind::Steer,
                 other => return Err(format!("an unknown kind of input {other:?} is stored")),
             },
             id: r
-                .get::<_, Option<String>>(13)
+                .get::<_, Option<&str>>("input")
                 .map(stored::<TurnId>)
                 .transpose()?,
         }),
         other => return Err(format!("an unknown state {other:?} is stored")),
-    };
-    let row = Row {
-        id: r.get(0),
+    })
+}
+
+/// A row, from [`COLUMNS`].
+fn decode(r: &tokio_postgres::Row) -> Result<Row, String> {
+    Ok(Row {
+        id: r.get("id"),
         given: HandOver {
-            key: stored(r.get(1))?,
-            group: stored(r.get(2))?,
-            generation: unsigned(r.get(3))?,
-            session: stored::<SessionId>(r.get(4))?,
-            text: r.get(5),
+            key: stored(r.get("key"))?,
+            group: stored(r.get("group_name"))?,
+            generation: unsigned(r.get("generation"))?,
+            session: stored::<SessionId>(r.get("session"))?,
+            text: r.get("text"),
             operation: r
-                .get::<_, Option<String>>(6)
+                .get::<_, Option<&str>>("operation")
                 .map(stored::<OpId>)
                 .transpose()?,
-            may_steer: r.get(7),
-            not_before: r.get::<_, Option<i64>>(8).map(unsigned).transpose()?,
+            may_steer: r.get("may_steer"),
+            not_before: r
+                .get::<_, Option<i64>>("not_before")
+                .map(unsigned)
+                .transpose()?,
             limit: r
-                .get::<_, Option<i64>>(9)
+                .get::<_, Option<i64>>("undelivered_limit")
                 .map(|n| u32::try_from(n).map_err(|e| format!("a stored limit: {e}")))
                 .transpose()?,
         },
-        state,
-    };
-    let removed = r.get::<_, Option<&str>>(14).map(withdrawn).transpose()?;
-    Ok((row, removed))
+        state: decode_state(r)?,
+    })
 }
 
 /// Runs one statement that writes.
@@ -225,9 +237,7 @@ impl Tables {
                 )
                 .await
                 .map_err(|e| format!("read a group: {e}"))?
-                .map(|r| {
-                    u64::try_from(r.get::<_, i64>(0)).map_err(|e| format!("a stored number: {e}"))
-                })
+                .map(|r| unsigned(r.get(0)))
                 .transpose(),
             Tables::Memory(m) => Ok(m.groups.get(&pair(creator, group)).copied()),
         }
@@ -312,7 +322,7 @@ impl Tables {
                 c.query_opt(&sql, &[&creator.as_str(), &key.as_str()])
                     .await
                     .map_err(|e| format!("read a row: {e}"))?
-                    .map(|r| decode(&r).map(|(row, _)| row))
+                    .map(|r| decode(&r))
                     .transpose()
             }
             Tables::Memory(m) => Ok(m
@@ -323,47 +333,99 @@ impl Tables {
         }
     }
 
-    /// Some rows of `creator`'s `group`, in the order they came, each with
-    /// what was answered of it when the group was removed.
-    pub(super) async fn group(
+    /// The undelivered rows of `creator`'s `group`, of every generation, in
+    /// the order they came.
+    pub(super) async fn undelivered(
         &self,
         creator: &Name,
         group: &GeneralId,
-        only: Only,
-    ) -> Result<Vec<(Row, Option<Withdrawn>)>, String> {
+    ) -> Result<Vec<Row>, String> {
         match self {
             Tables::Postgres(c) => {
-                let (undelivered, generation) = match only {
-                    Only::Undelivered => (true, None),
-                    Only::Generation(g) => (false, Some(number(g)?)),
-                };
                 let sql = format!(
                     "SELECT {COLUMNS} FROM services.inbox_rows \
-                     WHERE creator = $1 AND group_name = $2 \
-                       AND (NOT $3 OR state IN ('pending', 'unanswered')) \
-                       AND ($4::bigint IS NULL OR generation = $4) \
-                     ORDER BY seq"
+                     WHERE creator = $1 AND group_name = $2 AND {UNDELIVERED} ORDER BY seq"
                 );
-                let creator = creator.as_str();
-                c.query(
-                    &sql,
-                    &[&creator, &group.as_str(), &undelivered, &generation],
+                c.query(&sql, &[&creator.as_str(), &group.as_str()])
+                    .await
+                    .map_err(|e| format!("read a group's undelivered rows: {e}"))?
+                    .iter()
+                    .map(decode)
+                    .collect()
+            }
+            Tables::Memory(m) => Ok(m
+                .of_group(creator, group)
+                .filter(|(_, row, _)| row.state.undelivered())
+                .map(|(_, row, _)| row.clone())
+                .collect()),
+        }
+    }
+
+    /// How many of those are for `session`.
+    pub(super) async fn count_undelivered(
+        &self,
+        creator: &Name,
+        group: &GeneralId,
+        session: SessionId,
+    ) -> Result<u64, String> {
+        match self {
+            Tables::Postgres(c) => {
+                let sql = format!(
+                    "SELECT count(*) FROM services.inbox_rows \
+                     WHERE creator = $1 AND group_name = $2 AND session = $3 AND {UNDELIVERED}"
+                );
+                let session = session.to_string();
+                let row = c
+                    .query_one(&sql, &[&creator.as_str(), &group.as_str(), &session])
+                    .await
+                    .map_err(|e| format!("count a group's undelivered rows: {e}"))?;
+                unsigned(row.get(0))
+            }
+            Tables::Memory(m) => Ok(m
+                .of_group(creator, group)
+                .filter(|(_, row, _)| row.given.session == session && row.state.undelivered())
+                .count() as u64),
+        }
+    }
+
+    /// The rows of one generation of `creator`'s `group`, in the order they
+    /// came, without what was handed over.
+    pub(super) async fn members(
+        &self,
+        creator: &Name,
+        group: &GeneralId,
+        generation: u64,
+    ) -> Result<Vec<Member>, String> {
+        match self {
+            Tables::Postgres(c) => c
+                .query(
+                    "SELECT id, key, state, refusal, input_kind, input, removal_answer \
+                     FROM services.inbox_rows \
+                     WHERE creator = $1 AND group_name = $2 AND generation = $3 ORDER BY seq",
+                    &[&creator.as_str(), &group.as_str(), &number(generation)?],
                 )
                 .await
                 .map_err(|e| format!("read a group's rows: {e}"))?
                 .iter()
-                .map(decode)
-                .collect()
-            }
-            Tables::Memory(m) => Ok(m
-                .rows
-                .iter()
-                .filter(|(by, row, _)| by == creator.as_str() && row.given.group == *group)
-                .filter(|(_, row, _)| match only {
-                    Only::Undelivered => row.state.undelivered(),
-                    Only::Generation(g) => row.given.generation == g,
+                .map(|r| {
+                    let removed = r.get::<_, Option<&str>>("removal_answer");
+                    Ok(Member {
+                        id: r.get("id"),
+                        key: stored(r.get("key"))?,
+                        state: decode_state(r)?,
+                        removed: removed.map(withdrawn).transpose()?,
+                    })
                 })
-                .map(|(_, row, removed)| (row.clone(), *removed))
+                .collect(),
+            Tables::Memory(m) => Ok(m
+                .of_group(creator, group)
+                .filter(|(_, row, _)| row.given.generation == generation)
+                .map(|(_, row, removed)| Member {
+                    id: row.id.clone(),
+                    key: row.given.key.clone(),
+                    state: row.state.clone(),
+                    removed: *removed,
+                })
                 .collect()),
         }
     }
@@ -445,6 +507,17 @@ impl Tables {
 }
 
 impl MemoryInbox {
+    /// The rows of `creator`'s `group`, in the order they came.
+    fn of_group(
+        &self,
+        creator: &Name,
+        group: &GeneralId,
+    ) -> impl Iterator<Item = &(String, Row, Option<Withdrawn>)> {
+        self.rows
+            .iter()
+            .filter(move |(by, row, _)| by == creator.as_str() && row.given.group == *group)
+    }
+
     fn held(&mut self, id: &str) -> Result<&mut (String, Row, Option<Withdrawn>), String> {
         self.rows
             .iter_mut()

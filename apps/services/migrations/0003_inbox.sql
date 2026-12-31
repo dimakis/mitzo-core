@@ -65,6 +65,12 @@ CREATE TABLE IF NOT EXISTS services.inbox_rows (
 CREATE INDEX IF NOT EXISTS inbox_rows_by_group
     ON services.inbox_rows (creator, group_name, seq);
 
+-- What a limit counts. Rows are kept after they end, so most of a group's
+-- rows are not in it.
+CREATE INDEX IF NOT EXISTS inbox_rows_undelivered
+    ON services.inbox_rows (creator, group_name, seq)
+    WHERE state IN ('pending', 'unanswered');
+
 -- inbox_cancels: each key that was cancelled, whether or not it has a row,
 -- and what was answered.
 --
