@@ -1,0 +1,45 @@
+format = 1
+id = "pol-r-push"
+row = "POL-R-push"
+title = "A push that creates or updates branches asks in Ask and Agent and is allowed in Auto"
+
+[[step]]
+action = "start"
+input = { mode = "ask", grant = { app = "write" } }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2", mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "start"
+input = { session = "s3", turn = "t3", mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic", "update refs/heads/next"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", session = "s2", push = ["create refs/heads/topic", "update refs/heads/next"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w3", session = "s3", push = ["create refs/heads/topic", "update refs/heads/next"] }
+expect = { reply = "held", sent = ["relay release w3 binding=same"] }
+
+[[step]]
+action = "observe.records"
+expect = { records = [
+  "op.awaiting_approval w1",
+  "op.awaiting_approval w2",
+  "op.dispatching w3",
+  "op.proposed w1 class=R-push repository=app refs=create:refs/heads/topic,update:refs/heads/next turn=t1",
+  "op.proposed w2 class=R-push repository=app refs=create:refs/heads/topic,update:refs/heads/next turn=t2",
+  "op.proposed w3 class=R-push repository=app refs=create:refs/heads/topic,update:refs/heads/next turn=t3",
+] }

@@ -383,8 +383,9 @@ fn content_limit_output_over_the_limit_cancels_the_turn_and_it_ends_limit() {
     assert_eq!(rig.session(s).state, SessionState::Open);
 }
 
-// Sections 3.10 and 3.12 (`turn.content`): tool calls, tool results, usage
-// and compaction count against the content limit too. Every content record
+// Sections 3.10 and 3.12 (`turn.content`): usage and compaction count
+// against the content limit too; from revision 24 tool calls and results
+// count against the tool limit instead (`call_size.rs`). Every content record
 // is counted at the size the reserve charges for it, so the limit also
 // bounds each record's overhead (CEN-2D0E09F43E38).
 
@@ -438,17 +439,6 @@ fn turn_with_room(room: u64) -> (Rig, SessionId, TurnId) {
     (rig, s, t)
 }
 
-fn tool_result(rig: &mut Rig, s: SessionId, call: &str, size: u64) {
-    rig.ev(
-        s,
-        HarnessEvent::ToolResult {
-            tool_call: call.into(),
-            is_error: false,
-            content: "r".repeat(size as usize),
-        },
-    );
-}
-
 fn cancelled_for_limit(rig: &Rig, t: TurnId) -> bool {
     matches!(
         rig.turn_state(t),
@@ -457,34 +447,6 @@ fn cancelled_for_limit(rig: &Rig, t: TurnId) -> bool {
             ..
         }
     )
-}
-
-#[test]
-fn content_limit_a_tool_result_over_the_limit_ends_the_turn_limit() {
-    let (mut rig, s, t) = turn_with_room(4_000);
-    rig.hook(s, "c1", "Bash");
-    let op = rig.op(s, "c1");
-    assert_eq!(rig.turn_state(t), TurnState::Running);
-    tool_result(&mut rig, s, "c1", 4_000);
-    // The result is recorded, and the turn is cancelled for the limit.
-    assert_eq!(rig.op_state(op), mitzo_kernel::op::OpState::Completed);
-    assert!(cancelled_for_limit(&rig, t));
-    rig.turn_result(s, t, true);
-    assert_eq!(
-        rig.turn_state(t),
-        TurnState::Ended {
-            reason: TurnEndReason::Limit
-        }
-    );
-}
-
-#[test]
-fn content_limit_a_tool_result_within_the_limit_does_not() {
-    let (mut rig, s, t) = turn_with_room(4_000);
-    rig.hook(s, "c1", "Bash");
-    tool_result(&mut rig, s, "c1", 1_000);
-    assert!(rig.kernel.state().turns[&t].content <= LIMIT);
-    assert_eq!(rig.turn_state(t), TurnState::Running);
 }
 
 #[test]
@@ -549,29 +511,6 @@ fn content_limit_usage_and_compaction_under_the_limit_are_recorded_and_counted()
             ContentKind::Compaction
         ]
     );
-}
-
-#[test]
-fn content_limit_a_tool_call_over_the_limit_is_cancelled_with_its_turn() {
-    let (mut rig, s, t) = turn_with_room(100);
-    rig.ev(
-        s,
-        HarnessEvent::Hook {
-            tool_call: "big".into(),
-            tool: mitzo_kernel::ids::ToolName::new("Bash"),
-            args: json!({"cmd": "z".repeat(200)}),
-        },
-    );
-    let op = rig.op(s, "big");
-    // Row 10 cancels the proposal in the cancel's step; policy never
-    // decides it, and the report is answered deny.
-    assert!(matches!(
-        rig.op_state(op),
-        mitzo_kernel::op::OpState::Cancelled { .. }
-    ));
-    assert!(cancelled_for_limit(&rig, t));
-    assert_eq!(rig.allows("big"), 0);
-    assert_eq!(rig.denies("big"), 1);
 }
 
 /// CEN-2D0E09F43E38 and CEN-578052E9A932: a stream of many empty and

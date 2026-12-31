@@ -73,6 +73,10 @@ fn credential() -> String {
 struct OneAccount(String);
 
 impl Custodian for OneAccount {
+    fn labels(&mut self) -> Result<BTreeSet<String>, StatusError> {
+        Ok(BTreeSet::from([ACCOUNT.to_owned()]))
+    }
+
     fn status(&mut self, label: &str) -> Result<Account, StatusError> {
         Ok(if label == ACCOUNT {
             Account::usable(KIND)
@@ -115,6 +119,9 @@ impl Backend for RelayBackend {
         quarantined: &[String],
     ) -> Result<LaunchParams, BackendError> {
         self.inner.reserve(s, i, quarantined)
+    }
+    fn largest_launch(&self) -> LaunchParams {
+        self.inner.largest_launch()
     }
     fn unreserve(&mut self, p: &LaunchParams) {
         self.inner.unreserve(p)
@@ -217,9 +224,11 @@ fn rig(budget: u64) -> Rig {
     let files = tempfile::tempdir().unwrap();
     let status = Arc::new(AtomicU16::new(200));
     let answer = Arc::clone(&status);
+    let secret = credential();
+    let quoted = secret.clone();
     let stub = StubUpstream::start(Arc::new(move |_| {
         let body = format!(
-            r#"{{"type":"error","error":{{"type":"authentication_error","message":"{REFUSAL_TEXT}"}}}}"#
+            r#"{{"type":"error","error":{{"type":"authentication_error","message":"{REFUSAL_TEXT} {quoted}"}}}}"#
         );
         StubResponse::json(answer.load(Ordering::SeqCst), body)
     }))
@@ -256,7 +265,6 @@ fn rig(budget: u64) -> Rig {
     let diag: DiagnosticSink = Arc::new(move |d| seen.lock().unwrap().push(d));
     let sink = Arc::new(HarnessSink::new(Arc::clone(&diag)));
     let launched = Launched::default();
-    let secret = credential();
     let (_, owner_secret) = Store::new(data.path()).add("owner").unwrap();
     let (bound, relays, value) = (Arc::clone(&sink), Arc::clone(&launched), secret.clone());
     let daemon = Daemon::start_unattached(
@@ -478,8 +486,14 @@ fn a_refused_sign_in_is_recorded_with_its_reason_and_reaches_the_owner() {
         r.status.store(status, Ordering::SeqCst);
         let input = r.turn();
         // The harness tries twice, then reports the turn failed.
-        assert_eq!(r.request().0, status);
-        assert_eq!(r.request().0, status);
+        for _ in 0..2 {
+            let (got, said) = r.request();
+            assert_eq!(got, status);
+            // The provider quoted the credential; the harness reads neither.
+            for hidden in [r.secret.as_str(), REFUSAL_TEXT] {
+                assert!(!said.contains(hidden), "{hidden} reached the harness");
+            }
+        }
         r.harness(HarnessEvent::InputCancelled { input });
         r.harness(HarnessEvent::TurnResult {
             input,

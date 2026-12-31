@@ -7,6 +7,8 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::wipe::Wiped;
+
 /// The error code of every refusal.
 pub const REFUSED: i64 = -32000;
 /// The error code for a line that is not JSON.
@@ -46,10 +48,11 @@ fn valid_id(v: &Value) -> bool {
     v.is_string() || v.is_number()
 }
 
-/// Reads a request from a line.
+/// Reads a request from a line. What is not a request is cleared: it may be
+/// a malformed one that carries a key.
 pub fn parse_request(line: &[u8]) -> Result<Request, BadRequest> {
-    let v: Value = serde_json::from_slice(line).map_err(|_| BadRequest::Parse)?;
-    let Value::Object(mut o) = v else {
+    let mut read = Wiped::new(serde_json::from_slice(line).map_err(|_| BadRequest::Parse)?);
+    let Value::Object(o) = &mut *read else {
         return Err(BadRequest::Invalid {
             id: Value::Null,
             why: "a request is a JSON object",
@@ -70,17 +73,20 @@ pub fn parse_request(line: &[u8]) -> Result<Request, BadRequest> {
     if o.get("jsonrpc") != Some(&json!("2.0")) {
         return Err(invalid("jsonrpc is \"2.0\""));
     }
-    let Some(Value::String(method)) = o.remove("method") else {
+    let Some(method) = o.get("method").and_then(Value::as_str).map(str::to_owned) else {
         return Err(invalid("method is a string"));
     };
-    let params = match o.remove("params") {
-        None => Value::Object(Map::new()),
-        Some(p @ Value::Object(_)) => p,
-        Some(_) => return Err(invalid("params is an object")),
-    };
-    if o.keys().any(|k| k != "jsonrpc" && k != "id") {
+    if o.get("params").is_some_and(|p| !p.is_object()) {
+        return Err(invalid("params is an object"));
+    }
+    if o.keys()
+        .any(|k| !matches!(k.as_str(), "jsonrpc" | "id" | "method" | "params"))
+    {
         return Err(invalid("a request has only jsonrpc, id, method and params"));
     }
+    let params = o
+        .remove("params")
+        .unwrap_or_else(|| Value::Object(Map::new()));
     Ok(Request { id, method, params })
 }
 

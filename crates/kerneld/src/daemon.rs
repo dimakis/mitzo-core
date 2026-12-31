@@ -34,6 +34,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mitzo_client_events::{Hub, HubConfig, ReadRules, SourceError};
+use mitzo_client_transport::account::{
+    AddKeyParams, AddKeyRefusal, AddKeyRefusalCode, AddKeyResult, Member,
+};
+use mitzo_client_transport::client::CLIENT_MAX_LINE;
 use mitzo_client_transport::ids::GeneralId;
 use mitzo_client_transport::provider::ProviderService;
 use mitzo_client_transport::state::{StateRequest, StateResult};
@@ -46,13 +50,16 @@ use mitzo_journal::{FailStop, FileStorage};
 use mitzo_kernel::admission::{Answer, Caller, Refusal};
 use mitzo_kernel::ids::{Position, ProviderName, SessionId};
 use mitzo_kernel::log::{DataDirLock, LockError};
-use mitzo_kernel::ports::{Backend, Custodian, RandomSource, StepObserver, Transport};
+use mitzo_kernel::ports::{
+    AccountState, Backend, Custodian, RandomSource, StepObserver, Transport,
+};
 use mitzo_kernel::record::{Record, Step};
+use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kernel::{Config, Kernel, Ports, StartError, StartReport};
 
 use crate::convert;
 use crate::credentials;
-use crate::custodian::AccountStore;
+use crate::custodian::{AccountStore, AddError, Enrolment};
 use crate::events::Mapper;
 use crate::providers::{Links, ProviderTransport, Providers};
 use crate::source::EventStore;
@@ -170,6 +177,9 @@ pub enum DaemonError {
     Socket(io::Error),
     /// The kernel's thread ended before it reported its start.
     KernelLost,
+    /// A channel to the clients cannot carry the largest event there can be
+    /// (sections 3.8 and 3.12).
+    Limits(String),
 }
 
 impl std::fmt::Display for DaemonError {
@@ -187,6 +197,7 @@ impl std::fmt::Display for DaemonError {
             Self::Thread(e) => write!(f, "thread: {e}"),
             Self::Socket(e) => write!(f, "socket: {e}"),
             Self::KernelLost => f.write_str("the kernel's thread ended during its start"),
+            Self::Limits(e) => write!(f, "limits: {e}"),
         }
     }
 }
@@ -336,6 +347,8 @@ struct KernelService {
     kernel: KernelHandle,
     store: Arc<EventStore>,
     creds: credentials::Store,
+    accounts: AccountStore,
+    clock: Clock,
     owner: GeneralId,
     issued: Issued,
     /// The providers `kerneld.json` names.
@@ -445,6 +458,83 @@ impl Service for KernelService {
         })
     }
 
+    /// `account.add_key` (section 4.3, `ENROL-key`). The store is written
+    /// here, on the connection's own thread, so the kernel never waits for
+    /// the disk; then the kernel refreshes its view of the label. The write
+    /// alone decides the answer. No diagnostic, here or in the kernel, holds
+    /// the value. One about the write names none of the params; once the key
+    /// is saved, the label names an account, and the kernel may say which
+    /// account it could not look up.
+    fn add_key(&self, params: AddKeyParams) -> Result<AddKeyResult, AddKeyRefusal> {
+        let AddKeyParams {
+            label,
+            kind,
+            models,
+            value,
+        } = params;
+        let enrolment = Enrolment {
+            kind: kind.as_str().to_owned(),
+            models: models.unwrap_or_default().into_iter().collect(),
+            expiry_ms: None,
+            value,
+        };
+        let written = self.accounts.add(&label, &enrolment, (self.clock)());
+        drop(enrolment);
+        let failed = |code, name, detail: String| {
+            (self.diag)(Diagnostic {
+                stage: "add_key",
+                code: name,
+                session: None,
+                step: None,
+                detail,
+            });
+            Err(AddKeyRefusal::bare(code))
+        };
+        match written {
+            Ok(()) => {}
+            Err(AddError::Label) => return Err(AddKeyRefusal::invalid(Some(Member::Label))),
+            Err(AddError::Kind) => return Err(AddKeyRefusal::invalid(Some(Member::Kind))),
+            Err(AddError::Value) => return Err(AddKeyRefusal::invalid(Some(Member::Value))),
+            Err(AddError::LabelInUse(None)) => {
+                return Err(AddKeyRefusal::bare(AddKeyRefusalCode::LabelInUse));
+            }
+            Err(AddError::LabelInUse(Some(e))) => {
+                return failed(
+                    AddKeyRefusalCode::LabelInUse,
+                    "unfinished_file_left",
+                    e.to_string(),
+                );
+            }
+            Err(AddError::NotSaved(e)) => {
+                return failed(
+                    AddKeyRefusalCode::StoreFailed,
+                    "store_failed",
+                    e.to_string(),
+                );
+            }
+            Err(AddError::Unknown(e)) => {
+                return failed(
+                    AddKeyRefusalCode::StoreUnknown,
+                    "store_unknown",
+                    e.to_string(),
+                );
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let drive: Drive = Box::new(move |k, _now| {
+            let usable = k.account_changed(&label)
+                && k.accounts()
+                    .get(&label)
+                    .is_some_and(|a| a.state == AccountState::Usable);
+            let _unheard = tx.send(usable);
+        });
+        // The key is saved whatever happens here. Without the kernel, or
+        // without the custodian's answer (which the kernel reports), it
+        // cannot be used yet, and that is what the answer says.
+        let ready = self.kernel.drive(drive).is_ok() && rx.recv().unwrap_or(false);
+        Ok(AddKeyResult { ready })
+    }
+
     fn providers(&self) -> Option<&dyn ProviderService> {
         Some(&self.providers)
     }
@@ -498,6 +588,34 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()>
         .map_err(DaemonError::Thread)
 }
 
+/// The largest event a client can be sent, in bytes: a call at the call
+/// limit, a result at the result bound, or a turn's input at the content
+/// limit, each with the rest of its record and the event's own members. An
+/// event holds these as the log does, so they are the same size in both.
+pub fn largest_event(cfg: &ReserveConfig) -> u64 {
+    cfg.call_limit
+        .max(cfg.result_bound)
+        .max(cfg.content_limit)
+        .saturating_add(2 * cfg.record_bound)
+}
+
+/// Sections 3.8 and 3.12 (revision 24): a page, a delivery and a
+/// subscriber's buffer each hold the largest event, and a client reads a
+/// line that holds a page.
+fn channels_carry(cfg: &ReserveConfig, hub: &HubConfig) -> Result<(), String> {
+    let largest = largest_event(cfg);
+    hub.carries(largest)?;
+    // An invoke to a provider is one call, and so smaller than a page.
+    let line = (hub.max_page_bytes as u64).saturating_add(cfg.record_bound);
+    if line > CLIENT_MAX_LINE as u64 {
+        return Err(format!(
+            "a page may be {} bytes, and a client reads lines of {CLIENT_MAX_LINE}",
+            hub.max_page_bytes
+        ));
+    }
+    Ok(())
+}
+
 impl Daemon {
     /// Starts the kernel (steps R0 to R5a), rebuilds its events from the
     /// log, then binds the socket. Nothing is admitted before the start is
@@ -521,6 +639,7 @@ impl Daemon {
     }
 
     fn prepare(opts: &Options) -> Result<(), DaemonError> {
+        channels_carry(&opts.kernel.reserve, &opts.hub).map_err(DaemonError::Limits)?;
         private_dir(&opts.data_dir)?;
         private_dir(&opts.data_dir.join(JOURNAL))
     }
@@ -559,6 +678,19 @@ impl Daemon {
                 "the configured owner is not a wire identifier".into(),
             ))
         })?;
+        // A crash can have left a credential in an unfinished file. The
+        // accounts work with it there, so a failure is only reported; the
+        // next write or start tries again.
+        let accounts = AccountStore::new(&opts.data_dir);
+        if let Err(e) = accounts.clean() {
+            diag(Diagnostic {
+                stage: "accounts",
+                code: "unfinished_file_kept",
+                session: None,
+                step: None,
+                detail: e.to_string(),
+            });
+        }
         let issued: Issued = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let links = Links::default();
@@ -566,6 +698,8 @@ impl Daemon {
             kernel: kernel.clone(),
             store: Arc::clone(&store),
             creds: credentials::Store::new(&opts.data_dir),
+            accounts: accounts.clone(),
+            clock: opts.clock.clone(),
             owner,
             issued: Arc::clone(&issued),
             configured: opts.kernel.providers.clone(),
@@ -706,7 +840,6 @@ impl Daemon {
         // the Mac refreshes the kernel's view of that label.
         {
             let stop = Arc::clone(&stop);
-            let accounts = AccountStore::new(&opts.data_dir);
             let (poll, diag, kernel) = (opts.credential_poll, Arc::clone(&diag), kernel.clone());
             threads.push(spawn("kerneld-accounts", move || {
                 watch_accounts(&accounts, &kernel, &stop, poll, &diag);

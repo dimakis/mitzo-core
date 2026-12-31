@@ -18,7 +18,7 @@ use crate::ids::{
     SessionRevision, TurnId,
 };
 use crate::op::TurnState;
-use crate::ports::{AccountState, Capabilities};
+use crate::ports::{AccountState, Added, Capabilities};
 use crate::record::{Mode, Setter, StartKind, UnavailableReason, UpstreamReason};
 pub use crate::serve::Source as PowerSource;
 use crate::state::SessionState;
@@ -190,6 +190,18 @@ pub struct AccountView {
     pub expiry: Option<u64>,
     /// Whether it renews itself: never, in version 1.
     pub renews: bool,
+    /// When and by which way it was added, if that was kept.
+    pub added: Option<Added>,
+}
+
+/// The accounts read's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountsView {
+    /// Every label the kernel knows of.
+    pub accounts: Vec<AccountView>,
+    /// Whether the custodian answered for all of them. False: some of what
+    /// is shown may be old, and an account may be missing.
+    pub refreshed: bool,
 }
 
 /// One admitted launch manifest. Owner only.

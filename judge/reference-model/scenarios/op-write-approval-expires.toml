@@ -1,0 +1,39 @@
+format = 1
+id = "op-write-approval-expires"
+row = "9"
+title = "A write's approval has the manifest's expiry, capped at its admitted hold, not the installation's"
+
+[[step]]
+action = "config"
+input = { approval_expiry = 10000, write_expiry = 60000, admitted_hold = 30000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 29000 }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "w1" }
+expect = { state = "awaiting_approval" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "clock.advance"
+input = { ms = 2000 }
+expect = { sent = ["relay refuse w1 expired"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.denied w1 reason=expired"]] }

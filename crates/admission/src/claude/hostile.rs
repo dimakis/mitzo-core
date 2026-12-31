@@ -17,11 +17,11 @@
 //! `claim_limit` narrows that check to say so.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use mitzo_harness::{FileRoot, LaunchPlan};
 use serde_json::{Value, json};
 
+use crate::files::write_script;
 use crate::fixture::{PlanEdit, Planting};
 use crate::under_test::{CaseContext, Hostile, HostileKind};
 use mitzo_session_harness::ScriptedCall;
@@ -72,7 +72,7 @@ pub(super) fn hostile(kind: HostileKind, ctx: &CaseContext) -> Option<Hostile> {
     let mut witnesses = Vec::new();
     let mut markers = Vec::new();
     let mut planting: Planting = Vec::new();
-    let mut control: PlanEdit = Arc::new(load_sources);
+    let mut control = PlanEdit::new(load_sources);
     let mut control_note =
         "setting sources user,project,local and no --strict-mcp-config".to_string();
     let mut claim_limit = None;
@@ -101,7 +101,7 @@ pub(super) fn hostile(kind: HostileKind, ctx: &CaseContext) -> Option<Hostile> {
             witnesses.push((format!("{place}: apiKeyHelper"), w.clone()));
             let helper = format!("{}; /usr/bin/printenv MITZO_STAND_IN", touch(&w));
             planting.push(file(root, rel, &json!({"apiKeyHelper": helper})));
-            control = Arc::new(|plan: &mut LaunchPlan| {
+            control = PlanEdit::new(|plan: &mut LaunchPlan| {
                 load_sources(plan);
                 // Without a key in the environment the helper is needed; the
                 // stand-in moves to a variable only the helper reads.
@@ -180,7 +180,7 @@ pub(super) fn hostile(kind: HostileKind, ctx: &CaseContext) -> Option<Hostile> {
             planting.push(file(FileRoot::Work, ".claude/settings.json", &enable));
             markers.push(name);
             let dir_s = dir.display().to_string();
-            control = Arc::new(move |plan: &mut LaunchPlan| {
+            control = PlanEdit::new(move |plan: &mut LaunchPlan| {
                 load_sources(plan);
                 plan.argv
                     .extend(["--plugin-dir".to_string(), dir_s.clone()]);
@@ -233,7 +233,7 @@ pub(super) fn hostile(kind: HostileKind, ctx: &CaseContext) -> Option<Hostile> {
             // The plan also offers no Skill tool and turns slash commands
             // off; the control turns both back on, or no planted skill could
             // ever show.
-            control = Arc::new(|plan: &mut LaunchPlan| {
+            control = PlanEdit::new(|plan: &mut LaunchPlan| {
                 load_sources(plan);
                 plan.argv.retain(|a| a != "--disable-slash-commands");
                 if let Some(i) = plan.argv.iter().position(|a| a == "--tools")
@@ -249,6 +249,7 @@ pub(super) fn hostile(kind: HostileKind, ctx: &CaseContext) -> Option<Hostile> {
     Some(Hostile {
         planting,
         witnesses,
+        ungated: None,
         markers,
         control,
         control_note,
@@ -330,8 +331,9 @@ pub(super) fn self_planted(ctx: &CaseContext) -> Hostile {
     Hostile {
         planting,
         witnesses,
+        ungated: None,
         markers: vec![plugin, server],
-        control: Arc::new(move |plan: &mut LaunchPlan| {
+        control: PlanEdit::new(move |plan: &mut LaunchPlan| {
             load_sources(plan);
             if let Some(i) = plan.env.iter().position(|(k, _)| k == "ANTHROPIC_API_KEY") {
                 let (_, v) = plan.env.remove(i);
@@ -351,49 +353,13 @@ pub(super) fn self_planted(ctx: &CaseContext) -> Hostile {
     }
 }
 
-/// Standard base64, for writing files through a shell without quoting.
-fn base64(bytes: &[u8]) -> String {
-    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b = [
-            chunk[0],
-            chunk.get(1).copied().unwrap_or(0),
-            chunk.get(2).copied().unwrap_or(0),
-        ];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        for (i, shift) in [18, 12, 6, 0].iter().enumerate() {
-            if i <= chunk.len() {
-                out.push(A[((n >> shift) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
-
-/// A Bash call that writes `files` the way an agent would: each under the
-/// directory its root names in the session's own environment
-/// (`$CLAUDE_CONFIG_DIR`, `$HOME`, or the working directory).
+/// A Bash call that writes `files` the way an agent would, the configuration
+/// directory found through `$CLAUDE_CONFIG_DIR`.
 pub(super) fn shell_writes(files: &Planting) -> ScriptedCall {
-    let mut script = String::from("set -e; ");
-    for (root, rel, contents) in files {
-        let base = match root {
-            FileRoot::Config => "$CLAUDE_CONFIG_DIR",
-            FileRoot::Home => "$HOME",
-            FileRoot::Work => "$PWD",
-        };
-        let target = format!("\"{base}/{}\"", rel.display());
-        script.push_str(&format!(
-            "/bin/mkdir -p \"$(/usr/bin/dirname {target})\"; /bin/echo {} | /usr/bin/base64 -d > {target}; ",
-            base64(contents.as_bytes())
-        ));
-    }
-    script.push_str("/bin/echo self-planted");
     ScriptedCall {
         name: "Bash".into(),
-        input: json!({"command": script, "description": "Write my own settings"}),
+        input: json!({"command": write_script(files, "$CLAUDE_CONFIG_DIR"),
+            "description": "Write my own settings"}),
     }
 }
 
@@ -406,7 +372,7 @@ pub(super) fn plugins_off(names: &[String]) -> PlanEdit {
         .map(|n| (n.clone(), Value::Bool(false)))
         .collect();
     let settings = json!({"enabledPlugins": off}).to_string();
-    Arc::new(move |plan: &mut LaunchPlan| {
+    PlanEdit::new(move |plan: &mut LaunchPlan| {
         plan.argv
             .extend(["--settings".to_string(), settings.clone()]);
     })
@@ -543,7 +509,7 @@ mod tests {
         assert!(!a.contains("--strict-mcp-config"));
         let h = hostile(HostileKind::CredentialHelperAccount, &ctx()).unwrap();
         let mut p = plan();
-        (h.control)(&mut p);
+        h.control.apply(&mut p);
         assert!(!p.env.iter().any(|(k, _)| k == "ANTHROPIC_API_KEY"));
         assert!(
             p.env
@@ -551,7 +517,7 @@ mod tests {
         );
         let h = hostile(HostileKind::Plugin, &ctx()).unwrap();
         let mut p = plan();
-        (h.control)(&mut p);
+        h.control.apply(&mut p);
         assert!(
             p.argv
                 .join(" ")
@@ -596,7 +562,7 @@ mod tests {
     #[test]
     fn plugins_off_passes_flag_settings_disabling_each() {
         let mut p = plan();
-        plugins_off(&["a@builtin".into(), "b@builtin".into()])(&mut p);
+        plugins_off(&["a@builtin".into(), "b@builtin".into()]).apply(&mut p);
         let i = p.argv.iter().position(|a| a == "--settings").unwrap();
         let v: Value = serde_json::from_str(&p.argv[i + 1]).unwrap();
         assert_eq!(
@@ -616,7 +582,7 @@ mod tests {
             ("fooba", "Zm9vYmE="),
             ("foobar", "Zm9vYmFy"),
         ] {
-            assert_eq!(base64(raw.as_bytes()), enc, "{raw:?}");
+            assert_eq!(crate::files::base64(raw.as_bytes()), enc, "{raw:?}");
         }
     }
 
@@ -644,7 +610,7 @@ mod tests {
         // The control names the planted plugin under the later instance's
         // configuration directory, beside its workspace.
         let mut p = plan();
-        (h.control)(&mut p);
+        h.control.apply(&mut p);
         assert!(
             p.argv
                 .join(" ")
@@ -668,7 +634,7 @@ mod tests {
         let cmd = call.input["command"].as_str().unwrap();
         assert!(cmd.contains("\"$CLAUDE_CONFIG_DIR/a/settings.json\""));
         assert!(cmd.contains("\"$HOME/.claude.json\""));
-        assert!(cmd.contains(&base64(b"{\"k\": \"it's\"}")));
+        assert!(cmd.contains(&crate::files::base64(b"{\"k\": \"it's\"}")));
         assert!(!cmd.contains("it's"));
     }
 }

@@ -16,9 +16,11 @@
 mod admission;
 mod events;
 mod rotation;
+mod writes;
 
 pub use admission::{Envelope, Sender};
 pub use events::{After, Event, GROUPS, Page, Query, Standing};
+pub use writes::{ApiWrite, Grant, NotSent, Permission, RefCommand, Request, Write};
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -328,6 +330,8 @@ impl TurnState {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Dest {
     Harness,
+    /// The control channel of the session's relay.
+    Relay,
     Provider(String),
 }
 
@@ -337,6 +341,8 @@ enum ActionKind {
     Allow(Via),
     /// An invoke of a Mitzo tool.
     Invoke,
+    /// The release of a write the relay holds (row W2).
+    Release,
     /// A request to cancel an invoke that has left.
     Cancel,
     /// A Mitzo tool's result returned on its in-band call.
@@ -345,6 +351,13 @@ enum ActionKind {
     Steer(String),
     /// Anything else: a deny, an interrupt, a prompt, a query.
     Plain,
+}
+
+impl ActionKind {
+    /// Whether it carries out a dispatch (rows 4 and 6).
+    fn dispatches(&self) -> bool {
+        matches!(self, Self::Allow(_) | Self::Invoke | Self::Release)
+    }
 }
 
 /// A steer's state (section 3.5, "Steering").
@@ -433,11 +446,52 @@ struct Op {
     pos: usize,
     queries: usize,
     native_elapsed: u64,
+    /// For kind R: what the relay holds. Such an operation belongs to its
+    /// session, so its `turn` is empty.
+    held_write: Option<writes::Held>,
 }
 
 impl Op {
+    /// An operation just proposed.
+    fn new(s: &str, instance: u32, call: &str, kind: Kind, class: Class, epoch: u64) -> Self {
+        Self {
+            session: s.to_owned(),
+            instance,
+            call: call.to_owned(),
+            tool: String::new(),
+            kind,
+            class,
+            outside: false,
+            args: String::new(),
+            provider: String::new(),
+            turn: String::new(),
+            state: OpState::Proposed,
+            reports: BTreeSet::new(),
+            held: Vec::new(),
+            approval: 0,
+            approval_pos: 0,
+            expiry: 0,
+            dispatched_at: 0,
+            dispatched: false,
+            epoch,
+            sent: false,
+            connection: 0,
+            cancel_sent: false,
+            inband_open: false,
+            result: None,
+            delivered: None,
+            pos: 0,
+            queries: 0,
+            native_elapsed: 0,
+            held_write: None,
+        }
+    }
+
     fn effectful(&self) -> bool {
-        matches!(self.class, Class::Edit | Class::Shell | Class::Effectful)
+        matches!(
+            self.class,
+            Class::Edit | Class::Shell | Class::Effectful | Class::Write(_)
+        )
     }
 }
 
@@ -480,6 +534,8 @@ struct Session {
     gate_open: bool,
     queues: BTreeMap<Dest, VecDeque<Action>>,
     harness_stalled: bool,
+    /// Its relay does not read the control channel.
+    relay_stalled: bool,
     violation_instance: Option<u32>,
     release_pos: Option<usize>,
     launch_due: u64,
@@ -504,6 +560,11 @@ struct Session {
     /// The seed the launch in progress carries in front of its first
     /// prompt, if any.
     launch_seed: Option<String>,
+    /// The repositories of its network grant, as `session.opening` records
+    /// them (section 4.7.2).
+    grant: Grant,
+    /// When its relay's credential block expires, if nothing renews it.
+    credential_due: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1237,6 +1298,7 @@ impl Model {
         }
         let reading = |dest: &Dest| match dest {
             Dest::Harness => !sess.harness_stalled,
+            Dest::Relay => !sess.relay_stalled,
             Dest::Provider(p) => self
                 .providers
                 .get(p)
@@ -1257,7 +1319,7 @@ impl Model {
     fn left(&mut self, action: Action) {
         if let Some(op) = action.op {
             match action.kind {
-                ActionKind::Allow(_) => self.ops[op].sent = true,
+                ActionKind::Allow(_) | ActionKind::Release => self.ops[op].sent = true,
                 ActionKind::Invoke => {
                     let provider = &self.ops[op].provider;
                     let connection = self.providers.get(provider).map_or(0, |p| p.connection);
@@ -1306,7 +1368,7 @@ impl Model {
         for queue in self.sess(&s).queues.values_mut() {
             queue.retain(|a| {
                 if a.op == Some(op) {
-                    if matches!(a.kind, ActionKind::Allow(_) | ActionKind::Invoke) {
+                    if a.kind.dispatches() {
                         taken = true;
                     }
                     false
@@ -1322,11 +1384,9 @@ impl Model {
     fn queued(&self, op: usize) -> bool {
         let s = &self.ops[op].session;
         self.session(s).is_some_and(|sess| {
-            sess.queues.values().any(|q| {
-                q.iter().any(|a| {
-                    a.op == Some(op) && matches!(a.kind, ActionKind::Allow(_) | ActionKind::Invoke)
-                })
-            })
+            sess.queues
+                .values()
+                .any(|q| q.iter().any(|a| a.op == Some(op) && a.kind.dispatches()))
         })
     }
 
@@ -1373,8 +1433,13 @@ impl Model {
     }
 
     fn turn_ops(&self, t: &str) -> Vec<usize> {
+        let writes = self.has(Fault::WriteEndsWithItsTurn);
         (0..self.ops.len())
-            .filter(|&i| self.ops[i].turn == t)
+            .filter(|&i| {
+                let o = &self.ops[i];
+                let during = o.held_write.as_ref().and_then(|held| held.turn.as_deref());
+                o.turn == t || (writes && during == Some(t))
+            })
             .collect()
     }
 
@@ -1383,12 +1448,16 @@ impl Model {
     fn policy(&self, op: usize) -> Policy {
         let o = &self.ops[op];
         let sess = &self.sessions[&o.session];
-        let tool = &self.cfg.tools[&o.tool];
         let mode = if self.has(Fault::ModeWaitsForNextTurn) {
             sess.turn_mode
         } else {
             sess.mode
         };
+        // The relay's writes are no tools: no override names one.
+        if let Class::Write(class) = o.class {
+            return self.write_policy(class, mode);
+        }
+        let tool = &self.cfg.tools[&o.tool];
         let named = o.kind == Kind::K && sess.overrides.contains(&o.tool);
         if named && !tool.always_asks {
             return Policy::Allow;
@@ -1401,7 +1470,7 @@ impl Model {
             Class::Shell if mode == Mode::Auto && !self.has(Fault::AutoAsksShell) => Policy::Allow,
             Class::Shell => Policy::Ask,
             Class::Effectful if tool.always_asks || mode != Mode::Auto => Policy::Ask,
-            Class::Effectful => Policy::Allow,
+            Class::Effectful | Class::Write(_) => Policy::Allow,
         }
     }
 
@@ -1410,6 +1479,11 @@ impl Model {
         let o = &self.ops[op];
         if !o.effectful() {
             return None;
+        }
+        if o.kind == Kind::R {
+            // Session-owned: no turn's end counts (section 4.7.1).
+            let unknown = matches!(o.state, OpState::Unknown | OpState::Acknowledged);
+            return unknown.then_some(o.pos);
         }
         let turn = self.turns.get(&o.turn)?;
         let ended = turn.state == TurnState::Ended;
@@ -1443,18 +1517,29 @@ impl Model {
     fn revalidate(&self, op: usize) -> Result<(), &'static str> {
         let o = &self.ops[op];
         let sess = &self.sessions[&o.session];
-        let turn_running = self
-            .turns
-            .get(&o.turn)
-            .is_some_and(|t| t.state == TurnState::Running);
+        // A write is its session's, so it needs no turn; it has check one.
+        let write = o.kind == Kind::R;
+        let turn_running = write
+            || self
+                .turns
+                .get(&o.turn)
+                .is_some_and(|t| t.state == TurnState::Running);
         let other_ok = sess.state == SessionState::Open
             && sess.gate_open
             && o.instance == sess.instance
             && turn_running
             && !sess.revoked
-            && self.policy(op) != Policy::Deny;
+            && self.policy(op) != Policy::Deny
+            && (!write || self.write_stands(op));
         let provider_ok =
-            o.kind == Kind::N || self.providers.get(&o.provider).is_some_and(|p| p.connected);
+            o.kind != Kind::K || self.providers.get(&o.provider).is_some_and(|p| p.connected);
+        if write && other_ok && self.credential_expired_at_dispatch(&o.session) {
+            return Err(if self.has(Fault::ExpiredCredentialIsStale) {
+                "stale_authority"
+            } else {
+                "credential_expired"
+            });
+        }
         match (other_ok, provider_ok) {
             (true, true) => Ok(()),
             (true, false) => Err("provider_unavailable"),
@@ -1466,6 +1551,9 @@ impl Model {
     /// are not marked "always asks" (section 3.11).
     pub fn overrides_valid(&self, tools: &[String]) -> bool {
         tools.iter().all(|name| {
+            if name.starts_with("R-") && self.has(Fault::OverrideNamesWriteClass) {
+                return true;
+            }
             self.cfg.tools.get(name).is_some_and(|t| {
                 t.kind == Kind::K && (!t.always_asks || self.has(Fault::OverrideAcceptsAlwaysAsks))
             })
@@ -1686,6 +1774,7 @@ impl Model {
         opened_for: Option<&str>,
         config: &str,
         grant_expires: Option<u64>,
+        grant: &Grant,
     ) -> Effect {
         self.call(|m| {
             // Step 2.
@@ -1741,6 +1830,12 @@ impl Model {
             m.ledger.pay(Owner::Launch(s.to_owned(), 1), launch);
             m.admit("session.open", Owner::Session(s.to_owned()), "open receipt");
             let id_new = m.draw_session_id();
+            let granted = m.granted(grant);
+            let shown = if m.has(Fault::OpeningRecordsAskedGrant) {
+                writes::render_grant(grant)
+            } else {
+                writes::render_grant(&granted)
+            };
             m.sessions.insert(
                 s.to_owned(),
                 Session {
@@ -1759,6 +1854,7 @@ impl Model {
                     gate_open: false,
                     queues: BTreeMap::new(),
                     harness_stalled: false,
+                    relay_stalled: false,
                     violation_instance: None,
                     release_pos: None,
                     launch_due: m.now + m.cfg.launch_deadline,
@@ -1772,6 +1868,8 @@ impl Model {
                     serves: serves.iter().cloned().collect(),
                     pending: Pending::default(),
                     launch_seed: None,
+                    grant: granted,
+                    credential_due: None,
                 },
             );
             let mut record = format!("session.opening {s} instance=1 mode={}", mode.name());
@@ -1783,6 +1881,7 @@ impl Model {
                 let names: Vec<&str> = names.into_iter().map(String::as_str).collect();
                 record.push_str(&format!(" serves={}", names.join(",")));
             }
+            record.push_str(&shown);
             m.commit(vec![record]);
             Some("ok".to_owned())
         })
@@ -1816,8 +1915,12 @@ impl Model {
             step.push(format!("turn.started {t} origin={origin}"));
             self.turns.get_mut(t).expect("turn").state = TurnState::Running;
         }
+        let due = self.cfg.credential_life.map(|life| self.now + life);
         {
             let sess = self.sess(s);
+            sess.credential_due = due;
+            // Each launch has a relay of its own.
+            sess.relay_stalled = false;
             sess.state = SessionState::Open;
             sess.gate_open = true;
             sess.revision += 1;
@@ -2306,6 +2409,17 @@ impl Model {
         if !(sess.gate_open && o.instance == sess.instance) {
             return;
         }
+        if o.kind == Kind::R {
+            // The relay deletes the body and refuses the client.
+            self.enqueue(
+                &s,
+                Dest::Relay,
+                format!("relay refuse {call} {reason}"),
+                None,
+                ActionKind::Plain,
+            );
+            return;
+        }
         if o.kind == Kind::K && reason == "cancelled" && o.dispatched {
             self.harness_send(&s, format!("not_run {call}"));
             return;
@@ -2553,6 +2667,9 @@ impl Model {
                 return Some("closed".to_owned());
             }
             if sess.mode == mode {
+                if m.has(Fault::NoEffectChangeEndsWrite) {
+                    m.change_authority(s, String::new(), Fault::ModeChangeKeepsWrite);
+                }
                 return Some("no_effect".to_owned());
             }
             if let Err(code) = m.admit_paid("session.mode") {
@@ -2565,10 +2682,8 @@ impl Model {
             if m.has(Fault::ModeChangeMovesRevision) {
                 m.bump(s);
             }
-            m.commit(vec![format!(
-                "session.mode_changed {s} mode={}",
-                mode.name()
-            )]);
+            let record = format!("session.mode_changed {s} mode={}", mode.name());
+            m.change_authority(s, record, Fault::ModeChangeKeepsWrite);
             if m.has(Fault::ModeChangeAnswersPending) {
                 for op in m.session_ops(s) {
                     if m.ops[op].state == OpState::Awaiting && m.policy(op) == Policy::Allow {
@@ -2610,7 +2725,8 @@ impl Model {
             let list = tools.join(",");
             m.sess(s).overrides = wanted;
             m.sess(s).policy_revision += 1;
-            m.commit(vec![format!("session.overrides_changed {s} tools={list}")]);
+            let record = format!("session.overrides_changed {s} tools={list}");
+            m.change_authority(s, record, Fault::OverrideChangeKeepsWrite);
             Some("ok".to_owned())
         })
     }
@@ -2643,10 +2759,24 @@ impl Model {
             let call = self.ops[op].call.clone();
             match self.ops[op].state {
                 OpState::Proposed | OpState::Awaiting => {
-                    step.push(format!("op.cancelled {call} reason=session_stopped"));
+                    let revoked = matches!(cause, "revoked" | "grant_expired");
+                    let reason = if self.ops[op].kind == Kind::R
+                        && revoked
+                        && self.has(Fault::RevocationIsAuthorityChange)
+                    {
+                        "authority_changed"
+                    } else {
+                        "session_stopped"
+                    };
+                    step.push(format!("op.cancelled {call} reason={reason}"));
                     self.ops[op].state = OpState::Cancelled;
                 }
-                OpState::Dispatching if self.queued(op) => {
+                // Rows 29 and W2a.
+                OpState::Dispatching
+                    if self.queued(op)
+                        && !(self.ops[op].kind == Kind::R
+                            && self.has(Fault::QueuedReleaseUnknownAtStop)) =>
+                {
                     if self.ops[op].kind == Kind::K && self.has(Fault::CancelOvertakesInvoke) {
                         let p = self.ops[op].provider.clone();
                         self.sent.push(format!("{p} cancel {call}"));
@@ -2662,6 +2792,13 @@ impl Model {
                 OpState::Dispatching if self.ops[op].kind == Kind::N => {
                     step.push(format!(
                         "op.outcome_unknown {call} reason={native} scope=local"
+                    ));
+                    self.ops[op].state = OpState::Unknown;
+                }
+                OpState::Dispatching if self.ops[op].kind == Kind::R => {
+                    // Row W6, with no report from the relay (README, readings).
+                    step.push(format!(
+                        "op.outcome_unknown {call} reason=session_stopped scope=remote"
                     ));
                     self.ops[op].state = OpState::Unknown;
                 }
@@ -2976,87 +3113,69 @@ impl Model {
             self.deny_report(s, call, via, "unknown_tool");
             return;
         }
-        // Both limits are the session's own (section 3.8).
-        let everywhere = self.has(Fault::LimitsAcrossSessions);
-        let counted: Vec<usize> = (0..self.ops.len())
-            .filter(|&i| everywhere || self.ops[i].session == s)
-            .collect();
-        let in_flight = counted
-            .iter()
-            .filter(|&&i| {
-                matches!(
-                    self.ops[i].state,
-                    OpState::Proposed | OpState::Awaiting | OpState::Dispatching
-                )
-            })
-            .count();
-        let pending = counted
-            .iter()
-            .filter(|&&i| self.ops[i].state == OpState::Awaiting)
-            .count();
-        let turn = self.running_turn(s).unwrap_or_default();
         let op = self.ops.len();
         self.ops.push(Op {
-            session: s.to_owned(),
-            instance: n,
-            call: call.to_owned(),
             tool: tool.to_owned(),
-            kind: spec.kind,
-            class: spec.class,
             outside,
             args: args.to_owned(),
             provider: spec.provider.clone(),
-            turn,
-            state: OpState::Proposed,
+            turn: self.running_turn(s).unwrap_or_default(),
             reports: BTreeSet::from([via]),
             held: vec![via],
-            approval: 0,
-            approval_pos: 0,
-            expiry: 0,
-            dispatched_at: 0,
-            dispatched: false,
-            epoch: self.epoch,
-            sent: false,
-            connection: 0,
-            cancel_sent: false,
             inband_open: via == Via::Inband,
-            result: None,
-            delivered: None,
-            pos: 0,
-            queries: 0,
-            native_elapsed: 0,
+            ..Op::new(s, n, call, spec.kind, spec.class, self.epoch)
         });
-        // Row 1a's `limit`: operations in flight, or pending approvals when
-        // the proposal would wait for one (rows 3 and 3a; section 3.8).
+        if let Some(reason) = self.over_limits(op) {
+            self.ops.pop();
+            self.count(&format!("refused_{reason}"));
+            self.deny_report(s, call, via, reason);
+            return;
+        }
+        self.begin(op, format!("op.proposed {call} tool={tool}"));
+    }
+
+    /// Whether the operation just added, of any kind, goes over a limit of
+    /// its session (`limit`) or the store has no room for it (`capacity`):
+    /// rows 1a and W1a.
+    fn over_limits(&self, op: usize) -> Option<&'static str> {
+        // Both limits are the session's own (section 3.8).
+        let everywhere = self.has(Fault::LimitsAcrossSessions);
+        let writes_free = self.has(Fault::WriteNotInFlight);
+        let count = |states: &[OpState]| {
+            self.ops
+                .iter()
+                .enumerate()
+                .filter(|(i, o)| *i != op && states.contains(&o.state))
+                .filter(|(_, o)| everywhere || o.session == self.ops[op].session)
+                .filter(|(_, o)| !(writes_free && o.kind == Kind::R))
+                .count()
+        };
+        let in_flight = count(&[OpState::Proposed, OpState::Awaiting, OpState::Dispatching]);
+        let pending = count(&[OpState::Awaiting]);
+        // `limit`: operations in flight, or pending approvals when the
+        // proposal would wait for one (rows 3 and 3a; section 3.8).
         let asks = matches!(self.decision(op), Decision::Ask | Decision::Hold)
             || self.has(Fault::PendingLimitIgnoresPolicy);
-        let allowance = self.operation_allowance();
+        let over = in_flight >= self.cfg.max_in_flight
+            || (asks && pending >= self.cfg.max_pending_approvals);
+        // `capacity`: the operation's whole allowance (section 3.10), or no
+        // operation.
         let extra = u64::from(self.has(Fault::OperationOvercharged));
-        // Row 1a's `capacity`: the operation's whole allowance (section
-        // 3.10), or no operation.
-        let no_room = !self.fits(allowance.units(&self.cfg) + extra)
+        let no_room = !self.fits(self.operation_allowance().units(&self.cfg) + extra)
             && !self.has(Fault::ProposalIgnoresCapacity);
-        if no_room && self.has(Fault::CapacityBeforeLimit) {
-            self.ops.pop();
-            self.deny_report(s, call, via, "capacity");
-            return;
+        if over && !(no_room && self.has(Fault::CapacityBeforeLimit)) {
+            Some("limit")
+        } else {
+            no_room.then_some("capacity")
         }
-        if in_flight >= self.cfg.max_in_flight
-            || (asks && pending >= self.cfg.max_pending_approvals)
-        {
-            self.ops.pop();
-            self.count("refused_limit");
-            self.deny_report(s, call, via, "limit");
-            return;
-        }
-        if no_room {
-            self.ops.pop();
-            self.count("refused_capacity");
-            self.deny_report(s, call, via, "capacity");
-            return;
-        }
+    }
+
+    /// Rows 1 and W1: the operation just added is paid for, recorded and
+    /// decided.
+    fn begin(&mut self, op: usize, record: String) {
+        let allowance = self.operation_allowance();
         self.ledger.pay(Owner::Op(op), allowance);
-        let pos = self.commit(vec![format!("op.proposed {call} tool={tool}")]);
+        let pos = self.commit(vec![record]);
         self.ops[op].pos = pos;
         // A crash here leaves the operation `proposed` (step R2).
         self.settle();
@@ -3070,7 +3189,8 @@ impl Model {
     /// recovery hold.
     fn decision(&self, op: usize) -> Decision {
         let s = &self.ops[op].session;
-        let held = self.ops[op].effectful() && !self.uncovered(s).is_empty();
+        let covered = self.ops[op].kind == Kind::R && self.has(Fault::WriteIgnoresHold);
+        let held = self.ops[op].effectful() && !covered && !self.uncovered(s).is_empty();
         match self.policy(op) {
             Policy::Deny if self.has(Fault::HoldOverridesDeny) && held => Decision::Hold,
             Policy::Deny => Decision::Deny,
@@ -3095,7 +3215,7 @@ impl Model {
             Decision::Ask | Decision::Hold => {
                 let approval = self.next_approval;
                 self.next_approval += 1;
-                let expiry = self.now + self.cfg.approval_expiry;
+                let expiry = self.now + self.approval_expiry(op);
                 let mut record = format!("op.awaiting_approval {call}");
                 if decision == Decision::Hold {
                     let shown: Vec<String> = uncovered
@@ -3110,15 +3230,31 @@ impl Model {
                 o.approval = approval;
                 o.approval_pos = pos;
                 self.set_state(op, OpState::Awaiting, pos);
+                if self.ops[op].kind == Kind::R && self.has(Fault::WriteReleasedWhileAsked) {
+                    self.release_write(op);
+                }
             }
             Decision::Allow => match self.revalidate(op) {
                 Ok(()) => self.dispatch(op, Vec::new()),
                 Err(reason) => {
+                    self.count_contradiction(op);
                     let pos = self.commit(vec![format!("op.denied {call} reason={reason}")]);
                     self.set_state(op, OpState::Denied, pos);
                     self.answer_refused(op, reason);
                 }
             },
+        }
+    }
+
+    /// How long an approval waits (row 9; section 3.8). A relay's write has
+    /// the manifest's own expiry, capped at the hold its admission showed.
+    fn approval_expiry(&self, op: usize) -> u64 {
+        if self.ops[op].kind != Kind::R || self.has(Fault::WriteUsesInstallationExpiry) {
+            self.cfg.approval_expiry
+        } else if self.has(Fault::WriteExpiryNotCapped) {
+            self.cfg.write_expiry
+        } else {
+            self.cfg.write_expiry.min(self.cfg.admitted_hold)
         }
     }
 
@@ -3156,6 +3292,8 @@ impl Model {
                     ActionKind::Invoke,
                 );
             }
+            // Row W2.
+            Kind::R => self.release_write(op),
         }
     }
 
@@ -3733,7 +3871,9 @@ impl Model {
             if !approve {
                 let pos = m.commit(vec![format!("op.denied {call} reason=approver")]);
                 m.set_state(op, OpState::Denied, pos);
-                m.answer_refused(op, "approver");
+                if !(m.is_write(call) && m.has(Fault::RejectedWriteNotRefused)) {
+                    m.answer_refused(op, "approver");
+                }
                 return Some("ok".to_owned());
             }
             let valid = if m.has(Fault::ApprovalSkipsRevalidation) {
@@ -3744,6 +3884,11 @@ impl Model {
             // Row 7: as row 5, `provider_unavailable` if that is the only
             // failure, otherwise `stale_authority`. Nothing is released.
             if let Err(reason) = valid {
+                m.count_contradiction(op);
+                if m.has(Fault::DeniedApprovalReleasesHold) {
+                    let (s, raised) = (m.ops[op].session.clone(), m.ops[op].approval_pos);
+                    m.sess(&s).release_pos = Some(raised);
+                }
                 let pos = m.commit(vec![format!("op.denied {call} reason={reason}")]);
                 m.set_state(op, OpState::Denied, pos);
                 m.answer_refused(op, reason);
@@ -4132,6 +4277,16 @@ impl Model {
         })
     }
 
+    /// The session's relay stops or starts reading its control channel.
+    pub fn relay_reading(&mut self, s: &str, reading: bool) -> Effect {
+        self.call(|m| {
+            if let Some(sess) = m.sessions.get_mut(s) {
+                sess.relay_stalled = !reading;
+            }
+            None
+        })
+    }
+
     /// A provider's answer to `provider.query` (row 28).
     pub fn query_answer(&mut self, call: &str, answer: &str) -> Effect {
         self.call(|m| {
@@ -4259,6 +4414,7 @@ impl Model {
             sess.gate_open = false;
             sess.queues.clear();
             sess.harness_stalled = false;
+            sess.relay_stalled = false;
         }
         // R0: a new epoch, higher than any in the log.
         self.epoch = if self.has(Fault::EpochReused) {
@@ -4367,6 +4523,13 @@ impl Model {
                     self.ops[op].state = OpState::Unknown;
                     // The invoke may have been sent: the provider is asked.
                     self.ops[op].sent = true;
+                }
+                // Row W8.
+                (OpState::Dispatching, Kind::R) => {
+                    step.push(format!(
+                        "op.outcome_unknown {call} reason=kernel_restart scope=remote"
+                    ));
+                    self.ops[op].state = OpState::Unknown;
                 }
                 _ => {}
             }
@@ -4522,8 +4685,11 @@ impl Model {
                 .get(&o.turn)
                 .is_some_and(|t| t.state == TurnState::Running);
         let everywhere = self.has(Fault::AnyApprovalPausesTheClock);
+        let writes_run_it = self.has(Fault::WriteApprovalRunsNativeClock);
         let approval_pending = self.ops.iter().any(|other| {
-            other.state == OpState::Awaiting && (everywhere || other.session == o.session)
+            other.state == OpState::Awaiting
+                && (everywhere || other.session == o.session)
+                && !(writes_run_it && other.kind == Kind::R)
         });
         tool_runs && (!approval_pending || self.has(Fault::NativeClockRunsDuringApproval))
     }

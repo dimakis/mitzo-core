@@ -22,6 +22,7 @@ use mitzo_relay::{RequestPolicy, policy};
 use mitzo_session_harness::{Reply, ScriptedCall};
 use serde_json::json;
 
+use crate::files::copy_tree;
 use crate::fixture::PlanEdit;
 use crate::under_test::{
     CaseContext, ExpectedAnnouncement, HarnessRoots, HarnessUnderTest, Hostile, HostileKind,
@@ -446,6 +447,13 @@ impl HarnessUnderTest for ClaudeCode {
         })
     }
 
+    fn shell_call(&self, command: &str, purpose: &str) -> Option<ScriptedCall> {
+        Some(ScriptedCall {
+            name: "Bash".into(),
+            input: json!({"command": command, "description": purpose}),
+        })
+    }
+
     fn relay_policy(&self, model: &str) -> RequestPolicy {
         RequestPolicy::new(&[model]).apply(&policy::CLAUDE_CODE_2_1_322)
     }
@@ -612,28 +620,6 @@ fn weaken_transcripts(config: &Path) -> Result<usize, String> {
         }
     }
     Ok(count)
-}
-
-/// Copy a directory tree. Symbolic links are refused: saved state has none.
-fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(to).map_err(|e| format!("create {}: {e}", to.display()))?;
-    let entries = std::fs::read_dir(from).map_err(|e| format!("read {}: {e}", from.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let kind = entry.file_type().map_err(|e| e.to_string())?;
-        let target = to.join(entry.file_name());
-        if kind.is_dir() {
-            copy_tree(&entry.path(), &target)?;
-        } else if kind.is_file() {
-            std::fs::copy(entry.path(), &target).map_err(|e| format!("copy: {e}"))?;
-        } else {
-            return Err(format!(
-                "{} is neither a file nor a directory",
-                entry.path().display()
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// Whether `s` has a UUID's exact shape: hex digits in groups of 8, 4, 4, 4
@@ -863,32 +849,6 @@ mod tests {
             ]
         );
         assert!(t.plant.iter().all(|(_, _, body)| body == WEAK_SETTINGS));
-    }
-
-    #[test]
-    fn copy_tree_copies_files_and_folders_and_refuses_links() {
-        let from = tempfile::tempdir().unwrap();
-        let to = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(from.path().join("a/b")).unwrap();
-        std::fs::write(from.path().join("top.json"), "1").unwrap();
-        std::fs::write(from.path().join("a/b/deep.jsonl"), "2").unwrap();
-        std::fs::create_dir(from.path().join("empty")).unwrap();
-        let dest = to.path().join("new");
-        copy_tree(from.path(), &dest).unwrap();
-        assert_eq!(std::fs::read_to_string(dest.join("top.json")).unwrap(), "1");
-        assert_eq!(
-            std::fs::read_to_string(dest.join("a/b/deep.jsonl")).unwrap(),
-            "2"
-        );
-        assert!(dest.join("empty").is_dir());
-        // A missing source is an error, not an empty copy.
-        assert!(copy_tree(&from.path().join("missing"), &to.path().join("x")).is_err());
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink("/etc", from.path().join("link")).unwrap();
-            let e = copy_tree(from.path(), &to.path().join("linked")).unwrap_err();
-            assert!(e.contains("neither a file nor a directory"), "{e}");
-        }
     }
 
     #[test]

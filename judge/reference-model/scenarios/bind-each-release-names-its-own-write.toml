@@ -1,0 +1,38 @@
+format = 1
+id = "bind-each-release-names-its-own-write"
+row = "BIND"
+title = "Of several held writes, each is released with its own binding, in whatever order the owner approves them"
+
+[[step]]
+action = "start"
+input = { mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["update refs/heads/other"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w3", operation = "comment" }
+expect = { reply = "held" }
+
+[[step]]
+action = "approval.approve"
+input = { call = "w2" }
+expect = { reply = "ok", sent = ["relay release w2 binding=same"] }
+
+[[step]]
+action = "approval.approve"
+input = { call = "w1" }
+expect = { reply = "ok", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "approval.approve"
+input = { call = "w3" }
+expect = { reply = "ok", sent = ["relay release w3 binding=same"] }

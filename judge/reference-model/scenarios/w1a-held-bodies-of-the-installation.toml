@@ -1,0 +1,31 @@
+format = 1
+id = "w1a-held-bodies-of-the-installation"
+row = "W1a"
+title = "Over the cap on all held bodies, a write is refused for capacity"
+
+[[step]]
+action = "config"
+input = { held_installation = 1000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2", mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", size = 600, push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", session = "s2", size = 401, push = ["create refs/heads/topic"] }
+expect = { reply = "no capacity" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", session = "s2", size = 400, push = ["create refs/heads/topic"] }
+expect = { reply = "held" }

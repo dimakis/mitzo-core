@@ -26,7 +26,10 @@
 //! bad length, an expiry already passed), and stores it under
 //! `DIR/accounts`, readable by the owner alone; a running daemon
 //! refreshes its view of that label (R6). Kinds are the relay's spellings:
-//! `anthropic-api-key`, `anthropic-oauth`, `openai-api-key`.
+//! `anthropic-api-key`, `anthropic-oauth`, `openai-api-key`. A running daemon
+//! also adds an API key that the owner sends over a client connection
+//! (`account.add_key`); replacing and removing are done here. No command
+//! ever writes a core dump.
 //!
 //! With a `launcher` section in `kerneld.json` (macOS), `serve` runs real
 //! sessions: see `mitzo_kerneld::session`.
@@ -44,10 +47,10 @@ use std::time::Duration;
 
 use mitzo_client_events::{HubConfig, Name};
 use mitzo_client_transport::ServerConfig;
+use mitzo_client_transport::account::KeyValue;
 use mitzo_journal::FailStop;
 use mitzo_kernel::Config;
 use mitzo_kernel::ids::{OwnerId, ProviderName, SessionId, ToolName};
-use mitzo_kernel::ports::Secret;
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kerneld::admin::{Rotated, rotate};
 use mitzo_kerneld::credentials::Store;
@@ -270,23 +273,25 @@ fn serve_effects(
     kernel
         .manifests
         .insert(session::HARNESS.to_owned(), prepared.manifest.clone());
-    launcher_effects(&section, prepared, dir, diag)
+    launcher_effects(&section, prepared, &kernel.reserve, dir, diag)
 }
 
 #[cfg(target_os = "macos")]
 fn launcher_effects(
     section: &LauncherSection,
     prepared: session::Prepared,
+    reserve: &ReserveConfig,
     dir: &Path,
     diag: DiagnosticSink,
 ) -> Result<EffectsFactory, String> {
-    session::effects(section, prepared, dir, diag)
+    session::effects(section, prepared, reserve, dir, diag)
 }
 
 #[cfg(not(target_os = "macos"))]
 fn launcher_effects(
     _section: &LauncherSection,
     _prepared: session::Prepared,
+    _reserve: &ReserveConfig,
     _dir: &Path,
     _diag: DiagnosticSink,
 ) -> Result<EffectsFactory, String> {
@@ -431,9 +436,11 @@ fn account(args: &[String], dir: &Path) -> Result<(), String> {
                 kind: kind.to_owned(),
                 models,
                 expiry_ms,
-                value: Secret::new(value),
+                value: KeyValue::new(value),
             };
-            store.enrol(label, &enrolment).map_err(|e| e.to_string())?;
+            store
+                .enrol(label, &enrolment, (system_clock())())
+                .map_err(|e| e.to_string())?;
             println!("enrolled {label} ({kind})");
             Ok(())
         }
@@ -481,6 +488,11 @@ fn store(args: &[String], dir: &Path) -> Result<(), String> {
 fn main() -> ExitCode {
     if let Err(e) = mitzo_crypto_provider::check() {
         eprintln!("mitzo-kerneld: {e}");
+        return ExitCode::FAILURE;
+    }
+    // Every command here can hold a credential in memory.
+    if let Err(e) = mitzo_kerneld::process::no_core_dumps() {
+        eprintln!("mitzo-kerneld: turning off core dumps: {e}");
         return ExitCode::FAILURE;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
