@@ -5,6 +5,8 @@
 //!   returns the kernel's answer. It never retries: a command whose answer
 //!   was lost is resent by the device, with the same command ID.
 //! - [`Kernel::read`] reads the log from a device's cursor.
+//! - [`Kernel::add_key`] hands the kernel an API key the owner is adding. It
+//!   is not a command, and it is sent once.
 //! - [`Kernel::state`] makes one current-state read for a device.
 //! - The subscription's events go to every signed-in device's stream through
 //!   [`Kernel::live`]. When it is made again (after a reconnect, or the
@@ -27,6 +29,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use mitzo_client_events::{After, Cursor, LoggedEvent};
+use mitzo_client_transport::account::{AddKeyParams, AddKeyRefusal, AddKeyResult};
 use mitzo_client_transport::wire::{
     CallerName, CommandParams, CommandRefusal, CommandResult, ReadParams, ReadRefusal,
     ReadRefusalCode, ReadResult, SubscribeParams,
@@ -176,6 +179,17 @@ pub enum CommandError {
     Refused(CommandRefusal),
     /// The gateway could not forward it, or lost the answer.
     Gateway(GatewayCode),
+}
+
+/// Why the kernel did not say that a key is saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddKeyError {
+    /// The kernel's refusal.
+    Refused(AddKeyRefusal),
+    /// The kernel was not handed it: nothing was saved.
+    NotSent(GatewayCode),
+    /// It was sent and its answer was lost: it may have been saved.
+    Unknown,
 }
 
 /// Why a read was not answered.
@@ -482,6 +496,35 @@ impl Kernel {
                 }
                 CommandError::Gateway(GatewayCode::OutcomeUnknown)
             }
+        })
+    }
+
+    /// Hands the kernel an API key, once: nothing here sends it again.
+    /// Blocking. The diagnostic of a lost answer is in words of its own, so
+    /// that it can quote nothing.
+    pub fn add_key(&self, params: &AddKeyParams) -> Result<AddKeyResult, AddKeyError> {
+        let conn = self.conn().map_err(AddKeyError::NotSent)?;
+        let (answer, overran) = self.guarded(&conn.socket, || conn.client.add_key(params));
+        answer.map_err(|e| {
+            let how = match e {
+                ClientError::AddKey(r) => return AddKeyError::Refused(r),
+                ClientError::Caller(_) => {
+                    self.lost(&conn, GatewayCode::KernelCredentialRefused);
+                    return AddKeyError::NotSent(GatewayCode::KernelCredentialRefused);
+                }
+                ClientError::Io(_) => "the connection could not be written",
+                ClientError::Disconnected => "the connection closed before the answer",
+                ClientError::Protocol(_) | ClientError::Command(_) | ClientError::Read(_) => {
+                    "the answer did not fit the wire"
+                }
+            };
+            self.report("kernel_add_key", "outcome_unknown", how.into());
+            if overran {
+                self.lost(&conn, GatewayCode::KernelUnreachable);
+            } else {
+                self.drop_conn(&conn);
+            }
+            AddKeyError::Unknown
         })
     }
 

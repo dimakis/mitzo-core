@@ -946,6 +946,7 @@ dependencies = [
  "mitzo-kernel",
  "mitzo-kerneld",
  "mitzo-relay-control",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",
@@ -956,6 +957,7 @@ dependencies = [
  "tokio-stream",
  "tower",
  "webpki-roots",
+ "zeroize",
 ]
 
 [[package]]
