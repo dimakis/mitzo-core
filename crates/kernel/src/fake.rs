@@ -223,6 +223,7 @@ impl Custodian for FakeCustodian {
                 .unwrap_or_else(|| a.kind.clone()),
             expiry: i.script.issue_expiry.or(a.expiry),
             metadata: BTreeMap::new(),
+            credential: a.credential,
             value: Secret::new(format!("fake-value-{}", request.label)),
         })
     }

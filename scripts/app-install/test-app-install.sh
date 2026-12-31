@@ -50,7 +50,9 @@ case "$1 ${2:-}" in
     if [ -e "$HOME/fail-second-credential" ] && [ "$n" = 2 ]; then echo "store locked" >&2; exit 1; fi
     printf 'credential %s for %s\nstub-secret-%s\n' "$n" "$3" "$RANDOM"; echo "Shown once." >&2 ;;
   "credential list") printf '1\towner\n2\towner\n' ;;
-  "account enrol") cat >"$HOME/enrolled-value"; echo "enrolled $3 ($5)" ;;
+  "account list") [ ! -e "$HOME/accounts-fail" ] || exit 1; cat "$HOME/accounts" 2>/dev/null || true ;;
+  "account enrol" | "account replace")
+    printf '%s\n' "$*" >"$HOME/account-call"; cat >"$HOME/enrolled-value"; echo "$2 $3 done" ;;
   *) exit 64 ;;
 esac
 EOF
@@ -78,6 +80,7 @@ cat >"$STUBS" <<'EOF'
       printf '%s\n' "$HARNESS/claude-2.1.322"
     }
     check_socket_path() { :; }
+    at_terminal() { [ -n "${TYPED:-}" ] || [ -t 0 ]; }
     developer_bin() { :; }
     tailnet_name() { echo "${TAILNET_NAME:-mac.example-tailnet.ts.net}"; }
     tailnet_ip() { echo "${TAILNET_IP:-100.101.102.103}"; }
@@ -402,6 +405,49 @@ for k in anthropic-oauth anthropic-api-key openai-api-key; do
   expect_refused "enrol takes the kind $k, and then asks for a terminal" "Terminal window" \
     run "$h" enrol personal --kind "$k" </dev/null
 done
+
+# As if TEXT were typed at a terminal: enrol reads it from standard input.
+run_typed() {
+  local text="$1"
+  shift
+  printf '%s\n' "$text" | SET_ENV=TYPED=1 run "$@"
+}
+called() {
+  local name="$1" want="$2" got
+  got="$(cat "$h/account-call" 2>/dev/null)"
+  [ "$got" = "$want --data-dir $h/.mitzo-app/kerneld" ] && pass "$name" || fail "$name: called '$got'"
+  rm -f "$h/account-call"
+}
+MARKED="marked-value-for-the-enrol-tests"
+unsaid() {
+  [[ "$LAST" != *"$MARKED"* ]] && pass "$1" || fail "$1: the value was shown: $LAST"
+}
+
+rm -f "$h/accounts" "$h/account-call"
+expect_ok "enrol a new account" run_typed "$MARKED" "$h" enrol personal
+called "a new account is enrolled, a subscription unless it says otherwise" \
+  "account enrol personal --kind anthropic-oauth"
+unsaid "enrol never shows the value"
+[ "$(cat "$h/enrolled-value")" = "$MARKED" ] && pass "the value goes on standard input" || fail "the value on standard input"
+
+printf 'personal\tanthropic-oauth\tExpired\tid-one\npersonal-two\topenai-api-key\tUsable\tid-two\nold\tanthropic-api-key\tUsable\tnone\nbroken\tunreadable: no such kind\nearlier\tanthropic-oauth\tUsable\n' >"$h/accounts"
+expect_ok "enrol an account that is there" run_typed "$MARKED" "$h" enrol personal
+called "its value is replaced, by the ID the kernel lists" "account replace personal --credential id-one"
+[[ "$LAST" == *"this replaces its value"* ]] && pass "enrol says that it replaces" || fail "enrol says that it replaces: $LAST"
+unsaid "a replacement never shows the value"
+expect_ok "a replacement takes the account's own kind" run_typed "$MARKED" "$h" enrol personal-two --kind openai-api-key
+called "a longer label is not taken for a shorter one" "account replace personal-two --credential id-two"
+expect_ok "enrol an account saved before credentials had IDs" run_typed "$MARKED" "$h" enrol old
+called "it is named by none" "account replace old --credential none"
+
+expect_refused "an account keeps its kind" "an account keeps its kind" run_typed "$MARKED" "$h" enrol personal --kind anthropic-api-key
+expect_refused "enrol does not write over an account it cannot read" "unreadable: no such kind" run_typed "$MARKED" "$h" enrol broken
+expect_refused "enrol needs a kernel that lists the IDs" "run install" run_typed "$MARKED" "$h" enrol earlier
+expect_refused "an empty value replaces nothing" "no value" run_typed "" "$h" enrol personal
+touch "$h/accounts-fail"
+expect_refused "enrol stops if the accounts cannot be listed" "cannot list the accounts" run_typed "$MARKED" "$h" enrol personal
+rm -f "$h/accounts-fail" "$h/accounts"
+[ ! -e "$h/account-call" ] && pass "none of those reached the store" || fail "a refused enrol called $(cat "$h/account-call")"
 
 # --- plists, start, stop -----------------------------------------------------
 

@@ -15,7 +15,8 @@
 #                                          [--topic TOPIC] [--environment development|production]
 #                                          the APNs push section of gateway.json; the key file
 #                                          stays where it is, and only its path is recorded
-#   app-install.sh enrol LABEL [--kind K]  enrol a model account (the value is typed, never echoed)
+#   app-install.sh enrol LABEL [--kind K]  enrol a model account, or give one that is there a new
+#                                          value (the value is typed, never echoed)
 #   app-install.sh plists                  write and lint the launchd agents, and install them
 #   app-install.sh start | stop            load or unload the three agents, in order
 #   app-install.sh restart [JOB]           restart one agent, or all three
@@ -398,26 +399,51 @@ PY
 
 # --- enrol -------------------------------------------------------------------
 
+at_terminal() { [ -t 0 ]; }
+
+# Enrols a new account, or gives one that is there a new value. The kernel
+# never puts a value over another by itself: it is told which credential to
+# replace, by the ID it lists. That is read before the question, so if a
+# device changes the account while the owner types, the kernel refuses.
 cmd_enrol() {
-  local account="${1:-}" kind="anthropic-oauth" value
+  local account="${1:-}" kind="" value accounts line there_kind there_id
   shift || true
   while [ $# -gt 0 ]; do
     case "$1" in
-      --kind) kind="${2:-}"; shift 2 ;;
+      --kind) kind="${2:-}"; shift 2 || die "--kind needs a value" ;;
       *) die "enrol: unknown argument $1" ;;
     esac
+    case "$kind" in anthropic-oauth | anthropic-api-key | openai-api-key) ;; *) die "--kind is anthropic-oauth, anthropic-api-key or openai-api-key" ;; esac
   done
   [[ "$account" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || die "enrol needs a LABEL matching [a-z][a-z0-9-]{0,31}"
-  case "$kind" in anthropic-oauth | anthropic-api-key | openai-api-key) ;; *) die "--kind is anthropic-oauth, anthropic-api-key or openai-api-key" ;; esac
   need mitzo-kerneld
   check_root 1
   [ -e "$KD/kerneld.json" ] || die "the kernel is not configured; run: $0 kerneld"
-  [ -t 0 ] || die "enrol reads the value from the terminal; run it in a Terminal window"
-  printf 'Paste the %s value for %s (not shown), then Return: ' "$kind" "$account" >&2
+  at_terminal || die "enrol reads the value from the terminal; run it in a Terminal window"
+  accounts="$("$BIN/mitzo-kerneld" account list --data-dir "$KD")" || die "enrol: cannot list the accounts"
+  # LABEL, kind, state and credential ID, or LABEL and why it is unreadable.
+  line="$(printf '%s\n' "$accounts" | awk -F '\t' -v label="$account" '$1 == label')"
+  if [ -z "$line" ]; then
+    kind="${kind:-anthropic-oauth}"
+    printf 'Paste the %s value for %s (not shown), then Return: ' "$kind" "$account" >&2
+  else
+    there_kind="$(printf '%s\n' "$line" | cut -f 2)"
+    there_id="$(printf '%s\n' "$line" | cut -f 4)"
+    case "$there_kind" in unreadable:*) die "enrol: $account is there, and is $there_kind" ;; esac
+    [ -n "$there_id" ] || die "enrol: the installed kernel does not say which credential $account holds; run: $0 install"
+    [ "${kind:-$there_kind}" = "$there_kind" ] ||
+      die "enrol: $account is there, of the kind $there_kind, and an account keeps its kind; enrol the $kind value under another label"
+    printf '%s is there: this replaces its value, and nothing changes if you leave it empty.\n' "$account" >&2
+    printf 'Paste the new %s value for %s (not shown), then Return: ' "$there_kind" "$account" >&2
+  fi
   IFS= read -rs value
   printf '\n' >&2
   [ -n "$value" ] || die "enrol: no value"
-  printf '%s\n' "$value" | "$BIN/mitzo-kerneld" account enrol "$account" --kind "$kind" --data-dir "$KD"
+  if [ -z "$line" ]; then
+    printf '%s\n' "$value" | "$BIN/mitzo-kerneld" account enrol "$account" --kind "$kind" --data-dir "$KD"
+  else
+    printf '%s\n' "$value" | "$BIN/mitzo-kerneld" account replace "$account" --credential "$there_id" --data-dir "$KD"
+  fi
   value=""
 }
 

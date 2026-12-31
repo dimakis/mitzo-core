@@ -655,6 +655,11 @@ pub enum Record {
         /// Whether it is a re-enrolment: a second issue for the same launch
         /// (`github-app-token` only).
         reenrolment: bool,
+        /// Which credential it was (revision 26, `ENROL-in-use`). A record
+        /// from before that revision has no such member, and is read as
+        /// `none`.
+        #[serde(default)]
+        credential: crate::ids::CredentialRef,
     },
 
     /// Row B1 and step R1: a session's written budget count, with the day's

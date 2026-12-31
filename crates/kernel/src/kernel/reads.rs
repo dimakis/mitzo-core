@@ -154,6 +154,7 @@ impl<S: Storage> Kernel<S> {
                 expiry: a.expiry,
                 renews: false,
                 added: a.added,
+                credential: a.credential,
             })
             .collect();
         Ok(AsOf {

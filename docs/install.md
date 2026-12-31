@@ -140,8 +140,11 @@ enrolled personal (anthropic-oauth)
 ```
 
 To sign in again later (an expired credential cannot be refreshed), run
-`S enrol personal` again. The running kernel takes the new value; a chat that
-is already open uses it from its agent's next restart.
+`S enrol personal` again. It says that the account is there and replaces its
+value; the account keeps its kind. The running kernel takes the new value; a
+chat that is already open uses it from its agent's next restart. If a device
+replaced or removed the key while you typed, nothing is changed and it says
+so.
 
 ## 5. The certificate, and trusting it on the phone
 

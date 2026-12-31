@@ -10,7 +10,7 @@ mod common;
 use common::{ACCOUNT, ACCOUNT_KIND, Rig, open_config, receipt};
 use mitzo_journal::sim::{FlushFault, PowerCut, WriteFault};
 use mitzo_kernel::fake::BackendCall;
-use mitzo_kernel::ids::{InstanceNo, SessionId};
+use mitzo_kernel::ids::{CredentialRef, InstanceNo, SessionId};
 use mitzo_kernel::op::{TurnEndReason, TurnState};
 use mitzo_kernel::ports::{Account, AccountState, ContainOutcome, CredentialProfile, IssueError};
 use mitzo_kernel::record::{StopCause, UpstreamReason};
@@ -93,6 +93,7 @@ fn enrol_row_s1_issues_records_then_passes_one_model_block() {
             profile: CredentialProfile::Model,
             expiry: None,
             reenrolment: false,
+            credential: CredentialRef::None,
         }]
     );
     let handed = rig.backend.handed();

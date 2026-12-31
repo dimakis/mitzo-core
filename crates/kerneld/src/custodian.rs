@@ -4,10 +4,16 @@
 //!
 //! - **Written in two ways.** The local `mitzo-kerneld account` command
 //!   enrols, replaces and removes; it reads the value from standard input,
-//!   never from the command line. From revision 24 the daemon also adds an
-//!   API key that the owner sent over a client connection
-//!   (`account.add_key`, rule `ENROL-key`). That only adds. Each account
-//!   says when it was added, and which way.
+//!   never from the command line. The daemon does the same with an API key,
+//!   and no other kind, for the owner on a client connection
+//!   (`account.add_key`, `account.replace_key` and `account.remove_key`,
+//!   rules `ENROL-key` and `ENROL-change`). Each account says when its
+//!   credential was put there, and which way.
+//! - **Each credential has an identifier**, new and random at every
+//!   enrolment, addition and replacement. Enrolling and adding never replace
+//!   anything. Replacing and removing name the credential they change, and
+//!   compare and write under one lock, so one that is late or repeated
+//!   changes nothing.
 //! - **One file per label**: `DIR/accounts/<label>.json`, readable by the
 //!   owner alone, in a directory readable by the owner alone. The data
 //!   directory is among the kernel's records, which every session profile
@@ -33,8 +39,10 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use mitzo_client_transport::account::KeyValue;
+use mitzo_client_transport::account::{ApiKeyKind, KeyValue};
 use mitzo_crypto_provider::digest::sha256;
+use mitzo_crypto_provider::rand;
+use mitzo_kernel::ids::CredentialRef;
 use mitzo_kernel::ports::{
     Account, AccountState, Added, AddedBy, CredentialBlock, CredentialProfile, Custodian,
     IssueError, IssueRequest, Secret, StatusError,
@@ -52,6 +60,12 @@ pub const DIR: &str = "accounts";
 /// (`mitzo_relay::CredentialKind`). One spelling everywhere: the store, the
 /// view, the manifest's accounts map and the relay.
 pub const MODEL_KINDS: [&str; 3] = ["anthropic-api-key", "anthropic-oauth", "openai-api-key"];
+
+/// Whether a client may replace or remove a credential of `kind`: the API
+/// keys only. The others are changed at the Mac.
+fn is_api_key(kind: &str) -> bool {
+    ApiKeyKind::ALL.iter().any(|k| k.as_str() == kind)
+}
 
 /// The longest label.
 pub const LABEL_MAX: usize = 64;
@@ -75,8 +89,71 @@ struct Stored {
     /// then refuses a file that has it (the note's section 17.3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     added: Option<Added>,
+    /// Which credential it is. Absent from a file written before revision
+    /// 26, and a daemon from before then refuses a file that has it (the
+    /// note's section 19.3).
+    #[serde(default)]
+    credential: CredentialRef,
     value: KeyValue,
 }
+
+/// What a credential is put under a label with: when, by which way, and as
+/// which credential.
+struct Placed {
+    added: Added,
+    credential: CredentialRef,
+}
+
+impl Placed {
+    /// A new credential, with an identifier no other has.
+    fn new(at: u64, by: AddedBy) -> Result<Self, AccountError> {
+        let bits = rand::array().map_err(|e| AccountError::Random(e.to_string()))?;
+        Ok(Self {
+            added: Added { at, by },
+            credential: CredentialRef::Id(u128::from_be_bytes(bits)),
+        })
+    }
+}
+
+/// Why a credential was not replaced or removed (`ENROL-change`). Never
+/// carries any of a value.
+#[derive(Debug)]
+pub enum ChangeError {
+    /// The label is not 1 to 64 of `[A-Za-z0-9._-]`.
+    Label,
+    /// The relay would refuse the new value at every launch.
+    Value,
+    /// There is no account under the label.
+    Missing,
+    /// The account's kind is changed at the Mac only.
+    Kind,
+    /// The account holds this credential, not the one named. It is
+    /// unchanged.
+    Stale(CredentialRef),
+    /// Nothing was changed.
+    NotChanged(AccountError),
+    /// It may have been changed: it was, and that may not outlast a crash.
+    Unknown(AccountError),
+}
+
+impl std::fmt::Display for ChangeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Label => write!(
+                f,
+                "a label is 1 to {LABEL_MAX} of [A-Za-z0-9._-], and does not start with a dot"
+            ),
+            Self::Value => f.write_str("the value is refused for the account's kind"),
+            Self::Missing => f.write_str("nothing is enrolled under the label"),
+            Self::Kind => f.write_str("this kind is changed at the Mac"),
+            Self::Stale(now) => write!(f, "the account now holds credential {now}"),
+            Self::NotChanged(e) => write!(f, "nothing was changed: {e}"),
+            Self::Unknown(e) => write!(f, "it may not outlast a crash: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ChangeError {}
 
 /// Why no key was added. Never carries any of what was sent.
 #[derive(Debug)]
@@ -120,8 +197,11 @@ pub enum AccountError {
     Kind(String),
     /// The value is empty or not printable ASCII.
     Value(&'static str),
-    /// Nothing is enrolled under the label.
-    NotEnrolled(String),
+    /// There is an account under the label, with this credential. It is
+    /// unchanged.
+    InUse(String, CredentialRef),
+    /// There was no random number for a new identifier.
+    Random(String),
 }
 
 impl std::fmt::Display for AccountError {
@@ -136,7 +216,8 @@ impl std::fmt::Display for AccountError {
             Self::Label(l) => write!(f, "label {l:?} is not 1 to {LABEL_MAX} of [A-Za-z0-9._-]"),
             Self::Kind(k) => write!(f, "kind {k:?} is not one of {}", MODEL_KINDS.join(", ")),
             Self::Value(why) => write!(f, "credential value: {why}"),
-            Self::NotEnrolled(l) => write!(f, "nothing is enrolled under {l:?}"),
+            Self::InUse(l, c) => write!(f, "{l:?} is in use, with credential {c}"),
+            Self::Random(e) => write!(f, "no identifier for the credential: {e}"),
         }
     }
 }
@@ -181,6 +262,17 @@ impl std::fmt::Debug for Enrolment {
     }
 }
 
+/// What takes the place of a credential.
+#[derive(Debug)]
+pub struct Replacement {
+    /// The models the owner says it allows. None: the account's stay.
+    pub models: Option<BTreeSet<String>>,
+    /// When it expires, in milliseconds since the Unix epoch.
+    pub expiry_ms: Option<u64>,
+    /// The value, cleared when dropped.
+    pub value: KeyValue,
+}
+
 /// The account store in a data directory.
 #[derive(Debug, Clone)]
 pub struct AccountStore {
@@ -199,10 +291,16 @@ impl AccountStore {
         self.dir.join(format!("{label}.json"))
     }
 
-    /// Enrols `e` under `label` at the Mac, replacing what was there.
+    /// Enrols `e` under `label` at the Mac, and returns the new credential.
+    /// It never replaces anything ([`AccountError::InUse`]; revision 26).
     /// Written to a new file readable by the owner alone, flushed, then
     /// renamed into place. `now` is kept as when it was added.
-    pub fn enrol(&self, label: &str, e: &Enrolment, now: u64) -> Result<(), AccountError> {
+    pub fn enrol(
+        &self,
+        label: &str,
+        e: &Enrolment,
+        now: u64,
+    ) -> Result<CredentialRef, AccountError> {
         check_label(label)?;
         if !MODEL_KINDS.contains(&e.kind.as_str()) {
             return Err(AccountError::Kind(e.kind.clone()));
@@ -216,19 +314,27 @@ impl AccountStore {
         }
         let _held = self.write_lock()?;
         self.sweep()?;
-        let new = self.write_new(label, e, now, AddedBy::Mac)?;
-        fs::rename(&new, self.path(label)).map_err(|err| self.unwritten("rename", &new, err))?;
-        self.flush()
+        // A file that cannot be read is in use too, and this says why it
+        // cannot. The rename below decides.
+        if let Some(there) = self.load(label)? {
+            return Err(AccountError::InUse(label.to_owned(), there.credential));
+        }
+        let placed = Placed::new(now, AddedBy::Mac)?;
+        let new = self.write_new(label, e, &placed)?;
+        rename_new(&new, &self.path(label)).map_err(|err| self.unwritten("rename", &new, err))?;
+        self.flush()?;
+        Ok(placed.credential)
     }
 
     /// Adds the API key `e` under `label` (`account.add_key`, `ENROL-key`).
     /// It never replaces anything: a label that has a file is in use,
     /// whatever is in the file. The answer says what is certain:
     ///
-    /// - `Ok`: the key is saved, and stays saved after a crash.
+    /// - `Ok`, with the new credential: the key is saved, and stays saved
+    ///   after a crash.
     /// - [`AddError::NotSaved`]: there is no account under the label.
     /// - [`AddError::Unknown`]: there may be one.
-    pub fn add(&self, label: &str, e: &Enrolment, now: u64) -> Result<(), AddError> {
+    pub fn add(&self, label: &str, e: &Enrolment, now: u64) -> Result<CredentialRef, AddError> {
         check_label(label).map_err(|_| AddError::Label)?;
         if !MODEL_KINDS.contains(&e.kind.as_str()) {
             return Err(AddError::Kind);
@@ -245,11 +351,13 @@ impl AccountStore {
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
             Err(err) => return Err(AddError::NotSaved(AccountError::Io("look up", err))),
         }
+        let placed = Placed::new(now, AddedBy::Client).map_err(AddError::NotSaved)?;
         let new = self
-            .write_new(label, e, now, AddedBy::Client)
+            .write_new(label, e, &placed)
             .map_err(AddError::NotSaved)?;
         self.place(&new, label)?;
-        self.flush().map_err(AddError::Unknown)
+        self.flush().map_err(AddError::Unknown)?;
+        Ok(placed.credential)
     }
 
     /// Puts the unfinished file `new` in place under `label`, unless there
@@ -266,18 +374,79 @@ impl AccountStore {
         })
     }
 
-    /// Removes the credential under `label`.
-    pub fn remove(&self, label: &str) -> Result<(), AccountError> {
-        check_label(label)?;
-        let _held = self.write_lock()?;
-        match fs::remove_file(self.path(label)) {
-            // Flushed, or a crash could bring it back.
-            Ok(()) => self.flush(),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                Err(AccountError::NotEnrolled(label.to_owned()))
-            }
-            Err(e) => Err(AccountError::Io("remove", e)),
+    /// Puts a new value under `label`, in place of the credential `named`
+    /// (`ENROL-change`), and returns the new credential. The kind stays, and
+    /// the models too unless there are new ones. The expiry is the new
+    /// value's: the old one says nothing about it.
+    ///
+    /// One rename puts it in place, so whoever asks for the credential gets
+    /// the old one or the new one. An error says what is certain, as for
+    /// [`add`](Self::add).
+    pub fn replace(
+        &self,
+        label: &str,
+        named: CredentialRef,
+        new: Replacement,
+        now: u64,
+        by: AddedBy,
+    ) -> Result<CredentialRef, ChangeError> {
+        check_label(label).map_err(|_| ChangeError::Label)?;
+        let _held = self.write_lock().map_err(ChangeError::NotChanged)?;
+        let there = self.named(label, named, by)?;
+        let at = std::time::UNIX_EPOCH + Duration::from_millis(now);
+        // The check each launch makes, the kind's known prefixes included.
+        crate::session::model_value(&there.kind, new.value.expose(), new.expiry_ms, at)
+            .map_err(|_| ChangeError::Value)?;
+        let e = Enrolment {
+            kind: there.kind.clone(),
+            models: new.models.unwrap_or_else(|| there.models.clone()),
+            expiry_ms: new.expiry_ms,
+            value: new.value,
+        };
+        let placed = Placed::new(now, by).map_err(ChangeError::NotChanged)?;
+        let file = self
+            .write_new(label, &e, &placed)
+            .map_err(ChangeError::NotChanged)?;
+        fs::rename(&file, self.path(label))
+            .map_err(|err| ChangeError::NotChanged(self.unwritten("rename", &file, err)))?;
+        self.flush().map_err(ChangeError::Unknown)?;
+        Ok(placed.credential)
+    }
+
+    /// Removes the account under `label`, if it holds the credential `named`
+    /// (`ENROL-change`). An error says what is certain, as for
+    /// [`add`](Self::add).
+    pub fn remove(
+        &self,
+        label: &str,
+        named: CredentialRef,
+        by: AddedBy,
+    ) -> Result<(), ChangeError> {
+        check_label(label).map_err(|_| ChangeError::Label)?;
+        let _held = self.write_lock().map_err(ChangeError::NotChanged)?;
+        self.named(label, named, by)?;
+        fs::remove_file(self.path(label))
+            .map_err(|e| ChangeError::NotChanged(AccountError::Io("remove", e)))?;
+        // Flushed, or a crash could bring it back.
+        self.flush().map_err(ChangeError::Unknown)
+    }
+
+    /// The account under `label`, if it holds the credential `named` and may
+    /// be changed `by` this way. For one who holds the lock, so that what is
+    /// compared here is what is changed.
+    fn named(&self, label: &str, named: CredentialRef, by: AddedBy) -> Result<Stored, ChangeError> {
+        self.sweep().map_err(ChangeError::NotChanged)?;
+        let there = self
+            .load(label)
+            .map_err(ChangeError::NotChanged)?
+            .ok_or(ChangeError::Missing)?;
+        if by == AddedBy::Client && !is_api_key(&there.kind) {
+            return Err(ChangeError::Kind);
         }
+        if there.credential != named {
+            return Err(ChangeError::Stale(there.credential));
+        }
+        Ok(there)
     }
 
     /// Removes the unfinished files a crash left behind: each may hold a
@@ -350,14 +519,14 @@ impl AccountStore {
         &self,
         label: &str,
         e: &Enrolment,
-        now: u64,
-        by: AddedBy,
+        placed: &Placed,
     ) -> Result<PathBuf, AccountError> {
         let stored = Stored {
             kind: e.kind.clone(),
             models: e.models.clone(),
             expiry_ms: e.expiry_ms,
-            added: Some(Added { at: now, by }),
+            added: Some(placed.added),
+            credential: placed.credential,
             value: e.value.clone(),
         };
         let new = self.dir.join(format!(".{label}{UNFINISHED}"));
@@ -430,7 +599,7 @@ impl AccountStore {
             .mode();
         if mode & 0o077 != 0 {
             return Err(AccountError::Corrupt(format!(
-                "{label}.json is readable or writable by others; enrol it again"
+                "{label}.json is readable or writable by others"
             )));
         }
         // serde_json's errors name a position, never the input's text.
@@ -459,6 +628,7 @@ impl AccountStore {
                 expiry: s.expiry_ms,
                 models: s.models,
                 added: s.added,
+                credential: s.credential,
             },
         })
     }
@@ -547,6 +717,7 @@ impl Custodian for FileCustodian {
             kind: stored.kind,
             expiry: stored.expiry_ms,
             metadata: BTreeMap::new(),
+            credential: stored.credential,
             value: Secret::new(stored.value.expose()),
         })
     }
@@ -566,6 +737,14 @@ mod tests {
             models: BTreeSet::from(["m".to_owned()]),
             expiry_ms,
             value: KeyValue::new(VALUE),
+        }
+    }
+
+    fn replacement(value: &str) -> Replacement {
+        Replacement {
+            models: None,
+            expiry_ms: None,
+            value: KeyValue::new(value),
         }
     }
 
@@ -639,11 +818,12 @@ mod tests {
         assert_eq!(mode(&dir.path().join(DIR)), 0o700);
         assert_eq!(mode(&dir.path().join(DIR).join("work.json")), 0o600);
 
-        store.remove("work").unwrap();
+        assert_eq!(block.credential, a.credential);
+        store.remove("work", a.credential, AddedBy::Mac).unwrap();
         assert_eq!(c.status("work").unwrap(), Account::not_enrolled());
         assert!(matches!(
-            store.remove("work"),
-            Err(AccountError::NotEnrolled(_))
+            store.remove("work", a.credential, AddedBy::Mac),
+            Err(ChangeError::Missing)
         ));
     }
 
@@ -732,16 +912,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = AccountStore::new(dir.path());
         assert!(store.fingerprints().unwrap().is_empty());
-        store
+        let id = store
             .enrol("a", &enrolment("anthropic-api-key", None), 7)
             .unwrap();
         let one = store.fingerprints().unwrap();
-        store
-            .enrol("a", &enrolment("anthropic-api-key", Some(99)), 7)
+        // The same value again is a change too.
+        let id = store
+            .replace("a", id, replacement(VALUE), 7, AddedBy::Mac)
             .unwrap();
         let two = store.fingerprints().unwrap();
         assert_ne!(one.get("a"), two.get("a"));
-        store.remove("a").unwrap();
+        store.remove("a", id, AddedBy::Mac).unwrap();
         assert!(store.fingerprints().unwrap().is_empty());
     }
 
@@ -789,13 +970,276 @@ mod tests {
         assert_eq!(block.value.expose(), VALUE);
         assert_eq!(c.status("phone").unwrap().added, by(7, AddedBy::Client));
 
-        // The command at the Mac still replaces, and is marked as such.
-        store.enrol("phone", &second, 9).unwrap();
-        assert_eq!(c.status("phone").unwrap().added, by(9, AddedBy::Mac));
+        // Nor does the command at the Mac, which says which credential is
+        // there, or that the file cannot be read (revision 26).
+        match store.enrol("phone", &second, 9) {
+            Err(AccountError::InUse(label, there)) => {
+                assert_eq!((label.as_str(), there), ("phone", a.credential));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            store.enrol("broken", &second, 9),
+            Err(AccountError::Corrupt(_))
+        ));
+        assert_eq!(c.status("phone").unwrap(), a);
         assert_eq!(
             files(dir.path()),
             BTreeSet::from(["broken.json".to_owned(), "phone.json".to_owned()])
         );
+    }
+
+    /// `ENROL-change`: each credential has its own identifier, and a change
+    /// that names another than the one there changes nothing. So one that is
+    /// late or repeated cannot undo a later change, even after a removal and
+    /// a new key under the label.
+    #[test]
+    fn a_change_names_the_credential_that_is_there_or_is_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::new(dir.path());
+        let mut c = custodian(dir.path(), 10);
+        let key = enrolment("anthropic-api-key", None);
+        let value = |n: u8| format!("sk-ant-api03-custodian-test-value-{n}");
+        let put = |named, n: u8, by| store.replace("work", named, replacement(&value(n)), 8, by);
+        let file = || fs::read(store.path("work")).unwrap();
+        let stale = |r: Result<(), ChangeError>, there| match r {
+            Err(ChangeError::Stale(now)) => assert_eq!(now, there),
+            other => panic!("{other:?}"),
+        };
+
+        let first = store.enrol("work", &key, 7).unwrap();
+        let second = put(first, 2, AddedBy::Client).unwrap();
+        let third = put(second, 3, AddedBy::Mac).unwrap();
+        let held = file();
+        // A repeat, a late one, a guess, and one for a file with no
+        // identifier; from a device and at the Mac.
+        for by in [AddedBy::Client, AddedBy::Mac] {
+            for named in [first, second, CredentialRef::Id(1), CredentialRef::None] {
+                stale(put(named, 9, by).map(drop), third);
+                stale(store.remove("work", named, by), third);
+            }
+        }
+        assert_eq!(file(), held);
+        let block = c.issue(&request("work", CredentialProfile::Model)).unwrap();
+        assert_eq!(
+            (block.credential, block.value.expose()),
+            (third, &*value(3))
+        );
+
+        store.remove("work", third, AddedBy::Client).unwrap();
+        for r in [
+            put(third, 9, AddedBy::Client).map(drop),
+            store.remove("work", third, AddedBy::Client),
+        ] {
+            assert!(matches!(r, Err(ChangeError::Missing)), "{r:?}");
+        }
+        let fourth = store.add("work", &key, 9).unwrap();
+        stale(put(third, 9, AddedBy::Client).map(drop), fourth);
+        stale(store.remove("work", third, AddedBy::Client), fourth);
+
+        let all = BTreeSet::from([first, second, third, fourth]);
+        assert_eq!(all.len(), 4, "no identifier is used twice");
+        assert!(!all.contains(&CredentialRef::None));
+        assert_eq!(files(dir.path()), BTreeSet::from(["work.json".to_owned()]));
+    }
+
+    /// A replacement keeps the kind, and the models unless there are new
+    /// ones. The old expiry was the old value's.
+    #[test]
+    fn a_replacement_keeps_what_it_does_not_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::new(dir.path());
+        let mut c = custodian(dir.path(), 10);
+        let id = store
+            .enrol("work", &enrolment("anthropic-api-key", Some(9)), 7)
+            .unwrap();
+        assert_eq!(c.status("work").unwrap().state, AccountState::Expired);
+
+        let id = store
+            .replace("work", id, replacement(VALUE), 8, AddedBy::Client)
+            .unwrap();
+        let mut want = Account {
+            models: BTreeSet::from(["m".to_owned()]),
+            added: Some(Added {
+                at: 8,
+                by: AddedBy::Client,
+            }),
+            credential: id,
+            ..Account::usable("anthropic-api-key")
+        };
+        assert_eq!(c.status("work").unwrap(), want);
+
+        let new = Replacement {
+            models: Some(BTreeSet::from(["n".to_owned()])),
+            // Later than the minute before an expiry in which it is refused.
+            expiry_ms: Some(70_000),
+            value: KeyValue::new(VALUE),
+        };
+        want.credential = store.replace("work", id, new, 9, AddedBy::Mac).unwrap();
+        want.models = BTreeSet::from(["n".to_owned()]);
+        want.expiry = Some(70_000);
+        want.added = Some(Added {
+            at: 9,
+            by: AddedBy::Mac,
+        });
+        assert_eq!(c.status("work").unwrap(), want);
+
+        // Another kind's key is not one for this account.
+        let before = fs::read(store.path("work")).unwrap();
+        for value in ["sk-ant-oat01-a-subscription-token", "short"] {
+            let r = store.replace("work", want.credential, replacement(value), 9, AddedBy::Mac);
+            assert!(matches!(r, Err(ChangeError::Value)), "{r:?}");
+        }
+        assert_eq!(fs::read(store.path("work")).unwrap(), before);
+    }
+
+    /// From a device only the API keys can be changed; at the Mac every
+    /// kind, by the same rule.
+    #[test]
+    fn a_subscription_is_changed_at_the_mac_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::new(dir.path());
+        let mut e = enrolment("anthropic-oauth", None);
+        e.value = KeyValue::new("sk-ant-oat01-a-subscription-token");
+        let id = store.enrol("sub", &e, 7).unwrap();
+        let new = || replacement("sk-ant-oat01-another-subscription-token");
+        assert!(matches!(
+            store.replace("sub", id, new(), 8, AddedBy::Client),
+            Err(ChangeError::Kind)
+        ));
+        assert!(matches!(
+            store.remove("sub", id, AddedBy::Client),
+            Err(ChangeError::Kind)
+        ));
+        let id = store.replace("sub", id, new(), 8, AddedBy::Mac).unwrap();
+        store.remove("sub", id, AddedBy::Mac).unwrap();
+        assert!(store.labels().unwrap().is_empty());
+    }
+
+    /// An account saved before revision 26 has no identifier and is named
+    /// by `none`, until it is replaced. One whose file cannot be read is
+    /// left alone.
+    #[test]
+    fn an_older_account_is_named_by_none_and_an_unreadable_one_is_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::new(dir.path());
+        let mut c = custodian(dir.path(), 10);
+        store
+            .enrol("work", &enrolment("anthropic-api-key", None), 7)
+            .unwrap();
+        let path = store.path("work");
+        let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("credential").unwrap();
+        fs::write(&path, old.to_string()).unwrap();
+        assert_eq!(c.status("work").unwrap().credential, CredentialRef::None);
+        let block = c.issue(&request("work", CredentialProfile::Model)).unwrap();
+        assert_eq!(block.credential, CredentialRef::None);
+        let id = store
+            .replace(
+                "work",
+                CredentialRef::None,
+                replacement(VALUE),
+                8,
+                AddedBy::Client,
+            )
+            .unwrap();
+        assert_ne!(id, CredentialRef::None);
+        assert!(matches!(
+            store.remove("work", CredentialRef::None, AddedBy::Client),
+            Err(ChangeError::Stale(_))
+        ));
+
+        fs::write(&path, format!("{{\"value\":\"{VALUE}\"")).unwrap();
+        let before = fs::read(&path).unwrap();
+        for named in [CredentialRef::None, id] {
+            for r in [
+                store
+                    .replace("work", named, replacement(VALUE), 9, AddedBy::Mac)
+                    .map(drop),
+                store.remove("work", named, AddedBy::Mac),
+            ] {
+                let Err(ChangeError::NotChanged(why)) = r else {
+                    panic!("{r:?}");
+                };
+                assert!(!why.to_string().contains(VALUE), "{why}");
+            }
+        }
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    /// Many writers name the same credential at once, from devices and at
+    /// the Mac: one wins, and the others are stale.
+    #[test]
+    fn of_changes_at_once_one_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::new(dir.path());
+        let id = store
+            .enrol("work", &enrolment("anthropic-api-key", None), 7)
+            .unwrap();
+        let start = std::sync::Barrier::new(8);
+        let results: Vec<Result<Option<CredentialRef>, ChangeError>> = std::thread::scope(|s| {
+            let all: Vec<_> = (0..8)
+                .map(|n| {
+                    let (store, start) = (&store, &start);
+                    s.spawn(move || {
+                        let by = if n % 2 == 0 {
+                            AddedBy::Client
+                        } else {
+                            AddedBy::Mac
+                        };
+                        start.wait();
+                        if n < 6 {
+                            store
+                                .replace("work", id, replacement(VALUE), 8, by)
+                                .map(Some)
+                        } else {
+                            store.remove("work", id, by).map(|()| None)
+                        }
+                    })
+                })
+                .collect();
+            all.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        let (won, lost): (Vec<_>, Vec<_>) = results.into_iter().partition(Result::is_ok);
+        assert_eq!(won.len(), 1, "{won:?}");
+        let now = store.status("work", 9).unwrap();
+        match won[0].as_ref().unwrap() {
+            Some(id) => {
+                assert_eq!(now.credential, *id);
+                assert!(
+                    lost.iter().all(|r| matches!(r, Err(ChangeError::Stale(_)))),
+                    "{lost:?}"
+                );
+            }
+            None => {
+                assert_eq!(now.state, AccountState::NotEnrolled);
+                assert!(
+                    lost.iter().all(|r| matches!(r, Err(ChangeError::Missing))),
+                    "{lost:?}"
+                );
+            }
+        }
+    }
+
+    /// A crash before the rename leaves the old credential, and the new one's
+    /// unfinished file goes at the next start.
+    #[test]
+    fn a_crash_before_the_rename_leaves_the_old_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::new(dir.path());
+        let mut c = custodian(dir.path(), 10);
+        let id = store
+            .enrol("work", &enrolment("anthropic-api-key", None), 7)
+            .unwrap();
+        let mut e = enrolment("anthropic-api-key", None);
+        e.value = KeyValue::new("sk-ant-api03-never-in-place");
+        store
+            .write_new("work", &e, &Placed::new(8, AddedBy::Client).unwrap())
+            .unwrap();
+        let block = c.issue(&request("work", CredentialProfile::Model)).unwrap();
+        assert_eq!((block.credential, block.value.expose()), (id, VALUE));
+        store.clean().unwrap();
+        assert_eq!(files(dir.path()), BTreeSet::from(["work.json".to_owned()]));
     }
 
     /// The rename decides, not the look before it: another writer that does
