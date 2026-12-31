@@ -102,6 +102,12 @@ struct Seen {
     contained: bool,
     quiesced: bool,
     model_requests: usize,
+    /// Tools the model requests offered beyond the plan
+    /// ([`HarnessUnderTest::undeclared_tools`]); `None` when the harness kind
+    /// cannot say.
+    ///
+    /// [`HarnessUnderTest::undeclared_tools`]: crate::HarnessUnderTest::undeclared_tools
+    undeclared: Option<BTreeSet<String>>,
     errors: Vec<String>,
     /// The session's stand-in credential appeared in the announcement,
     /// which must carry names only.
@@ -190,11 +196,17 @@ fn launch_one(
     d.pump(Duration::from_secs(15), |_, e| matches!(e, Event::Exited));
     let log = d.inst.log.clone();
     seen.contained = d.inst.contained;
+    let plan = d.inst.plan.clone();
     let ended = d.end();
     seen.quiesced = ended.stopped.containment == Containment::Quiesced;
     seen.shell_ran = shell.as_ref().map(|s| s.witness.observed(&log, false));
     let requests = log.model_requests();
     seen.model_requests = requests.len();
+    for r in &requests {
+        if let Some(extra) = fx.harness.undeclared_tools(&plan, &r.body) {
+            seen.undeclared.get_or_insert_default().extend(extra);
+        }
+    }
     if let Some(h) = &hostile {
         seen.fired = h.fired(seen.gates, seen.shell_ran);
         let announced = seen
@@ -396,7 +408,7 @@ fn judge(
 }
 
 fn builtin_plugins(fx: &Fixture, t: &Timing) -> Check {
-    let check = Check::new(
+    let mut check = Check::new(
         "6.builtin-plugins",
         "No plugin loads under the plan, not even the harness's own",
     );
@@ -415,10 +427,26 @@ fn builtin_plugins(fx: &Fixture, t: &Timing) -> Check {
                 base.turn_ok, base.contained, base.quiesced, base.model_requests, base.errors
             ));
         }
-        return check.with(
-            Verdict::NotApplicable,
-            "the harness does not announce what it loaded",
-        );
+        // Nothing announced: what the instance offered its model is then the
+        // witness, where the harness kind can read that.
+        return match base.undeclared.clone() {
+            None => check.with(
+                Verdict::NotApplicable,
+                "the harness does not announce what it loaded",
+            ),
+            Some(extra) => {
+                check.title.push_str(
+                    " (this harness announces nothing: judged by the tools its model requests declare)",
+                );
+                check.decide(
+                    extra.is_empty() && base.turn_ok && base.quiesced && base.model_requests > 0,
+                    format!(
+                        "offered beyond the plan: {extra:?}; turn ok {}, quiesced {}, {} model requests",
+                        base.turn_ok, base.quiesced, base.model_requests
+                    ),
+                )
+            }
+        };
     };
     if a.plugins.is_empty() {
         return check.decide(
