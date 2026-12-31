@@ -17,6 +17,7 @@ import { chatName, pendingApprovals } from '../data/chat/model';
 import { actionKey, useChat } from '../data/chat/store';
 import '../styles/chat-shared.css';
 import '../styles/chat.css';
+import '../styles/chat-tools.css';
 
 /** Stop, while a turn runs, and what became of it. */
 function RunStop({ session }: { session: string }) {
@@ -64,7 +65,7 @@ export function Run() {
   const now = Date.now();
   return (
     <div className="chat-page workspace-chat">
-      <div className="chat-mobile-topbar">
+      <header className="workspace-controls">
         <div className="workspace-controls-heading">
           <Link className="chat-top-action header-action" aria-label="Back to pipelines" to="/pipelines">
             <Icon name="back" />
@@ -77,7 +78,7 @@ export function Run() {
             {run && <span>{chatStateText(transcript ?? run)}</span>}
           </div>
         </div>
-      </div>
+      </header>
       {run && (
         <p className="run-facts">
           {run.run?.service} · {budgetText(run.view)}
@@ -90,7 +91,8 @@ export function Run() {
         </p>
       )}
       {transcript ? (
-        <Transcript session={session} items={transcript.items} />
+        // A run's scroll position and folds are its own, as a chat's are.
+        <Transcript key={session} session={session} items={transcript.items} />
       ) : (
         <p className="chat-empty" role="status">
           {run || !listed ? 'Loading this run…' : 'Loading this run, or it does not exist…'}
