@@ -12,7 +12,9 @@ import {
   CHAT_RESET,
   FakeOutbox,
   FakeSource,
+  proposed,
   script,
+  TURN_1,
   waitingSession,
   type Wire,
 } from '../data/chat/test-fixtures';
@@ -84,7 +86,12 @@ beforeEach(() => {
 });
 
 beforeAll(async () => {
-  await Promise.all([import('./NeedsYou'), import('./Chats'), import('./Chat')]);
+  await Promise.all([
+    import('./Today'),
+    import('./NeedsYou'),
+    import('./Chats'),
+    import('./Chat'),
+  ]);
 });
 
 afterEach(() => {
@@ -122,9 +129,9 @@ describe('the needs-you tab', () => {
       ...within(decision).getAllByRole('listitem'),
     ];
     expect(rows).toHaveLength(3);
-    // The chat list's frame: safe area, gutter and a bounded scroll.
-    expect(screen.getByRole('heading', { name: 'Needs you' }).closest('.conversation-library')).not.toBeNull();
-    const tab = screen.getByRole('link', { name: /^Needs you/ });
+    // The heading has the count too.
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Inbox3');
+    const tab = screen.getByRole('link', { name: /^Inbox/ });
     expect(within(tab).getByLabelText('3 waiting')).toHaveTextContent('3');
     // Named by its chat, from the chat stream.
     expect(within(rows[0]).getByRole('link', { name: 'List the files' })).toBeInTheDocument();
@@ -154,14 +161,61 @@ describe('the needs-you tab', () => {
     expect(screen.getAllByRole('listitem')).toHaveLength(1);
   });
 
-  it('approving sends the item’s command, under the chat card’s key', async () => {
+  it('no page but a chat’s or a run’s offers Approve, whatever the item', async () => {
+    list = viewOf([approvalItem(), { ...approvalItem('2'), kind: 'from_the_future' }]);
+    for (const path of ['/', '/needs-you', '/needs-you?item=approval_waiting%3A1%3Ag1.1', '/chats']) {
+      FakeSource.opened = [];
+      await open(path, waitingSession(script()));
+      await screen.findByRole('link', { name: /^Inbox.*2 waiting/ });
+      if (path === '/') {
+        for (const row of await screen.findAllByRole('button', { expanded: false })) {
+          await userEvent.click(row);
+          expect(screen.getByRole('link', { name: 'Review request' })).toBeInTheDocument();
+          expect(screen.queryByRole('button', { name: /approve/i })).toBeNull();
+        }
+      } else if (path !== '/chats') {
+        expect(await screen.findAllByRole('link', { name: 'Review request' })).toHaveLength(2);
+      }
+      expect(screen.queryByRole('button', { name: /approve/i })).toBeNull();
+      cleanup();
+    }
+  });
+
+  it('“Review request” opens the chat at that request, not at the oldest', async () => {
+    const s = script();
+    const log = [
+      ...waitingSession(s),
+      s.ev('op.proposed', proposed('g1.2', TURN_1, 'Bash', { command: 'rm -r build' })),
+      s.ev('op.awaiting_approval', { op: 'g1.2', approval: '2', expires_at: 1_797_000_000_000, shown: [] }),
+    ];
+    list = viewOf([approvalItem(), approvalItem('1', 'g1.2', '2')]);
+    await open('/needs-you', log);
+    await userEvent.click((await screen.findAllByRole('link', { name: 'Review request' }))[1]);
+    await vi.waitFor(() => expect(FakeSource.opened).toHaveLength(2));
+    await act(async () => {
+      FakeSource.latest().send(...log);
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    const card = await screen.findByRole('region', { name: 'Approval required' });
+    expect(card).toHaveTextContent('1 of 2');
+    expect(card).toHaveTextContent('rm -r build');
+    expect(card).toHaveFocus();
+    await userEvent.click(within(card).getByRole('button', { name: 'Approve' }));
+    await vi.waitFor(() =>
+      expect(commands.map((c) => c.command)).toEqual([
+        { method: 'op.approve', session: '1', op: 'g1.2', approval: '2' },
+      ]),
+    );
+  });
+
+  it('rejecting sends the item’s command, under the chat card’s key', async () => {
     list = viewOf([approvalItem()]);
     refuseCommands = 'stale';
     await open('/needs-you', waitingSession(script()));
-    await userEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Reject' }));
     await vi.waitFor(() => expect(commands).toHaveLength(1));
     expect(commands[0].command).toEqual({
-      method: 'op.approve',
+      method: 'op.reject',
       session: '1',
       op: 'g1.1',
       approval: '1',
@@ -193,7 +247,7 @@ describe('the needs-you tab', () => {
     };
     await open('/needs-you', []);
     expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t check the gateway');
-    expect(screen.getByRole('heading', { name: 'Needs you' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Inbox' })).toBeVisible();
     expect(screen.queryAllByRole('listitem')).toHaveLength(0);
   });
 
@@ -224,6 +278,10 @@ describe('the needs-you tab', () => {
     const row = await screen.findByRole('listitem', { current: true });
     expect(row).toHaveAttribute('id', 'approval_waiting:1:g1.1');
     await vi.waitFor(() => expect(row).toHaveFocus());
+    expect(within(row).getByRole('link', { name: 'Review request' })).toHaveAttribute(
+      'href',
+      '/chats/1?approval=g1.1',
+    );
     cleanup();
     FakeSource.opened = [];
     useNeedsYou.setState({ view: null, failure: null });
@@ -297,8 +355,8 @@ describe('the needs-you tab', () => {
 
   it('the chat list shows the same count on its tab', async () => {
     list = viewOf([approvalItem(), storageItem()]);
-    await open('/', waitingSession(script()));
-    const tab = await screen.findByRole('link', { name: /^Needs you/ });
+    await open('/chats', waitingSession(script()));
+    const tab = await screen.findByRole('link', { name: /^Inbox/ });
     await vi.waitFor(() => expect(within(tab).getByLabelText('2 waiting')).toHaveTextContent('2'));
   });
 });

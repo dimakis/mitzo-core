@@ -4,16 +4,16 @@
 // that is not a run, or stops being one because the owner wrote in it, is a
 // chat and opens as one.
 
-import { useEffect, useMemo } from 'react';
+import { useEffect } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { ActionOutcome } from '../components/chat/ActionOutcome';
-import { ApprovalCard } from '../components/chat/ApprovalCard';
+import { PendingApproval } from '../components/chat/ApprovalCard';
 import { ChatNeedsYou } from '../components/chat/ChatNeedsYou';
 import { Icon } from '../components/chat/Icon';
 import { StopStatus } from '../components/chat/StopStatus';
 import { Transcript } from '../components/chat/Transcript';
 import { budgetText, chatStateText, relativeTime, streamText } from '../data/chat/describe';
-import { chatName, pendingApprovals } from '../data/chat/model';
+import { chatName } from '../data/chat/model';
 import { actionKey, useChat } from '../data/chat/store';
 import '../styles/chat-shared.css';
 import '../styles/chat.css';
@@ -56,7 +56,6 @@ export function Run() {
   const run = useChat((s) => s.sessions[session]);
   const transcript = useChat((s) => s.transcripts[session]?.chats.sessions[session]);
   const stream = useChat((s) => s.transcripts[session]?.stream);
-  const approvals = useMemo(() => (transcript ? pendingApprovals(transcript) : []), [transcript]);
   if (run && !run.run && listed) {
     return <Navigate to={`/chats/${encodeURIComponent(session)}`} replace />;
   }
@@ -99,14 +98,7 @@ export function Run() {
         </p>
       )}
       <ChatNeedsYou session={session} />
-      {run && approvals[0] && (
-        <ApprovalCard
-          session={session}
-          op={approvals[0]}
-          count={approvals.length}
-          mode={run.view.mode}
-        />
-      )}
+      {run && <PendingApproval session={session} mode={run.view.mode} />}
       {run && <StopStatus session={session} />}
       {run && <RunStop session={session} />}
     </div>

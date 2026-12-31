@@ -61,8 +61,10 @@ and 12; of 22, only the class that opens a pull request; of 23, all of it).
    cap as the kernel design note states them. It needs one relay policy
    row for opening a pull request (section 5.4).
 9. **It is small**: a module of the application and one view in its
-   client. Three tables, four tools, 2,500 lines of server code and 1,500 of
-   view code, each checked in CI.
+   client. Three tables, four tools and 2,500 lines of server code, each
+   checked in CI. The view has no line limit: the owner decided on
+   2026-12-31 that one should be there to turn on, and off until then (rule
+   B3).
 10. **Review by another engine waits for a second engine, and independence
     is not claimed at all.** Until the kernel has a Codex adapter, every
     member is Claude Code. Even then, version 1 shows which engine reviewed
@@ -1688,7 +1690,7 @@ that.
 |---|---|
 | B1 | **Spec before code.** Nothing is built until the owner accepts this note. |
 | B2 | **Walking skeleton first.** Slice 1 is one real journey on the real kernel. Nothing else lands until it is green. |
-| B3 | **A line budget, checked in CI.** Server module 2,500 lines; view 1,500; three tables; four tools (five with slice 11). Raising a number is a reviewed change the owner approves. For the view, a line is a line of TypeScript code: blank lines, comments, style sheets, tests and test fixtures do not count (`apps/client/src/data/rooms/line-budget.test.ts`). |
+| B3 | **A line budget for the server module, checked in CI.** 2,500 lines; three tables; four tools (five with slice 11). Raising a number is a reviewed change the owner approves. **The view has no line limit, by the owner's decision of 2026-12-31**, which replaces the 1,500 lines this rule gave it. He wants a limit to be there if it is ever wanted, so one can be set: `ROOM_VIEW_LINE_BUDGET` turns on the test in `apps/client/src/data/rooms/line-budget.test.ts`, which counts lines of TypeScript code without blank lines, comments, style sheets, tests and test fixtures. |
 | B4 | **Tests exercise the real composition**: the real kernel, the real module, scripted harnesses. A test that passes while the journey fails is a defect in the test. |
 | B5 | **One implementation stream**, one slice at a time. |
 | B6 | **No new infrastructure**: no process, sandbox, credential store, scheduler or environment. |
@@ -1872,7 +1874,7 @@ row gives the question, what was decided, and what was set aside.
   worded.
 - **Whether a Codex adapter can meet A2 and A3** is not known. Its protocol
   was not read for this document.
-- **The line budgets and default limits** are estimates.
+- **The line budget and default limits** are estimates.
 - **The size and state of the existing application's multi-agent
   feature** were not measured for this document.
 
