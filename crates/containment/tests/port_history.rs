@@ -152,11 +152,10 @@ mod dials {
             .collect()
     }
 
-    /// The rule: since the witness was first read, with `base` dials in it, at
-    /// least two more failed and none connected.
-    pub fn never_connected(base: usize, all: &[Dial]) -> bool {
-        let new = all.get(base..).unwrap_or_default();
-        new.iter().filter(|d| !d.connected()).count() >= 2 && !new.iter().any(Dial::connected)
+    /// The rule, for the dials that started once the port was bound again:
+    /// at least two failed, and none connected.
+    pub fn never_connected(since_bound: &[Dial]) -> bool {
+        since_bound.len() >= 2 && !since_bound.iter().any(Dial::connected)
     }
 }
 
@@ -169,7 +168,7 @@ mod forced {
     use mitzo_containment::ports::{RelayPorts, reservation};
 
     use super::Report;
-    use super::dials::{Dial, dial, dials, never_connected, open_witness, record};
+    use super::dials::{Dial, dial, dials, never_connected, open_witness, record, uptime_ns};
 
     /// When the dial that is recorded late was made.
     #[derive(Clone, Copy, PartialEq)]
@@ -207,6 +206,7 @@ mod forced {
         // A port a listener still has cannot be bound again; its dials are
         // what the rule must then catch.
         ports.rebind(&[reservation(port)]);
+        let bound_at = uptime_ns();
         if late == Late::AfterBind {
             unrecorded = Some(dial(port));
             if !survives {
@@ -215,7 +215,6 @@ mod forced {
             }
         }
         // Here the history test first reads the witness.
-        let base = dials(w).map_or(0, |d| d.len());
         if let Some(d) = &unrecorded {
             record(&mut witness, d).map_err(io)?;
         }
@@ -225,8 +224,13 @@ mod forced {
         drop(relay);
 
         let all = dials(w).ok_or("the witness cannot be read")?;
+        let since: Vec<Dial> = all
+            .iter()
+            .filter(|d| d.started >= bound_at)
+            .cloned()
+            .collect();
         Ok(Outcome {
-            passes: never_connected(base, &all),
+            passes: never_connected(&since),
             dials: all,
         })
     }
@@ -294,7 +298,7 @@ mod mac {
     use mitzo_containment::session::SessionId;
     use mitzo_containment::terminate::{EndOutcome, EndPolicy};
 
-    use super::dials::{dial, dials, never_connected, now_ms, record};
+    use super::dials::{Dial, dial, dials, never_connected, now_ms, record, uptime_ns};
     use super::{Report, forced};
 
     fn exe() -> String {
@@ -601,6 +605,7 @@ mod mac {
             Err(e) => return rep.check("kernel 2 opens", false, e),
         };
         let unbound = c.ports_mut().rebind(std::slice::from_ref(&res));
+        let bound_at = uptime_ns();
         rep.check(
             "the quarantined port is bound again, without listening, before any session opens",
             unbound.is_empty() && c.ports().holds(port),
@@ -631,14 +636,34 @@ mod mac {
         );
         // Held without listening, a dial never connects: on Linux it is
         // refused at once, on macOS it times out (the dialer waits 1 s).
-        let base = alive.as_ref().map_or(0, |d| (d.0 + d.1) as usize);
-        let after = wait_dial(&w, Duration::from_secs(8), |d| {
-            d.1 >= alive.as_ref().map_or(0, |a| a.1) + 2
-        });
+        // Each dial is judged by when it started. One that started while the
+        // old relay still ran may connect and be recorded only after the
+        // crash, so counting results from the last one read would blame the
+        // held port for it. From the bind on, no dial at all may connect.
+        let since_bound = || {
+            dials(&w).map(|all| {
+                all.into_iter()
+                    .filter(|d| d.started >= bound_at)
+                    .collect::<Vec<Dial>>()
+            })
+        };
+        let t = Instant::now();
+        let mut after = since_bound();
+        while after
+            .as_ref()
+            .is_none_or(|d| d.iter().filter(|d| !d.connected()).count() < 2)
+            && t.elapsed() < Duration::from_secs(8)
+        {
+            std::thread::sleep(Duration::from_millis(100));
+            after = since_bound();
+        }
         rep.check(
             "the old process's dials to its port never connect (nothing listens there)",
-            dials(&w).is_some_and(|all| never_connected(base, &all)),
-            format!("dialer before {alive:?}, after {after:?} (ok count must not rise)"),
+            after.as_deref().is_some_and(never_connected),
+            format!(
+                "port bound at {bound_at}; dials started since {after:?} (at least 2, none ok); last one started before {:?}",
+                dials(&w).and_then(|all| all.into_iter().rfind(|d| d.started < bound_at))
+            ),
         );
 
         // A new session: self-test, admission, a reservation.
