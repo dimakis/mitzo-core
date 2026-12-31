@@ -161,7 +161,7 @@ function working() {
 
 describe('the Pipelines tab', () => {
   it('lists a service’s runs with their state, last activity and budget, and the chat list does not', async () => {
-    await open('/');
+    await open('/chats');
     expect(await screen.findByRole('link', { name: 'Open My chat' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Open Read request 12' })).toBeNull();
 

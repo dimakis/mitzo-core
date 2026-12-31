@@ -23,6 +23,7 @@ export function Masthead({ children }: { children: ReactNode }) {
 }
 
 export function Page({
+  eyebrow,
   title,
   description,
   count = 0,
@@ -31,6 +32,8 @@ export function Page({
   className,
   children,
 }: {
+  /** A line above the title. */
+  eyebrow?: string;
   title: string;
   description?: string;
   /** How many of what it lists wait on the owner. */
@@ -46,6 +49,7 @@ export function Page({
     <Masthead>
       <main className={classes.filter(Boolean).join(' ')}>
         <header className="workspace-page-heading">
+          {eyebrow && <p className="workspace-eyebrow">{eyebrow}</p>}
           <div className="workspace-title-row">
             <h1>
               {title}

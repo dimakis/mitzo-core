@@ -297,7 +297,7 @@ describe('the needs-you tab', () => {
 
   it('the chat list shows the same count on its tab', async () => {
     list = viewOf([approvalItem(), storageItem()]);
-    await open('/', waitingSession(script()));
+    await open('/chats', waitingSession(script()));
     const tab = await screen.findByRole('link', { name: /^Inbox/ });
     await vi.waitFor(() => expect(within(tab).getByLabelText('2 waiting')).toHaveTextContent('2'));
   });

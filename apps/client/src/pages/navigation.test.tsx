@@ -1,5 +1,5 @@
-// The phone's tab bar, More and Settings through the real app and stores, with
-// only the gateway's HTTP answers and the device's storage played by the test.
+// The phone's tab bar, Today, More and Settings through the real app and stores,
+// with only the gateway's HTTP answers and the device's storage played by the test.
 
 import { act, cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -8,27 +8,31 @@ import { App } from '../App';
 import { initAppearance, useAppearance } from '../appearance';
 import { EMPTY_CHATS } from '../data/chat/model';
 import { useChat } from '../data/chat/store';
-import { CHAT_RESET, FakeOutbox, FakeSource } from '../data/chat/test-fixtures';
+import { CHAT_RESET, FakeOutbox, FakeSource, wireView } from '../data/chat/test-fixtures';
 import type { NeedsYouItem } from '../data/gateway';
 import { useNeedsYou } from '../data/needs-you/store';
-import { unknownItem, viewOf } from '../data/needs-you/test-fixtures';
+import { approvalItem, storageItem, unknownItem, viewOf } from '../data/needs-you/test-fixtures';
 import { useSession } from '../data/store';
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 let needsItems: NeedsYouItem[];
+let needsFail: boolean;
+let sessions: ReturnType<typeof wireView>[];
 let signOutAnswer: () => Response;
 /** Whether the device is in its light theme, and what hears it change. */
 let light: boolean;
 let themeChanged: () => void;
 
 beforeAll(async () => {
-  await Promise.all([import('./Chats'), import('./NeedsYou'), import('./More'), import('./Settings')]);
+  await Promise.all([import('./Today'), import('./Chats'), import('./NeedsYou'), import('./More'), import('./Settings')]);
 });
 
 beforeEach(() => {
   needsItems = [];
+  needsFail = false;
+  sessions = [];
   signOutAnswer = () => json(200, {});
   light = false;
   themeChanged = () => {};
@@ -53,8 +57,12 @@ beforeEach(() => {
           kernel: { state: 'connected', owner: 'o1', generation: 3 },
         });
       }
-      if (url === '/api/sessions') return json(200, { result: { cursor: 'start', sessions: [] } });
-      if (url.startsWith('/api/needs-you')) return json(200, { needs_you: viewOf(needsItems) });
+      if (url === '/api/sessions') return json(200, { result: { cursor: 'start', sessions } });
+      if (url.startsWith('/api/needs-you')) {
+        return needsFail
+          ? json(503, { gateway: { code: 'kernel_unreachable' } })
+          : json(200, { needs_you: viewOf(needsItems) });
+      }
       if (url === '/api/sign-out') return signOutAnswer();
       const routed = outbox.route(url, init);
       return routed ? json(routed.status, routed.body) : json(404, {});
@@ -93,8 +101,11 @@ describe('the tab bar', () => {
       within(nav)
         .getAllByRole('link')
         .map((a) => a.textContent),
-    ).toEqual(['Chats', 'Inbox', 'Work', 'More']);
-    expect(current(nav)).toEqual(['Chats']);
+    ).toEqual(['Today', 'Chats', 'Inbox', 'Work', 'More']);
+    expect(current(nav)).toEqual(['Today']);
+    await userEvent.click(within(nav).getByRole('link', { name: 'Chats' }));
+    await screen.findByRole('heading', { name: 'Chats' });
+    expect(current(await tabs())).toEqual(['Chats']);
     await userEvent.click(within(nav).getByRole('link', { name: 'More' }));
     await userEvent.click(await screen.findByRole('link', { name: 'Settings' }));
     await screen.findByRole('heading', { name: 'Settings' });
@@ -107,6 +118,76 @@ describe('the tab bar', () => {
     open('/more');
     const inbox = await within(await tabs()).findByRole('link', { name: /^Inbox/ });
     expect(await within(inbox).findByLabelText('100 waiting')).toHaveTextContent('99+');
+  });
+});
+
+describe('Today', () => {
+  it('has the three open chats written in last, and leads to all of them and a new one', async () => {
+    const chat = (id: string, name: string, at: number, over = {}) =>
+      wireView(id, { name, name_source: 'first_input', last_input_at: at, ...over });
+    sessions = [
+      chat('1', 'Fourth', 1_000),
+      chat('2', 'Third', 2_000),
+      chat('3', 'First', 4_000, { turn: { turn: '1'.repeat(32), state: 'running' } }),
+      chat('4', 'Second', 3_000),
+      chat('5', 'Closed since', 9_000, { state: 'closed' }),
+    ];
+    open('/');
+    const recent = await screen.findByRole('region', { name: 'Recent sessions' });
+    await within(recent).findByText('First');
+    const links = within(recent).getAllByRole('link');
+    expect(links.map((a) => a.getAttribute('href'))).toEqual([
+      '/chats',
+      '/chats/3',
+      '/chats/4',
+      '/chats/2',
+    ]);
+    expect(links[1]).toHaveTextContent('Active · ');
+    expect(links[2]).not.toHaveTextContent('Active');
+    expect(screen.getByRole('link', { name: 'New session' })).toHaveAttribute('href', '/new');
+  });
+
+  it('says there are no chats only once the list has been read', async () => {
+    open('/');
+    const recent = await screen.findByRole('region', { name: 'Recent sessions' });
+    expect(await within(recent).findByText('Your conversations will appear here.')).toBeVisible();
+    expect(await screen.findByText('Nothing is waiting for you in any chat.')).toBeVisible();
+  });
+
+  it('opens what needs the owner in place, and an approval in its chat', async () => {
+    sessions = [wireView('1', { name: 'List the files', name_source: 'first_input' })];
+    needsItems = [approvalItem('1'), unknownItem('1', 'g1.2')];
+    open('/');
+    const needs = await screen.findByRole('region', { name: 'Needs you' });
+    const approval = await within(needs).findByRole('button', { name: /waiting for your approval/ });
+    expect(approval).toHaveTextContent('List the files · Approval waiting');
+    await userEvent.click(approval);
+    expect(within(needs).getByRole('link', { name: 'Open chat' })).toHaveAttribute('href', '/chats/1');
+    expect(within(needs).queryByRole('button', { name: 'Approve' })).toBeNull();
+
+    // One row is open at a time, with the Inbox's own command in it.
+    await userEvent.click(within(needs).getByRole('button', { name: /took effect/ }));
+    expect(approval).toHaveAttribute('aria-expanded', 'false');
+    expect(within(needs).getByRole('button', { name: 'Acknowledge' })).toBeEnabled();
+  });
+
+  it('shows five of what needs the owner, and the rest when asked', async () => {
+    needsItems = [storageItem(), ...Array.from({ length: 6 }, (_, i) => unknownItem('2', `g2.${i}`))];
+    open('/');
+    const needs = await screen.findByRole('region', { name: 'Needs you' });
+    const more = await within(needs).findByRole('button', { name: 'Show 2 more' });
+    expect(within(needs).getAllByRole('listitem')).toHaveLength(5);
+    await userEvent.click(more);
+    expect(within(needs).getAllByRole('listitem')).toHaveLength(7);
+  });
+
+  it('never says nothing waits when that could not be checked', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    needsFail = true;
+    open('/');
+    const needs = await screen.findByRole('region', { name: 'Needs you' });
+    expect(await within(needs).findByRole('alert')).toHaveTextContent('Couldn’t check the gateway');
+    expect(within(needs).queryByText(/Nothing is waiting/)).toBeNull();
   });
 });
 

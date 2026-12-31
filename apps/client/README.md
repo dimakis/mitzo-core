@@ -8,10 +8,11 @@ origin (`client_dir` in its configuration).
 It has the app shell with today's navigation, the sign-in screen, and the chat
 screens: the chat list, a chat (its transcript, writing and steering, Stop, and
 approvals), and opening a chat (the sheet, the account and model picker, and
-a working copy of its own). And the Inbox (what needs the owner), the Work tab
-(slice 3, below), and More, which has the pages without a tab of their own:
-Pipelines (docs/mvp.md line 6.1a, below), Accounts and usage, Settings and
-Devices, and signing out.
+a working copy of its own). And Today (the first of what needs the owner, and
+the latest chats), the Inbox (all that needs the owner), the Work tab (slice 3,
+below), and More, which has the pages without a tab of their own: Pipelines
+(docs/mvp.md line 6.1a, below), Accounts and usage, Settings and Devices, and
+signing out.
 
 ## Layout
 

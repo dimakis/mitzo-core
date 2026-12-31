@@ -5,13 +5,15 @@ import { chatStateText, needsOwner, relativeTime } from '../data/chat/describe';
 import type { ChatSession } from '../data/chat/model';
 import '../styles/chat-list.css';
 
+/** Whether a turn is under way, even one that waits on the owner. */
+export function inTurn(c: ChatSession): boolean {
+  const t = c.view.turn?.state;
+  return c.view.state === 'open' && (t === 'running' || t === 'waiting' || t === 'cancelling');
+}
+
 export function activity(c: ChatSession): 'working' | 'waiting' | 'idle' {
   if (needsOwner(c)) return 'waiting';
-  const t = c.view.turn?.state;
-  if (c.view.state === 'open' && (t === 'running' || t === 'waiting' || t === 'cancelling')) {
-    return 'working';
-  }
-  return 'idle';
+  return inTurn(c) ? 'working' : 'idle';
 }
 
 export function SessionStatus({

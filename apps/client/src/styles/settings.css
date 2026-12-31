@@ -1,12 +1,6 @@
 /* Settings, from today's frontend (pages/SettingsView.tsx; appearance.css,
    workspace.css). */
 
-.workspace-eyebrow {
-  margin: 0 0 8px;
-  color: var(--workspace-muted);
-  font-size: 12px;
-}
-
 .workspace-setting {
   display: flex;
   align-items: center;

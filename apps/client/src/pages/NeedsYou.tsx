@@ -5,13 +5,11 @@
 
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { Health } from '../components/needs-you/Health';
 import { Item } from '../components/needs-you/Item';
 import { Page } from '../components/Page';
 import { useChat } from '../data/chat/store';
-import { sourceText } from '../data/needs-you/describe';
 import { useNeedsYou } from '../data/needs-you/store';
-import { describeRefusal } from '../data/refusals';
-import '../styles/needs-you.css';
 
 export function NeedsYou() {
   const view = useNeedsYou((s) => s.view);
@@ -52,22 +50,7 @@ export function NeedsYou() {
       count={items.length}
       list
     >
-      {failure && (
-        <p className="chat-status-message chat-status-message--error" role="alert">
-          Couldn’t check the gateway: {describeRefusal(failure).text}{' '}
-          {view
-            ? 'Showing the last list.'
-            : 'There is no list to show yet; it is read again when the connection moves on.'}
-        </p>
-      )}
-      {view?.sources.map((s) => {
-        const text = sourceText(s);
-        return text ? (
-          <p key={s.source} className="chat-status-message" role="status">
-            {text}
-          </p>
-        ) : null;
-      })}
+      <Health />
       {openedGone && (
         <p className="chat-status-message" role="status">
           That item no longer needs you: it was answered or resolved.

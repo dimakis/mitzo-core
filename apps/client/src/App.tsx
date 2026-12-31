@@ -7,6 +7,7 @@ import { useNeedsYou } from './data/needs-you/store';
 import { SignIn } from './pages/SignIn';
 
 // Each screen, with its styles, loads when it is first shown (FE-09).
+const Today = lazy(() => import('./pages/Today').then((m) => ({ default: m.Today })));
 const Chats = lazy(() => import('./pages/Chats').then((m) => ({ default: m.Chats })));
 const Chat = lazy(() => import('./pages/Chat').then((m) => ({ default: m.Chat })));
 const Work = lazy(() => import('./pages/Work').then((m) => ({ default: m.Work })));
@@ -51,7 +52,8 @@ export function App() {
               </RequireSignIn>
             }
           >
-            <Route path="/" element={<Chats />} />
+            <Route path="/" element={<Today />} />
+            <Route path="/chats" element={<Chats />} />
             <Route path="/needs-you" element={<NeedsYou />} />
             <Route path="/new" element={<NewChat />} />
             <Route path="/chats/:session" element={<Chat />} />

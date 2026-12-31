@@ -45,6 +45,10 @@
   margin-inline: auto;
 }
 
+.desktop-shell .workspace-eyebrow {
+  margin-bottom: 0;
+}
+
 .desktop-shell .workspace-page-heading h1 {
   font-size: var(--text-collection-title);
   line-height: 1.15;

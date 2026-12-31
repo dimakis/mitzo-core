@@ -15,6 +15,7 @@ import type { NeedsYouItem, Resolve } from '../../data/gateway';
 import { itemSentence, kindTitle, resolveLabel } from '../../data/needs-you/describe';
 import { useNeedsYou } from '../../data/needs-you/store';
 import { describeRefusal } from '../../data/refusals';
+import '../../styles/needs-you.css';
 
 /** The action key an item's command goes under: an approval shares its chat card's. */
 export function itemKey(item: NeedsYouItem): string {
@@ -149,48 +150,16 @@ function DismissOutcome({ id }: { id: string }) {
   );
 }
 
-export const Item = memo(function Item({
-  item,
-  now,
-  opened,
-  inChat = false,
-}: {
-  item: NeedsYouItem;
-  now: number;
-  /** Opened from a notification (`?item=`): shown and focused. */
-  opened: boolean;
-  /** Shown in its own chat: the link to that chat is left out. */
-  inChat?: boolean;
-}) {
+/** Where an item waits: its chat's name, or Mitzo itself. */
+export function usePlace(item: NeedsYouItem): string {
   const session = useChat((s) => (item.session ? s.sessions[item.session] : undefined));
-  const where = item.session ? (session ? chatName(session) : `Chat ${item.session}`) : 'Mitzo';
-  const ref = useRef<HTMLLIElement>(null);
-  useEffect(() => {
-    if (!opened || !ref.current) return;
-    ref.current.scrollIntoView?.({ block: 'center' });
-    ref.current.focus();
-  }, [opened]);
+  return item.session ? (session ? chatName(session) : `Chat ${item.session}`) : 'Mitzo';
+}
+
+/** The commands that resolve an item, and what became of them. */
+export function ItemControls({ item }: { item: NeedsYouItem }) {
   return (
-    <li
-      ref={ref}
-      className="needs-you-item"
-      id={item.id}
-      data-kind={item.kind}
-      tabIndex={-1}
-      aria-current={opened ? 'true' : undefined}
-    >
-      <div className="needs-you-item-head">
-        <span className="needs-you-kind">{kindTitle(item.kind)}</span>
-        <time dateTime={new Date(item.since).toISOString()}>{relativeTime(item.since, now)}</time>
-      </div>
-      {inChat ? null : item.session ? (
-        <Link className="needs-you-where" to={`/chats/${encodeURIComponent(item.session)}`}>
-          {where}
-        </Link>
-      ) : (
-        <span className="needs-you-where">{where}</span>
-      )}
-      <p className="needs-you-sentence">{itemSentence(item)}</p>
+    <>
       <div className="needs-you-actions">
         {item.resolve.map((r, i) =>
           r.by === 'command' ? (
@@ -229,6 +198,52 @@ export const Item = memo(function Item({
       )}
       <DismissOutcome id={item.id} />
       <ActionOutcome actionKey={itemKey(item)} className="chat-status-message" />
+    </>
+  );
+}
+
+export const Item = memo(function Item({
+  item,
+  now,
+  opened,
+  inChat = false,
+}: {
+  item: NeedsYouItem;
+  now: number;
+  /** Opened from a notification (`?item=`): shown and focused. */
+  opened: boolean;
+  /** Shown in its own chat: the link to that chat is left out. */
+  inChat?: boolean;
+}) {
+  const where = usePlace(item);
+  const ref = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (!opened || !ref.current) return;
+    ref.current.scrollIntoView?.({ block: 'center' });
+    ref.current.focus();
+  }, [opened]);
+  return (
+    <li
+      ref={ref}
+      className="needs-you-item"
+      id={item.id}
+      data-kind={item.kind}
+      tabIndex={-1}
+      aria-current={opened ? 'true' : undefined}
+    >
+      <div className="needs-you-item-head">
+        <span className="needs-you-kind">{kindTitle(item.kind)}</span>
+        <time dateTime={new Date(item.since).toISOString()}>{relativeTime(item.since, now)}</time>
+      </div>
+      {inChat ? null : item.session ? (
+        <Link className="needs-you-where" to={`/chats/${encodeURIComponent(item.session)}`}>
+          {where}
+        </Link>
+      ) : (
+        <span className="needs-you-where">{where}</span>
+      )}
+      <p className="needs-you-sentence">{itemSentence(item)}</p>
+      <ItemControls item={item} />
     </li>
   );
 });

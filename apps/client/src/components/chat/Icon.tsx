@@ -23,6 +23,7 @@ const PATHS = {
   compact: 'M4 3h16M4 21h16m-8-17v6m-4-4 4 4 4-4m-4 14v-6m-4 4 4-4 4 4',
   clock: 'M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20m0 5v5l3 2',
   inbox: 'M4 4h16v16H4ZM4 14h5l2 3h2l2-3h5',
+  today: 'M3 10 12 3l9 7v11h-6v-7H9v7H3Z',
   chats: 'M4 4h16v12H9l-5 4Z',
   work: 'm4 6 2 2 4-4m3 2h7M4 14l2 2 4-4m3 2h7m-7 6h7',
   connections: 'M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2',
