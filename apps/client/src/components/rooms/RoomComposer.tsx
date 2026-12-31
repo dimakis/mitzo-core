@@ -4,7 +4,7 @@
 // talking": it cancels the members' current turns and nothing else
 // (decision 11).
 
-import { useState, type ReactNode } from 'react';
+import { useState, type MouseEvent, type ReactNode } from 'react';
 import { useChat } from '../../data/chat/store';
 import { budgetLine } from '../../data/rooms/describe';
 import { presentMembers, type Room } from '../../data/rooms/room';
@@ -15,6 +15,13 @@ import { Icon } from '../chat/Icon';
 
 /** A mention being typed at the end of the text: it opens the picker, and is replaced by the pick. */
 const TYPING = /(^|\s)@([\w-]*)$/;
+
+/**
+ * Keeps the focus where it is when a button is pressed. On a phone, taking it
+ * from the field closes the keyboard and brings the tab bar back (nav.css),
+ * which moves the button from under the finger before the tap is done.
+ */
+const keepFocus = (e: MouseEvent) => e.preventDefault();
 
 /**
  * A message with picked recipients. Whose draft it is, who can be picked and
@@ -68,8 +75,12 @@ export function MessageComposer({
       notes={
         <>
           {notes}
+          {/* Above the picker: when it wraps, the names under a finger stay where they are. */}
+          <p className="room-recipients" role="status">
+            {to.length > 0 ? `To ${to.map((h) => `@${h}`).join(', ')}` : 'To no one: it is posted, and starts no agent'}
+          </p>
           {(picking || typed !== undefined) && (
-            <div className="room-picker" role="group" aria-label="Who gets this message">
+            <div className="room-picker" role="group" aria-label="Who gets this message" onMouseDown={keepFocus}>
               {offered.map((h) => (
                 <button key={h} type="button" aria-pressed={to.includes(h)} onClick={() => toggle(h)}>
                   @{h}
@@ -83,9 +94,6 @@ export function MessageComposer({
               {offered.length === 0 && <span>No member has that name</span>}
             </div>
           )}
-          <p className="room-recipients" role="status">
-            {to.length > 0 ? `To ${to.map((h) => `@${h}`).join(', ')}` : 'To no one: it is posted, and starts no agent'}
-          </p>
         </>
       }
       label="Message the room"
@@ -100,6 +108,7 @@ export function MessageComposer({
           className="chat-input-btn"
           aria-label="Choose who gets this message"
           aria-expanded={picking}
+          onMouseDown={keepFocus}
           disabled={closed}
           onClick={() => setPicking(!picking)}
         >
@@ -113,6 +122,7 @@ export function MessageComposer({
         className="chat-input-btn chat-input-btn--send"
         aria-label="Send message"
         disabled={!canSend}
+        onMouseDown={keepFocus}
         onClick={submit}
       >
         <Icon name="sendPrompt" />
@@ -149,6 +159,7 @@ export function RoomComposer({ id, room }: { id: string; room: Room }) {
           type="button"
           className="room-stop-talking"
           title="Cancels the agents’ current turns, and nothing else"
+          onMouseDown={keepFocus}
           onClick={() => void stopTalking(id)}
         >
           <Icon name="stop" size={16} />

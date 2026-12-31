@@ -63,11 +63,11 @@ describe('the room is its log', () => {
 
   it('has its name, members and settings', () => {
     const c = cycle();
-    c.status('budget', { budget: 12 }, 'owner');
+    c.status('budget', { budget: 20 }, 'owner');
     c.status('member_removed', { handle: 'planner' }, 'owner');
     const room = fold(c.entries);
     expect(room.name).toBe('Kernel network design');
-    expect(room.budget).toBe(12);
+    expect(room.budget).toBe(20);
     expect(presentMembers(room).map((m) => m.handle)).toEqual(['reviewer', 'builder', 'codereview']);
     // The removed member's own colour does not pass to another.
     expect(room.members.get('codereview')?.order).toBe(3);
@@ -84,6 +84,15 @@ describe('the room is its log', () => {
 });
 
 describe('the turn budget (section 4.1)', () => {
+  it('is the one the log gives, and 12 until it gives one', () => {
+    const r = recorder();
+    expect(fold(r.entries).budget).toBe(12);
+    r.status('opened', { name: 'Room', budget: 5 }, 'owner');
+    expect(fold(r.entries).budget).toBe(5);
+    r.status('budget', { budget: 30 }, 'owner');
+    expect(fold(r.entries).budget).toBe(30);
+  });
+
   function room() {
     const r = recorder();
     r.status('opened', { name: 'Room', budget: 4 }, 'owner');

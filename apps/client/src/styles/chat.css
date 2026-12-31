@@ -972,7 +972,9 @@
   overflow-y: auto;
 }
 
-.chat-input-field:is(:focus, :focus-visible) {
+/* The row draws the one focus ring. Its class is here to outrank the screen's
+   own rule for a focused field. */
+.chat-input-row > .chat-input-field:is(:focus, :focus-visible) {
   border: 0;
   outline: none;
   box-shadow: none;

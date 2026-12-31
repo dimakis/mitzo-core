@@ -46,7 +46,8 @@ export interface Pin {
 export interface Room {
   cursor: string;
   name?: string;
-  budget?: number;
+  /** The turn budget the log last gave. */
+  budget: number;
   workItem?: string;
   closed: boolean;
   entries: Entry[];
@@ -70,8 +71,12 @@ export interface Room {
   slots: Map<string, number>;
 }
 
+/** A room's turn budget until its log gives one. The owner can change it at any time. */
+export const DEFAULT_TURN_BUDGET = 12;
+
 export const EMPTY_ROOM: Room = {
   cursor: 'start',
+  budget: DEFAULT_TURN_BUDGET,
   closed: false,
   entries: [],
   bySeq: new Map(),

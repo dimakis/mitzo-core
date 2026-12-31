@@ -32,7 +32,7 @@ export const HOLD_REASONS: Table = {
 
 export function holdText(r: Room, hold: StatusOf<'hold'>): string {
   const why = pick(HOLD_REASONS, hold.reason, 'Held, for a reason');
-  const count = hold.reason === 'turn_budget' && r.budget !== undefined ? ` · ${r.used} of ${r.budget}` : '';
+  const count = hold.reason === 'turn_budget' ? ` · ${r.used} of ${r.budget}` : '';
   const code = hold.code ? `: ${kernelReason(hold.code)}` : '';
   return `${why}${count}${code}`;
 }
@@ -300,10 +300,8 @@ export function memberStatus(
 export const isImplementer = (chat: ChatSession | undefined) =>
   chat !== undefined && chat.view.mode !== 'ask';
 
-/** The budget line: "2 of 8 agent turns". */
-export function budgetLine(r: Room): string | null {
-  return r.budget === undefined ? null : `${r.used} of ${r.budget} agent turns`;
-}
+/** The budget line: "2 of 12 agent turns". */
+export const budgetLine = (r: Room): string => `${r.used} of ${r.budget} agent turns`;
 
 /** What Drop is about to discard, for its confirmation. */
 export function dropText(r: Room): string {

@@ -164,7 +164,7 @@ describe('what a room shows', () => {
       expect(within(shown).getByText(text), text).toBeTruthy();
     }
     expect(within(shown).getAllByRole('group', { name: 'Message from @reviewer' })).toHaveLength(2);
-    expect(screen.getByText('3 of 8 agent turns')).toBeTruthy();
+    expect(screen.getByText('3 of 12 agent turns')).toBeTruthy();
     // The room itself is only ever its stream.
     expect(read.filter((url) => url.includes('/api/rooms'))).toEqual([]);
   });
@@ -199,7 +199,7 @@ describe('what a room shows', () => {
   it('names an entry this client does not know', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const r = recorder();
-    r.status('opened', { name: 'Room', budget: 8 }, 'owner');
+    r.status('opened', { name: 'Room', budget: 12 }, 'owner');
     r.add('room', 'poll');
     await open(r.entries);
     expect(screen.getByText(/An entry this version of Mitzo does not know \(.*poll.*\)/)).toBeTruthy();
@@ -303,6 +303,22 @@ describe('writing to the room', () => {
     await log(r.entries);
     expect(screen.getAllByText('Look again')).toHaveLength(1);
     expect(composer()).toHaveProperty('value', '');
+  });
+
+  it('picking a member leaves the field focused, and moves nothing under the finger', async () => {
+    await open(cycle().entries);
+    await userEvent.type(composer(), 'Look again ');
+    await press('Choose who gets this message');
+    expect(document.activeElement).toBe(composer());
+    const picker = screen.getByRole('group', { name: 'Who gets this message' });
+    await press('@planner');
+    expect(document.activeElement).toBe(composer());
+    // The line that grows with each name is before the picker, not between it and the field.
+    const line = screen.getByText('To @planner');
+    expect(line.compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Still open, for the next one.
+    await press('@builder');
+    expect(screen.getByText('To @planner, @builder')).toBeTruthy();
   });
 
   it('a refused message says so, and goes back to the composer with its recipients', async () => {

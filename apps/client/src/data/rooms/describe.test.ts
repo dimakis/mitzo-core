@@ -199,8 +199,8 @@ describe('other words', () => {
     const c = cycle('stop');
     c.status('hold', { reason: 'turn_budget' });
     let room = fold(c.entries);
-    expect(holdText(room, room.hold!)).toBe('Turn budget used · 2 of 8');
-    expect(budgetLine(room)).toBe('2 of 8 agent turns');
+    expect(holdText(room, room.hold!)).toBe('Turn budget used · 2 of 12');
+    expect(budgetLine(room)).toBe('2 of 12 agent turns');
     expect(dropText(room)).toBe('Drop the 1 waiting message?');
     c.status('hold', { reason: 'kernel_refused', code: 'capacity' });
     room = fold(c.entries);
