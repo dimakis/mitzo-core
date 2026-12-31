@@ -6,7 +6,7 @@
 // a turn or a steer (docs/app.md section 4.5). The text is the store's, so a
 // message taken back returns here.
 
-import { memo, type KeyboardEvent } from 'react';
+import { memo, useLayoutEffect, useRef, type KeyboardEvent } from 'react';
 import { chatStateText, streamText } from '../../data/chat/describe';
 import { wouldSteer } from '../../data/chat/model';
 import { actionKey, selectChat, useChat } from '../../data/chat/store';
@@ -21,13 +21,19 @@ function enterSends(): boolean {
   return typeof window.matchMedia === 'function' && window.matchMedia('(pointer: fine)').matches;
 }
 
+/** The field grows with its text up to this, then scrolls (today's ChatInput). */
+const FIELD_MAX_PX = 160;
+
 export const Composer = memo(function Composer({ session }: { session: string }) {
   const text = useChat((s) => s.drafts[session] ?? '');
   const setDraft = useChat((s) => s.setDraft);
   const setText = (t: string) => setDraft(session, t);
   const summary = useChat((s) => {
     const c = selectChat(s, session);
-    return c ? chatStateText(c) : 'Unknown chat';
+    if (!c) return 'Unknown chat';
+    const state = chatStateText(c);
+    // The rail says whether a message can go (today's ComposerStatus).
+    return state === 'Idle' ? 'Ready' : state;
   });
   const turnState = useChat((s) => selectChat(s, session)?.view.turn?.state);
   // What this chat's harness cannot do (its manifest's capabilities):
@@ -54,6 +60,15 @@ export const Composer = memo(function Composer({ session }: { session: string })
   const streamLine = streamText(stream);
   const tone = streamLine ? 'warning' : summary.startsWith('Waiting for you') ? 'warning' : 'normal';
   const canSend = text.trim().length > 0 && !closed;
+
+  const field = useRef<HTMLTextAreaElement>(null);
+  // Before paint: a message sent or taken back never shows at the old height.
+  useLayoutEffect(() => {
+    const el = field.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, FIELD_MAX_PX)}px`;
+  }, [text]);
 
   const submit = () => {
     if (!canSend) return;
@@ -104,6 +119,7 @@ export const Composer = memo(function Composer({ session }: { session: string })
       )}
       <div className="chat-input-row">
         <textarea
+          ref={field}
           className="chat-input-field"
           aria-label="Message Mitzo"
           placeholder={

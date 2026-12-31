@@ -268,8 +268,12 @@ describe('the new-chat sheet', () => {
     await userEvent.click(within(form).getByRole('button', { name: 'Open chat' }));
     await vi.waitFor(() => expect(window.location.pathname).toBe('/chats/7'));
 
-    await userEvent.click(await screen.findByRole('link', { name: 'Back to chats' }));
-    await userEvent.click(await screen.findByRole('link', { name: 'New chat' }));
+    // The URL changes before the screen does, and both links are on more than
+    // one screen: wait for each screen, so a click never lands on the last one.
+    await screen.findByRole('heading', { name: 'Conversation' });
+    await userEvent.click(screen.getByRole('link', { name: 'Back to chats' }));
+    await screen.findByRole('heading', { name: 'Chats' });
+    await userEvent.click(screen.getByRole('link', { name: 'New chat' }));
     const again = await screen.findByRole('form', { name: 'New chat' });
     await within(again).findByRole('group', { name: 'Harness' });
     expect(within(again).queryByText('Command ID')).toBeNull();

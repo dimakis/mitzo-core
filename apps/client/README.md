@@ -20,6 +20,7 @@ cut of the Pipelines tab (docs/mvp.md line 6.1a, below).
 | `src/data/open/` | Opening a chat. `picker.ts` turns the kernel's admitted manifests and enrolled accounts into the picker's choices, each unusable account with its reason; `store.ts` reads them, asks the gateway for a working copy, makes the `session.open`, and says which capabilities a chat's harness lacks |
 | `src/data/work/` | The Work tab's data layer: `types.ts` (the work-item service's interface), `service.ts` (its requests through the gateway), `store.ts` (the one Work controller), `stub.ts` (the service's stub, for tests and by-hand runs) |
 | `src/components/`, `src/pages/` | Screens. They read the stores and call their actions; they never call the gateway or open a stream themselves |
+| `src/components/chat/` | The parts of an open chat, ported from today's chat screen: its header and settings, the messages with their markdown and code blocks, the tool activity (`activity.ts` gathers neighbouring calls, `toolText.ts` words them), the approval card and the composer |
 | `src/styles/` | `tokens.css` (the design system, unchanged), `base.css` (the shell and sign-in), and one sheet per chat screen plus `chat-shared.css`, each loaded with its screen, and `work.css` with the Work screens |
 
 ## How the chats are read
@@ -35,10 +36,11 @@ cursor. Nothing is read from the start of the log for the list.
   (docs/app.md section 4.5): the gateway's index gives where each of its
   turns starts (`GET /api/sessions/ID/turns`), and the chat reads its events
   after the start of its last page of turns (`PAGE_TURNS`), on the session's
-  read (`GET /api/sessions/ID`). "Earlier messages" reads the page before,
-  whole turns, on a stream of its own that closes at the first event shown,
-  and puts it in front; the last one is read from the start of the log and
-  the transcript is then the fold from the start. A page the kernel no longer
+  read (`GET /api/sessions/ID`). Scrolling up to the top, or "Show earlier
+  messages" there, reads the page before, whole turns, on a stream of its own
+  that closes at the first event shown, and puts it in front; the last one is
+  read from the start of the log and the transcript is then the fold from the
+  start. A page the kernel no longer
   keeps says so. A chat with fewer turns, or whose turns or read cannot be
   had, is read from the start (`/api/events?after=start&session=ID`).
 - A stream that closes is opened again after the last cursor it folded, so
@@ -101,15 +103,15 @@ stream connection, an event newer than the listing winning.
   everything"). The hold and its commands' answers are shown in words, with
   "Complete the stop", "Stop again" and "Lift the hold" as they apply, and it
   lifts when the owner next writes.
-- The header's mode (Ask, Agent, Auto) is a control: choosing one sends one
-  `session.set_mode` with the policy revision of the mode shown, so a turn
-  that starts or ends does not refuse it, and the header shows the
-  kernel's mode, changing on its `session.mode_changed` event, not on the
-  tap. A closed or abandoned chat shows its mode as text.
-- "Close" in the header asks first, because closing discards work; "Close
-  the chat" then sends one `session.close` with the session's revision. The
-  chat shows "Closed" from the kernel's `session.closed` event, not from the
-  answer.
+- The header's "Settings" hold what the kernel lets the owner change in an
+  open chat. Choosing a mode (Ask, Agent, Auto) sends one `session.set_mode`
+  with the policy revision of the mode shown, so a turn that starts or ends
+  does not refuse it, and the header shows the kernel's mode, changing on
+  its `session.mode_changed` event, not on the tap. "Close chat"
+  asks first, because closing discards work; "Close the chat" then sends one
+  `session.close` with the session's revision, and the chat shows "Closed"
+  from the kernel's `session.closed` event, not from the answer. A closed or
+  abandoned chat has no settings; its mode stays in the header.
 - What the chat needs from the owner is shown in the chat, above the
   composer: the Needs-you list's own items for that session (an unknown
   outcome with Acknowledge, a recovery hold, a chat that could not be shown
