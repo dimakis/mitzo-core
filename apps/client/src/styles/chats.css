@@ -1,0 +1,588 @@
+/* The chat list's page, from today's frontend (pages/SessionList.tsx and the
+   components it shows: session-library.css; workspace-chat.css:596-870;
+   global.css:1075-1254; mobile-workspace.css; home.css:77-175;
+   components/SessionPreview.css, SessionActivityStatus.css), with its overrides
+   resolved. The frame and heading are page.css, and what every list of
+   sessions shares is chat-list.css.
+
+   A rule that meets one of page.css, chat-list.css or desktop.css names the page
+   as well, so that the order the sheets load in changes nothing. */
+
+/* The list scrolls, and in a wide window the pane beside it does too */
+.workspace-page.conversation-library > .workspace-page-body {
+  display: flex;
+  padding-bottom: 0;
+  overflow: hidden;
+}
+
+.session-list-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: var(--space-1) var(--space-1) var(--space-6);
+  overflow-y: auto;
+  /* MovingList keeps the row at the top where it is. */
+  overflow-anchor: none;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Search and filters */
+.conversation-search {
+  display: flex;
+  gap: 8px;
+  padding: 8px 0 12px;
+}
+
+.conversation-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--workspace-bg);
+  font-size: var(--text-sm);
+}
+
+.conversation-search input:focus-visible {
+  outline: 2px solid var(--workspace-accent);
+  outline-offset: 3px;
+}
+
+.conversation-search button {
+  font-size: var(--text-xs);
+}
+
+.conversation-filters {
+  display: flex;
+  gap: 6px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.conversation-filters button {
+  flex: 1;
+  min-height: var(--control-height);
+  padding: var(--space-2) var(--space-1);
+  border-radius: var(--radius-control);
+  color: var(--text-dim);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.conversation-filters button[aria-pressed='true'] {
+  background: var(--workspace-panel);
+  color: var(--workspace-accent);
+}
+
+.conversation-filters span {
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
+}
+
+.conversation-library button:focus-visible {
+  outline: 2px solid var(--workspace-accent);
+  outline-offset: 3px;
+}
+
+.conversation-library .conversation-list-caption {
+  line-height: 1.6;
+}
+
+.conversation-list-caption:has(.session-freshness) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.session-freshness {
+  min-height: var(--control-height);
+  padding-inline: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  color: var(--color-accent);
+  font-size: var(--text-xs);
+}
+
+/* A row */
+.session-item-wrapper {
+  position: relative;
+  overflow: hidden;
+}
+
+.conversation-library .session-item {
+  padding: var(--space-5) var(--control-height) var(--space-5) var(--space-2);
+}
+
+.conversation-library .session-item:hover {
+  background: var(--workspace-panel);
+}
+
+.conversation-library .session-item[data-activity='working'] {
+  background: color-mix(in srgb, var(--color-success) 6%, var(--color-surface));
+}
+
+.conversation-library .session-item[data-activity='waiting'] {
+  background: color-mix(in srgb, var(--color-warning) 6%, var(--color-surface));
+}
+
+.conversation-library .session-item[data-selected='true'] {
+  border-radius: var(--radius-control);
+  background: var(--color-panel);
+}
+
+.session-item-navigation {
+  display: block;
+  min-height: var(--control-height);
+  color: inherit;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* The whole row is the link; its actions are above it. */
+.session-item-navigation::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.session-item-navigation:hover {
+  text-decoration: none;
+}
+
+.session-item-navigation:focus-visible {
+  outline: 2px solid var(--workspace-accent);
+  outline-offset: -2px;
+}
+
+.session-action-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 var(--control-height);
+  min-width: var(--control-height);
+  min-height: var(--control-height);
+  padding: var(--space-2);
+  border-radius: var(--radius-control);
+  color: var(--color-muted);
+}
+
+.session-action-trigger:hover {
+  background: var(--color-panel);
+  color: var(--color-text);
+}
+
+.conversation-library :is(.session-action-trigger, .session-preview-divider):focus-visible {
+  outline-offset: -2px;
+}
+
+.conversation-row-actions {
+  position: absolute;
+  top: var(--space-3);
+  right: 0;
+  z-index: 1;
+}
+
+/* What can be done with a chat */
+.session-actions {
+  display: flex;
+  flex-direction: column;
+}
+
+.session-actions button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: var(--control-height);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-control);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  text-align: left;
+}
+
+.session-actions button:hover {
+  background: var(--color-panel);
+}
+
+.session-actions button:focus-visible,
+.session-open-conversation:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.session-actions p {
+  padding: var(--space-2) var(--space-4);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+.session-context-menu {
+  position: fixed;
+  z-index: 2000;
+  width: min(17rem, calc(100vw - var(--page-gutter) * 2));
+  max-height: calc(100dvh - var(--page-gutter) * 2);
+  padding: var(--space-1);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-panel);
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: 0 var(--space-3) var(--space-6) var(--color-shadow);
+  overflow-y: auto;
+  animation: session-menu-in var(--motion-duration-fast) var(--motion-ease);
+}
+
+@keyframes session-menu-in {
+  from {
+    opacity: 0;
+    translate: 0 var(--motion-distance-popover);
+  }
+}
+
+/* A phone's look at a chat */
+.session-preview {
+  position: fixed;
+  inset: 0;
+  width: min(100% - var(--space-6), 520px);
+  max-height: calc(
+    100dvh - var(--space-6) - env(safe-area-inset-top) - env(safe-area-inset-bottom)
+  );
+  margin: auto;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.session-preview::backdrop {
+  background: var(--color-overlay);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+.session-preview-stack {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: var(--space-3);
+  height: calc(100dvh - var(--space-6) - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  animation: session-preview-in var(--motion-duration-standard) var(--motion-ease);
+}
+
+@keyframes session-preview-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+}
+
+.session-preview-card,
+.session-preview-actions {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  box-shadow: 0 12px 40px var(--shadow);
+  overflow: hidden;
+}
+
+.session-preview-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.session-preview-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex: 0 0 auto;
+  gap: var(--space-4);
+  max-height: 30dvh;
+  padding: var(--space-4) var(--space-5);
+  border-bottom: 1px solid var(--border);
+  overflow-y: auto;
+}
+
+.session-preview-header h2 {
+  font-size: var(--text-base);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.session-preview-header button {
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  color: var(--text);
+}
+
+.session-preview-header button:hover {
+  background: var(--hover);
+}
+
+.session-preview-messages {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: var(--space-4) var(--space-5) var(--space-6);
+  font-size: var(--text-md);
+  line-height: 1.55;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  mask-image: linear-gradient(
+    to bottom,
+    var(--color-text) calc(100% - var(--space-4)),
+    transparent
+  );
+}
+
+.session-preview-details {
+  flex: 0 0 auto;
+  max-height: 20dvh;
+  padding: 0 var(--space-5) var(--space-3);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+.session-preview-details summary,
+.session-inspector-details summary {
+  min-height: var(--control-height);
+}
+
+.session-preview-actions {
+  width: min(100%, 340px);
+  padding: var(--space-1);
+}
+
+/* The last messages, in both previews */
+.session-preview-speaker {
+  margin-top: 4px;
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+.session-preview-message + .session-preview-message {
+  margin-top: 20px;
+}
+
+.session-preview-message--user {
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--hover);
+}
+
+.session-preview-message > :not(.session-preview-speaker) + * {
+  margin-top: 8px;
+}
+
+.session-preview-message :is(ul, ol) {
+  padding-left: 20px;
+}
+
+.session-preview-message pre {
+  white-space: pre-wrap;
+}
+
+.session-preview-message :is(h1, h2, h3) {
+  font-size: var(--text-base);
+}
+
+:is(.session-preview, .session-inspector) .session-activity-status {
+  flex-wrap: wrap;
+  min-height: 0;
+  margin-top: 0;
+}
+
+:is(.session-preview, .session-inspector) .session-activity-status time {
+  margin-left: 0;
+}
+
+.session-activity-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  margin-block: var(--space-3);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+.session-activity-details dd {
+  font-variant-numeric: tabular-nums;
+}
+
+.session-details-grid {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-2) var(--space-3);
+}
+
+.session-details-grid dd {
+  overflow-wrap: anywhere;
+}
+
+.home-dialog {
+  width: min(35rem, calc(100vw - 2 * var(--page-gutter)));
+  max-height: calc(100dvh - 2 * var(--page-gutter));
+  margin: auto;
+  border: 1px solid var(--workspace-line);
+  border-radius: var(--workspace-radius);
+  background: var(--workspace-bg);
+  color: var(--workspace-text);
+  animation: session-menu-in var(--motion-duration-standard) var(--motion-ease);
+}
+
+.home-dialog::backdrop {
+  background: var(--color-overlay);
+}
+
+.home-dialog-content {
+  padding: var(--space-5);
+}
+
+.home-dialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.home-dialog h2 {
+  font-size: var(--text-lg);
+  font-weight: 550;
+}
+
+@media (max-width: 767px) {
+  .conversation-new-label {
+    display: none;
+  }
+}
+
+@media (min-width: 768px) {
+  .desktop-shell .workspace-page.conversation-library > * {
+    max-width: none;
+  }
+
+  .conversation-library > .workspace-page-heading {
+    margin-bottom: 20px;
+  }
+
+  /* The line before the pane, and the pane */
+  .conversation-library .session-preview-divider {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 var(--space-3);
+    width: auto;
+    min-width: 0;
+  }
+
+  .conversation-library .session-preview-divider::before {
+    inset: 0;
+    width: 1px;
+    margin: auto;
+    background: var(--color-border);
+  }
+
+  .conversation-library .session-preview-divider > span {
+    width: 3px;
+    height: var(--space-6);
+    margin: 0;
+    border-radius: var(--radius-control);
+    background: var(--color-muted);
+  }
+
+  .conversation-library .session-preview-divider:hover {
+    background: var(--color-panel);
+  }
+
+  .session-inspector {
+    flex: 0 0 auto;
+    min-width: 0;
+    min-height: 0;
+    padding: 0 var(--space-4) var(--space-6);
+    color: var(--color-text);
+    overflow-y: auto;
+  }
+
+  .session-inspector > header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .workspace-page .session-inspector > header h2 {
+    color: var(--color-muted);
+    font-size: var(--text-xs);
+    font-weight: 400;
+  }
+
+  .session-inspector h3 {
+    margin: var(--space-3) 0;
+    font-size: var(--text-lg);
+    font-weight: 400;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .session-history {
+    max-height: 50dvh;
+    margin: var(--space-4) 0;
+    padding: var(--space-4) 0 var(--space-6);
+    border-block: 1px solid var(--color-border);
+    font-size: var(--text-sm);
+    line-height: 1.65;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+    overscroll-behavior: contain;
+  }
+
+  .session-history p {
+    line-height: 1.6;
+  }
+
+  .session-history .session-preview-speaker {
+    margin-bottom: var(--space-2);
+  }
+
+  .session-history .session-preview-message + .session-preview-message {
+    margin-top: var(--space-5);
+  }
+
+  .session-open-conversation {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: var(--control-height);
+    margin-block: var(--space-3);
+    color: var(--color-accent);
+    font-size: var(--text-sm);
+  }
+
+  .session-open-conversation:hover {
+    text-decoration: none;
+  }
+
+  .session-inspector-details {
+    margin-top: var(--space-3);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--color-border);
+    color: var(--color-muted);
+    font-size: var(--text-xs);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-context-menu,
+  .session-preview-stack,
+  .home-dialog {
+    animation: none;
+  }
+}

@@ -32,6 +32,8 @@ const PATHS = {
   panel: 'M3 4h18v16H3ZM9 4v16',
   panelLeft: 'M3 4h18v16H3ZM9 4v16m4-12 3 4-3 4',
   panelLeftClose: 'M3 4h18v16H3ZM9 4v16m7-12-3 4 3 4',
+  search: 'M10 3a7 7 0 1 0 0 14a7 7 0 0 0 0-14Zm5 12 6 6',
+  file: 'M14 3H5v18h14V8Zm0 0v5h5M8 13h8M8 17h5',
   error: 'M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20m0 5v6m0 4h.01',
 } as const;
 

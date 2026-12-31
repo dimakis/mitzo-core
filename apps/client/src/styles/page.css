@@ -16,6 +16,7 @@
 .workspace-masthead {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-shrink: 0;
   height: calc(var(--mobile-masthead-height) + env(safe-area-inset-top));
   padding: env(safe-area-inset-top) var(--page-gutter) 0;

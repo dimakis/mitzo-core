@@ -1,6 +1,7 @@
 // One session in a list, as today's SessionList shows it: its name, its state
-// in the kernel's words and a time. The chat list and the Pipelines tab share
-// it; each says where a row leads, which time it shows and what else it says.
+// in the kernel's words and a time. The Pipelines page says where a row leads,
+// which time it shows and what else it says; the chat list has its own row, with
+// actions (chats/ChatRow.tsx).
 
 import { memo } from 'react';
 import { Link } from 'react-router-dom';

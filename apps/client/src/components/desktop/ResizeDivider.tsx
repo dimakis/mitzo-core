@@ -3,8 +3,6 @@
 
 import { useRef } from 'react';
 
-const STEP = 10;
-
 export function ResizeDivider({
   label,
   value,
@@ -12,6 +10,11 @@ export function ResizeDivider({
   max,
   onChange,
   onReset,
+  direction = 1,
+  step = 10,
+  unit = 'px',
+  pixelsToValue = (pixels) => pixels,
+  className = '',
 }: {
   label: string;
   value: number;
@@ -19,6 +22,14 @@ export function ResizeDivider({
   max: number;
   onChange: (value: number) => void;
   onReset: () => void;
+  /** -1 when the panel it sizes comes after it. */
+  direction?: 1 | -1;
+  /** How far an arrow key moves it, in the value's unit. */
+  step?: number;
+  unit?: string;
+  /** For a value that is not in pixels. */
+  pixelsToValue?: (pixels: number) => number;
+  className?: string;
 }) {
   const drag = useRef<{ id: number; x: number; value: number } | null>(null);
   const change = (next: number) => onChange(Math.max(min, Math.min(max, next)));
@@ -29,13 +40,13 @@ export function ResizeDivider({
     <button
       type="button"
       role="separator"
-      className="resize-divider"
+      className={`resize-divider ${className}`.trim()}
       aria-label={label}
       aria-orientation="vertical"
       aria-valuemin={Math.round(min)}
       aria-valuemax={Math.round(max)}
       aria-valuenow={Math.round(value)}
-      aria-valuetext={`${Math.round(value)}px`}
+      aria-valuetext={`${Math.round(value)}${unit}`}
       title={`${label}. Drag or use arrow keys; double-click to reset.`}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
@@ -46,7 +57,8 @@ export function ResizeDivider({
       }}
       onPointerMove={(e) => {
         const start = drag.current;
-        if (start?.id === e.pointerId) change(start.value + e.clientX - start.x);
+        if (start?.id !== e.pointerId) return;
+        change(start.value + pixelsToValue(e.clientX - start.x) * direction);
       }}
       onPointerUp={drop}
       onPointerCancel={drop}
@@ -54,8 +66,8 @@ export function ResizeDivider({
       onDoubleClick={onReset}
       onKeyDown={(e) => {
         const next = {
-          ArrowLeft: value - STEP,
-          ArrowRight: value + STEP,
+          ArrowLeft: value - step * direction,
+          ArrowRight: value + step * direction,
           Home: min,
           End: max,
         }[e.key];
