@@ -250,7 +250,7 @@ stores as well:
 |---|---|---|
 | Holds | Devices and their logins; the owner's messages waiting to be sent, which include his answers to questions; which items he has dismissed; the holds he has placed on sessions' inboxes; chat names, pins and archive marks; his notes on pull requests; the kernel-derived indexes | Seats; questions agents asked; the session inbox; the last reading of each pull request; the rooms tables |
 | Written by | The gateway only | Services only |
-| Read by | The gateway only. The services' database role has no right to it (section 3.5). | Services; and the gateway, read-only, to show it |
+| Read by | The gateway only. The services' database role has no right to it (section 3.5). | Services; and the gateway, read-only, to show it, and to work out which place of a room a running turn belongs to (section 4.5) |
 
 - **From the gateway to services there is one local channel.** It carries
   the owner's changes to things services own: an edit to a seat, the
@@ -1026,7 +1026,9 @@ a reply, because prose cannot be listed.
   - *No turn is running*: the first in the list goes, as a new turn.
   - *A turn is running*: the first that may join it goes, as a steer.
     Messages that may not join it keep their place in the list and are
-    passed over. While a steer is pending, nothing goes.
+    passed over. Being passed over changes nothing about a message: it may
+    still join a later turn of its own place. While a steer is pending,
+    nothing goes.
   - *A steer was not delivered*: that message has to go as a turn, so the
     later ones of its place wait behind it.
 
@@ -1725,11 +1727,18 @@ reached one of two members says so.
 
 **The identifier of each member's message is made from the post's, in a form
 the gateway accepts for nothing else.** The kernel puts the identifier of
-the command on the turn it starts, and services work out from it which place
-of the room the turn belongs to. So they can tell a post they have not
-recorded yet from a message in the member's own chat. The gateway works out
-a running turn's place the same way, from the messages it sent itself and
-from the room's record of agents' deliveries, which it may read.
+the command on the turn it starts, or on the steer that became the turn, and
+services work out from it which place of the room the turn belongs to. So
+they can tell a post they have not recorded yet from a message in the
+member's own chat.
+
+The gateway works out a running turn's place the same way: from the messages
+it sent itself, and, for a turn that an agent's mention started, from the
+inbox's attempts and the room's record in the services' store. It uses that
+answer only to choose between sending his post now and keeping it back.
+Nothing it reads there becomes a command or changes his text, so a wrong row
+could misplace or delay a post and do no more. If it cannot read the store,
+it cannot show the place, and the post waits.
 
 A room's stop is a stop as section 4.5 defines it: one recorded request
 from a device, with "stop incomplete" shown for any member whose restart
