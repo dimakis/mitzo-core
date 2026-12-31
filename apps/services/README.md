@@ -30,12 +30,12 @@ crate: nothing under `crates/` may depend on it.
   instead of filling the process's memory.
 - **It reports health and takes local control** on one loopback listener:
   `GET /health`, `POST /services/<name>/start`, `POST /services/<name>/stop`.
-  This is the process's own control surface for its operator, not one of the
-  application's two authenticated callers, which arrive with the slices that
-  own them. It refuses a request that names no loopback host or carries an
-  `Origin`, so a web page open on this machine cannot use it; a program
-  running on this machine can. Health answers 503 while the store does not
-  answer.
+  This is the process's own control surface for its operator, not for either
+  of the application's two authenticated callers: the gateway has its
+  channel, and the orchestrator's interface is not built yet. It refuses a
+  request that names no loopback host or carries an `Origin`, so a web page
+  open on this machine cannot use it; a program running on this machine can.
+  Health answers 503 while the store does not answer.
 - **It runs Mitzo's own tools** (slice 15), if its configuration has a
   `provider`: it connects to the kernel as `provider:mitzo` and answers the
   calls it is sent (`src/provider.rs`). A call's effect and its answer are
@@ -48,8 +48,18 @@ crate: nothing under `crates/` may depend on it.
   section 5.1): the one queue of input for existing sessions that did not
   come from the owner. A creator hands a row over under a key of its own and
   in a group, and can read it, list what is undelivered, cancel the key and
-  remove the group. **Only the queue is built.** Nothing hands a row over
+  remove the group. A row for a session that is closed, or that is not
+  known, is refused. **Only the queue is built.** Nothing hands a row over
   yet, and nothing delivers one.
+- **It takes from the gateway what only the gateway knows** (slice 18,
+  `src/channel.rs`; `docs/app.md` section 3.4), over one local socket on
+  which it accepts no other caller: the owner's holds, his changes to what
+  this process owns (each applied once and answered the same way again), and
+  every session's state without content, from the kernel's log. The gateway
+  passes on everything it holds each time the channel comes up. Until that
+  is complete, and while the channel is down, nothing may be handed to a
+  session, so a stop made while this process was down is in force first.
+  Health shows the channel's state under `gateway`.
 - **It holds the table of those tools** (`src/tools.rs`; `docs/app.md`
   section 3.11): each tool's name, class, description, arguments, result
   limit, and whether it is to be loaded up front. Nothing passes that last
@@ -58,10 +68,11 @@ crate: nothing under `crates/` may depend on it.
   `handover_read`: what a session wants to know again once its context is
   gone.
 
-**Not built yet: recovery from a rotated log.** When the kernel's log is
-rotated past a service's cursor, `docs/app.md` section 3.4 has the gateway
-send each session's current state as of a new cursor. The gateway's feed
-does not do that yet, so a service in that place stops handing events over,
+**Not built yet: a named service's recovery from a rotated log.** When the
+kernel's log is rotated past the cursor it is needed from, `docs/app.md`
+section 3.4 has the gateway send each session's current state as of a new
+one. The gateway's channel does that; the feed that each named service reads
+does not yet, so a service in that place stops handing events over,
 keeps its cursor, and shows `feed_history_rotated` in health until it does.
 The same goes for a service that has no cursor yet, if the log has already
 been rotated when it first starts.
@@ -91,6 +102,14 @@ Its PostgreSQL tables (`migrations/`):
   (`0003_inbox.sql`), **owned**: the session inbox. Rows stay after they are
   delivered, and cancelled keys stay: they are what makes a repeated
   hand-over or cancel give the same answer. Nothing prunes them yet.
+- `services.sessions` and `services.session_feed`
+  (`0004_gateway_channel.sql`), **derived**: every session's state as the
+  gateway forwarded it, and the cursor in the kernel's log it is as of.
+  Dropping them loses nothing: without a cursor, the gateway sends every
+  session's current state.
+- `services.owner_changes` (the same file), **owned**: each change of the
+  owner's that the gateway passed on, with what was answered, so that one
+  sent again has no second effect. Nothing prunes them yet.
 
 `provision.sql` creates the role and the schema, and grants the gateway's
 role read access to the tables this role later creates. Run it once, as a
@@ -141,7 +160,10 @@ local socket or a literal loopback address), the gateway's feed socket, and
 each named service with its credential file (the credential the gateway's
 `service_feed` configuration names for it). To run the tools it also names
 the kernel's client socket and the file with the credential that
-`mitzo-kerneld credential add provider:mitzo` made. SIGTERM, which launchd sends,
+`mitzo-kerneld credential add provider:mitzo` made. For the gateway's channel
+it names, under `gateway`, the socket to listen on (in a directory only its
+owner can open) and the file with the credential the gateway shows there;
+`gateway.json`'s `services` names the same two. SIGTERM, which launchd sends,
 and SIGINT stop every named service and then the process, also while it is
 still starting.
 
