@@ -115,7 +115,7 @@ beforeEach(() => {
 });
 
 beforeAll(async () => {
-  await Promise.all([import('./Accounts'), import('./Chats'), import('./Devices')]);
+  await Promise.all([import('./Accounts'), import('./Today'), import('./More')]);
 });
 
 const visibility = (state: 'visible' | 'hidden') => {
@@ -291,14 +291,15 @@ describe('the field is cleared', () => {
     const user = userEvent.setup();
     for (const away of [
       () => within(form()).getByRole('button', { name: 'Close' }),
-      () => screen.getByRole('link', { name: 'Back to chats' }),
+      () => screen.getByRole('link', { name: 'More' }),
     ]) {
       await openForm(user);
       await fill(user, 'work', madeUpKey());
       const field = keyField();
       expect(field.value).not.toBe('');
       await user.click(away());
-      expect(field.isConnected).toBe(false);
+      // The screen that is left goes just after the next one shows.
+      await vi.waitFor(() => expect(field.isConnected).toBe(false));
       expect(field.value).toBe('');
     }
     expect(posts()).toHaveLength(0);
@@ -495,7 +496,6 @@ describe('a key added on another device', () => {
 
   it('is said on any screen as it happens, until the owner has seen it', async () => {
     await open('/');
-    await screen.findByRole('heading', { name: 'Chats' });
     await vi.waitFor(() => expect(useKeyTries.getState().tries).toEqual([]));
     tries = [aTry(1)];
     act(() => FakeSource.latest().emit('accounts', '{}'));

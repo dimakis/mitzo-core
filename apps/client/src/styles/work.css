@@ -205,15 +205,14 @@
   }
 }
 
+/* The item page's parts carry their own gutter, in a wide window too: this
+   outweighs desktop.css, which may load before or after this sheet. */
+.workspace-frame > .workspace-page:has(> .work-item-workspace) {
+  padding: 0 0 24px;
+}
+
 /* --- This client's own --- */
 
-.work-page {
-  max-width: 64rem;
-  margin: 0 auto;
-  padding: var(--page-gutter);
-  padding-top: max(var(--page-gutter), env(safe-area-inset-top));
-  padding-bottom: max(var(--page-gutter), env(safe-area-inset-bottom));
-}
 .work-quiet {
   font-size: var(--text-sm);
   color: var(--color-muted);
