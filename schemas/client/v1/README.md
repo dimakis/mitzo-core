@@ -295,7 +295,8 @@ each is an unknown method and is refused as one.
   `stale`, `store_failed` (nothing was written) and `store_unknown` (it is not
   known). `invalid` can name the member at fault. None has free text.
 - **A lost answer is settled by `accounts.list`.** The same `credential`: nothing
-  changed. Another: the key was replaced. No account: it was removed.
+  changed. Another: the key was replaced. No account, or one that is
+  `not_enrolled`: it was removed.
 
 ## `kernel.failing`
 
