@@ -82,9 +82,12 @@ export function UserBubble({
 export const AssistantBubble = memo(function AssistantBubble({
   text,
   at,
+  from = 'Mitzo',
 }: {
   text?: string;
   at: number;
+  /** Who wrote it, where more than one agent does. */
+  from?: string;
 }) {
   const content = useRef<HTMLDivElement>(null);
   const [long, setLong] = useState(false);
@@ -105,7 +108,7 @@ export const AssistantBubble = memo(function AssistantBubble({
     <div
       className={`msg-bubble msg-bubble--assistant${long && folded ? ' msg-bubble--collapsed' : ''}`}
       role="group"
-      aria-label="Message from Mitzo"
+      aria-label={`Message from ${from}`}
     >
       <div ref={content} className="msg-bubble-markdown">
         {text === undefined ? <p>(content not shown to this reader)</p> : <Markdown text={text} />}

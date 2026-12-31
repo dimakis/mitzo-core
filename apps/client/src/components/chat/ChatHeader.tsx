@@ -4,7 +4,7 @@
 // closing it. The account, model, thinking and agent settings are not here:
 // the kernel has none for an open chat.
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { chatStateText } from '../../data/chat/describe';
 import type { ChatSession } from '../../data/chat/model';
@@ -13,6 +13,7 @@ import { ActionOutcome } from './ActionOutcome';
 import { CloseChat, takesClose } from './CloseChat';
 import { Icon } from './Icon';
 import { MODE_NAMES, ModeControl, takesModeChange } from './ModeControl';
+import { useDismiss } from './useDismiss';
 
 export function ChatHeader({
   session,
@@ -34,29 +35,13 @@ export function ChatHeader({
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
 
+  const dismiss = useCallback(() => setOpenFor(null), []);
   const close = () => {
-    setOpenFor(null);
+    dismiss();
     trigger.current?.focus({ preventScroll: true });
   };
 
-  useEffect(() => {
-    if (!open) return;
-    const outside = (e: PointerEvent) => {
-      const path = e.composedPath();
-      if (!path.some((n) => n === trigger.current || n === panel.current)) setOpenFor(null);
-    };
-    const escape = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return;
-      setOpenFor(null);
-      trigger.current?.focus({ preventScroll: true });
-    };
-    document.addEventListener('pointerdown', outside, true);
-    document.addEventListener('keydown', escape);
-    return () => {
-      document.removeEventListener('pointerdown', outside, true);
-      document.removeEventListener('keydown', escape);
-    };
-  }, [open]);
+  useDismiss(open, trigger, panel, dismiss);
 
   // What became of a change: in the settings while they are open, else under the header.
   const outcomes = (

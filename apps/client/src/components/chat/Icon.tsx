@@ -32,6 +32,10 @@ const PATHS = {
   panel: 'M3 4h18v16H3ZM9 4v16',
   panelLeft: 'M3 4h18v16H3ZM9 4v16m4-12 3 4-3 4',
   panelLeftClose: 'M3 4h18v16H3ZM9 4v16m7-12-3 4 3 4',
+  mention: 'M16 12a4 4 0 1 0-8 0a4 4 0 1 0 8 0v1.5a2.5 2.5 0 0 0 5 0V12a9 9 0 1 0-4 7.5',
+  pin: 'M9 3h6l-1 7 3 3H7l3-3Zm3 10v8',
+  pullRequest:
+    'M6 9v12M6 3a3 3 0 1 0 0 6a3 3 0 1 0 0-6m12 12a3 3 0 1 0 0 6a3 3 0 1 0 0-6m0 0V9a3 3 0 0 0-3-3h-3m0 0 3-3m-3 3 3 3',
   error: 'M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20m0 5v6m0 4h.01',
 } as const;
 
