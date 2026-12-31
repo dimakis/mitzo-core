@@ -826,6 +826,12 @@ fn a_network_grant_is_the_owners() {
 fn account_steps_are_checked() {
     let mut adapter = ModelAdapter::new();
     step(&mut adapter, "account.add_key", "makes = \"k1\"").expect("the key is added");
+    for input in [
+        "label = \"plan\"\nmakes = \"p1\"\nkind = \"anthropic-oauth\"\nexpires = 60000",
+        "label = \"old\"\nmakes = \"o1\"\nwithout_id = true",
+    ] {
+        step(&mut adapter, "account.enrol", input).expect("the account is added");
+    }
     let replace = "credential = \"k1\"\nmakes = \"k2\"";
     for (action, input, why) in [
         ("account.add_key", "", "makes"),
@@ -849,6 +855,21 @@ fn account_steps_are_checked() {
         (
             "account.enrol",
             "makes = \"k9\"\nkind = \"anthropic-oauth\"",
+            "a subscription has an expiry",
+        ),
+        (
+            "account.replace",
+            "label = \"plan\"\ncredential = \"p1\"\nmakes = \"k9\"",
+            "a subscription has an expiry",
+        ),
+        (
+            "account.replace",
+            "credential = \"k1\"\nmakes = \"k9\"\nexpires = 60000",
+            "a subscription has an expiry",
+        ),
+        (
+            "account.replace",
+            "label = \"old\"\ncredential = \"none\"\nmakes = \"k9\"\nexpires = 60000",
             "a subscription has an expiry",
         ),
         ("account.replace_key", "makes = \"k9\"", "credential"),
@@ -906,6 +927,24 @@ fn account_steps_are_checked() {
     assert_eq!(reply(&answer), "replaced");
     // The same step sent again is the same message.
     let answer = step(&mut adapter, "account.replace_key", replace).expect("it is a repeat");
+    assert_eq!(reply(&answer), "stale");
+    // A late replacement is still of the kind it names, whatever is there now.
+    let gone = "label = \"plan\"\ncredential = \"p1\"";
+    let answer = step(&mut adapter, "account.remove", gone).expect("it is removed");
+    assert_eq!(reply(&answer), "removed");
+    step(
+        &mut adapter,
+        "account.add_key",
+        "label = \"plan\"\nmakes = \"k3\"",
+    )
+    .expect("a key is added");
+    let late = format!("{gone}\nmakes = \"p2\"");
+    refused(
+        step(&mut adapter, "account.replace", &late),
+        "a subscription has an expiry",
+    );
+    let late = format!("{late}\nexpires = 60000");
+    let answer = step(&mut adapter, "account.replace", &late).expect("it is late");
     assert_eq!(reply(&answer), "stale");
     step(&mut adapter, "clock.advance", "ms = 1\ntimers_late = true").expect("time passes");
     refused(step(&mut adapter, "accounts.list", ""), "timers are late");

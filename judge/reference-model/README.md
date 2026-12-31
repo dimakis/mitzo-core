@@ -198,8 +198,9 @@ and `malformed`. They are no commands, and take no `id`:
 commands, with the same inputs and the same words for a reply. They have no
 caller, and work while the kernel is down. `account.enrol` also takes the two
 subscription kinds, which need `expires`, in milliseconds from now;
-`account.replace` takes `expires` too. `account.enrol` with `without_id = true`
-stands for an account saved before credentials had IDs.
+`account.replace` needs it too if the credential it names is a subscription,
+and an API key never has one. `account.enrol` with `without_id = true` stands
+for an account saved before credentials had IDs.
 
 | Input | Meaning |
 |---|---|

@@ -123,6 +123,8 @@ pub(super) struct Accounts {
     view: BTreeMap<String, Credential>,
     /// The ID that each credential a scenario names was given.
     ids: BTreeMap<String, String>,
+    /// The kind of each credential a scenario names.
+    kinds: BTreeMap<String, String>,
     drawn: u64,
     /// The custodian does not answer `account.status`.
     silent: bool,
@@ -369,6 +371,7 @@ impl Model {
         let id = (!new.without_id).then_some(id);
         if let Some(id) = &id {
             self.accounts.ids.insert(new.makes.clone(), id.clone());
+            self.accounts.kinds.insert(new.makes.clone(), kind.clone());
         }
         let keeps = new.models.is_empty() && !self.has(Fault::ReplacementDropsModels);
         let models = match &there {
@@ -398,6 +401,16 @@ impl Model {
     /// Whether the scenario's label names a credential the custodian made.
     pub fn knows_account_credential(&self, label: &str) -> bool {
         self.accounts.ids.contains_key(label)
+    }
+
+    /// The kind of the credential a change to `account` names, also once it is
+    /// no longer there. One without an ID is known only by its account; `None`
+    /// if there is no such account.
+    pub fn named_kind(&self, account: &str, names: Option<&str>) -> Option<String> {
+        match names {
+            Some(label) => self.accounts.kinds.get(label).cloned(),
+            None => self.accounts.store.get(account).map(|c| c.kind.clone()),
+        }
     }
 
     /// The custodian stops answering `account.status`, or answers again. It

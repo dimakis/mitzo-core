@@ -177,9 +177,15 @@ impl ModelAdapter {
             Way::Client => &[API_KEYS],
         };
         let kind = kind(step, "kind", kinds)?.unwrap_or_else(|| API_KEYS[0].to_owned());
-        if act == Act::Add {
+        // A device can't name an expiry, and is refused a subscription.
+        let made = match (act, way) {
+            (Act::Add, _) => Some(kind.clone()),
+            (Act::Replace, Way::Mac) => self.model().named_kind(&label, names.as_deref()),
+            _ => None,
+        };
+        if let Some(made) = made {
             let expires = new.as_ref().is_some_and(|new| new.expires.is_some());
-            if SUBSCRIPTIONS.contains(&kind.as_str()) != expires {
+            if SUBSCRIPTIONS.contains(&made.as_str()) != expires {
                 return Err(bad(step, "a subscription has an expiry, and a key none"));
             }
         }
