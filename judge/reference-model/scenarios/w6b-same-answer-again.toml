@@ -1,0 +1,75 @@
+format = 1
+id = "w6b-same-answer-again"
+row = "W6b"
+title = "The same answer again, after a first result or a reconciliation, is dropped and counted"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "relay.sent"
+input = { call = "w1" }
+expect = {}
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w2 binding=same"] }
+
+[[step]]
+action = "relay.sent"
+input = { call = "w2" }
+expect = {}
+
+[[step]]
+action = "relay.answer"
+input = { call = "w1", refs = { "refs/heads/topic" = "ok" } }
+expect = {}
+
+[[step]]
+action = "clock.advance"
+input = { ms = 300000 }
+expect = {}
+
+[[step]]
+action = "relay.answer"
+input = { call = "w2", refs = { "refs/heads/topic" = "ng" } }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.answer"
+input = { call = "w1", refs = { "refs/heads/topic" = "ok" } }
+expect = {}
+
+[[step]]
+action = "observe.counter"
+input = { name = "repeat_result" }
+expect = { count = 1 }
+
+[[step]]
+action = "relay.answer"
+input = { call = "w2", refs = { "refs/heads/topic" = "ng" } }
+expect = {}
+
+[[step]]
+action = "observe.counter"
+input = { name = "repeat_result" }
+expect = { count = 2 }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "open" }

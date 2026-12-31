@@ -1,0 +1,69 @@
+format = 1
+id = "w5-answer-outlives-client-and-turn"
+row = "W5"
+title = "The answer to a write is recorded with its client gone and with its turn ended"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "relay.sent"
+input = { call = "w1" }
+expect = {}
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w2 binding=same"] }
+
+[[step]]
+action = "relay.sent"
+input = { call = "w2" }
+expect = {}
+
+[[step]]
+action = "relay.client_gone"
+input = { call = "w1" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.answer"
+input = { call = "w1", refs = { "refs/heads/topic" = "ok" } }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.completed w1 status=200 refs=ok:refs/heads/topic"],
+] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.answer"
+input = { call = "w2", refs = { "refs/heads/topic" = "ok" } }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.completed w2 status=200 refs=ok:refs/heads/topic"],
+] }
+
+[[step]]
+action = "observe.hold"
+expect = { shown = [] }
