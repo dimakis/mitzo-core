@@ -164,7 +164,7 @@ export function NewChat() {
   return (
     <div className="new-chat-page">
       <header className="new-chat-header">
-        <Link className="header-action" aria-label="Back to chats" to="/">
+        <Link className="header-action" aria-label="Back to chats" to="/chats">
           <Icon name="back" />
         </Link>
         <h1>New chat</h1>
