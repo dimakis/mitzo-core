@@ -83,7 +83,7 @@ beforeEach(() => {
 });
 
 beforeAll(async () => {
-  await import('./Devices');
+  await Promise.all([import('./Devices'), import('./More')]);
 });
 
 afterEach(() => {
@@ -114,13 +114,14 @@ describe('the devices screen', () => {
     expect(item('Laptop')).toHaveTextContent('Signed in until');
     expect(item('Laptop')).not.toHaveTextContent('This device');
     expect(item('Old iPad')).toHaveTextContent('Expired');
-    // This device is renewed, not removed; signing it out is on the chat list.
+    // This device is renewed, not removed; signing it out is under More.
     expect(within(item('iPhone')).queryByRole('button', { name: 'Remove' })).toBeNull();
   });
 
-  it('is reached from the chat list’s options', async () => {
+  it('is reached from More', async () => {
     render(<App />);
-    await userEvent.click(await screen.findByRole('link', { name: 'Devices', hidden: true }));
+    await userEvent.click(await screen.findByRole('link', { name: 'More' }));
+    await userEvent.click(await screen.findByRole('link', { name: 'Devices' }));
     expect(await screen.findByRole('heading', { name: 'Devices' })).toBeInTheDocument();
   });
 
@@ -225,12 +226,12 @@ describe('the devices screen', () => {
     await userEvent.type(within(form).getByLabelText('Passphrase'), 'wrong');
     await userEvent.click(within(form).getByRole('button', { name: 'Renew this login' }));
     await within(form).findByRole('alert');
-    await userEvent.click(screen.getByRole('link', { name: 'Back to chats' }));
+    await userEvent.click(screen.getByRole('link', { name: 'More' }));
 
     // The next read does not answer yet: the screen says it is reading.
     let answer: (r: Response) => void = () => {};
     devicesAnswer = () => new Promise((resolve) => (answer = resolve));
-    await userEvent.click(await screen.findByRole('link', { name: 'Devices', hidden: true }));
+    await userEvent.click(await screen.findByRole('link', { name: 'Devices' }));
     expect(await screen.findByText('Reading the devices…')).toBeInTheDocument();
     expect(screen.queryByRole('list')).toBeNull();
     expect(screen.queryByText(/Not renewed/)).toBeNull();
