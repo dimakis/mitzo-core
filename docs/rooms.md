@@ -5,7 +5,9 @@ client's side of the room view is being built against recorded entries,
 in the shape section 5.6 proposes. The owner decided every question in section 10: decisions
 1 to 10 on 2026-12-11, and decisions 11 to 17, the questions the room
 view's mock raised, on 2026-12-22, when he also amended decision 1 for
-pull requests in Auto mode. Before that the design was reviewed by an independent reviewer
+pull requests in Auto mode. On 2026-12-31 he amended decision 5, so that
+the view can land before the room service exists, and dropped the line
+limits (rule B3). Before that the design was reviewed by an independent reviewer
 of a different model family and by this repository's automated reviewer,
 and every finding is answered in the text (section 7). Section 12 lists
 what has not been verified.
@@ -55,10 +57,9 @@ and 12; of 22, only the class that opens a pull request; of 23, all of it).
    cap as the kernel design note states them. It needs one relay policy
    row for opening a pull request (section 5.4).
 9. **It is small**: a module of the application and one view in its
-   client. Three tables, four tools and 2,500 lines of server code, each
-   checked in CI. The view has no line limit: the owner decided on
-   2026-12-31 that one should be there to turn on, and off until then (rule
-   B3).
+   client. Three tables and four tools, each checked in CI. Neither the
+   module nor the view has a line limit: the owner dropped both on
+   2026-12-31 (rule B3).
 10. **Review by another engine waits for a second engine, and independence
     is not claimed at all.** Until the kernel has a Codex adapter, every
     member is Claude Code. Even then, version 1 shows which engine reviewed
@@ -1056,7 +1057,7 @@ session, not a grant of the room's own:
 section, like the rest of this document.
 
 The module depends only on the kernel's published client and these five
-interfaces. It has its own line budget, checked in CI.
+interfaces.
 
 **What the split does not do.** Both processes run as the owner's
 operating-system account. It guards against a mistake in a tool handler,
@@ -1404,8 +1405,9 @@ at the owner's message with a mention, and at a `hold_ended` whose tap is
   3.7; decision 16).
 - **Room settings**: the turn budget.
 - The owner reviewed revision 4 of this view's mock and decided the seven
-  questions it raised on 2026-12-22 (decisions 11 to 17). He approves a
-  mock of this view before slice 7 is built.
+  questions it raised on 2026-12-22 (decisions 11 to 17). The view is
+  built from that mock and his answers, ahead of the room service (decision
+  5, as amended). He judges it on the phone before slice 7 is accepted.
 
 ## 7. Review
 
@@ -1443,10 +1445,10 @@ that.
 | # | Rule |
 |---|---|
 | B1 | **Spec before code.** Nothing is built until the owner accepts this note. |
-| B2 | **Walking skeleton first.** Slice 1 is one real journey on the real kernel. Nothing else lands until it is green. |
-| B3 | **A line budget for the server module, checked in CI.** 2,500 lines; three tables; four tools (five with slice 11). Raising a number is a reviewed change the owner approves. **The view has no line limit, by the owner's decision of 2026-12-31**, which replaces the 1,500 lines this rule gave it. He wants a limit to be there if it is ever wanted, so one can be set: `ROOM_VIEW_LINE_BUDGET` turns on the test in `apps/client/src/data/rooms/line-budget.test.ts`, which counts lines of TypeScript code without blank lines, comments, style sheets, tests and test fixtures. |
+| B2 | **Walking skeleton first.** Slice 1 is one real journey on the real kernel. Nothing else lands until it is green, **except the view** (slice 7), which may land first (decision 5, as amended on 2026-12-31). |
+| B3 | **Few parts, checked in CI.** Three tables; four tools (five with slice 11). Raising a number is a reviewed change the owner approves. **There is no line limit, by the owner's decision of 2026-12-31**: this rule gave the server module 2,500 lines and the view 1,500, and he dropped both (decision 5 has his words). For the view he wants a limit to be there if it is ever wanted, so one can be set: `ROOM_VIEW_LINE_BUDGET` turns on the test in `apps/client/src/data/rooms/line-budget.test.ts`, which counts lines of TypeScript code without blank lines, comments, style sheets, tests and test fixtures. |
 | B4 | **Tests exercise the real composition**: the real kernel, the real module, scripted harnesses. A test that passes while the journey fails is a defect in the test. |
-| B5 | **One implementation stream**, one slice at a time. |
+| B5 | **One implementation stream**, one slice at a time. The view is the exception: it is built ahead of the others (decision 5, as amended on 2026-12-31). |
 | B6 | **No new infrastructure**: no process, sandbox, credential store, scheduler or environment. |
 | B7 | **A live model run names the model and the charged account first.** |
 | B8 | **The room is not used to build the room** until the owner has accepted slice 7 on the phone. |
@@ -1457,6 +1459,11 @@ Each slice fits one working session and ends with tests that pass in CI.
 Slice 4 is two sessions and slice 5 is three, lettered.
 No slice makes a live model call in CI. Slices 1 to 6 and 8 run on the real
 kernel and the application's real deliverers, with scripted harnesses.
+
+**The view does not wait for slice 1** (decision 5, as amended on
+2026-12-31). It may be built and may land first, against recorded entries.
+Slice 7 is still accepted only when the view runs against the real room
+service and the owner has run his cycle on the phone.
 
 **Before slice 1 can start** (decision 5): the kernel runs a session and a
 turn, serves an in-band tool with the caller's session identifier, applies
@@ -1498,8 +1505,8 @@ removed before a room has done a cross-engine review on the owner's phone.
 
 The owner decided questions 1 to 10 on 2026-12-11, and questions 11 to
 17, which his review of the room view's mock (section 6) raised, on
-2026-12-22. On 2026-12-22 he also amended decision 1 (question 17). Each
-row gives the question, what was decided, and what was set aside.
+2026-12-22. On 2026-12-22 he also amended decision 1 (question 17), and on
+2026-12-31 decision 5. Each row gives the question, what was decided, and what was set aside.
 
 | # | Question | Decided | Set aside |
 |---|---|---|---|
@@ -1507,7 +1514,7 @@ row gives the question, what was decided, and what was set aside.
 | 2 | How a member's words reach the room | **Only through `room.post`.** A turn that ends without a post shows a status line that links to the member's own chat (section 3.2). | Copying the member's final message into the room, which needs a kernel addition and lets the room read session content |
 | 3 | The room's three effectful tools and the "always asks" mark | **Not marked.** They write only inside the installation, bounded by the room's budget (section 3.4). | Marking them, after which every agent post needs a tap |
 | 4 | When the Codex adapter is built | **Now.** The owner decided this for the kernel as a whole: a second harness kind is in scope, admitted by its own launch manifest (kernel 1). | — |
-| 5 | When building rooms starts | **When the kernel can run the list at the head of section 9**, so that slice 1 is a real journey on the real kernel | Starting earlier, against a stand-in for the kernel |
+| 5 | When building rooms starts | **When the kernel can run the list at the head of section 9**, so that slice 1 is a real journey on the real kernel. **Amended on 2026-12-31, for the view only:** he was offered building the screen first and dropping both line limits, and answered "Rooms? Yes. I want these built." This is read as: the room view (slice 7: its data layer and its screen) may land before the room service exists, and rule B3 loses the line limit of the server module as well as the view's. The reading is that of the agent that coordinates this work, not his words. It gives the room service no earlier start: what slice 1 waits for (section 9) is unchanged. | Starting the room service earlier, against a stand-in for the kernel. Before the amendment this also kept the view waiting |
 | 6 | The existing application's own multi-agent feature | **Left as it is.** No repair work on it; only the login pickers that lead nowhere are removed; it is retired with that application. | Deleting it part by part now |
 | 7 | The bounds on a room | **The defaults stand**: 8 agents' deliveries dispatched in one window, one mention for each agent post, 3 messages waiting for a member. **The limits of section 4.7 are accepted**: no bound on elapsed time and none on members working at once. | A time check on agents' mentions; a cap on members working at once. Each is one check with no timer if it is wanted later. |
 | 8 | Who adds members | **Only the owner.** An agent asks in the room and the owner taps Add. | An agent proposing a member that the owner approves each time. Slice 11 specifies it and is not built. |
@@ -1616,7 +1623,7 @@ row gives the question, what was decided, and what was set aside.
   worded.
 - **Whether a Codex adapter can meet A2 and A3** is not known. Its protocol
   was not read for this document.
-- **The line budget and default limits** are estimates.
+- **The default limits** are estimates.
 - **The size and state of the existing application's multi-agent
   feature** were not measured for this document.
 
