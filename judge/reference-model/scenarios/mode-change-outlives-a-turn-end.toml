@@ -1,0 +1,67 @@
+format = 1
+id = "mode-change-outlives-a-turn-end"
+row = "CMD-policy"
+title = "A change from Auto to Ask, or of the overrides, written before a turn ended is admitted after it"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "event.read"
+input = { after = "start", session = "s1", keep = "a" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.mode"
+input = { mode = "ask", seen = "a" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok", sent = ["harness prompt t2"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "awaiting_approval" }
+
+[[step]]
+action = "event.read"
+input = { after = "start", session = "s1", keep = "b" }
+
+[[step]]
+action = "harness.turn_result"
+
+[[step]]
+action = "session.overrides"
+input = { tools = ["mitzo.note"], seen = "b" }
+expect = { reply = "ok" }
+
+# The event of a change of overrides tells the policy revision too.
+[[step]]
+action = "event.read"
+input = { after = "start", session = "s1", keep = "c" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t3" }
+
+[[step]]
+action = "session.overrides"
+input = { tools = [], seen = "c" }
+expect = { reply = "ok" }

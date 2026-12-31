@@ -18,7 +18,7 @@ use crate::ids::{
     SessionRevision, TurnId,
 };
 use crate::op::TurnState;
-use crate::ports::{AccountState, Capabilities};
+use crate::ports::{AccountState, Added, Capabilities};
 use crate::record::{Mode, Setter, StartKind, UnavailableReason, UpstreamReason};
 pub use crate::serve::Source as PowerSource;
 use crate::state::SessionState;
@@ -107,7 +107,8 @@ pub struct SessionView {
     pub turn: Option<TurnView>,
     /// Whether a steer is pending (rule `STEER-one`).
     pub steer_pending: bool,
-    /// The policy revision a submit or a steer may name (section 3.6).
+    /// The policy revision a change of mode or of the overrides must name, and
+    /// a submit or a steer may (section 3.6).
     pub policy: PolicyRevision,
     /// The mode.
     pub mode: Mode,
@@ -189,6 +190,18 @@ pub struct AccountView {
     pub expiry: Option<u64>,
     /// Whether it renews itself: never, in version 1.
     pub renews: bool,
+    /// When and by which way it was added, if that was kept.
+    pub added: Option<Added>,
+}
+
+/// The accounts read's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountsView {
+    /// Every label the kernel knows of.
+    pub accounts: Vec<AccountView>,
+    /// Whether the custodian answered for all of them. False: some of what
+    /// is shown may be old, and an account may be missing.
+    pub refreshed: bool,
 }
 
 /// One admitted launch manifest. Owner only.

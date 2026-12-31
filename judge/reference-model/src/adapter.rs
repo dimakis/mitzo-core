@@ -16,8 +16,9 @@ use toml::{Table, Value};
 use crate::config::Config;
 use crate::fault::Fault;
 use crate::model::{
-    After, Caller, Effect, Envelope, GROUPS, Mode, Model, Page, Query, Sender, Standing,
-    StartChoice, StartKind, Via, WriteFault,
+    After, ApiWrite, Caller, Effect, Envelope, GROUPS, Grant, Mode, Model, NotSent, Page,
+    Permission, Query, RefCommand, Request, Sender, Standing, StartChoice, StartKind, Via, Write,
+    WriteFault,
 };
 use crate::reserve::{Sizes, Space};
 
@@ -42,12 +43,14 @@ pub struct ModelAdapter {
     cursors: BTreeMap<String, Kept>,
 }
 
-/// A cursor a client kept from an answer, and the revision each session had
-/// on the last event about it in that answer.
+/// A cursor a client kept from an answer, the revision each session had on
+/// the last event about it in that answer, and the policy revision, where the
+/// answer tells it.
 #[derive(Debug, Clone, Default)]
 struct Kept {
     cursor: usize,
     revisions: BTreeMap<String, u64>,
+    policies: BTreeMap<String, u64>,
 }
 
 /// A command's scope, its ID and its canonical input.
@@ -60,6 +63,7 @@ struct Named {
     generation: u64,
     revision: Option<u64>,
     policy: Option<u64>,
+    knew: Option<u64>,
     instance: Option<u32>,
 }
 
@@ -261,6 +265,113 @@ fn expiry(step: &Step) -> Result<Option<u64>, AdapterError> {
     }
 }
 
+/// A repository's name, as the judge writes it.
+fn repository_name(step: &Step, name: &str) -> Result<String, AdapterError> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    if name.is_empty() || !name.chars().all(plain) {
+        return Err(bad(step, &format!("'{name}' is not a repository's name")));
+    }
+    Ok(name.to_owned())
+}
+
+/// The repositories the open asks for in its network grant.
+fn network_grant(step: &Step) -> Result<Grant, AdapterError> {
+    let table = match step.input.get("grant") {
+        None => return Ok(Grant::new()),
+        Some(Value::Table(table)) => table,
+        Some(_) => return Err(bad(step, "input 'grant' must be a table")),
+    };
+    table
+        .iter()
+        .map(|(name, permission)| {
+            let permission = permission
+                .as_str()
+                .and_then(Permission::parse)
+                .ok_or_else(|| bad(step, "a repository's permission is read or write"))?;
+            Ok((repository_name(step, name)?, permission))
+        })
+        .collect()
+}
+
+/// The write the session's relay asks about: a `push`, or the API write named
+/// in `operation`.
+fn relay_request(step: &Step) -> Result<Request, AdapterError> {
+    const INPUTS: &[&str] = &[
+        "session",
+        "instance",
+        "call",
+        "repository",
+        "size",
+        "push",
+        "operation",
+        "author",
+    ];
+    if let Some(other) = step.input.keys().find(|k| !INPUTS.contains(&k.as_str())) {
+        return Err(bad(step, &format!("a write has no input '{other}'")));
+    }
+    let author = opt_text(step, "author")?;
+    let own = match author {
+        None | Some("agent") => true,
+        Some("another") => false,
+        Some(_) => return Err(bad(step, "author is agent or another")),
+    };
+    let write = match opt_text(step, "operation")? {
+        Some(_) if step.input.contains_key("push") => {
+            return Err(bad(step, "a write is a push or an operation, not both"));
+        }
+        Some(name) => {
+            let api = ApiWrite::parse(name, own)
+                .ok_or_else(|| bad(step, &format!("there is no operation '{name}'")))?;
+            if author.is_some() && !api.has_author() {
+                return Err(bad(step, "'author' goes with a write to a pull request"));
+            }
+            Write::Api(api)
+        }
+        None => {
+            if author.is_some() {
+                return Err(bad(step, "'author' goes with a write to a pull request"));
+            }
+            Write::Push(push_commands(step)?)
+        }
+    };
+    Ok(Request {
+        repository: repository_name(step, text(step, "repository", Some("app"))?)?,
+        size: count(step, "size", 1)?,
+        write,
+    })
+}
+
+/// The commands of a push: `create`, `update` or `delete`, and a ref.
+fn push_commands(step: &Step) -> Result<Vec<RefCommand>, AdapterError> {
+    let commands = list(step, "push")?
+        .iter()
+        .map(|command| {
+            RefCommand::parse(command).ok_or_else(|| {
+                bad(
+                    step,
+                    &format!("'{command}' is not create, update or delete and a full ref"),
+                )
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let refs: BTreeSet<&str> = commands.iter().map(RefCommand::name).collect();
+    if commands.is_empty() || refs.len() < commands.len() {
+        return Err(bad(step, "a push names at least one ref, and each once"));
+    }
+    Ok(commands)
+}
+
+/// Messages about an operation from the harness or a provider, which never
+/// run a relay's write and do not know its request ID.
+const NOT_ABOUT_WRITES: &[&str] = &[
+    "harness.report",
+    "harness.result",
+    "harness.withdraw",
+    "provider.result",
+    "provider.violation",
+    "provider.query_answer",
+];
+
 /// The size of the seed the command supplies, in units of content.
 fn seed_size(step: &Step, choice: &StartChoice) -> Result<u64, AdapterError> {
     if step.input.contains_key("seed_size") && choice.seed.is_none() {
@@ -306,8 +417,7 @@ const NAMES_SESSION: &[&str] = &[
 ];
 
 /// Commands that name the session revision they expect (section 3.6, step
-/// 6). A restart names it too, unless it names an instance. A revocation and
-/// a change of mode or overrides are left out: the README's readings say why.
+/// 6). A restart names it too, unless it names an instance.
 const NAMES_REVISION: &[&str] = &[
     "turn.submit",
     "session.close",
@@ -316,6 +426,11 @@ const NAMES_REVISION: &[&str] = &[
     "session.retry",
     "session.abandon",
 ];
+
+/// Commands that change the policy: each names the policy revision it
+/// expects, in place of the session revision (section 3.6, step 6; revision
+/// 23).
+const NAMES_POLICY: &[&str] = &["session.mode", "session.overrides"];
 
 /// Whether the action is a command: it may carry a command ID, and comes on
 /// a client's connection.
@@ -448,33 +563,53 @@ impl ModelAdapter {
         if old_revision && !names_revision {
             return Err(bad(step, "'stale' is for a command that names a revision"));
         }
-        let seen = match opt_text(step, "seen")? {
-            None => None,
-            Some(_) if !names_revision || old_revision => {
+        let changes_policy = NAMES_POLICY.contains(&action);
+        // A revocation names neither, and `seen` says only when it was
+        // written.
+        let names_neither = action == "grant.revoke";
+        let mut seen = None;
+        let mut seen_policy = None;
+        if let Some(name) = opt_text(step, "seen")? {
+            let says_which = old_revision || (changes_policy && step.input.contains_key("policy"));
+            if !(names_revision || changes_policy || names_neither) || says_which {
                 return Err(bad(
                     step,
-                    "'seen' is for a command that names a revision, and says which",
+                    "'seen' is for a command that names a revision or for a revocation, and says which",
                 ));
             }
-            Some(name) => Some(
-                self.cursors
-                    .get(name)
-                    .and_then(|kept| kept.revisions.get(s))
+            let kept = self.cursors.get(name);
+            seen = Some(
+                kept.and_then(|kept| kept.revisions.get(s))
                     .copied()
                     .ok_or_else(|| bad(step, "'seen' names a read with an event of the session"))?,
-            ),
-        };
+            );
+            if changes_policy {
+                let known = kept.and_then(|kept| kept.policies.get(s)).copied();
+                seen_policy = Some(known.ok_or_else(|| {
+                    bad(
+                        step,
+                        "that read does not tell the session's policy revision",
+                    )
+                })?);
+            }
+        }
         let old_policy = match opt_text(step, "policy")? {
-            None => None,
-            Some(_) if !matches!(action, "turn.submit" | "turn.steer") => {
+            None => changes_policy.then_some(false),
+            Some(_) if !changes_policy && !matches!(action, "turn.submit" | "turn.steer") => {
                 return Err(bad(
                     step,
-                    "only a submit or a steer names a policy revision",
+                    "only a submit, a steer or a policy change names a policy revision",
                 ));
             }
             Some("current") => Some(false),
             Some("before") => Some(true),
-            Some(_) => return Err(bad(step, "policy is current or before")),
+            Some("none") if changes_policy => None,
+            Some(_) => {
+                return Err(bad(
+                    step,
+                    "policy is current or before, or none for a policy change",
+                ));
+            }
         };
         let before = |old: bool, revision: u64| revision.saturating_sub(u64::from(old));
         let m = self.model();
@@ -484,8 +619,12 @@ impl ModelAdapter {
                 .session_revision(s)
                 .filter(|_| names_revision)
                 .map(|r| seen.unwrap_or(before(old_revision, r))),
-            policy: old_policy
-                .and_then(|old| m.policy_revision(s).map(|revision| before(old, revision))),
+            policy: seen_policy.or(old_policy
+                .and_then(|old| m.policy_revision(s).map(|revision| before(old, revision)))),
+            knew: m
+                .session_revision(s)
+                .filter(|_| changes_policy || names_neither)
+                .map(|r| seen.unwrap_or(r)),
             instance: match opt_number(step, "instance")? {
                 None if action == "turn.steer" => m.newest_instance(s),
                 named => named,
@@ -516,6 +655,7 @@ impl ModelAdapter {
             session: Some(s.to_owned()),
             revision: named.revision,
             policy: named.policy,
+            knew: named.knew,
         };
         Ok(Message {
             envelope,
@@ -632,7 +772,14 @@ impl ModelAdapter {
         };
         let fits = self.fits(step, s, who)?;
         let m = self.model();
-        let invalid = malformed || !fits || envelope.id.as_ref().is_some_and(|id| !m.id_fits(id));
+        // A policy change names the policy revision, and must.
+        let names_too_little = NAMES_POLICY.contains(&action)
+            && opt_text(step, "policy")? == Some("none")
+            && !m.policy_may_be_left_out();
+        let invalid = malformed
+            || !fits
+            || names_too_little
+            || envelope.id.as_ref().is_some_and(|id| !m.id_fits(id));
         let forbidden = other_owner || !m.may_send(who, action);
         if invalid && !(forbidden && m.role_before_schema()) {
             return Ok(Some(m.invalid(connection.as_deref())));
@@ -702,6 +849,12 @@ impl ModelAdapter {
         for (session, revision) in page.events.iter().filter_map(|e| e.revision()) {
             kept.revisions.insert(session.to_owned(), revision);
         }
+        for (session, policy) in page.events.iter().filter_map(|e| e.policy()) {
+            match policy {
+                Some(revision) => kept.policies.insert(session.to_owned(), revision),
+                None => kept.policies.remove(session),
+            };
+        }
         self.cursors.insert(name.to_owned(), kept);
         Ok(())
     }
@@ -752,6 +905,15 @@ impl ModelAdapter {
             .map(|event| model.render_event(event, who, &members))
             .collect();
         Ok(one("events", strings(events)))
+    }
+
+    /// The write of the relay's that a step names in `call`.
+    fn held_write(&mut self, step: &Step) -> Result<String, AdapterError> {
+        let call = text(step, "call", None)?.to_owned();
+        if !self.model().is_write(&call) {
+            return Err(bad(step, &format!("'{call}' is no write the relay holds")));
+        }
+        Ok(call)
     }
 
     /// The label of a subscription the scenario made.
@@ -899,6 +1061,12 @@ impl Adapter for ModelAdapter {
                 &format!("names session '{s}', which this generation does not have"),
             ));
         }
+        if NOT_ABOUT_WRITES.contains(&action)
+            && let Some(call) = opt_text(step, "call")?
+            && self.model().is_write(call)
+        {
+            return Err(bad(step, &format!("'{call}' is a write of the relay's")));
+        }
         let e = match action {
             // Owner commands.
             "session.open" => {
@@ -910,6 +1078,10 @@ impl Adapter for ModelAdapter {
                 let opened_for = opt_text(step, "opened_for")?.map(str::to_owned);
                 let config = args(step)?;
                 let grant_expires = expiry(step)?;
+                let grant = network_grant(step)?;
+                if !grant.is_empty() && caller != Caller::Owner {
+                    return Err(bad(step, "only the owner's open takes a 'grant'"));
+                }
                 let m = self.model();
                 // Session labels are the judge's handles for the sessions
                 // the kernel creates; a label already in use names another
@@ -926,6 +1098,7 @@ impl Adapter for ModelAdapter {
                     opened_for.as_deref(),
                     &config,
                     grant_expires,
+                    &grant,
                 )
             }
             "start" => {
@@ -936,6 +1109,7 @@ impl Adapter for ModelAdapter {
                 let serves = list(step, "serves")?;
                 let turn = text(step, "turn", Some("t1"))?.to_owned();
                 let grant_expires = expiry(step)?;
+                let grant = network_grant(step)?;
                 self.claim(step, Label::Session, &s, None)?;
                 self.claim(step, Label::Input, &turn, None)?;
                 let m = self.model();
@@ -950,6 +1124,7 @@ impl Adapter for ModelAdapter {
                     None,
                     "",
                     grant_expires,
+                    &grant,
                 );
                 if opened.reply.as_deref() != Some("ok") {
                     let reply = opened.reply.as_deref().unwrap_or("no reply");
@@ -1006,6 +1181,52 @@ impl Adapter for ModelAdapter {
                 self.model().rotate(old)
             }
             "relay.ask" => self.model().relay_ask(&s),
+            "relay.write" => {
+                let call = text(step, "call", None)?.to_owned();
+                let instance = opt_number(step, "instance")?;
+                let request = relay_request(step)?;
+                if self.model().used_call(&call) {
+                    return Err(bad(step, &format!("call label '{call}' is already in use")));
+                }
+                self.model().relay_write(&s, instance, &call, &request)
+            }
+            "relay.reading" => {
+                if !self.model().knows_session(&s) {
+                    return Err(bad(step, &format!("there is no session '{s}'")));
+                }
+                let reading = flag(step, "reading", true)?;
+                self.model().relay_reading(&s, reading)
+            }
+            "relay.client_gone" => {
+                let call = self.held_write(step)?;
+                self.model().client_gone(&call)
+            }
+            "relay.not_sent" => {
+                let call = self.held_write(step)?;
+                let cause = match text(step, "cause", None)? {
+                    "gate_closed" => {
+                        return Err(bad(
+                            step,
+                            "the relay's gate closes only when the session stops, and what a \
+                             stop makes of a released write is reserved",
+                        ));
+                    }
+                    cause => NotSent::parse(cause).ok_or_else(|| {
+                        bad(
+                            step,
+                            "the cause is client_gone, binding_mismatch, out_of_scope or \
+                             credential_expired",
+                        )
+                    })?,
+                };
+                if !self.model().is_released(&call) {
+                    return Err(bad(
+                        step,
+                        &format!("'{call}' is not a released write with no outcome"),
+                    ));
+                }
+                self.model().not_sent(&call, cause)
+            }
             "turn.cancel" => {
                 let turn = text(step, "turn", None)?.to_owned();
                 self.model().cancel(&s, &turn)
@@ -1348,6 +1569,13 @@ impl Adapter for ModelAdapter {
                 "nothing paid for: {}",
                 model.unpaid().join("; ")
             )));
+        }
+        // Check one finds the kernel at odds with its own records (section
+        // 4.7.3, items 3 and 7): never in a correct one.
+        if self.faults.is_empty() && model.counter("invariant_violation") > 0 {
+            return Err(AdapterError::Failed(
+                "the kernel contradicted its own records".to_owned(),
+            ));
         }
         let outside = model.outside_lists();
         if self.faults.is_empty() && !outside.is_empty() {

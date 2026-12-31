@@ -1,0 +1,63 @@
+format = 1
+id = "grant-write-needs-a-check-record"
+row = "GRANT-ruleset"
+title = "A repository without a passed ruleset check of its own ID and App is opened read-only, and a write to it is out of scope"
+
+[[step]]
+action = "config"
+input = { repositories = { app = "passed", broken = "failed", moved = "other_app", reused = "other_repository", unchecked = "none" } }
+
+[[step]]
+action = "session.open"
+input = { mode = "auto", grant = { app = "write", broken = "write", moved = "write", reused = "write", unchecked = "write", unlisted = "write" } }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.opening s1 instance=1 mode=auto grant=app:write,broken:read,moved:read,reused:read,unchecked:read,unlisted:read"]] }
+
+[[step]]
+action = "launch.ready"
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", repository = "broken", push = ["create refs/heads/topic"] }
+expect = { reply = "no out_of_scope" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", repository = "moved", push = ["create refs/heads/topic"] }
+expect = { reply = "no out_of_scope" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", repository = "reused", push = ["create refs/heads/topic"] }
+expect = { reply = "no out_of_scope" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", repository = "unchecked", push = ["create refs/heads/topic"] }
+expect = { reply = "no out_of_scope" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", repository = "unlisted", push = ["create refs/heads/topic"] }
+expect = { reply = "no out_of_scope" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", repository = "unchecked", operation = "comment" }
+expect = { reply = "no out_of_scope" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w1 binding=same"] }

@@ -30,9 +30,12 @@ of the design as section 4.
 2e4f6ef0, which this document was written against; and revision 21,
 accepted on 2026-12-14 and amended on 2026-12-17, which replaces it. The
 note is kept in the owner's private workspace, and its public copy is
-`docs/kernel.md`, now of revision 22, which adds the network writes. A
+`docs/kernel.md`, now of revision 24. Revision 22 added the
+network writes, revision 23 changed what a revocation and a change of
+mode name, and revision 24 gave tool calls a size limit of their own and
+lets an API key be added from any device. A
 citation here by section number is to that copy: the revisions
-number their sections alike, and where revision 21 or 22 changed a rule the
+number their sections alike, and where revisions 21 to 24 changed a rule the
 copy marks it with that revision and governs (section 13). Where this document
 says what the kernel does, the note governs. The orchestration
 proposal (`docs/orchestration.md`, pull request 28). Three studies of the
@@ -145,7 +148,9 @@ client's disconnection changes a session, and a grant is not a login.
 The application sends the kernel's commands and adds none of its own.
 
 - **A command is made on the device.** The device gives it a command ID and
-  names the session revision it expects. The gateway forwards it unchanged
+  names the revision the kernel asks for: the session revision for most
+  commands, and the policy revision for a change of mode or of the
+  named-tool overrides (kernel 3.6, step 6). The gateway forwards it unchanged
   under the owner's role and returns the kernel's receipt. A retry is the
   same command with the same ID, from the device's outbox, so a phone that
   loses its connection mid-send cannot send twice. Two things are
@@ -487,6 +492,11 @@ service is cut over to it (section 9, slices 28 to 30).
   names the revision in its answer. It is allowed in every mode.
 - **If no publication can be verified**, opening a session says so, and the
   owner chooses whether to open without it. It is never silently empty.
+- **A chat with a working copy is told to read its repository's
+  `AGENTS.md` and `CLAUDE.md` first**, in one fixed line of its
+  instructions (`crates/kerneld/src/working-copy-instructions.txt`). The
+  model reads the files itself, inside its sandbox: nothing loads them for
+  it, and the application does not read the working copy.
 
 Saving drafts and capturing notes into the knowledge store are writes, are
 not in the prototype, and are named in section 8's order. Where knowledge
@@ -921,6 +931,11 @@ all day. They are separated here.
 application adds no timer and holds no pending card in memory.
 
 - It appears in Needs you and in its chat, from the same event.
+- **The whole call can be opened from the card**, at any size up to the
+  kernel's call limit (256 KiB; kernel 3.8 and 3.12, revision 24). A long
+  one may be folded, and the card says how long it is. If the application
+  does not have all of it, or cannot show it, the card says so and offers
+  Reject and not Approve.
 - **Approve**, **Reject**, and where the operation is a shell command in
   Agent mode, **Switch this chat to Auto**: a mode change, after which the
   kernel revalidates the waiting approval under the new mode.
@@ -1215,6 +1230,10 @@ the orchestrator. It reads run events from a cursor and sends the owner's
 commands, and keeps no run state. The orchestrator's "needs the owner" items
 appear in Needs you.
 
+Until the orchestrator exists, the tab lists the background runs the kernel
+has: sessions a service writes in and the owner does not
+([mvp.md](mvp.md), line 6.1a, has the rule). They are not in the chat list.
+
 This tab needs nothing from the kernel, so it can be the first part of the
 new application that the owner uses. Where it is built first is a question
 of order, raised by the orchestration proposal's author: its first pipeline
@@ -1262,8 +1281,16 @@ reported it, and where the proposal changes, this section changes with it.
 - **Signing in a personal account works from the phone.** The application
   shows the steps of the kernel's enrolment (started; the link or code the
   owner needs; completed; failed, with a reason) and never holds the
-  secret. An API key is entered at the owner's machine and does not pass
-  through the application.
+  secret. *Not built: the kernel has no method for this yet. Until it has
+  one, "sign in again" shows the steps to take at the Mac.*
+- **An API key can be added anywhere, the phone included**, by the
+  owner's decision (`docs/harnesses.md`, section 9, item 7). Revision 24
+  of the kernel note has the call (kernel 4.3), and `docs/harnesses.md`,
+  section 5.8, says what the application does: the key goes straight to
+  the custodian, and the application never stores it, logs it or shows it
+  back. Until that slice is built, a key is entered at the owner's
+  machine. Replacing and removing a key from any device is decided too,
+  and waits for a later revision; until then both are done at the machine.
 - **For a chat, the harness, the account and the model are chosen when it
   is opened.** Version 1 of the kernel does not change the model
   mid-session.
@@ -1287,10 +1314,19 @@ reported it, and where the proposal changes, this section changes with it.
   outcome unknown, so Stop there costs one acknowledgement before the
   next turn. The chat says both where they apply: on the approval card,
   and on Stop.
-- **Usage** is shown from the kernel's budget events: requests today for
-  each account, each session's budget, and the daily cap, which the owner
-  sets, changes or removes here. A spent budget or a refused credential is
-  an item in Needs you with its reason, not a "model error".
+- **Usage** is the kernel's own count, read from its current state: the
+  day's requests and the daily cap, which the owner sets, changes or removes
+  here, and each open session's requests against its budget. A new chat is
+  offered a budget of 1,000 requests (the owner's decision, 2026-12-30). The
+  owner can choose another number when the chat is opened, and change it at
+  any time after: here before it is spent, or in Needs you once it is. The
+  form for a new chat shows the day's count and cap beside the budget. There
+  is no number for each account, because the kernel counts for each session
+  and for the day only (note section 4.3), and a sum made here could differ
+  from what it enforces. A spent budget or a refused credential is an item
+  in Needs you with its reason, not a "model error". A refused credential's
+  item names the account and offers both ways on: sign in again, or continue
+  on another account.
 
 **Parity needs more than version 1 of the kernel carries.** The owner
 decided on 2026-12-14 (section 12.2) that the switch of section 8.4
@@ -1352,7 +1388,7 @@ person is the owner of a new installation. Nobody joins someone else's.
 |---|---|---|---|---|
 | **0. Install** | Runs one installer on a Mac. It installs the kernel, the gateway, services and PostgreSQL as supervised services, and creates an empty knowledge store in the default backend (section 3.10), whose first publication is verified and empty. A readiness page on the machine lists each piece with its health. | — | Each piece is its own row, with its own reason: an unsupported system; PostgreSQL not starting, with its log; the keychain refusing a credential, naming which; the disk below the kernel's bound. A harness whose manifest is not admitted is shown as not admitted, with the suite that failed, and the other harness can still be used. | Every row is healthy, or a harness is explicitly not admitted |
 | **1. The phone** | Signs the phone in with a code shown on the machine (section 3.8). The readiness page now opens on the phone. | — | The code has expired: show a new one. The phone cannot reach the gateway: says so, and that it is the network and not a login. | A signed-in device |
-| **2. Accounts and credentials** | Enrols at least one model account: an API key at the machine, or a personal account signed in from the phone (section 4.9). Optionally connects outside services, each of which says what it enables: the read-only credential for the pull-request watch, and the agents' own principal for the network relay. | The Chats tab says that a chat needs a model account, with the button that adds one. The picker shows every kind, with the planned ones disabled and marked as planned. | The provider refuses the key, with its reason. A sign-in was abandoned or expired: start again. An account kind that no admitted manifest accepts is enrolled but shown as not usable, and why. | An enrolled account that an admitted manifest accepts |
+| **2. Accounts and credentials** | Enrols at least one model account: an API key, added on the phone or at the machine, or a personal account signed in from the phone (section 4.9; adding a key on the phone is not built). Optionally connects outside services, each of which says what it enables: the read-only credential for the pull-request watch, and the agents' own principal for the network relay. | The Chats tab says that a chat needs a model account, with the button that adds one. The picker shows every kind, with the planned ones disabled and marked as planned. | The provider refuses the key, with its reason. A sign-in was abandoned or expired: start again. An account kind that no admitted manifest accepts is enrolled but shown as not usable, and why. | An enrolled account that an admitted manifest accepts |
 | **3. A first chat** | Opens a chat: harness, account, model and mode, with Ask offered first, and an optional working copy. Sends a first message, and meets a first approval card, which says once what an approval is. | The chat list says what a chat is and offers "New chat". | The kernel refuses the open, with its reason. A turn ends with a spent budget or a refused credential, each an item in Needs you with its reason (section 4.2). | A session that has completed a turn |
 | **4. Seats** | Makes a first seat from a charter template, and lets it open a first worker through its approval card (section 4.6). | The seats view says what a seat is (a lasting role with a charter and an address), with "New seat". | A seat without a charter cannot be made, and says so. A worker's open is refused, with the kernel's reason, on the card. | A seat with a session, and a worker it opened |
 | **5. Rooms** | Makes a first room, adds two members, mentions one, and meets the room's stop and turn budget (section 5.4 and the rooms design). | A room with no members says to add one; a room with members and no messages says to mention one, and that a message with no mention costs nothing. | A member's session cannot be opened, with the reason. The room is held by its budget or its stop, and says which, with the tap that continues. | A room in which an agent has posted |
@@ -2092,7 +2128,7 @@ network relay exists.**
 
 | # | Slice | Acceptance tests |
 |---|---|---|
-| 24 | **Accounts and usage** (needs the model relay reporting to the kernel) | A spent budget and a refused credential each appear in Needs you with their own reason. An expired personal account says "sign in again", and its sign-in can be completed from the phone without the secret reaching the application. "Continue on another account" restarts the same session with a fresh context and the launch record names the new account. Setting, changing and removing the daily cap are owner commands with receipts. Usage shown equals the kernel's count. |
+| 24 | **Accounts and usage** (needs the model relay reporting to the kernel) | A spent budget and a refused credential each appear in Needs you with their own reason. An expired personal account says "sign in again". Its sign-in can be completed from the phone without the secret reaching the application (waits for a kernel method; until then, at the Mac). "Continue on another account" restarts the same session with a fresh context and the launch record names the new account. Setting, changing and removing the daily cap are owner commands with receipts. Usage shown equals the kernel's count. |
 | 25 | **Pull-request watch** (useful once the network relay lets a session open a pull request) | One change on GitHub makes one wake for the session that owns the pull request. A repository is watched exactly while the working copy of a session that is not closed names it. The watch reads with its own read-only credential. When GitHub cannot be read, the list shows the last reading with its age and says it could not check. |
 | 26 | **The merge view** | It is a join made when read: deleting the owner's notes leaves every pull request's state intact. Merge is offered only when the gate is green on the exact head, is made on a signed-in device and is sent by the gateway with the owner's own login. The services process cannot reach that login, and no merge is sent without a device's request. |
 
@@ -2285,7 +2321,7 @@ says where this document follows it.
      by revision and commit, and by section where it needs one, until the
      public copy of the note exists. That copy has landed (pull request
      58, `docs/kernel.md`), and it is now the copy
-     of revision 22, which this document cites by section.
+     of revision 24, which this document cites by section.
 
   Three more were decided in revision 20 of the kernel design note:
 
@@ -2326,8 +2362,11 @@ says where this document follows it.
 - **Revision 21 of the kernel design note has landed, and so has its
   public copy.** It merged in the owner's private workspace at commit
   9c485aec, was amended on 2026-12-17, and supersedes revision 20.
-  Revision 22, accepted on 2026-12-26, adds the network writes, and
-  `docs/kernel.md` is now its reviewed copy. The decision
+  Revision 22, accepted on 2026-12-26, adds the network writes.
+  Revision 23, accepted on 2026-12-30, changes what a revocation and a
+  change of mode name. Revision 24, accepted the same day, gives tool calls
+  and their results limits of their own and lets an API key be added from
+  any device, and `docs/kernel.md` is now its reviewed copy. The decision
   on the knowledge store's upkeep (section 12.2) is one of its options.
   This document was written against revision 20. Its citations by
   section number still find the same sections, and where revision 21
@@ -2335,7 +2374,10 @@ says where this document follows it.
   a service's sessions are now named by the owner's recorded grants
   (kernel section 3.5), not by configuration, and approval expiry is set
   per tool (kernel section 3.8). A pass over this document against
-  revisions 21 and 22 has not been made.
+  revisions 21 and 22 has not been made. For revision 23, only the
+  passages that say what a command names were checked (section 3.2). For
+  revision 24, only the passages on approval cards (section 4.3) and on
+  adding an API key (section 4.9) were.
 - **That a seat's decisions and incidents become updates on its work item**
   is this document's reading of "the ledgers must work". The owner asked
   that they work, not how they are stored.

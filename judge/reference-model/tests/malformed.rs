@@ -188,6 +188,12 @@ fn a_message_says_only_what_its_command_can() {
             r#"policy = "current""#,
             "names a policy revision",
         ),
+        ("grant.revoke", r#"policy = "current""#, "a policy revision"),
+        (
+            "turn.submit",
+            r#"turn = "t2", policy = "none""#,
+            "or none for a policy change",
+        ),
         (
             "turn.submit",
             r#"turn = "t2", policy = "old""#,
@@ -430,6 +436,12 @@ fn a_revision_seen_comes_from_a_read() {
     step(&mut adapter, "event.read", read).expect("a read");
     let read = "after = \"head\"\nkeep = \"empty\"";
     step(&mut adapter, "event.read", read).expect("a read with nothing in it");
+    step(&mut adapter, "session.mode", "mode = \"auto\"").expect("a policy change");
+    let read = "after = \"start\"\nkeep = \"changed\"";
+    step(&mut adapter, "event.read", read).expect("a read that tells the policy revision");
+    step(&mut adapter, "grant.revoke", "").expect("the revocation");
+    let read = "after = \"start\"\nkeep = \"revoked\"";
+    step(&mut adapter, "event.read", read).expect("a read that ends with the revocation");
     for (action, input, why) in [
         (
             "session.close",
@@ -447,9 +459,37 @@ fn a_revision_seen_comes_from_a_read() {
             "and says which",
         ),
         (
+            "turn.cancel",
+            "turn = \"t1\"\nseen = \"a\"",
+            "is for a command that names a revision",
+        ),
+        // Nothing in that read tells the policy revision.
+        (
             "session.mode",
             "mode = \"auto\"\nseen = \"a\"",
-            "is for a command that names a revision",
+            "does not tell the session's policy revision",
+        ),
+        // The revocation moved the policy revision that read had told.
+        (
+            "session.mode",
+            "mode = \"ask\"\nseen = \"revoked\"",
+            "does not tell the session's policy revision",
+        ),
+        (
+            "session.overrides",
+            "tools = []\nseen = \"revoked\"",
+            "does not tell the session's policy revision",
+        ),
+        // `seen` and `policy` both say which policy revision it names.
+        (
+            "session.mode",
+            "mode = \"ask\"\nseen = \"changed\"\npolicy = \"current\"",
+            "and says which",
+        ),
+        (
+            "session.overrides",
+            "tools = []\nseen = \"changed\"\npolicy = \"current\"",
+            "and says which",
         ),
         (
             "harness.exit",
@@ -459,6 +499,10 @@ fn a_revision_seen_comes_from_a_read() {
     ] {
         refused(step(&mut adapter, action, input), why);
     }
+    // Without `policy`, the same message is well formed.
+    let seen = "mode = \"ask\"\nseen = \"changed\"";
+    let answer = step(&mut adapter, "session.mode", seen).expect("a well-formed change");
+    assert_eq!(reply(&answer), "stale");
 }
 
 #[test]
@@ -485,5 +529,170 @@ fn read_rules_name_configured_names() {
             "result = \"unavailable\"\nreason = \"relay\"",
         ),
         "not_quiesced or membership_unknown",
+    );
+}
+
+/// A write says what the relay parsed, and one thing only.
+#[test]
+fn a_relays_write_is_checked() {
+    let mut adapter = ModelAdapter::new();
+    for (input, why) in [
+        ("grant = \"app\"", "must be a table"),
+        ("grant = { app = \"admin\" }", "read or write"),
+        ("grant = { \"a b\" = \"read\" }", "not a repository's name"),
+    ] {
+        refused(step(&mut adapter, "start", input), why);
+    }
+    step(
+        &mut adapter,
+        "start",
+        "mode = \"auto\"\ngrant = { app = \"write\" }",
+    )
+    .expect("the session starts");
+    let push = "push = [\"create refs/heads/a\"]";
+    for (input, why) in [
+        (push.to_owned(), "needs input 'call'"),
+        ("call = \"w1\"".to_owned(), "at least one ref"),
+        (
+            "call = \"w1\"\npush = [\"create a\"]".to_owned(),
+            "a full ref",
+        ),
+        (
+            "call = \"w1\"\npush = [\"force refs/heads/a\"]".to_owned(),
+            "a full ref",
+        ),
+        (
+            "call = \"w1\"\npush = [\"create refs/heads/a\", \"delete refs/heads/a\"]".to_owned(),
+            "each once",
+        ),
+        (
+            format!("call = \"w1\"\noperation = \"comment\"\n{push}"),
+            "not both",
+        ),
+        (
+            "call = \"w1\"\noperation = \"delete_everything\"".to_owned(),
+            "no operation",
+        ),
+        (
+            "call = \"w1\"\noperation = \"open\"\nauthor = \"another\"".to_owned(),
+            "'author' goes with",
+        ),
+        (
+            format!("call = \"w1\"\nauthor = \"agent\"\n{push}"),
+            "'author' goes with",
+        ),
+        (
+            "call = \"w1\"\noperation = \"comment\"\nauthor = \"nobody\"".to_owned(),
+            "agent or another",
+        ),
+        (
+            format!("call = \"w1\"\nrepository = \"\"\n{push}"),
+            "not a repository's name",
+        ),
+        (
+            format!("call = \"w1\"\nrepo = \"app\"\n{push}"),
+            "no input 'repo'",
+        ),
+    ] {
+        refused(step(&mut adapter, "relay.write", &input), why);
+    }
+    // Its label is the relay's request ID: used once, and no tool call's.
+    let write = format!("call = \"w1\"\n{push}");
+    let held = step(&mut adapter, "relay.write", &write).expect("the write is held");
+    assert_eq!(reply(&held), "held");
+    refused(
+        step(&mut adapter, "relay.write", &write),
+        "is already in use",
+    );
+    for (action, input) in [
+        ("harness.report", "call = \"w1\"\ntool = \"Read\""),
+        ("harness.result", "call = \"w1\""),
+        ("harness.withdraw", "call = \"w1\""),
+        ("provider.result", "call = \"w1\""),
+        ("provider.violation", "call = \"w1\""),
+        (
+            "provider.query_answer",
+            "call = \"w1\"\nanswer = \"not_found\"",
+        ),
+    ] {
+        refused(step(&mut adapter, action, input), "a write of the relay's");
+    }
+}
+
+/// The relay speaks of the writes it holds, and says that it did not send one
+/// only when it was released.
+#[test]
+fn a_relays_report_is_about_a_write_it_holds() {
+    let mut adapter = ModelAdapter::new();
+    let start = "mode = \"auto\"\ngrant = { app = \"write\" }";
+    step(&mut adapter, "start", start).expect("the session starts");
+    step(
+        &mut adapter,
+        "harness.report",
+        "call = \"c1\"\ntool = \"Read\"",
+    )
+    .expect("a tool call");
+    refused(
+        step(&mut adapter, "relay.reading", "session = \"s9\""),
+        "no session 's9'",
+    );
+    for call in ["c1", "w9"] {
+        let named = format!("call = \"{call}\"");
+        refused(
+            step(&mut adapter, "relay.client_gone", &named),
+            "no write the relay holds",
+        );
+        let named = format!("{named}\ncause = \"client_gone\"");
+        refused(
+            step(&mut adapter, "relay.not_sent", &named),
+            "no write the relay holds",
+        );
+    }
+    let gone = "call = \"w1\"\ncause = \"client_gone\"";
+    let push = "call = \"w1\"\npush = [\"create refs/heads/a\"]";
+    step(&mut adapter, "relay.reading", "reading = false").expect("it stops reading");
+    step(&mut adapter, "relay.write", push).expect("the write is held");
+    // Its release has not left the gate.
+    refused(
+        step(&mut adapter, "relay.not_sent", gone),
+        "not a released write",
+    );
+    step(&mut adapter, "relay.reading", "reading = true").expect("it reads");
+    for (input, why) in [
+        ("call = \"w1\"", "needs input 'cause'"),
+        ("call = \"w1\"\ncause = \"withdrawn\"", "the cause is"),
+        ("call = \"w1\"\ncause = \"gate_closed\"", "is reserved"),
+    ] {
+        refused(step(&mut adapter, "relay.not_sent", input), why);
+    }
+    step(&mut adapter, "relay.not_sent", gone).expect("the relay discarded it");
+    // It has ended.
+    refused(
+        step(&mut adapter, "relay.not_sent", gone),
+        "not a released write",
+    );
+}
+
+/// The configuration names check records, and a grant is the owner's.
+#[test]
+fn a_network_grant_is_the_owners() {
+    let mut adapter = ModelAdapter::new();
+    for (input, why) in [
+        ("repositories = [\"app\"]", "needs a table"),
+        (
+            "repositories = { app = \"ok\" }",
+            "the check record of 'app'",
+        ),
+    ] {
+        refused(step(&mut adapter, "config", input), why);
+    }
+    step(&mut adapter, "start", "mode = \"agent\"").expect("the session starts");
+    refused(
+        step(
+            &mut adapter,
+            "session.open",
+            "session = \"s2\"\ncaller = \"provider:mitzo\"\nopened_for = \"c1\"\ngrant = { app = \"read\" }",
+        ),
+        "only the owner's open",
     );
 }

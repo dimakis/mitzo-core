@@ -13,7 +13,9 @@ use mitzo_client_transport::wire::{
     SessionConfig, StartKind,
 };
 use mitzo_kernel::admission::{Command as K, Refusal};
-use mitzo_kernel::ids::{InstanceNo, SessionId as KSession, SessionRevision, ToolName};
+use mitzo_kernel::ids::{
+    InstanceNo, PolicyRevision, SessionId as KSession, SessionRevision, ToolName,
+};
 use mitzo_kernel::op::{ApprovalId as KApproval, OpId as KOp};
 use serde_json::{Value, json};
 
@@ -82,22 +84,19 @@ fn kernel_commands() -> Vec<K> {
         },
         K::SetMode {
             session: s,
-            expect: r,
+            expect_policy: PolicyRevision(2),
             mode: mitzo_kernel::record::Mode::Ask,
         },
         K::SetOverrides {
             session: s,
-            expect: r,
+            expect_policy: PolicyRevision(2),
             tools: [ToolName::new("t")].into(),
         },
         K::Close {
             session: s,
             expect: r,
         },
-        K::Revoke {
-            session: s,
-            expect: r,
-        },
+        K::Revoke { session: s },
         K::Restart {
             session: s,
             expect: Some(r),
@@ -250,22 +249,19 @@ fn wire_commands() -> Vec<Command> {
         },
         Command::SetMode {
             session: s,
-            expect: 2,
+            expect_policy: 2,
             mode: Mode::Ask,
         },
         Command::SetOverrides {
             session: s,
-            expect: 2,
+            expect_policy: 2,
             tools: vec!["t".into()],
         },
         Command::Close {
             session: s,
             expect: 2,
         },
-        Command::Revoke {
-            session: s,
-            expect: 2,
-        },
+        Command::Revoke { session: s },
         Command::Restart {
             session: s,
             expect: Some(2),
@@ -659,7 +655,7 @@ fn the_provider_methods_and_samples_agree() {
 fn state_methods_and_views_agree() {
     use mitzo_client_events::{Cursor, Name, Position};
     use mitzo_client_transport::state::{
-        AccountStateName, AccountView, AccountsListResult, CapabilitiesView, GrantAllView,
+        AccountStateName, AccountView, AccountsListResult, AddedBy, CapabilitiesView, GrantAllView,
         InstallationStateResult, InstallationView, ManifestView, ManifestsListResult, PendingStart,
         PendingView, PowerSource, PowerView, SessionStateName, SessionStateResult, SessionView,
         SessionsListResult, TurnStateName, TurnView, method,
@@ -754,6 +750,8 @@ fn state_methods_and_views_agree() {
         reason: Some(serde_json::from_value(json!("credential_expired")).unwrap()),
         expiry: Some(6),
         renews: false,
+        added_at: Some(5),
+        added_by: Some(AddedBy::Mac),
     };
     let v = serde_json::to_value(&account).unwrap();
     assert_eq!(
@@ -822,6 +820,10 @@ fn state_methods_and_views_agree() {
         names(accounts.iter().map(|x| json!(x)).collect()),
         enum_of(&d["account_view"]["properties"]["state"])
     );
+    assert_eq!(
+        names([AddedBy::Mac, AddedBy::Client].map(|x| json!(x)).to_vec()),
+        enum_of(&d["account_view"]["properties"]["added_by"])
+    );
 
     // Each result's members, and a round trip through its typed form.
     let cursor = Cursor::At(Position::new(4, 0));
@@ -852,6 +854,7 @@ fn state_methods_and_views_agree() {
             serde_json::to_value(AccountsListResult {
                 cursor,
                 accounts: vec![account],
+                refreshed: true,
             }),
         ),
         (
@@ -866,5 +869,119 @@ fn state_methods_and_views_agree() {
         let v = v.unwrap();
         assert_eq!(keys(&v), keys(&d[def]["properties"]), "{def}");
         assert_eq!(v["cursor"], json!("c1.4.0"), "{def}");
+    }
+}
+
+/// `account.add_key` (`account-methods.schema.json`, revision 24): every
+/// closed list and bound is the wire's, and each definition's samples decode
+/// as the schema says, unchanged.
+#[test]
+fn the_account_method_and_samples_agree() {
+    use mitzo_client_transport::account::{
+        ACCOUNT_LABEL_MAX, ADD_KEY, AddKeyParams, AddKeyRefusal, AddKeyRefusalCode as C,
+        AddKeyResult, ApiKeyKind, MODELS_MAX, Member, VALUE_MAX,
+    };
+
+    let s = schema("account-methods.schema.json");
+    let d = defs(&s);
+    let params = format!("{ADD_KEY}.params");
+    let result = format!("{ADD_KEY}.result");
+    assert_eq!(
+        d.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            "account_label",
+            "api_key_kind",
+            params.as_str(),
+            result.as_str(),
+            "refusal",
+        ])
+    );
+    let names = |all: Vec<Value>| -> Vec<String> {
+        all.iter().map(|x| x.as_str().unwrap().to_owned()).collect()
+    };
+    let kinds: Vec<String> = ApiKeyKind::ALL.iter().map(|k| k.as_str().into()).collect();
+    assert_eq!(kinds, enum_of(&d["api_key_kind"]));
+    assert_eq!(kinds, names(ApiKeyKind::ALL.map(|k| json!(k)).to_vec()));
+    let refusal = &d["refusal"]["properties"];
+    assert_eq!(
+        names(
+            [
+                C::Invalid,
+                C::Forbidden,
+                C::LabelInUse,
+                C::StoreFailed,
+                C::StoreUnknown
+            ]
+            .map(|x| json!(x))
+            .to_vec()
+        ),
+        enum_of(&refusal["code"])
+    );
+    assert_eq!(
+        names(
+            [Member::Label, Member::Kind, Member::Models, Member::Value]
+                .map(|x| json!(x))
+                .to_vec()
+        ),
+        enum_of(&refusal["member"])
+    );
+    let p = &d[&params]["properties"];
+    assert_eq!(p["value"]["maxLength"], json!(VALUE_MAX));
+    assert_eq!(p["models"]["maxItems"], json!(MODELS_MAX));
+    let decode = |label: usize, models: usize, value: usize| {
+        let models: Vec<String> = (0..models).map(|n| format!("m{n}")).collect();
+        AddKeyParams::decode(json!({
+            "label": "x".repeat(label), "kind": "openai-api-key",
+            "models": models, "value": "x".repeat(value),
+        }))
+        .is_ok()
+    };
+    assert!(decode(ACCOUNT_LABEL_MAX, MODELS_MAX, VALUE_MAX));
+    assert!(!decode(ACCOUNT_LABEL_MAX + 1, 1, 1));
+    assert!(!decode(1, MODELS_MAX + 1, 1));
+    assert!(!decode(1, 1, VALUE_MAX + 1));
+
+    // The params as the wire reads and writes them again, or `None`.
+    let read = |def: &str, v: Value| -> Option<Value> {
+        if def == params {
+            AddKeyParams::decode(v).ok().map(|p| json!(p))
+        } else if def == result {
+            serde_json::from_value::<AddKeyResult>(v)
+                .ok()
+                .map(|r| json!(r))
+        } else {
+            serde_json::from_value::<AddKeyRefusal>(v)
+                .ok()
+                .filter(AddKeyRefusal::check)
+                .map(|r| json!(r))
+        }
+    };
+    let samples = schema("examples/accounts.json");
+    let mut seen = BTreeSet::new();
+    let mut members = BTreeSet::new();
+    for x in samples["valid"].as_array().unwrap() {
+        let def = x["def"].as_str().unwrap();
+        assert_eq!(read(def, x["params"].clone()).as_ref(), Some(&x["params"]));
+        seen.insert(def);
+        members.extend(keys(&x["params"]).into_iter().map(|k| (def, k)));
+    }
+    assert_eq!(seen, BTreeSet::from([params.as_str(), &result, "refusal"]));
+    for def in seen {
+        let shown: BTreeSet<String> = members
+            .iter()
+            .filter(|(d, _)| *d == def)
+            .map(|(_, k)| k.clone())
+            .collect();
+        assert_eq!(
+            shown,
+            keys(&d[def]["properties"]),
+            "samples use all of {def}"
+        );
+    }
+    let invalid = samples["invalid"].as_array().unwrap();
+    assert!(!invalid.is_empty());
+    for x in invalid {
+        let r = read(x["def"].as_str().unwrap(), x["params"].clone());
+        assert!(r.is_none(), "refused sample accepted: {x}");
     }
 }

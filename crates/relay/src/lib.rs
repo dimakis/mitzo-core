@@ -45,8 +45,8 @@
 //!   (`openai-api-key`, sent as `authorization: Bearer`) and
 //!   [`CredentialKind::GithubAppToken`] (`github-app-token`, a GitHub App
 //!   installation token for the network relay, sent on git as
-//!   `authorization: Basic` with user `x-access-token`; no model provider
-//!   accepts it). Which kinds a provider accepts is a separate check when the
+//!   `authorization: Basic` with user `x-access-token` and to GitHub's API
+//!   as `authorization: Bearer`; no model provider accepts it). Which kinds a provider accepts is a separate check when the
 //!   relay starts ([`Provider::credential_kinds`]). The relay **never infers
 //!   the kind from the token's text**. The prototype did, and a mis-pasted
 //!   value was sent as the wrong kind.
@@ -343,6 +343,32 @@
 //! `openai-api-key`. Any other pairing refuses to start
 //! (`credential_kind_not_supported`).
 //!
+//! ### 3c. A provider's error never carries the credential back
+//!
+//! The provider is sent the real credential, so its answer can quote it, and
+//! an agent reads an error's text. This holds for every model provider and
+//! credential kind (kernel note r24, `RELAY-key-back`); the network profiles
+//! have their own rules.
+//!
+//! - A **401** is never passed on. The relay answers 401 itself, with a fixed
+//!   text of its own (`credential_refused`) in the provider's error shape.
+//! - **Any other answer that is not a success** is held until it is whole,
+//!   head and body, up to 64 KiB. It passes on unchanged, byte for byte, if it
+//!   is shown not to quote the credential. Otherwise the agent gets the same
+//!   status with a fixed text (`answer_withheld`) and nothing else of it. That
+//!   is so when it is larger than that, is cut short, has a head the relay
+//!   cannot read or a body in a content or transfer coding other than
+//!   `chunked`, or when its head, or its body with or without its chunks, holds
+//!   any eight characters in a row of the credential after its kind's known
+//!   prefix, or its last four. One that stops arriving gets the same status
+//!   with `upstream_timeout` or `upstream_error`.
+//! - Not caught: a quote of fewer than eight characters from the start or the
+//!   middle, or a changed one, such as reversed or escaped.
+//! - A success is streamed as it comes. What the host is told (section 4) is
+//!   the upstream's own status, whatever the agent was shown.
+//! - The relay's answer in the provider's place has no `x-should-retry`, so
+//!   an agent retries, or not, by the status, as it would have.
+//!
 //! ### 4. Ask before each forward, report after it
 //!
 //! The relay keeps no budget. Its host (the kernel) does, and the relay
@@ -367,7 +393,8 @@
 //! - A no is refused with its reason: 429 for `session_budget` and
 //!   `daily_cap`, 503 for `gate_closed` and `capacity`.
 //! - A host that does not answer in time ([`DEFAULT_ANSWER_TIMEOUT`], for a
-//!   host over pipes) gets the request refused with 503 `host_unanswered`;
+//!   host over pipes and for the kernel) gets the request refused with 503
+//!   `host_unanswered`. The time is each ask's own, however many wait;
 //!   a yes that comes later is reported as not forwarded, so the host's
 //!   count runs ahead of what ran, never behind. A host that has gone gets
 //!   503 `host_unavailable`.
@@ -377,7 +404,7 @@
 //!   and asks and reports nothing after it.
 //! - The relay writes no durable record and decides nothing about how often
 //!   a refusal is recorded: both are the host's.
-//! - Every refusal carries `x-should-retry: false`, so provider SDKs that honour
+//! - Every refusal of the relay's own carries `x-should-retry: false`, so provider SDKs that honour
 //!   it do not retry a policy refusal.
 //!
 //! ### 5. Logs carry no secrets

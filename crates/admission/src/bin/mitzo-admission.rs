@@ -257,6 +257,10 @@ fn main() -> ExitCode {
         Err(e) => return usage(&e),
     };
     let tools = harness.tools();
+    let timing = Timing {
+        hold: args.hold,
+        ..Timing::default()
+    };
     let fx = Fixture {
         harness,
         program: program.clone(),
@@ -265,12 +269,10 @@ fn main() -> ExitCode {
         isolation: isolation.clone(),
         tools,
         in_band: in_band_tools(),
-        in_band_timeout: Duration::from_secs(600),
+        // Above the hold, so a long `--hold-secs` is not cut short by this
+        // tool's own setting.
+        in_band_timeout: timing.in_band_timeout(),
         budget: 64,
-    };
-    let timing = Timing {
-        hold: args.hold,
-        ..Timing::default()
     };
     eprintln!("running {} checks on {} workers", checks.len(), args.jobs);
     let results = mitzo_admission::run(&fx, &timing, checks, args.jobs);

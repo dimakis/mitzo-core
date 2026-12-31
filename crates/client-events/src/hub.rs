@@ -32,12 +32,22 @@ use crate::rules::{Filter, ReadRules, Reader, Visibility, shown};
 use crate::source::{EventSource, SourceError};
 
 /// The hub's limits (section 3.8). Each must be at least 1.
+///
+/// A page, a delivery and a subscriber's buffer are each bounded in events
+/// and in bytes, whichever comes first (section 3.12, revision 24). An
+/// event is never split or cut to fit, so the byte bounds must hold the
+/// largest event there can be: see [`carries`](Self::carries).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HubConfig {
     /// Events a subscriber's buffer holds before the subscriber is dropped.
     pub subscriber_buffer: usize,
+    /// Bytes of events, as a client receives them, that a subscriber's
+    /// buffer holds before the subscriber is dropped.
+    pub subscriber_bytes: usize,
     /// Most events in one read page or one delivery.
     pub max_page: usize,
+    /// Most bytes of events in one read page or one delivery.
+    pub max_page_bytes: usize,
     /// Most events one read examines, visible or not. A read that reaches
     /// it returns what it has, with `next` past everything it examined.
     pub max_scan: usize,
@@ -49,10 +59,32 @@ impl Default for HubConfig {
     fn default() -> Self {
         Self {
             subscriber_buffer: 1024,
+            subscriber_bytes: 16 << 20,
             max_page: 256,
+            max_page_bytes: 4 << 20,
             max_scan: 10_000,
             max_subscribers: 64,
         }
+    }
+}
+
+impl HubConfig {
+    /// Whether a page, a delivery and a subscriber's buffer each hold an
+    /// event of `largest` bytes; if not, which does not. A kernel with a
+    /// smaller bound does not start: an event larger than a subscriber's
+    /// buffer would drop it `lagged` at every resume.
+    pub fn carries(&self, largest: u64) -> Result<(), String> {
+        for (name, bytes) in [
+            ("a page or a delivery", self.max_page_bytes),
+            ("a subscriber's buffer", self.subscriber_bytes),
+        ] {
+            if (bytes as u64) < largest {
+                return Err(format!(
+                    "{name} holds {bytes} bytes, and the largest event is {largest}"
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -217,8 +249,19 @@ enum End {
 
 #[derive(Debug)]
 struct SubState {
-    queue: VecDeque<Arc<LoggedEvent>>,
+    queue: VecDeque<Held>,
+    /// The bytes in `queue`.
+    bytes: usize,
     end: Option<End>,
+}
+
+/// An event and its size as a client receives it, measured once however
+/// many subscribers it has. A reader who may not see content is sent less;
+/// the bound is on what is held.
+#[derive(Debug, Clone)]
+struct Held {
+    event: Arc<LoggedEvent>,
+    bytes: usize,
 }
 
 #[derive(Debug)]
@@ -310,7 +353,9 @@ impl Hub {
     pub fn new(source: Arc<dyn EventSource>, rules: ReadRules, config: HubConfig) -> Self {
         assert!(
             config.subscriber_buffer > 0
+                && config.subscriber_bytes > 0
                 && config.max_page > 0
+                && config.max_page_bytes > 0
                 && config.max_scan > 0
                 && config.max_subscribers > 0,
             "every hub limit must be at least 1: {config:?}"
@@ -415,10 +460,16 @@ impl Hub {
         if events.is_empty() {
             return;
         }
-        let shared: Vec<Arc<LoggedEvent>> = events.iter().cloned().map(Arc::new).collect();
+        let shared: Vec<Held> = events
+            .iter()
+            .map(|e| Held {
+                bytes: e.encoded_len(),
+                event: Arc::new(e.clone()),
+            })
+            .collect();
         {
             let mut openers = lock(&self.inner.openers);
-            for e in &shared {
+            for Held { event: e, .. } in &shared {
                 if let (Event::SessionOpening(o), Some(s)) = (&e.event, &e.session) {
                     openers
                         .entry(s.clone())
@@ -429,9 +480,9 @@ impl Hub {
         let mut reg = lock(&self.inner.registry);
         reg.subscribers.retain(|w| w.strong_count() > 0);
         for sub in reg.subscribers.iter().filter_map(Weak::upgrade) {
-            let wanted: Vec<&Arc<LoggedEvent>> = shared
+            let wanted: Vec<&Held> = shared
                 .iter()
-                .filter(|e| {
+                .filter(|Held { event: e, .. }| {
                     sub.live_floor
                         .get()
                         .is_none_or(|f| Cursor::At(e.position) > *f)
@@ -446,11 +497,18 @@ impl Hub {
                 continue;
             }
             for e in wanted {
-                if st.queue.len() >= self.inner.config.subscriber_buffer {
+                // An event alone in the buffer is always held, whatever its
+                // size: dropped for it, the subscriber would be dropped
+                // again at every resume.
+                let full = st.queue.len() >= self.inner.config.subscriber_buffer
+                    || (!st.queue.is_empty()
+                        && st.bytes + e.bytes > self.inner.config.subscriber_bytes);
+                if full {
                     st.end = Some(End::Dropped);
                     break;
                 }
-                st.queue.push_back(Arc::clone(e));
+                st.bytes += e.bytes;
+                st.queue.push_back(e.clone());
             }
             sub.ready.notify_all();
         }
@@ -568,7 +626,10 @@ impl Hub {
         Ok(Page { events, next, head })
     }
 
-    /// Reads visible events after `start`, up to and including `upto`.
+    /// Reads visible events after `start`, up to and including `upto`: at
+    /// most `limit` of them, and at most a page's bytes, though always one
+    /// if there is one. The returned cursor is past everything examined and
+    /// before what did not fit.
     fn scan(
         &self,
         reader: &Reader,
@@ -579,6 +640,8 @@ impl Hub {
         limit: usize,
     ) -> Result<(Vec<LoggedEvent>, Cursor), ReadRefusal> {
         let max_scan = self.inner.config.max_scan;
+        let max_bytes = self.inner.config.max_page_bytes;
+        let mut bytes = 0usize;
         let mut out = Vec::new();
         let mut cursor = start;
         let mut scanned = 0usize;
@@ -614,17 +677,18 @@ impl Hub {
                         ),
                     ));
                 }
-                cursor = at;
-                scanned += 1;
                 if filter.matches(e)
                     && let Some(v) = self.visible(reader, rules, e)
                 {
-                    out.push(v);
-                    if out.len() == limit {
+                    bytes += v.encoded_len();
+                    if bytes > max_bytes && !out.is_empty() {
                         break 'outer;
                     }
+                    out.push(v);
                 }
-                if scanned == max_scan || cursor == upto {
+                cursor = at;
+                scanned += 1;
+                if out.len() == limit || scanned == max_scan || cursor == upto {
                     break 'outer;
                 }
             }
@@ -673,6 +737,7 @@ impl Hub {
                 live_floor: OnceLock::new(),
                 state: Mutex::new(SubState {
                     queue: VecDeque::new(),
+                    bytes: 0,
                     end,
                 }),
                 ready: Condvar::new(),
@@ -763,7 +828,7 @@ impl Subscription {
             }
         }
         loop {
-            let popped: Vec<Arc<LoggedEvent>> = {
+            let popped: Vec<Held> = {
                 let mut st = lock(&self.shared.state);
                 loop {
                     if !st.queue.is_empty() {
@@ -795,11 +860,26 @@ impl Subscription {
                         }
                     }
                 }
-                let n = st.queue.len().min(self.hub.inner.config.max_page);
+                let HubConfig {
+                    max_page,
+                    max_page_bytes,
+                    ..
+                } = self.hub.inner.config;
+                let mut bytes = 0usize;
+                let mut n = 0;
+                for e in st.queue.iter().take(max_page) {
+                    bytes += e.bytes;
+                    if bytes > max_page_bytes && n > 0 {
+                        bytes -= e.bytes;
+                        break;
+                    }
+                    n += 1;
+                }
+                st.bytes -= bytes;
                 st.queue.drain(..n).collect()
             };
             let mut out = Vec::with_capacity(popped.len());
-            for e in &popped {
+            for Held { event: e, .. } in &popped {
                 let at = Cursor::At(e.position);
                 if at <= self.floor {
                     // Buffered before the floor was set; catch-up gave it.

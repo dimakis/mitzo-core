@@ -10,11 +10,12 @@ use std::sync::atomic::AtomicBool;
 use mitzo_client_events::event::{InputContent, TurnStarted};
 use mitzo_client_events::{Cursor, LoggedEvent, Name, Origin, Position, TurnId};
 use mitzo_client_transport::state::{
-    AccountStateName, AccountView, CapabilitiesView, InstallationView, ManifestView, PendingView,
-    SessionStateName, SessionView, StateAnswer,
+    AccountStateName, AccountView, AddedBy, CapabilitiesView, InstallationView, ManifestView,
+    PendingView, SessionStateName, SessionView, StateAnswer,
 };
 use mitzo_client_transport::wire::{Mode as WireMode, ReadRefusalCode};
 
+use super::backends::SERVICE;
 use super::*;
 use crate::chats::{Chats, NameSource};
 use crate::needs_you::{Fold, IndexStore, NeedsYou, Stored};
@@ -75,14 +76,19 @@ pub(super) fn answer(
             reserve_free: 1 << 30,
             grants_all: vec![],
         }),
-        StateRequest::Accounts => StateAnswer::Accounts(vec![AccountView {
-            label: "work".into(),
-            kind: "claude-oauth".into(),
-            state: AccountStateName::Usable,
-            reason: None,
-            expiry: None,
-            renews: false,
-        }]),
+        StateRequest::Accounts => StateAnswer::Accounts {
+            accounts: vec![AccountView {
+                label: "work".into(),
+                kind: "claude-oauth".into(),
+                state: AccountStateName::Usable,
+                reason: None,
+                expiry: None,
+                renews: false,
+                added_at: Some(1_798_000_000_000),
+                added_by: Some(AddedBy::Client),
+            }],
+            refreshed: true,
+        },
         StateRequest::Manifests => StateAnswer::Manifests(vec![ManifestView {
             harness: "claude-code".into(),
             capabilities: CapabilitiesView {
@@ -580,6 +586,60 @@ async fn sessions_carry_their_name_and_the_owners_last_input() {
     assert_eq!(s, StatusCode::OK, "{b}");
     assert_eq!(b["result"]["session"]["name"], "Fix the build");
     assert_eq!(b["result"]["session"]["last_input_at"], owner.at);
+}
+
+/// Which sessions are a service's background runs, on the real kernel's log
+/// (slice 4a): the session the maintenance set-up opens for its service is
+/// one. A chat the application opened is none, though the service writes in
+/// it first, and the owner's first input makes a run a chat.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_services_run_is_told_from_a_chat() {
+    let rig = RealRig::start(Setup::default());
+    let cookie = rig.sign_in().await;
+    let _f = follow_index(
+        &rig,
+        rig.app().needs_you.clone(),
+        Arc::new(IndexStore::memory()),
+    );
+    let run = rig.open_for_service("shadow-0123456789abcdef01234567");
+    // A bare UUID, as the application makes: made up, in two parts for the scan.
+    let chat = rig.open_for_service(concat!("00000000-0000-4000-8000", "-000000000001"));
+    let first = rig.service_turn(&run, "Read the request");
+    let reminder = rig.service_turn(&chat, "Reminder");
+    let read = async |session: &str| {
+        let path = format!("/api/sessions/{session}");
+        let (s, _, b) = rig.call(get(&path, Some(&cookie))).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        b["result"]["session"].clone()
+    };
+
+    let v = read(&run).await;
+    assert_eq!(v["run"], json!({ "service": SERVICE }), "{v}");
+    assert_eq!(v["name"], "Read the request");
+    assert_eq!(v["last_activity_at"], first.at);
+    assert_eq!(v["budget"], 100);
+    assert!(v.get("last_input_at").is_none(), "{v}");
+    let v = read(&chat).await;
+    assert!(v.get("run").is_none(), "the owner's chat: {v}");
+    assert_eq!(v["last_activity_at"], reminder.at);
+
+    // The list says the same.
+    let (s, _, b) = rig.call(get("/api/sessions", Some(&cookie))).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let runs: Vec<_> = b["result"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| v.get("run").is_some())
+        .map(|v| v["session"].clone())
+        .collect();
+    assert_eq!(runs, [json!(run)]);
+
+    // The owner writes in the run: from now on it is a chat.
+    let own = rig.turn(&run, "What did you find?").await;
+    let v = read(&run).await;
+    assert!(v.get("run").is_none(), "{v}");
+    assert_eq!(v["last_input_at"], own.at);
 }
 
 both!(an_index_behind_the_answer_is_refused);

@@ -1,0 +1,84 @@
+format = 1
+id = "w4-relay-did-not-send"
+row = "W4"
+title = "A released write that the relay reports not sent is cancelled with the relay's cause, is not released again and holds nothing up"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w2 binding=same"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w3", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w3 binding=same"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w4", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w4 binding=same"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.not_sent"
+input = { call = "w1", cause = "client_gone" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.cancelled w1 reason=not_sent cause=client_gone"],
+] }
+
+[[step]]
+action = "relay.not_sent"
+input = { call = "w2", cause = "binding_mismatch" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.cancelled w2 reason=not_sent cause=binding_mismatch"],
+] }
+
+[[step]]
+action = "relay.not_sent"
+input = { call = "w3", cause = "out_of_scope" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.cancelled w3 reason=not_sent cause=out_of_scope"],
+] }
+
+[[step]]
+action = "relay.not_sent"
+input = { call = "w4", cause = "credential_expired" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.cancelled w4 reason=not_sent cause=credential_expired"],
+] }
+
+[[step]]
+action = "observe.hold"
+expect = { shown = [] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w5", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w5 binding=same"] }

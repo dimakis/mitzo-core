@@ -13,6 +13,8 @@ import { ActionOutcome } from './ActionOutcome';
 export function StopStatus({ session }: { session: string }) {
   const hold = useChat((s) => s.outbox.holds[session]);
   const chat = useChat((s) => selectChat(s, session));
+  // From the list's copy: the gateway says which sessions are runs.
+  const run = useChat((s) => s.sessions[session]?.run?.service);
   const stopBusy = useChat((s) => s.actions[actionKey.stop(session)]?.state === 'sending');
   const liftBusy = useChat((s) => s.actions[actionKey.hold(session)]?.state === 'sending');
   const completeStop = useChat((s) => s.completeStop);
@@ -20,7 +22,7 @@ export function StopStatus({ session }: { session: string }) {
   const stopEverything = useChat((s) => s.stopEverything);
   const liftHold = useChat((s) => s.liftHold);
   if (!hold) return null;
-  const report = describeStop(hold, chat);
+  const report = describeStop(hold, chat, run);
   const state = chat?.view.state;
   // A plain stop leaves the instance open: everything can still be stopped.
   const offerEverything = !report.everything && state === 'open';

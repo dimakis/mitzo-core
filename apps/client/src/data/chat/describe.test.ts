@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  budgetText,
   DENY_REASONS,
   DISCARD_CAUSES,
   describeStop,
@@ -43,6 +44,17 @@ describe('closed lists the chat shows', () => {
   it('an unknown value is named, never blank', () => {
     expect(noticeText('session.stopping', 'from_the_future')).toContain('from_the_future');
     expect(steerSentence('discarded', 'toString')).toContain('toString');
+  });
+});
+
+describe('a budget, in words', () => {
+  it.each([
+    [{ budget: 64, spent: 12 }, '12 of 64 requests used'],
+    [{ budget: 1, spent: 0 }, '0 of 1 request used'],
+    [{ budget: 64 }, 'Budget 64 requests, spent not known'],
+    [{}, 'Budget not known'],
+  ])('%j', (v, text) => {
+    expect(budgetText(v as ChatSession['view'])).toBe(text);
   });
 });
 

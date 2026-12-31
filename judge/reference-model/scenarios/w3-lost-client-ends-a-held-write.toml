@@ -1,0 +1,59 @@
+format = 1
+id = "w3-lost-client-ends-a-held-write"
+row = "W3"
+title = "A write whose client goes away while the owner is asked is cancelled, and a later approval is stale"
+
+[[step]]
+action = "start"
+input = { mode = "agent", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.client_gone"
+input = { call = "w1" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.cancelled w1 reason=client_gone"],
+] }
+
+[[step]]
+action = "approval.approve"
+input = { call = "w1" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "observe.needs_owner"
+expect = { needs = ["approval w2 expires=150000"] }
+
+[[step]]
+action = "approval.approve"
+input = { call = "w2" }
+expect = { reply = "ok", sent = ["relay release w2 binding=same"] }
+
+[[step]]
+action = "observe.log"
+
+# The write has ended: the report changes nothing.
+[[step]]
+action = "relay.client_gone"
+input = { call = "w1" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }

@@ -42,15 +42,9 @@ const PENDING: &[&str] = &[
     "HOLD-subagent",
     "HOLD-release",
     "HOLD-late-result",
-    // 4.7.1 The relay's write rows (revision 21): operations of kind R. The
-    // model has no relay yet.
-    "W1",
-    "W1a",
-    "W2",
-    "W2a",
-    "W3",
-    "W4",
+    // 4.7.1 The relay's reports: the answer, or none.
     "W5",
+    "W5-not-applied",
     "W6",
     "W6a",
     "W6b",

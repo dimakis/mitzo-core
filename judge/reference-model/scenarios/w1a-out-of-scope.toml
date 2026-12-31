@@ -1,0 +1,39 @@
+format = 1
+id = "w1a-out-of-scope"
+row = "W1a"
+title = "A write to a repository the grant only reads, or does not name, is out of scope"
+
+[[step]]
+action = "config"
+input = { repositories = { app = "passed", docs = "passed" } }
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write", docs = "read" } }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", repository = "docs", push = ["create refs/heads/topic"] }
+expect = { reply = "no out_of_scope" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", repository = "elsewhere", push = ["create refs/heads/topic"] }
+expect = { reply = "no out_of_scope" }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", repository = "docs", operation = "comment" }
+expect = { reply = "no out_of_scope" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w1 binding=same"] }

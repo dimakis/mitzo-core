@@ -38,10 +38,12 @@ use mitzo_client_events::Name;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::account;
 use crate::closer::Closer;
 use crate::ids::{OpId, SessionId};
 use crate::rpc::{self, BadRequest, Request, RequestId};
 use crate::state;
+use crate::wipe::Wiped;
 use crate::wire::{LABEL_MAX, method};
 
 /// Cancels and queries waiting on one connection before the link is full.
@@ -258,6 +260,7 @@ fn ordinary(m: &str) -> bool {
             | method::EVENT_READ
             | method::EVENT_SUBSCRIBE
             | method::EVENT_UNSUBSCRIBE
+            | account::ADD_KEY
     ) || state::method::ALL.contains(&m)
 }
 
@@ -277,7 +280,7 @@ pub(crate) fn receive(line: &[u8]) -> Received {
         Err(BadRequest::Parse) => violation(Value::Null, None, "a line that is not JSON"),
         Err(BadRequest::Invalid { id, why }) => {
             // JSON, but not a request: look for what it was meant to be.
-            let v: Value = serde_json::from_slice(line).unwrap_or(Value::Null);
+            let v = Wiped::new(serde_json::from_slice(line).unwrap_or(Value::Null));
             if v["method"].as_str().is_some_and(ordinary) {
                 return Received::Ordinary(Err(BadRequest::Invalid { id, why }));
             }

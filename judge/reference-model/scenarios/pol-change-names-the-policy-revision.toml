@@ -1,0 +1,81 @@
+format = 1
+id = "pol-change-names-the-policy-revision"
+row = "POL-override"
+title = "A change of mode or overrides names the policy revision, and any other policy change in between makes it stale"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "event.read"
+input = { after = "start", session = "s1", keep = "a" }
+
+[[step]]
+action = "session.overrides"
+input = { tools = ["mitzo.note"] }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.mode"
+input = { mode = "ask", seen = "a" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "session.overrides"
+input = { tools = [], policy = "before" }
+expect = { reply = "stale" }
+
+# It must name one.
+[[step]]
+action = "session.mode"
+input = { mode = "ask", policy = "none" }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "session.overrides"
+input = { tools = [], policy = "none" }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "session.mode"
+input = { mode = "ask", policy = "current" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "event.read"
+input = { after = "start", session = "s1", keep = "b" }
+
+# The end of the grant is a policy change as well.
+[[step]]
+action = "grant.revoke"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto", seen = "b" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "session.overrides"
+input = { tools = [], seen = "b" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }

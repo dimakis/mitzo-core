@@ -105,7 +105,7 @@
     },
     "expect_policy": {
       "$ref": "common.schema.json#/$defs/u64",
-      "description": "Optional on turn.submit and turn.steer (kernel note revision 21, section 3.6, step 6): the policy revision the sender decided under, as session.mode_changed, session.overrides_changed and the session.state read carry it. A mode or override change makes a new policy revision without moving the session revision, so a sender whose decision depended on the mode names this. A different one is refused stale."
+      "description": "A policy revision, as session.mode_changed, session.overrides_changed and the session.state read carry it. A different one is refused stale. Required on session.set_mode and session.set_overrides (kernel note revision 23, section 3.6, step 6), which name it in place of the session revision: the revision the caller expects the change to replace. Optional on turn.submit and turn.steer (revision 21): the one the sender decided under. A mode or override change makes a new policy revision without moving the session revision, and a turn moves only the session revision."
     },
     "session.open": {
       "type": "object",
@@ -247,7 +247,7 @@
     "session.set_mode": {
       "type": "object",
       "additionalProperties": false,
-      "description": "A mode change (section 3.9).",
+      "description": "A mode change (section 3.9). It names the policy revision, not the session revision (section 3.6, step 6, revision 23).",
       "properties": {
         "method": {
           "const": "session.set_mode"
@@ -255,15 +255,15 @@
         "session": {
           "$ref": "common.schema.json#/$defs/session_id"
         },
-        "expect": {
-          "$ref": "#/$defs/expect"
+        "expect_policy": {
+          "$ref": "#/$defs/expect_policy"
         },
         "mode": {
           "$ref": "common.schema.json#/$defs/mode"
         }
       },
       "required": [
-        "expect",
+        "expect_policy",
         "method",
         "mode",
         "session"
@@ -272,7 +272,7 @@
     "session.set_overrides": {
       "type": "object",
       "additionalProperties": false,
-      "description": "A change to the grant's named-tool overrides (section 3.11). tools is the full new list.",
+      "description": "A change to the grant's named-tool overrides (section 3.11). tools is the full new list. It names the policy revision, as a mode change does.",
       "properties": {
         "method": {
           "const": "session.set_overrides"
@@ -280,8 +280,8 @@
         "session": {
           "$ref": "common.schema.json#/$defs/session_id"
         },
-        "expect": {
-          "$ref": "#/$defs/expect"
+        "expect_policy": {
+          "$ref": "#/$defs/expect_policy"
         },
         "tools": {
           "type": "array",
@@ -292,7 +292,7 @@
         }
       },
       "required": [
-        "expect",
+        "expect_policy",
         "method",
         "session",
         "tools"
@@ -322,20 +322,16 @@
     "session.revoke": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Revoke the session's grant.",
+      "description": "Revoke the session's grant. It names only the session (section 3.6, step 6, revision 23): a session has one grant and nothing gives it back, so nothing the session does makes a revocation stale.",
       "properties": {
         "method": {
           "const": "session.revoke"
         },
         "session": {
           "$ref": "common.schema.json#/$defs/session_id"
-        },
-        "expect": {
-          "$ref": "#/$defs/expect"
         }
       },
       "required": [
-        "expect",
         "method",
         "session"
       ]

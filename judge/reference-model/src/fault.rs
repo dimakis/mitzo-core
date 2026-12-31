@@ -370,6 +370,27 @@ faults! {
     /// ADM-6: a submit or a steer that names an older policy revision is
     /// admitted.
     OldPolicyAccepted,
+    /// Section 3.6, step 6: a revocation names the session revision, so a
+    /// turn that starts or ends while it is on its way makes it stale.
+    RevocationNamesRevision,
+    /// Section 3.6, step 6: a change of mode or of the overrides names the
+    /// session revision too, so a busy session outruns it.
+    PolicyChangeNamesRevision,
+    /// Section 3.6, step 6: the policy revision a change of mode or of the
+    /// overrides names is not checked, so a delayed "Auto" undoes a later
+    /// "Ask".
+    PolicyChangeNamesNothing,
+    /// Section 3.6, step 6: a change of mode or of the overrides may leave
+    /// out the policy revision.
+    PolicyRevisionOptional,
+    /// Section 2: a turn's start or end moves the policy revision.
+    TurnMovesPolicyRevision,
+    /// Section 2: a revocation or a grant's expiry makes no new policy
+    /// revision.
+    RevocationKeepsPolicyRevision,
+    /// Section 3.12: the event of a policy change carries the policy
+    /// revision from before its step.
+    PolicyEventCarriesOld,
     /// ADM-6: the session's state (step 7) is decided before `stale`.
     StateBeforeStale,
     /// ADM-7: `no_effect` is stored as a receipt, so a retry gets it after
@@ -584,4 +605,175 @@ faults! {
     ApprovalWithoutAtRisk,
     /// EV-needs-owner: a failed self-test is not in the log.
     SelfTestNotAnEvent,
+    /// W1: a write is refused when no turn is running.
+    WriteNeedsRunningTurn,
+    /// W1: a write spends one of the day's requests.
+    WriteSpendsRequest,
+    /// Row 10: a write that waits for the owner is cancelled with the turn
+    /// that was running when it came.
+    WriteEndsWithItsTurn,
+    /// Row 9: a write's approval waits as long as a tool's.
+    WriteUsesInstallationExpiry,
+    /// Row 9: the manifest's expiry for writes is not capped at the hold its
+    /// admission showed.
+    WriteExpiryNotCapped,
+    /// Row 3a: a recovery hold does not make a write ask.
+    WriteIgnoresHold,
+    /// LIM-native-pause: the native deadline goes on while a write waits for
+    /// the owner.
+    WriteApprovalRunsNativeClock,
+    /// W1a: a write is held after its session's gate has closed.
+    WriteAfterGateCloses,
+    /// W1a: the relay of an earlier launch may still have a write held.
+    WriteFromAnyLaunch,
+    /// W1a: a refusal is written to the log.
+    RefusedWriteIsRecorded,
+    /// W1a: a refusal is not counted.
+    RefusedWriteNotCounted,
+    /// W1a: one body has no cap.
+    BodyUnbounded,
+    /// W1a: an API write has the cap of a push.
+    ApiBodyHasPushCap,
+    /// W1a: a push has any number of commands.
+    CommandsUnbounded,
+    /// W1a: a session holds any number of bytes.
+    HeldBodiesUnbounded,
+    /// W1a: a body goes on being held when its operation has ended.
+    HeldBodyOutlivesOperation,
+    /// W1a: over the installation's cap on held bodies, the refusal is
+    /// `too_large`.
+    InstallationBodiesTooLarge,
+    /// W1a: `limit` comes before `too_large`.
+    WriteLimitBeforeTooLarge,
+    /// W1a: writes do not count among the operations in flight.
+    WriteNotInFlight,
+    /// W1a: a session makes any number of writes in an hour.
+    HourUnbounded,
+    /// W1a: one session's writes count against another's hour.
+    HourCountsEverySession,
+    /// W1a: the hour's writes are counted for as long as the session lives.
+    HourNeverEnds,
+    /// W1a: a credential counts until its very expiry, not until a minute
+    /// before it.
+    CredentialJudgedAtExpiry,
+    /// W1a: a write goes to a repository the grant only lets the session
+    /// read.
+    ReadGrantWrites,
+    /// W1a: a write goes to a repository outside the grant.
+    WriteOutsideGrant,
+    /// GRANT-ruleset: a repository with no check record keeps its write
+    /// permission.
+    NoCheckRecordCounts,
+    /// GRANT-ruleset: a record of a failed check counts.
+    FailedCheckCounts,
+    /// GRANT-ruleset: a record for another repository that had the name
+    /// counts.
+    CheckOfOtherRepositoryCounts,
+    /// GRANT-ruleset: a record for another App counts.
+    CheckOfOtherAppCounts,
+    /// GRANT-ruleset: `session.opening` records the permission that was asked
+    /// for, not the reduced one.
+    OpeningRecordsAskedGrant,
+    /// GRAM-push-class: only a push's first command is looked at.
+    FirstCommandDecides,
+    /// GRAM-push-class: a push that changes the protected ref is let
+    /// through.
+    ProtectedRefPushed,
+    /// GRAM-push-class: a push to a ref that is neither a branch nor a tag
+    /// is let through.
+    OtherRefPushed,
+    /// GRAM-push-class: a tag's class comes before the refusal of another
+    /// ref in the push.
+    TagBeforeRefusedRef,
+    /// GRAM-push-class: a branch's deletion comes before a tag.
+    DeletionBeforeTag,
+    /// GRAM-tag: a push that deletes a tag has the class of a branch's
+    /// deletion.
+    TagDeletionIsBranchDeletion,
+    /// GRAM-tag: a tag that moves is recorded like a branch's update.
+    TagMoveIsUpdate,
+    /// GRAM-refused: a refused route becomes an operation that asks.
+    RefusedRouteAsks,
+    /// GRAM-refused: an approving review is a review like another.
+    ApprovalIsAReview,
+    /// GRAM-not-listed: a write that is on no list becomes an operation.
+    UnlistedWriteAsks,
+    /// GRAM-not-listed: a write that is on no list is refused as one of the
+    /// refused routes.
+    UnlistedIsRefusedRoute,
+    /// POL-R-push: a push asks in Auto.
+    AutoAsksPush,
+    /// POL-R-push: a push is allowed in Agent.
+    AgentAllowsPush,
+    /// POL-R-push-delete: deleting a branch follows the mode.
+    BranchDeletionFollowsMode,
+    /// POL-R-push-tag: a tag follows the mode.
+    TagFollowsMode,
+    /// POL-R-pr-open: opening a pull request always asks, as in revision 21.
+    OpeningAlwaysAsks,
+    /// POL-R-pr-write: a comment never asks.
+    CommentNeverAsks,
+    /// POL-R-pr-review: a review always asks.
+    ReviewAlwaysAsks,
+    /// POL-R-pr-other: a write to someone else's pull request follows the
+    /// mode.
+    OthersPullRequestFollowsMode,
+    /// POL-R-pr-other: who opened the pull request is not looked at.
+    AuthorIgnored,
+    /// POL-override: an override may name a class of the relay's writes.
+    OverrideNamesWriteClass,
+    /// W2: a write is released while its approval still waits.
+    WriteReleasedWhileAsked,
+    /// W2: the relay is not told that the owner rejected a write.
+    RejectedWriteNotRefused,
+    /// BIND: a release carries the digest of the write held last, not of the
+    /// one it names.
+    ReleaseCarriesOtherDigest,
+    /// BIND-kernel: a write is dispatched on an expired credential.
+    DispatchIgnoresCredential,
+    /// BIND-kernel: at dispatch a credential counts until its very expiry.
+    DispatchJudgesCredentialLate,
+    /// BIND-kernel: an expired credential is recorded as `stale_authority`.
+    ExpiredCredentialIsStale,
+    /// BIND-kernel and row 7: an approval that fails revalidation releases
+    /// the recovery hold it showed.
+    DeniedApprovalReleasesHold,
+    /// W2a: a stop calls a write unknown whose release never left the gate.
+    QueuedReleaseUnknownAtStop,
+    /// W2a: a queued release stays queued when its client goes away.
+    QueuedReleaseOutlivesItsClient,
+    /// W2a: the write is cancelled with its client, and its queued release
+    /// still leaves.
+    ReleaseLeavesAfterClientGone,
+    /// W2b: a change of mode leaves the writes that wait for the owner.
+    ModeChangeKeepsWrite,
+    /// W2b: a change of the overrides leaves them.
+    OverrideChangeKeepsWrite,
+    /// W2b: a change leaves a write that the new policy would ask about too.
+    AuthorityChangeKeepsWriteThatAsks,
+    /// W2b: a change ends the tool calls that wait for the owner as well.
+    AuthorityChangeEndsTools,
+    /// W2b: the writes end in a step of their own, after the change.
+    AuthorityChangeInTwoSteps,
+    /// W2b: a change ends the writes of every session.
+    AuthorityChangeReachesEverySession,
+    /// W2b: a change takes back a release that is still queued.
+    AuthorityChangeTakesReleaseBack,
+    /// W2b: a change to what is already in force ends them too.
+    NoEffectChangeEndsWrite,
+    /// W2b: a revocation ends them as a change of authority, not as a stop.
+    RevocationIsAuthorityChange,
+    /// W3: a write goes on waiting for the owner when its client has gone.
+    WriteOutlivesItsClient,
+    /// W3: a client that has gone is recorded as a withdrawal.
+    LostClientIsWithdrawal,
+    /// W4: a client that goes away after the release left makes the write
+    /// not sent, though the relay has not said so.
+    LostClientIsNotSent,
+    /// W4: a write the relay did not send is called unknown.
+    NotSentIsUnknown,
+    /// W4: every cause is recorded as the client's going away.
+    NotSentNamesOneCause,
+    /// W4: a write the relay did not send is released again.
+    NotSentIsReleasedAgain,
 }

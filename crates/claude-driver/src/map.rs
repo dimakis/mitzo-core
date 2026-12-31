@@ -5,7 +5,7 @@
 use mitzo_harness::{Command, Event, GateRoute, InputId, InputState, LaunchPlan};
 use mitzo_kernel::ids::{ToolName, TurnId};
 use mitzo_kernel::op::ReportKind;
-use mitzo_kernel::ports::{DenyCode, HarnessAction, HarnessEvent};
+use mitzo_kernel::ports::{DenyCode, HarnessAction, HarnessEvent, Oversize};
 use mitzo_kernel::record::ContentKind;
 
 /// What the worker does with one kernel action.
@@ -35,13 +35,40 @@ pub(crate) fn turn_id(input: &InputId) -> Option<TurnId> {
     u128::from_str_radix(s, 16).ok().map(TurnId)
 }
 
-/// A deny code as the harness's model sees it: its wire name.
+/// A deny code as the harness's model sees it: its wire name. For
+/// `too_large` (revision 24) also what was too large, by how much, and what
+/// to do about it, because the model can split the work.
 pub(crate) fn deny_reason(code: DenyCode) -> String {
+    if let DenyCode::TooLarge { what, size, limit } = code {
+        return too_large(what, size, limit);
+    }
     match serde_json::to_value(code) {
         Ok(serde_json::Value::String(s)) => s,
-        // DenyCode is a unit enum with snake_case names.
+        // Every other DenyCode is a unit variant with a snake_case name.
         other => unreachable!("a deny code encodes as a string: {other:?}"),
     }
+}
+
+fn too_large(what: Oversize, size: u64, limit: u64) -> String {
+    let (subject, advice) = match what {
+        Oversize::Call => (
+            "this call's tool name and arguments, encoded as JSON, are",
+            "Split the work into smaller calls. For a file, write the first part, \
+             then add the rest with further calls.",
+        ),
+        Oversize::Record => (
+            "this call's own identifiers are",
+            "Smaller arguments do not help.",
+        ),
+        Oversize::Opening => (
+            "the record of the session this call would open is",
+            "Name fewer tools or write roots.",
+        ),
+    };
+    format!(
+        "too_large: {subject} {size} bytes and the limit is {limit} bytes. \
+         Nothing was run. {advice}"
+    )
 }
 
 /// The seam's step for a kernel action. An answer to an in-band report is
@@ -264,6 +291,25 @@ mod tests {
     fn deny_codes_reach_the_model_by_their_wire_names() {
         assert_eq!(deny_reason(DenyCode::NoRunningTurn), "no_running_turn");
         assert_eq!(deny_reason(DenyCode::StaleAuthority), "stale_authority");
+        // Revision 24: the size, the limit and what to do.
+        let large = |what| {
+            deny_reason(DenyCode::TooLarge {
+                what,
+                size: 262_145,
+                limit: 262_144,
+            })
+        };
+        assert_eq!(
+            large(Oversize::Call),
+            "too_large: this call's tool name and arguments, encoded as JSON, are 262145 bytes \
+             and the limit is 262144 bytes. Nothing was run. Split the work into smaller calls. \
+             For a file, write the first part, then add the rest with further calls."
+        );
+        for what in [Oversize::Record, Oversize::Opening] {
+            let said = large(what);
+            assert!(said.starts_with("too_large: "), "{said}");
+            assert!(said.contains("262145 bytes and the limit is 262144 bytes"));
+        }
     }
 
     #[test]
