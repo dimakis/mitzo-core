@@ -1,5 +1,6 @@
 import { lazy, useEffect } from 'react';
 import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
+import { KeyNotice } from './components/accounts/KeyNotice';
 import { AppShell } from './components/AppShell';
 import { ErrorBoundary, RequireSignIn } from './components/shell';
 import { useChat } from './data/chat/store';
@@ -33,9 +34,12 @@ function SignedIn() {
   const followNeedsYou = useNeedsYou((s) => s.follow);
   useEffect(() => followNeedsYou(), [followNeedsYou]);
   return (
-    <AppShell>
-      <Outlet />
-    </AppShell>
+    <>
+      <KeyNotice />
+      <AppShell>
+        <Outlet />
+      </AppShell>
+    </>
   );
 }
 

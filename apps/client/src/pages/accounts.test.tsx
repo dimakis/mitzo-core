@@ -90,6 +90,8 @@ beforeEach(() => {
               accounts: { 'anthropic-oauth': ['m'], 'anthropic-api-key': ['m'] },
             },
           ]);
+        case '/api/accounts/key-tries':
+          return json(200, { tries: [] });
         case '/api/repositories':
           return json(200, { repositories: [] });
         case '/api/command': {
