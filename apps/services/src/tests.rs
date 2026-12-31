@@ -35,6 +35,7 @@ use crate::config::{self, Config};
 use crate::service::{Registry, Timing};
 use crate::store::Store;
 
+mod inbox;
 mod provider;
 
 /// A connection that no test here needs.
@@ -1351,20 +1352,7 @@ mod pg_tests {
                 tokio::spawn(async move { store.settle(op).await })
             };
             // It has reached the row and waits there.
-            let waiting = "SELECT count(*) FROM pg_stat_activity \
-                           WHERE usename = 'mitzo_services' AND wait_event_type = 'Lock'";
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while watch
-                .query_one(waiting, &[])
-                .await
-                .expect("counts")
-                .get::<_, i64>(0)
-                == 0
-            {
-                assert!(!asked.is_finished(), "answered while the call was open");
-                assert!(Instant::now() < deadline, "the answer never waited");
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+            waits_for_a_lock(&watch, || !asked.is_finished()).await;
             if commits {
                 dying.batch_execute("COMMIT").await.expect("commits");
             }
@@ -1379,6 +1367,94 @@ mod pg_tests {
                 .await
                 .expect("reads");
             assert_eq!(kept.len(), usize::from(commits));
+        }
+    }
+
+    /// The inbox's rules, on PostgreSQL.
+    macro_rules! inbox_rules {
+        ($($rule:ident)+) => {
+            $(#[tokio::test]
+            #[ignore = "needs MITZO_SERVICES_TEST_DATABASE"]
+            async fn $rule() {
+                let _one = serial().lock().await;
+                let (store, _) = fresh().await;
+                inbox::$rule(store).await;
+            })+
+        };
+    }
+
+    inbox_rules! {
+        a_key_has_one_row
+        a_refused_hand_over_stores_nothing
+        a_limit_counts_what_is_undelivered
+        two_hand_overs_never_share_the_last_place
+        a_cancel_is_answered_once
+        a_cancel_and_a_hand_over_never_both_succeed
+        a_removed_group_takes_nothing_more
+    }
+
+    /// A hand-over whose transaction is still open when its key is cancelled.
+    /// The cancel waits for it, and then sees what became of it: a row to
+    /// cancel if it was committed, and no row if its process died first. A
+    /// services process started again finds the same.
+    #[tokio::test]
+    #[ignore = "needs MITZO_SERVICES_TEST_DATABASE"]
+    async fn a_cancel_waits_for_a_hand_over_that_is_still_open() {
+        use crate::inbox::{State, Withdrawn};
+        let _one = serial().lock().await;
+        let (store, watch) = fresh().await;
+        let rooms = Name::new("rooms").expect("a name");
+        let id = |s: &str| s.parse().expect("an ID");
+        store
+            .inbox_group(&rooms, &id("group"))
+            .await
+            .expect("the store answers");
+        for (key, commits) in [("k1", true), ("k2", false)] {
+            let dying = connect(&as_role("mitzo_services")).await;
+            dying
+                .batch_execute(&format!(
+                    "BEGIN; \
+                     LOCK TABLE services.inbox_rows IN SHARE ROW EXCLUSIVE MODE; \
+                     INSERT INTO services.inbox_rows \
+                     (id, creator, key, group_name, generation, session, text, may_steer, state) \
+                     VALUES ('{key}', 'rooms', '{key}', 'group', 1, '7', 'hello', false, 'pending');"
+                ))
+                .await
+                .expect("an open hand-over");
+            let cancelling = {
+                let (store, rooms, key) = (store.clone(), rooms.clone(), id(key));
+                tokio::spawn(async move { store.inbox_cancel(&rooms, &key).await })
+            };
+            waits_for_a_lock(&watch, || !cancelling.is_finished()).await;
+            if commits {
+                dying.batch_execute("COMMIT").await.expect("commits");
+            }
+            drop(dying);
+            let answer = cancelling.await.expect("ran").expect("the store answers");
+            assert_eq!(answer, Withdrawn::Prevented);
+            let again = own_store();
+            let row = again.inbox_row(&rooms, &id(key)).await;
+            let state = row.expect("the store answers").map(|r| r.state);
+            assert_eq!(state, commits.then_some(State::Cancelled));
+            let answer = again.inbox_cancel(&rooms, &id(key)).await;
+            assert_eq!(answer, Ok(Withdrawn::Prevented));
+        }
+    }
+
+    /// Waits until a statement of the services' role waits for a lock, while
+    /// `runs` holds.
+    async fn waits_for_a_lock(watch: &tokio_postgres::Client, runs: impl Fn() -> bool) {
+        let waiting = "SELECT count(*) FROM pg_stat_activity \
+                       WHERE usename = 'mitzo_services' AND wait_event_type = 'Lock'";
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let row = watch.query_one(waiting, &[]).await.expect("counts");
+            if row.get::<_, i64>(0) > 0 {
+                return;
+            }
+            assert!(runs(), "answered while the lock was held");
+            assert!(Instant::now() < deadline, "it never waited");
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
