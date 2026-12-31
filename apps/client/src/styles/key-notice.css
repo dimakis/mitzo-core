@@ -1,0 +1,65 @@
+/* A key was added on another device: at the top of every screen, over it,
+   until the owner has seen it. An approval's sheet, at the bottom, stays in
+   reach. */
+
+.key-notice {
+  position: fixed;
+  top: max(var(--space-3), env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 210;
+  display: grid;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  width: min(600px, calc(100% - 2 * var(--page-gutter)));
+  max-height: 50dvh;
+  overflow: auto;
+  padding: var(--space-3);
+  border: 1px solid var(--color-warning);
+  border-radius: var(--radius-panel);
+  background: var(--color-surface);
+  box-shadow: 0 12px 48px var(--color-shadow);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.key-notice p {
+  margin: 0;
+}
+
+.key-notice-lines {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.key-notice-next {
+  color: var(--color-muted);
+}
+
+.key-notice a {
+  color: var(--color-accent);
+}
+
+.key-notice-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.key-notice-actions > a,
+.key-notice-actions > button {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+}
+
+.key-notice-actions > button {
+  padding: 0 var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+}

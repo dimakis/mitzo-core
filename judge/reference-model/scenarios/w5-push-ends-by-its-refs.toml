@@ -1,0 +1,88 @@
+format = 1
+id = "w5-push-ends-by-its-refs"
+row = "W5"
+title = "A push is completed if any ref was updated, and its result says what became of each"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["update refs/heads/b", "create refs/heads/a"] }
+expect = { reply = "held", sent = ["relay release w2 binding=same"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w3", push = ["update refs/heads/b", "create refs/heads/a"] }
+expect = { reply = "held", sent = ["relay release w3 binding=same"] }
+
+[[step]]
+action = "observe.log"
+
+# That it is being sent is no outcome.
+[[step]]
+action = "relay.sent"
+input = { call = "w1" }
+expect = {}
+
+[[step]]
+action = "relay.sent"
+input = { call = "w2" }
+expect = {}
+
+[[step]]
+action = "relay.sent"
+input = { call = "w3" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.op"
+input = { call = "w1" }
+expect = { state = "dispatching" }
+
+[[step]]
+action = "relay.answer"
+input = { call = "w1", refs = { "refs/heads/topic" = "ok" } }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.completed w1 status=200 refs=ok:refs/heads/topic"],
+] }
+
+[[step]]
+action = "relay.answer"
+input = { call = "w2", refs = { "refs/heads/a" = "ok", "refs/heads/b" = "ng" } }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.completed w2 status=200 refs=ng:refs/heads/b,ok:refs/heads/a"],
+] }
+
+[[step]]
+action = "relay.answer"
+input = { call = "w3", refs = { "refs/heads/a" = "ng", "refs/heads/b" = "ok" } }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.completed w3 status=200 refs=ok:refs/heads/b,ng:refs/heads/a"],
+] }
+
+[[step]]
+action = "observe.hold"
+expect = { shown = [] }

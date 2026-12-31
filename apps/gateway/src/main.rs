@@ -23,12 +23,14 @@ use std::io::BufRead;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use mitzo_gateway::add_key::AddKeys;
 use mitzo_gateway::apns::{ApnsConfig, ApnsPush, Deliverer, Http2, Job};
 use mitzo_gateway::client_files::ClientFiles;
 use mitzo_gateway::config::{self, Config};
 use mitzo_gateway::deliver;
 use mitzo_gateway::http::{App, router};
 use mitzo_gateway::kernel::Kernel;
+use mitzo_gateway::key_tries::KeyTries;
 use mitzo_gateway::logins::{Logins, PgLogins};
 use mitzo_gateway::needs_you::{self, DismissStore, IndexStore, NeedsYou, PgIndex};
 use mitzo_gateway::outbox::{HoldFile, Outbox, PgOutbox};
@@ -193,6 +195,8 @@ async fn serve(cfg: Config) -> Result<(), String> {
         dismissals.clone(),
         diag.clone(),
     ));
+    let tries = Arc::new(KeyTries::Postgres(store.connection()));
+    let add_keys = AddKeys::new(tries, push.clone());
     // The owner's waiting messages and stops' holds, subscribed to the live
     // feed before the pump starts.
     let messages = deliver::spawn(
@@ -226,6 +230,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
     );
     app.needs_you = needs_you;
     app.dismissals = dismissals;
+    app.add_keys = add_keys;
     if let Some(dir) = &cfg.client_dir {
         app.client = Some(ClientFiles::load(dir)?);
     }
@@ -285,9 +290,32 @@ fn run<F: std::future::Future<Output = Result<(), String>>>(f: F) -> Result<(), 
         .block_on(f)
 }
 
+/// Makes sure that this process, and every one it starts, never writes a
+/// core dump. Without root's rights, neither can raise the limit again.
+fn no_core_dumps() -> std::io::Result<()> {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let none = Rlimit {
+        current: Some(0),
+        maximum: Some(0),
+    };
+    setrlimit(Resource::Core, none)?;
+    if getrlimit(Resource::Core) == none {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(
+            "the limit on core dumps did not hold",
+        ))
+    }
+}
+
 fn main() -> ExitCode {
     if let Err(e) = mitzo_crypto_provider::check() {
         eprintln!("mitzo-gateway: {e}");
+        return ExitCode::FAILURE;
+    }
+    // Its memory can hold the passphrase, or an API key being added.
+    if let Err(e) = no_core_dumps() {
+        eprintln!("mitzo-gateway: turning off core dumps: {e}");
         return ExitCode::FAILURE;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -306,6 +334,19 @@ fn main() -> ExitCode {
         Err(why) => {
             eprintln!("mitzo-gateway: {why}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn both_core_dump_limits_are_zero_and_setting_them_again_is_no_error() {
+        use rustix::process::{Resource, getrlimit};
+        for _ in 0..2 {
+            super::no_core_dumps().unwrap();
+            let limit = getrlimit(Resource::Core);
+            assert_eq!((limit.current, limit.maximum), (Some(0), Some(0)));
         }
     }
 }

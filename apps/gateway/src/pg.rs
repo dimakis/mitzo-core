@@ -26,6 +26,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0004_needs_you_dismissed",
         include_str!("../migrations/0004_needs_you_dismissed.sql"),
     ),
+    (
+        "0005_account_keys",
+        include_str!("../migrations/0005_account_keys.sql"),
+    ),
 ];
 
 /// The longest a connection attempt may take.

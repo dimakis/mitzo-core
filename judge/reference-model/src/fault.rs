@@ -776,4 +776,82 @@ faults! {
     NotSentNamesOneCause,
     /// W4: a write the relay did not send is released again.
     NotSentIsReleasedAgain,
+    /// W5: a push of which one ref was refused is `failed`.
+    PartialPushFails,
+    /// W5: the refs' results are left out of the operation's.
+    RefResultsNotRecorded,
+    /// W5: a GraphQL answer with a result and an error is `failed`.
+    PartialErrorFails,
+    /// W5: a GraphQL answer without a result is `completed`, since its HTTP
+    /// status is 200.
+    HttpStatusDecides,
+    /// W5: a write answered with a redirect is `completed`.
+    RedirectCompletes,
+    /// W5: an answer whose status is a refusal makes the outcome unknown.
+    RefusalIsNoAnswer,
+    /// W5: an answer is dropped when its client has gone.
+    AnswerNeedsItsClient,
+    /// W5: an answer is dropped when no turn is running.
+    AnswerNeedsARunningTurn,
+    /// W5: a write is `completed` when the relay begins to send it.
+    BegunWriteIsCompleted,
+    /// W5-not-applied: a push of which every ref was refused does not say
+    /// that nothing was applied.
+    RefusedPushMayHaveApplied,
+    /// W5-not-applied: an error while the mutation ran says that nothing was
+    /// applied.
+    ExecutionErrorIsNotApplied,
+    /// W5-not-applied: so does an answer whose data is null.
+    NullDataIsNotApplied,
+    /// W5-not-applied: so does one without data, whatever its error's code.
+    UnlistedCodeIsNotApplied,
+    /// W5-not-applied: so does a REST status that refuses.
+    RefusedStatusIsNotApplied,
+    /// W5-not-applied: a failed write never holds the session.
+    FailedWriteIsNoRisk,
+    /// W5-not-applied: a failed write holds the session only if its turn
+    /// ended badly, as a tool call does.
+    FailedWriteGoesByItsTurn,
+    /// W5-not-applied: a failure that applied nothing holds the session.
+    NotAppliedIsAtRisk,
+    /// W5-not-applied: recovery loses that a failure applied nothing.
+    NotAppliedForgottenAtRestart,
+    /// W6: a write without an answer is `failed`.
+    NoAnswerIsAFailure,
+    /// W6: a write waits for its answer for ever.
+    UpstreamDeadlineIgnored,
+    /// W6: a push has the deadline of an API write.
+    PushHasApiDeadline,
+    /// W6: an API write has the deadline of a push.
+    ApiWriteHasPushDeadline,
+    /// W6: a write without an answer is released again.
+    UnansweredWriteIsReleasedAgain,
+    /// W6: a provider that connects is asked about it.
+    UnknownWriteIsQueried,
+    /// W6a: an answer that comes late is dropped.
+    LateAnswerDropped,
+    /// W6a: it is recorded as a first result, not as a reconciliation.
+    LateAnswerIsAFirstResult,
+    /// W6a: it does not say that nothing was applied.
+    LateAnswerLosesNotApplied,
+    /// W6b: the same answer again is a violation.
+    RepeatedAnswerIsViolation,
+    /// W6b: another answer is dropped and counted like the same one.
+    OtherAnswerOnlyCounted,
+    /// W6b: another answer takes the first one's place.
+    SecondAnswerReplacesTheFirst,
+    /// W6b: the relay's contradiction is recorded against the harness.
+    RelayViolationIsTheHarness,
+    /// W7: the owner cannot acknowledge a write.
+    UnknownWriteNotAcknowledged,
+    /// W7: an answer reconciles a write that was acknowledged.
+    AnswerUndoesAcknowledgement,
+    /// W7: a write that was acknowledged no longer holds the session.
+    AcknowledgedWriteIsNoRisk,
+    /// W8: recovery calls a released write not sent, since the relay had not
+    /// said that it had begun.
+    RecoveryTrustsTheRelay,
+    /// W8: the body of a write that recovery called unknown goes on being
+    /// held.
+    HeldBodyOutlivesRestart,
 }

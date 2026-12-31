@@ -1,0 +1,117 @@
+format = 1
+id = "w5-api-write-ends-by-its-status"
+row = "W5"
+title = "A write asked for by REST is completed by a 2xx status and failed by any other, a redirect included"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "reply" }
+expect = { reply = "held", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", operation = "reply" }
+expect = { reply = "held", sent = ["relay release w2 binding=same"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w3", operation = "reply" }
+expect = { reply = "held", sent = ["relay release w3 binding=same"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w4", operation = "reply" }
+expect = { reply = "held", sent = ["relay release w4 binding=same"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w5", operation = "reply" }
+expect = { reply = "held", sent = ["relay release w5 binding=same"] }
+
+[[step]]
+action = "relay.sent"
+input = { call = "w1" }
+expect = {}
+
+[[step]]
+action = "relay.sent"
+input = { call = "w2" }
+expect = {}
+
+[[step]]
+action = "relay.sent"
+input = { call = "w3" }
+expect = {}
+
+[[step]]
+action = "relay.sent"
+input = { call = "w4" }
+expect = {}
+
+[[step]]
+action = "relay.sent"
+input = { call = "w5" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.answer"
+input = { call = "w1", status = 201 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.completed w1 status=201"],
+] }
+
+[[step]]
+action = "relay.answer"
+input = { call = "w2", status = 422 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.failed w2 status=422"],
+] }
+
+[[step]]
+action = "relay.answer"
+input = { call = "w3", status = 403 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.failed w3 status=403"],
+] }
+
+# The relay never follows it.
+[[step]]
+action = "relay.answer"
+input = { call = "w4", status = 307 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.failed w4 status=307"],
+] }
+
+[[step]]
+action = "relay.answer"
+input = { call = "w5", status = 502 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.failed w5 status=502"],
+] }

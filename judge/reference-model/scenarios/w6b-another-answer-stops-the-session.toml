@@ -1,0 +1,51 @@
+format = 1
+id = "w6b-another-answer-stops-the-session"
+row = "W6b"
+title = "Another answer for a write that is settled changes nothing of it: the relay has failed, and the session stops"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "relay.sent"
+input = { call = "w1" }
+expect = {}
+
+[[step]]
+action = "relay.answer"
+input = { call = "w1", refs = { "refs/heads/topic" = "ng" } }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.answer"
+input = { call = "w1", refs = { "refs/heads/topic" = "ok" } }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["session.stopping s1 cause=relay_failed", "turn.ended t1 reason=failed"],
+] }
+
+[[step]]
+action = "observe.op"
+input = { call = "w1" }
+expect = { state = "failed" }
+
+[[step]]
+action = "observe.hold"
+expect = { shown = [] }
+
+[[step]]
+action = "observe.counter"
+input = { name = "repeat_result" }
+expect = { count = 0 }
