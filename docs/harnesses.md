@@ -1380,7 +1380,7 @@ above.
 
 | Need | Answer |
 |---|---|
-| A list of accounts | A read of the custodian's records: label, kind, the kind's family for display (Anthropic or OpenAI), state, expiry if any, and whether it renews itself (never, in version 1). Never the secret. State is one of `usable`, `expired`, `refused`, `not_enrolled`, with a reason from a closed list: `credential_expired`, `credential_refused`, `permission_refused`, `limit_reached`. `refused` and `limit_reached` are the last thing a relay reported for that credential, and are cleared by a new enrolment or a later success. |
+| A list of accounts | A read of the custodian's records: label, kind, the kind's family for display (Anthropic or OpenAI), state, expiry if any, and whether it renews itself (never, in version 1); from revision 24, when and by which way (at the Mac or from a client) it was added; and from revision 26 the credential's ID, which a replacement or a removal names (section 5.8; not built). Never the secret. State is one of `usable`, `expired`, `refused`, `not_enrolled`, with a reason from a closed list: `credential_expired`, `credential_refused`, `permission_refused`, `limit_reached`. `refused` and `limit_reached` are the last thing a relay reported for that credential, and are cleared by a new enrolment, a replacement or a later success. |
 | The kinds to show | The four of section 5.3. A Claude credential through a cloud provider is a fifth kind, `google-oauth`, and is not offered in version 1 (section 5.4). |
 | Which choices are valid, before an open | A read of the admitted manifests: for each, its harness kind, its capabilities, and the credential kinds it may be opened with, each with its model list. Joined with the account list, that is every valid choice of harness, account and model. The application hard-codes none of it. The model list is the manifest's, not a live call to a provider. |
 | What an open names | The session's configuration at open names the **harness kind**, the **account** by its label, and the **model**. The harness kind selects the admitted manifest. All three are recorded in `session.opening`. A choice that is not valid is refused before anything is launched, with a typed reason. |
@@ -1707,9 +1707,10 @@ and revision 21 (merged as pull request 126) has been accepted since.**
 The second table is kept as the record of what this design asked for.
 Revision 21 absorbed none of the four asks still open, so all four are
 asked of the next revision, with a fifth that revision 21's approval
-expiry raises and a sixth from the owner's answer on API keys. **Revision
-24 has taken the sixth**, for adding a key. The other five were not checked
-against revisions 22 to 24. Line numbers are those of `docs/kernel.md` at revision 21.
+expiry raises and a sixth from the owner's answer on API keys. **The sixth
+has been taken**: by revision 24 for adding a key, and by revision 26 for
+replacing and removing one. The other five were not checked
+against revisions 22 to 26. Line numbers are those of `docs/kernel.md` at revision 21.
 
 | Section of the note | Asked of the next revision | State at revision 21 |
 |---|---|---|
