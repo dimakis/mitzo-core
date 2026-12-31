@@ -227,6 +227,10 @@ pub(super) struct Setup {
     pub(super) hub: HubConfig,
     /// With the deliverer of the owner's messages, over a store in memory.
     pub(super) deliverer: bool,
+    /// A sessions read gives up on the gateway's index after 500 ms on the
+    /// real kernel too, as it always does on the fake: for a test that keeps
+    /// no index, where the wait can only run out.
+    pub(super) short_index_wait: bool,
 }
 
 /// An approval waiting on the owner: operation `g1.1` of `session`, as
@@ -778,7 +782,8 @@ impl Gateway {
         );
         app.recheck = Duration::from_millis(50);
         app.deliverer = deliverer;
-        app.index_wait = Duration::from_millis(500);
+        // `index_wait` stays the product's: the index follows the same log,
+        // so what delays one can delay the other.
         Self {
             app: Arc::new(app),
             pump: Some(pump),
@@ -1005,7 +1010,12 @@ impl TestRig for RealRig {
         let diags = Arc::new(Mutex::new(Vec::new()));
         let d = diags.clone();
         let diag: DiagnosticSink = Arc::new(move |x| d.lock().unwrap().push(x));
-        let gateway = Gateway::start(&kerneld, setup.deliverer, diag);
+        let mut gateway = Gateway::start(&kerneld, setup.deliverer, diag);
+        if setup.short_index_wait {
+            Arc::get_mut(&mut gateway.app)
+                .expect("nothing else holds the app yet")
+                .index_wait = Duration::from_millis(500);
+        }
         Self {
             gateway,
             kerneld,
