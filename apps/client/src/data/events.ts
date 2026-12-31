@@ -142,51 +142,29 @@ export type EventSourceFactory = (url: string) => EventSourceLike;
 const CLOSED = 2;
 
 /**
- * Opens the stream after `after` (`start`, `head` or a cursor). Returns a
- * function that closes it. Closing it changes nothing at the kernel.
+ * Opens one of the gateway's streams: `on` listens for its own events, and
+ * the endings every stream has (the login's, a refusal, the gateway closing
+ * it) come to `onEnd` once. Returns a function that closes it.
  */
-export function openEventStream(
-  after: string,
-  handlers: StreamHandlers,
-  factory: EventSourceFactory = (url) => new EventSource(url, { withCredentials: true }),
-  /** Only this session's events. */
-  session?: string,
+export function openStream(
+  url: string,
+  on: Record<string, (m: MessageEvent<string>) => void>,
+  onEnd: (end: StreamEnd) => void,
+  factory: EventSourceFactory = (u) => new EventSource(u, { withCredentials: true }),
 ): () => void {
-  const filter = session === undefined ? '' : `&session=${encodeURIComponent(session)}`;
-  const source = factory(`/api/events?after=${encodeURIComponent(after)}${filter}`);
+  const source = factory(url);
   let ended = false;
   const end = (e: StreamEnd) => {
     if (ended) return;
     ended = true;
     source.close();
-    handlers.onEnd(e);
+    onEnd(e);
   };
-  source.addEventListener('kernel', (m) => {
-    const e = parseKernelEvent(m.lastEventId, m.data);
-    if (!e.known) {
-      console.warn('[mitzo] unknown kernel event', { cursor: e.cursor, type: e.type });
-      handlers.onUnknown?.(e);
-    }
-    handlers.onEvent(e);
-  });
-  source.addEventListener('open', () => {
-    if (!ended) handlers.onConnect?.();
-  });
-  source.addEventListener('outbox', (m) => {
-    const u = parseUpdate(m.data);
-    if (!u) {
-      // Reported, and the handler lists the messages again rather than miss it.
-      console.warn('[mitzo] unreadable outbox event', { stage: 'event_stream', code: 'unexpected_answer' });
-    }
-    handlers.onOutbox?.(u);
-  });
-  source.addEventListener('status', (m) => {
-    try {
-      handlers.onStatus(JSON.parse(m.data) as KernelStatus);
-    } catch {
-      console.warn('[mitzo] unreadable gateway status', { stage: 'event_stream' });
-    }
-  });
+  for (const [type, listener] of Object.entries(on)) {
+    source.addEventListener(type, (m) => {
+      if (!ended) listener(m);
+    });
+  }
   source.addEventListener('login', (m) => {
     let code = 'not_signed_in';
     try {
@@ -218,4 +196,49 @@ export function openEventStream(
     ended = true;
     source.close();
   };
+}
+
+/**
+ * Opens the stream after `after` (`start`, `head` or a cursor). Returns a
+ * function that closes it. Closing it changes nothing at the kernel.
+ */
+export function openEventStream(
+  after: string,
+  handlers: StreamHandlers,
+  factory?: EventSourceFactory,
+  /** Only this session's events. */
+  session?: string,
+): () => void {
+  const filter = session === undefined ? '' : `&session=${encodeURIComponent(session)}`;
+  return openStream(
+    `/api/events?after=${encodeURIComponent(after)}${filter}`,
+    {
+      kernel(m) {
+        const e = parseKernelEvent(m.lastEventId, m.data);
+        if (!e.known) {
+          console.warn('[mitzo] unknown kernel event', { cursor: e.cursor, type: e.type });
+          handlers.onUnknown?.(e);
+        }
+        handlers.onEvent(e);
+      },
+      open: () => handlers.onConnect?.(),
+      outbox(m) {
+        const u = parseUpdate(m.data);
+        if (!u) {
+          // Reported, and the handler lists the messages again rather than miss it.
+          console.warn('[mitzo] unreadable outbox event', { stage: 'event_stream', code: 'unexpected_answer' });
+        }
+        handlers.onOutbox?.(u);
+      },
+      status(m) {
+        try {
+          handlers.onStatus(JSON.parse(m.data) as KernelStatus);
+        } catch {
+          console.warn('[mitzo] unreadable gateway status', { stage: 'event_stream' });
+        }
+      },
+    },
+    handlers.onEnd,
+    factory,
+  );
 }
