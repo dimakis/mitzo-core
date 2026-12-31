@@ -810,9 +810,11 @@ dependencies = [
 name = "mitzo-admission"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "libc",
  "mitzo-claude-adapter",
  "mitzo-claude-protocol",
+ "mitzo-codex-adapter",
  "mitzo-crypto-provider",
  "mitzo-harness",
  "mitzo-relay",
