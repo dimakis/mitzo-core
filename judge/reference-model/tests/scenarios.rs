@@ -25,6 +25,17 @@ const PENDING: &[&str] = &[
     "GRANT-ALL",
     // 3.8 Limits, revision 21 with its 2026-12-17 amendment: per-tool approval expiry.
     "LIM-approval-expiry",
+    // 3.2, 3.8, 3.10 and 3.12: the larger tool calls of revision 24. Rows
+    // 1a, 4 and T4 changed with them, and are cited here only for what they
+    // said before: nothing tests the reason `too_large` or the cause
+    // `tool_limit` yet.
+    "CALL-whole",
+    "LIM-call-size",
+    "LIM-tool-content",
+    "CALL-one-copy",
+    "STO-call",
+    "F8",
+    "EV-call-whole",
     // 3.12 The current-state reads (revision 21).
     "READ-state",
     // 4.3 Budget.
