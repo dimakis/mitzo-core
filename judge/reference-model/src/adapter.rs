@@ -16,9 +16,9 @@ use toml::{Table, Value};
 use crate::config::Config;
 use crate::fault::Fault;
 use crate::model::{
-    After, ApiWrite, Caller, Effect, Envelope, GROUPS, Grant, Mode, Model, NotSent, Page,
-    Permission, Query, RefCommand, Request, Sender, Standing, StartChoice, StartKind, Via, Write,
-    WriteFault,
+    After, Answer, ApiWrite, Caller, Data, Effect, Envelope, GROUPS, Grant, Mode, Model, NotSent,
+    Page, Permission, Query, RefCommand, Request, Sender, Standing, StartChoice, StartKind, Via,
+    Write, WriteFault,
 };
 use crate::reserve::{Sizes, Space};
 
@@ -359,6 +359,76 @@ fn push_commands(step: &Step) -> Result<Vec<RefCommand>, AdapterError> {
         return Err(bad(step, "a push names at least one ref, and each once"));
     }
     Ok(commands)
+}
+
+/// The provider's own answer to the write `call`, as the relay reports it:
+/// `refs`, the report on a push; `data` and `errors`, a GraphQL answer; or
+/// `status`, the HTTP status of any other.
+fn relay_answer(step: &Step, call: &str, model: &Model) -> Result<Answer, AdapterError> {
+    const INPUTS: &[&str] = &["call", "refs", "data", "errors", "status"];
+    if let Some(other) = step.input.keys().find(|k| !INPUTS.contains(&k.as_str())) {
+        return Err(bad(step, &format!("an answer has no input '{other}'")));
+    }
+    let given = |key: &str| step.input.contains_key(key);
+    let kinds = ["refs", "data", "status"];
+    if kinds.into_iter().filter(|key| given(key)).count() != 1 {
+        return Err(bad(step, "an answer is one of 'refs', 'data' or 'status'"));
+    }
+    if given("errors") && !given("data") {
+        return Err(bad(step, "'errors' goes with 'data'"));
+    }
+    if given("refs") {
+        return ref_results(step, call, model).map(Answer::Report);
+    }
+    if given("status") {
+        return u16::try_from(number(step, "status")?)
+            .ok()
+            .filter(|status| (200..600).contains(status))
+            .map(Answer::Status)
+            .ok_or_else(|| bad(step, "'status' is a final HTTP status"));
+    }
+    let data = Data::parse(text(step, "data", None)?)
+        .ok_or_else(|| bad(step, "'data' is result, null_result, null or absent"))?;
+    let errors = list(step, "errors")?
+        .iter()
+        .map(|e| Answer::error(e).ok_or_else(|| bad(step, &format!("there is no error '{e}'"))))
+        .collect::<Result<Vec<_>, _>>()?;
+    if errors.is_empty() && matches!(data, Data::Null | Data::Absent) {
+        return Err(bad(step, "a GraphQL answer without data has an error"));
+    }
+    Ok(Answer::Graphql(data, errors))
+}
+
+/// Git's report on the push `call`: `ok` or `ng` for each of its refs.
+fn ref_results(
+    step: &Step,
+    call: &str,
+    model: &Model,
+) -> Result<Vec<(String, bool)>, AdapterError> {
+    let table = step
+        .input
+        .get("refs")
+        .and_then(Value::as_table)
+        .ok_or_else(|| bad(step, "input 'refs' must be a table"))?;
+    let refs = model
+        .pushed_refs(call)
+        .ok_or_else(|| bad(step, "'refs' answers a push"))?;
+    if refs.len() != table.len() {
+        return Err(bad(
+            step,
+            "git reports on each ref of the push, and no other",
+        ));
+    }
+    refs.into_iter()
+        .map(|name| {
+            let ok = match table.get(&name).and_then(Value::as_str) {
+                Some("ok") => true,
+                Some("ng") => false,
+                _ => return Err(bad(step, &format!("'{name}' needs a result, ok or ng"))),
+            };
+            Ok((name, ok))
+        })
+        .collect()
 }
 
 /// Messages about an operation from the harness or a provider, which never
@@ -916,6 +986,18 @@ impl ModelAdapter {
         Ok(call)
     }
 
+    /// Refuses a report that only makes sense of a write the relay was given
+    /// and has not begun to send.
+    fn released(&mut self, step: &Step, call: &str) -> Result<(), AdapterError> {
+        if self.model().is_released(call) {
+            return Ok(());
+        }
+        Err(bad(
+            step,
+            &format!("'{call}' is not a released write that is still to be sent"),
+        ))
+    }
+
     /// The label of a subscription the scenario made.
     fn subscription(&mut self, step: &Step) -> Result<String, AdapterError> {
         let label = text(step, "subscription", None)?.to_owned();
@@ -1219,13 +1301,39 @@ impl Adapter for ModelAdapter {
                         )
                     })?,
                 };
-                if !self.model().is_released(&call) {
+                self.released(step, &call)?;
+                self.model().not_sent(&call, cause)
+            }
+            "relay.sent" => {
+                let call = self.held_write(step)?;
+                self.released(step, &call)?;
+                self.model().write_begun(&call)
+            }
+            "relay.upstream_lost" => {
+                let call = self.held_write(step)?;
+                if !self.model().is_begun(&call) {
                     return Err(bad(
                         step,
-                        &format!("'{call}' is not a released write with no outcome"),
+                        &format!("'{call}' is not a write that is being sent"),
                     ));
                 }
-                self.model().not_sent(&call, cause)
+                self.model().upstream_lost(&call)
+            }
+            "relay.answer" => {
+                let call = self.held_write(step)?;
+                if !self.model().is_answerable(&call) {
+                    return Err(bad(
+                        step,
+                        &format!(
+                            "the relay that holds '{call}' has not begun to send it, or runs no more"
+                        ),
+                    ));
+                }
+                let answer = relay_answer(step, &call, self.model())?;
+                self.model()
+                    .answer_fits(&call, &answer)
+                    .map_err(|why| bad(step, why))?;
+                self.model().relay_answer(&call, &answer)
             }
             "turn.cancel" => {
                 let turn = text(step, "turn", None)?.to_owned();

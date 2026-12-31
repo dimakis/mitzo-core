@@ -11,6 +11,7 @@ it, and the planted bugs they must catch.
 | `src/model/admission.rs` | Admitting a command (section 3.6): command IDs and receipts, what a message names, callers' credentials and connections |
 | `src/model/events.rs` | Events (section 3.12): reads and subscriptions, who may read, the closed lists, and what a client finds there that needs the owner |
 | `src/model/writes.rs` | The writes a session's relay holds (section 4.7): the write grammars, their classes, and rows W1 to W4 with W1a, W2a and W2b |
+| `src/model/answers.rs` | How a write ends that the relay has begun to send (section 4.7.1): rows W5 to W7 with W6a and W6b |
 | `src/model/rotation.rs` | Rotating the log (section 3.10), and the part of the day's budget a rotation carries |
 | `src/adapter.rs` | `ModelAdapter`, which drives the model through the runner's `Adapter` trait |
 | `src/config.rs` | The manifest's tool table and the limits of section 3.8, with defaults |
@@ -57,11 +58,9 @@ A row that must not be encoded here is listed as `reserved`. No scenario may
 cite it, and the coverage report lists it apart. The note reserves `S10`
 (until the boot identity is checked). The others are rules of revision 22
 about bytes on the wire, a real client or a real App, which this model cannot
-show; `table-rows.txt` names who tests each (section 15.3). Of the relay's
-write rows the model has `W1` to `W4` with `W1a`, `W2a` and `W2b`, and what
-becomes of an operation of kind R where another row ends it; the rows for the
-relay's answer, or none (`W5` to `W8`), are pending. The `fresh` start kind, reserved in revision 19,
-is cited as `START-kind`.
+show; `table-rows.txt` names who tests each (section 15.3). The model has all
+of the relay's write rows, but for a stop with a released write (below). The
+`fresh` start kind, reserved in revision 19, is cited as `START-kind`.
 
 The test fails unless the uncovered rows are exactly the `PENDING` list in
 `tests/scenarios.rs`. Each pull request that adds scenarios removes the rows
@@ -287,6 +286,25 @@ What the relay does with a write it holds:
 | `relay.reading {session, reading}` | The relay stops reading its control channel, or reads again. Meanwhile a release stays queued at the gate. What the relay itself reports still arrives |
 | `relay.client_gone {call}` | The relay reports that the client of that write has gone. Before the dispatch that ends the write (row W3), and so it does while the release is queued (row W2a). Once the release has left it changes nothing: only the relay's report that it did not send the write says so (section 4.7.1) |
 | `relay.not_sent {call, cause}` | `relay.not_sent` for a released write (row W4). `cause` is `client_gone`, or what the relay's own check at release found: `binding_mismatch`, `out_of_scope` or `credential_expired`. The fifth cause, `gate_closed`, goes with a stop and is reserved (below) |
+| `relay.sent {call}` | The relay has begun to write that released write to the provider. It is no outcome and nothing is recorded; from here on the write can not end as not sent |
+| `relay.answer {call, ...}` | The provider's own answer, as the relay reports it (rows W5, W6a and W6b): one of the answers below |
+| `relay.upstream_lost {call}` | The relay lost its connection to the provider before an answer (row W6) |
+
+An answer is one of:
+
+| Input | Meaning |
+|---|---|
+| `refs` | Git's report on a push, with HTTP status 200: `ok` or `ng` for each of its refs, as `{ "refs/heads/a" = "ok", "refs/heads/b" = "ng" }` |
+| `data`, `errors` | A GraphQL answer, with HTTP status 200. `data` is what that entry holds: `result`, the mutation's result; `null_result`, null in the result's place; `null`, null as a whole; or `absent`, no such entry. `errors` lists each error's type (`NOT_FOUND`, `FORBIDDEN`, `UNPROCESSABLE`, `INTERNAL`, `TIMEOUT`), or `unlisted_code` for a code that the profile does not have on its closed list |
+| `status` | Any other answer, by its HTTP status |
+
+A scenario gives an answer only where the kind of request is certain. `reply`
+is asked for by REST, so it alone has a 2xx `status`. `open`,
+`resolve_thread`, `unresolve_thread`, `edit` and `mark_ready` are asked for by
+GraphQL, so they alone have `data`. The other operations have a route of each
+kind, and take neither. Any write can get a `status` that is not 2xx. The
+closed list of codes that show that a mutation never ran is empty until one is
+captured (`W5-not-applied`, case (b)), so no scenario has a code that is on it.
 
 **Reserved: a released write whose session stops.** Rows W4 and W6 can be read
 two ways about when such a write gets its outcome, and a later revision of the
@@ -382,8 +400,10 @@ covers) return state. A closed session a rotation left behind is `none`.
 `observe.session_id` returns `{ new = true }` if no earlier session of the
 installation had the ID the kernel gave this one. `observe.counter {name}` returns something the note
 says is counted and not recorded (for example `steer_completed_unqueued`,
-row T9a, `steer_refusal_dropped`, row T9b, and `earlier_generation`, a
-message about an operation from before a rotation). `observe.notices` returns
+row T9a, `steer_refusal_dropped`, row T9b, `earlier_generation`, a
+message about an operation from before a rotation, `repeat_result`, the same
+answer again, row W6b, and `late_result`, an answer after the owner's
+acknowledgement, row W7). `observe.notices` returns
 `{ notices = [...] }`: what connected clients were told from memory since
 the last `observe.notices`, which is not an event and has no cursor
 (section 3.12). The only notice is `kernel.failing reason=storage`, sent
@@ -416,7 +436,10 @@ refs=create:refs/heads/topic turn=t1`: its class, and what its canonical
 operation says of the target. A push has `refs=`, each command in order as
 `create:`, `update:` or `delete:` and the ref, or `move:` for a tag that is
 neither created nor deleted; an API write has `operation=` and, where there is
-one, `author=`. `turn=` is there if a turn was running.
+one, `author=`. `turn=` is there if a turn was running. Its answer is recorded
+as the operation's result: `op.completed w1 status=200
+refs=ok:refs/heads/a,ng:refs/heads/b` has the HTTP status, and for a push what
+became of each ref, in the order of the push.
 
 A rotation's records name things a scenario cannot know, so the adapter
 compares them and writes what it found:
@@ -442,8 +465,7 @@ section 3.12's closed lists, lacks one the record needs, or has two that do
 not go together (a cancel's reason and cause, an unknown outcome's reason and
 where its effect may be, `not_applied` without a failure). A relay's write has
 lists of its own, since some values are for kind R only and others never are.
-The lists leave out the values that only a pending row of the relay's writes can
-write. A scenario also fails if the model counts an `invariant_violation`: the
+A scenario also fails if the model counts an `invariant_violation`: the
 kernel's check at dispatch found that its own records contradict each other
 (section 4.7.3, items 3 and 7). An adapter reads that from the kernel's
 diagnostics at the end of every scenario.
@@ -743,7 +765,9 @@ the question is with the Mitzo Core seat for the note's next revision.
 47. **When a held body is given back.** It is deleted when its operation
     becomes terminal. The model stops counting it when the operation leaves
     `proposed`, `awaiting_approval` and `dispatching`, so an unknown outcome
-    holds no body. No scenario fills a cap with one.
+    holds no body. Only row W8 says so of an unknown one, after a restart
+    (`w8-restart-deletes-held-bodies`). No other scenario fills a cap with
+    one.
 48. **One write permission.** The note speaks of the permission a class
     needs, and a real App has one for contents and one for pull requests.
     The judge's grant has `write` for both.
@@ -757,10 +781,11 @@ the question is with the Mitzo Core seat for the note's next revision.
     They do not say whether the kernel sends the relay anything for that. The
     model sends nothing, and an adapter leaves such a message out, so no
     scenario depends on it.
-51. **A not-sent report out of place.** The note does not say what the kernel
+51. **A relay's report out of place.** The note does not say what the kernel
     does when the relay reports not sent a write that was never released to it,
-    or one that has ended. Row W6b is about a second answer only. Here either
-    is a malformed scenario.
+    one that it had begun to send, or one that has ended; nor when it reports
+    an answer or a lost connection for a write it had not said it was sending.
+    Row W6b is about a second answer only. Here each is a malformed scenario.
 52. **What of check one a scenario can show.** `BIND-kernel` has seven items.
     A stop, a lost client, a policy change and an expiry each end the write
     first, by rows 10, W3, W2b and 9, and nothing changes a grant within a
@@ -770,3 +795,23 @@ the question is with the Mitzo Core seat for the note's next revision.
 53. **An expired credential beside another failure.** The note gives check one
     no order. The model says `stale_authority` if anything else fails too. By
     reading 52 no scenario can have both.
+54. **Who keeps the upstream deadline.** Section 4.7.5, rule 9 sets it, and row
+    W6 follows when it passes. Whether the relay reports that or the kernel's
+    own clock finds it, the note does not say. The scenarios let the time pass
+    with `clock.advance`; if the relay keeps the clock, an adapter's relay
+    reports it in that step. They have the release, and the report that it is
+    being sent, at the same instant, so they do not depend on which starts the
+    clock. What starts it if that report is lost stays open.
+55. **A push answered without a report.** A push is `failed` "only if" the
+    report says that no ref was updated. For a refusal (4xx) or a redirect,
+    which come before git runs, the note's bindings have it `failed`. For a
+    5xx status neither text decides between `failed` and an unknown outcome.
+    The model says `failed` for each. No scenario has such an answer to a push.
+56. **A GraphQL answer with neither data nor errors.** It is `failed`, since
+    there is no result, and nothing shows that the mutation never ran. The
+    note does not name it, and it is a malformed scenario here.
+57. **How the client learns that its write is unknown.** Row W6 has the client
+    told, if it is still there. The note does not say by what message, or
+    whether the relay answers it alone. As with reading 50, the model sends
+    nothing and an adapter leaves such a message out, so no scenario checks
+    it.
