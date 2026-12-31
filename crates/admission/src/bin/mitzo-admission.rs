@@ -136,8 +136,9 @@ fn digest(path: &std::path::Path) -> Result<String, String> {
     Ok(format!("sha256:{hex}"))
 }
 
-/// The harness's own version, from `--version`, run with an empty
-/// environment. Its first word must be the pinned version.
+/// What the harness's `--version` prints, run with an empty environment.
+/// `main` compares one word of it with the pinned version: the first for
+/// Claude Code, the last for Codex (`codex-cli VERSION`).
 fn reported_version(program: &std::path::Path) -> Result<String, String> {
     let out = std::process::Command::new(program)
         .arg("--version")
