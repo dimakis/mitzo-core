@@ -227,6 +227,13 @@ B-two-crashes
 B-two-asks
 ENROL
 
+# 4.3 The owner's keys: added from a device (revision 24), and replaced and
+# removed from one (revision 26)
+ENROL-key
+ENROL-change
+ENROL-in-use
+ENROL-notice
+
 # 5 The recovery hold
 HOLD-at-risk
 HOLD-every-proposal

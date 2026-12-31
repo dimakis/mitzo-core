@@ -1,0 +1,65 @@
+format = 1
+id = "enrol-expired-is-not-issued"
+row = "ENROL"
+title = "A credential that has expired is not issued: an open that names it is refused, and a launch on it starts nothing"
+
+[[step]]
+action = "account.enrol"
+input = { kind = "anthropic-oauth", makes = "p1", expires = 60000 }
+expect = { reply = "added" }
+
+[[step]]
+action = "start"
+input = { account = "main" }
+
+[[step]]
+action = "observe.records"
+expect = { records = [
+  "relay.credential_issued s1 label=main kind=anthropic-oauth profile=model credential=p1 expiry=60000",
+  "session.open s1 instance=1",
+  "session.opening s1 instance=1 mode=agent account=main",
+  "turn.started t1 origin=owner",
+] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "clock.advance"
+input = { ms = 60000 }
+expect = {}
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=anthropic-oauth state=expired credential=p1 at=0 by=mac",
+], refreshed = true }
+
+[[step]]
+action = "session.open"
+input = { session = "s2", account = "main" }
+expect = { reply = "account_expired" }
+
+# As for an account that is gone, a kernel may refuse this submit already.
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+
+[[step]]
+action = "launch.ready"
+expect = { reply = "no_launch" }
+
+[[step]]
+action = "observe.relay"
+input = { instance = 2 }
+expect = { value = "none" }

@@ -1,0 +1,41 @@
+format = 1
+id = "key-mac-while-the-kernel-is-down"
+row = "ENROL-change"
+title = "The Mac's commands work while the kernel does not run, by the same rule, and the kernel finds the change when it starts"
+
+[[step]]
+action = "account.add_key"
+input = { makes = "k1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "kernel.stop"
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k2" }
+expect = { reply = "kernel_down" }
+
+[[step]]
+action = "account.replace"
+input = { credential = "k1", makes = "k3" }
+expect = { reply = "replaced" }
+
+[[step]]
+action = "account.remove"
+input = { credential = "k1" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+# Its view is of now: nobody has read the accounts yet.
+[[step]]
+action = "session.open"
+input = { account = "main" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.relay"
+expect = { value = "k3" }
