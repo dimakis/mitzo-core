@@ -18,9 +18,11 @@ cut of the Pipelines tab (docs/mvp.md line 6.1a, below).
 | `src/data/` | The data layer. No components. `gateway.ts` (plain requests), `events.ts` (the kernel's events by cursor), `refusals.ts` (display text), `store.ts` (sign-in state) |
 | `src/data/chat/` | The chat controller. `model.ts` folds the kernel's events into each session's view and transcript, `store.ts` follows the event stream and sends the owner's messages and stops, `outbox.ts` holds the gateway's outbox and its changes, `lists.ts` groups the sessions into the chat list and the runs, `describe.ts` gives the words for states and reasons |
 | `src/data/open/` | Opening a chat. `picker.ts` turns the kernel's admitted manifests and enrolled accounts into the picker's choices, each unusable account with its reason; `store.ts` reads them, asks the gateway for a working copy, makes the `session.open`, and says which capabilities a chat's harness lacks |
+| `src/data/accounts/` | Accounts and usage. `store.ts` reads them; `add-key.ts` sends an API key the owner adds, once and outside the command path, and keeps it nowhere; `tries.ts` reads the gateway's record of keys added from a device; `signal.ts` says that there may be a new account |
 | `src/data/work/` | The Work tab's data layer: `types.ts` (the work-item service's interface), `service.ts` (its requests through the gateway), `store.ts` (the one Work controller), `stub.ts` (the service's stub, for tests and by-hand runs) |
 | `src/components/`, `src/pages/` | Screens. They read the stores and call their actions; they never call the gateway or open a stream themselves |
 | `src/components/chat/` | The parts of an open chat, ported from today's chat screen: its header and settings, the messages with their markdown and code blocks, the tool activity (`activity.ts` gathers neighbouring calls, `toolText.ts` words them), the approval card and the composer |
+| `src/components/accounts/` | The form that adds an API key, and the notice, over every screen, of a key added on another device |
 | `src/styles/` | `tokens.css` (the design system, unchanged), `base.css` (the shell and sign-in), and one sheet per chat screen plus `chat-shared.css`, each loaded with its screen, and `work.css` with the Work screens |
 
 ## How the chats are read
