@@ -139,6 +139,9 @@ Paste the anthropic-oauth value for personal (not shown), then Return:
 enrolled personal (anthropic-oauth)
 ```
 
+Later, you can also add an API key from any signed-in device, on the accounts
+page.
+
 To sign in again later (an expired credential cannot be refreshed), run
 `S enrol personal` again. The running kernel takes the new value; a chat that
 is already open uses it from its agent's next restart.
