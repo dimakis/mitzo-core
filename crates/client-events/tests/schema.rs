@@ -12,8 +12,8 @@ use std::path::PathBuf;
 
 use mitzo_client_events::event::*;
 use mitzo_client_events::{
-    ApprovalId, CommandId, Day, Digest, LoggedEvent, Name, OperationId, Origin, Position,
-    Principal, ReadRefusal, SessionId, SteerId, TurnId,
+    ApprovalId, CommandId, CredentialId, CredentialRef, Day, Digest, LoggedEvent, Name,
+    OperationId, Origin, Position, Principal, ReadRefusal, SessionId, SteerId, TurnId,
 };
 use serde_json::{Value, json};
 
@@ -308,6 +308,7 @@ fn samples() -> Vec<Event> {
             profile: CredentialProfile::Github,
             expiry: Some(1_796_950_000_000),
             reenrolment: true,
+            credential: Some(CredentialRef::Id(CredentialId::from_bits(5))),
         }),
         Event::SessionRecoveryReleased(SessionRecoveryReleased {
             op: op(),
@@ -701,6 +702,7 @@ fn the_rules_between_members_agree() {
             profile: CredentialProfile::Model,
             expiry: None,
             reenrolment: false,
+            credential: None,
         })
     };
     let at_max = "é".repeat(LABEL_MAX);
@@ -967,6 +969,8 @@ fn identifier_forms_agree() {
         "^g(0|[1-9][0-9]{0,19})\\.(0|[1-9][0-9]{0,19})$"
     );
     assert_eq!(pattern("turn_id"), "^[0-9a-f]{32}$");
+    assert_eq!(pattern("credential_id"), "^[0-9a-f]{32}$");
+    assert_eq!(pattern("credential"), "^(none|[0-9a-f]{32})$");
     assert_eq!(pattern("name"), "^[a-z0-9][a-z0-9_-]{0,62}$");
     assert_eq!(pattern("digest"), "^sha256:[0-9a-f]{64}$");
     assert_eq!(pattern("day"), "^[0-9]{4}-[0-9]{2}-[0-9]{2}$");
@@ -1003,6 +1007,7 @@ fn identifier_forms_agree() {
                 "origin" => Some("origin"),
                 "opened_by" => Some("principal"),
                 "provider" | "name" => Some("name"),
+                "credential" => Some("credential"),
                 _ => None,
             };
             if let Some(def) = want {
@@ -1056,6 +1061,8 @@ fn identifier_forms_agree() {
     for ok in [t.clone(), "0".repeat(32), "f".repeat(32)] {
         assert!(TurnId::new(ok.clone()).is_ok(), "{ok}");
         assert!(SteerId::new(ok.clone()).is_ok(), "{ok}");
+        assert_eq!(CredentialId::new(&ok).unwrap().to_string(), ok);
+        assert_eq!(CredentialRef::new(&ok).unwrap().to_string(), ok);
     }
     for bad in [
         "t-1".to_owned(),

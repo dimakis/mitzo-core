@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 
 use mitzo_client_events::event::{InputContent, TurnStarted};
-use mitzo_client_events::{Cursor, LoggedEvent, Name, Origin, Position, TurnId};
+use mitzo_client_events::{CredentialRef, Cursor, LoggedEvent, Name, Origin, Position, TurnId};
 use mitzo_client_transport::state::{
     AccountStateName, AccountView, AddedBy, CapabilitiesView, InstallationView, ManifestView,
     PendingView, SessionStateName, SessionView, StateAnswer,
@@ -86,6 +86,7 @@ pub(super) fn answer(
                 renews: false,
                 added_at: Some(1_798_000_000_000),
                 added_by: Some(AddedBy::Client),
+                credential: Some(CredentialRef::None),
             }],
             refreshed: true,
         },
