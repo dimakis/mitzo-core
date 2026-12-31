@@ -1,7 +1,8 @@
 # Rooms: one group chat for the whole cycle
 
-**Status: design, revision 19. Nothing here is built.** It contains no
-implementation. The owner decided every question in section 10: decisions
+**Status: design, revision 20. The room service is not built.** The
+client's side of the room view is being built against recorded entries,
+in the shape section 5.6 proposes. The owner decided every question in section 10: decisions
 1 to 10 on 2026-12-11, and decisions 11 to 17, the questions the room
 view's mock raised, on 2026-12-22, when he also amended decision 1 for
 pull requests in Auto mode. Before that the design was reviewed by an independent reviewer
@@ -1255,6 +1256,97 @@ owner has allowed it for that room** (section 4.5). As with every check
 there, the member's mode at dispatch is what counts. The owner's own
 mention is his act and is not checked.
 
+### 5.6 The fields of an entry (proposed)
+
+**This is a proposal, and slice 1 may change it.** Section 3.1 names the six
+kinds of entry and not their fields. The room view is built before the
+service, against recorded entries, so it needs a shape to read. This is the
+smallest one that draws everything section 6 shows. The service that writes
+entries decides the final one, and the view follows it: it reads entries in
+one file (`apps/client/src/data/rooms/entries.ts`). A `?` marks a field that
+may be absent.
+
+**Every entry** has:
+
+- `seq`: its number in the room, which is also the room's cursor;
+- `at`: when it was written, in milliseconds since the Unix epoch;
+- `kind`;
+- `author`: `owner`, `room`, or a member's handle. A handle is never used
+  again in the same room, so an entry can name a member by it;
+- `cause?`: the number of the entry that caused it;
+- `session?` and `op?`: where it came from.
+
+| Kind | Its fields |
+|---|---|
+| `message` | `text`; `mentions`, a list of handles; `cites?`, a pin; `link?`, the message that "Mention with this" points at; `post?`, the owner's identifier for the post |
+| `delivery` | `message`, `to`, `state`, `reason?`, `code?` (the kernel's), `turn?` |
+| `pin` | `object`, `title`, `supersedes?`, `publishers`: a list of `{who, family?}` |
+| `verdict` | `pin`, `verdict`, `note?`, `review?` (a pin), `family?`, `independent`: `{answer, reason?}`, where the answer is `no` or `unknown` |
+| `stop` | `member`, `delivery`, `pin` |
+| `status` | `event`, and that event's fields (below) |
+
+A pin, a message, a delivery and a stop are named by their entry's number.
+An `object` has a `type`: `artifact` with `id`, `revision` and `sha256`;
+`commit` with `repository` and `sha`; `pr` with `repository`, `number` and
+`head`.
+
+| Status event | Its fields |
+|---|---|
+| `opened` | `name`, `budget`, `work_item?` |
+| `closed` | |
+| `budget` | `budget` |
+| `member_added` | `handle`, `session`, `profile?`, `profile_revision?`, `engine`, `model`, `family`, `mediation?` when it is weaker than complete, and `sees`: `from_joining` or `everything` |
+| `member_removed` | `handle` |
+| `member_started` | `handle`, `started` |
+| `member_stop` | `handle`, and `state`: `unconfirmed` or `confirmed` |
+| `hold` | `reason`, `code?` |
+| `hold_ended` | `tap`: `continue`, `go`, `not_yet` or `drop` |
+| `turn_ended` | `handle`, `turn`, and `how`: `no_post`, or the kernel's reason |
+| `publisher_added` | `object`, `who`, `family?` |
+| `pull_request` | `repository`, `number`, `head`, `state` (`open`, `merged` or `closed`), `gate?` |
+
+**An agent's delivery** has one entry for each change. Its states are
+`waiting`, `dispatched`, `unknown` (handed over, with no answer),
+`delivered`, `refused`, `withdrawn` and `dropped`. `refused` and `withdrawn`
+end an attempt, not the delivery: it waits for another attempt until it is
+`dropped`. A delivery that waits while the room is held is shown as held.
+
+The reasons, each from a closed list:
+
+| State | Reasons |
+|---|---|
+| Held | `turn_budget`, `no_progress`, `start_implementing`, `interrupted`, `stopped`, `kernel_refused` |
+| Waiting | `recipient_busy`, `held_by_owner`, `needs_owner`, `state_behind` |
+| Dropped | `cite_required`, `weak_mediation`, `not_a_member`, `not_yet`, `owner_dropped`, `stopped`; or the kernel's own code, in place of a reason |
+
+**The owner's own mention** is not followed in the log. While it is on its
+way, the gateway's outbox and the kernel's events say what became of it, and
+a copy in the log could disagree with them. The gateway keeps one message for
+each member, with the identifier `<post>.<handle>`, and that joins the two.
+The gateway stops listing a message once it is finished, and a phone that
+opens an old room should not have to read each member's whole log. So when
+the outcome is final, services write one `delivery` entry from the forwarded
+events, with the state `outcome` and, in `reason`, how the message ended:
+`turn`, `taken`, `became_turn`, `discarded` or `delivery_unknown`. If the
+kernel refused it, `code` has the refusal instead.
+
+**What is not in the log.** A member's state is the kernel's: working, needs
+you, a recovery hold, blocked, unavailable and stopped are read from its
+session. Whether a stop is still under way or incomplete comes from the
+gateway's record of the stop, with the session's state. Only `unconfirmed`
+is an entry, because the attempt that has no answer is services' own.
+
+**The engine, model and family of `member_added` are those at joining.** An
+owner can later continue a member on another account. The chip should then
+show the session's own, which the kernel's session view does not carry
+today, so until it does the chip shows the values at joining.
+
+**The budget used** is the number of `dispatched` entries of agents'
+deliveries since the window began, less those whose own attempt was then
+`refused` or `withdrawn` in that same window (section 4.1). A window begins
+at the owner's message with a mention, and at a `hold_ended` whose tap is
+`continue` or `go`.
+
 ## 6. The phone
 
 ```
@@ -1350,7 +1442,7 @@ that.
 |---|---|
 | B1 | **Spec before code.** Nothing is built until the owner accepts this note. |
 | B2 | **Walking skeleton first.** Slice 1 is one real journey on the real kernel. Nothing else lands until it is green. |
-| B3 | **A line budget, checked in CI.** Server module 2,500 lines; view 1,500; three tables; four tools (five with slice 11). Raising a number is a reviewed change the owner approves. |
+| B3 | **A line budget, checked in CI.** Server module 2,500 lines; view 1,500; three tables; four tools (five with slice 11). Raising a number is a reviewed change the owner approves. For the view, a line is a line of TypeScript code: blank lines, comments, style sheets, tests and test fixtures do not count (`apps/client/src/data/rooms/line-budget.test.ts`). |
 | B4 | **Tests exercise the real composition**: the real kernel, the real module, scripted harnesses. A test that passes while the journey fails is a defect in the test. |
 | B5 | **One implementation stream**, one slice at a time. |
 | B6 | **No new infrastructure**: no process, sandbox, credential store, scheduler or environment. |
