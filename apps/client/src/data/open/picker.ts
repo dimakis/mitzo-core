@@ -28,6 +28,10 @@ export interface AccountView {
   reason?: string;
   expiry?: number;
   renews: boolean;
+  /** When it was added, in milliseconds since the Unix epoch, if the custodian knows. */
+  added_at?: number;
+  /** Which way: with the command at the Mac, or from a signed-in device. */
+  added_by?: 'mac' | 'client';
 }
 
 /** One account as the picker offers it for one harness. */
