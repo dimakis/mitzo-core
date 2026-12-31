@@ -696,6 +696,15 @@ impl Kerneld {
         });
     }
 
+    /// Holds the kernel's thread for `time`, and returns at once. That thread
+    /// writes the log, so what comes next waits as it would for a slow disk.
+    pub(super) fn stall(&self, time: Duration) {
+        self.daemon
+            .kernel()
+            .post(Box::new(move |_, _| std::thread::sleep(time)))
+            .expect("the kernel is running");
+    }
+
     /// Closes every client connection: they all hold the owner's one
     /// credential, which stays valid for new connections.
     pub(super) async fn close_every_connection(&self) {
@@ -713,6 +722,16 @@ impl Kerneld {
     }
 }
 
+/// How a gateway paces the real kernel: the product's own deadline. This
+/// kernel answers only once its log is on disk, and on a busy machine that
+/// can outlast [`TIMING`]'s short deadline, which then loses the answer to a
+/// command that was admitted. The deadline itself is tested on the fake
+/// (`a_kernel_that_does_not_answer_is_cut_off_at_the_deadline`).
+const REAL_TIMING: Timing = Timing {
+    retry: TIMING.retry,
+    deadline: Duration::from_secs(30),
+};
+
 /// A gateway over the real kernel, with its logins in memory.
 pub(super) struct Gateway {
     pub(super) app: Arc<App>,
@@ -720,7 +739,14 @@ pub(super) struct Gateway {
 }
 
 impl Gateway {
+    /// Prints each diagnostic before handing it to `diag`: a device is told
+    /// only `outcome_unknown`, and a failed test's output then says why (the
+    /// deadline, or a lost connection).
     pub(super) fn start(kerneld: &Kerneld, deliverer: bool, diag: DiagnosticSink) -> Self {
+        let diag: DiagnosticSink = Arc::new(move |d: Diagnostic| {
+            eprintln!("gateway: {}: {}: {}", d.stage, d.code, d.detail);
+            diag(d);
+        });
         let server = kerneld.daemon.server().clone();
         let kernel = Kernel::with_timing(
             Arc::new(move || {
@@ -730,7 +756,7 @@ impl Gateway {
             }),
             kerneld.secret.clone(),
             diag.clone(),
-            TIMING,
+            REAL_TIMING,
         );
         let deliverer = deliverer.then(|| {
             crate::deliver::spawn(
