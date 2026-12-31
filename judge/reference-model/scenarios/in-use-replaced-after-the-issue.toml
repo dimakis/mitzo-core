@@ -1,0 +1,67 @@
+format = 1
+id = "in-use-replaced-after-the-issue"
+row = "ENROL-in-use"
+title = "The key is replaced after the launch was issued its credential and before the harness is ready: the launch goes on with what it was issued, and the next one gets the new key"
+
+[[step]]
+action = "account.add_key"
+input = { makes = "k1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "session.open"
+input = { account = "main" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = [
+  "relay.credential_issued s1 label=main kind=anthropic-api-key profile=model credential=k1",
+  "session.opening s1 instance=1 mode=agent account=main",
+] }
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k2" }
+expect = { reply = "replaced" }
+
+[[step]]
+action = "launch.ready"
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness prompt t1"] }
+
+[[step]]
+action = "observe.relay"
+expect = { value = "k1" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.relay"
+expect = { value = "k2" }
+
+# What an earlier launch was given does not change.
+[[step]]
+action = "observe.relay"
+input = { instance = 1 }
+expect = { value = "k1" }

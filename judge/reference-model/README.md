@@ -9,11 +9,13 @@ it, and the planted bugs they must catch.
 |---|---|
 | `src/model.rs` | The model: a pure state machine with no I/O, no threads and no clock of its own |
 | `src/model/admission.rs` | Admitting a command (section 3.6): command IDs and receipts, what a message names, callers' credentials and connections |
+| `src/model/accounts.rs` | The owner's model accounts (section 4.3): the custodian's store, the calls and commands that change it, and the credential each launch is issued |
 | `src/model/events.rs` | Events (section 3.12): reads and subscriptions, who may read, the closed lists, and what a client finds there that needs the owner |
 | `src/model/writes.rs` | The writes a session's relay holds (section 4.7): the write grammars, their classes, and rows W1 to W4 with W1a, W2a and W2b |
 | `src/model/answers.rs` | How a write ends that the relay has begun to send (section 4.7.1): rows W5 to W7 with W6a and W6b |
 | `src/model/rotation.rs` | Rotating the log (section 3.10), and the part of the day's budget a rotation carries |
 | `src/adapter.rs` | `ModelAdapter`, which drives the model through the runner's `Adapter` trait |
+| `src/adapter/accounts.rs` | Its steps about the accounts |
 | `src/config.rs` | The manifest's tool table and the limits of section 3.8, with defaults |
 | `src/reserve.rs` | The storage reserve (section 3.10): what each admitted thing may still write, and the space it holds |
 | `src/fault.rs` | Planted bugs: one deliberate defect each, named after the row it breaks |
@@ -45,12 +47,12 @@ Rows with an ID in the note keep it (`1` to `30`, `R0` to `R6`, `T1` to
 relay's write rows `W1` to `W8` with `W1a`, `W2a`, `W2b`, `W6a` and `W6b`).
 Every rule without a row number has the identifier section 3.13 gives it.
 Revision 20 adopted the IDs this model had derived and added new ones, and
-revisions 21 and 22 added more; the prefix names the rule's section: `CMD-` and
+revisions 21, 22, 24 and 26 added more; the prefix names the rule's section: `CMD-` and
 `ROLE-` for the command and role tables, `OPEN-`, `ORIGIN`, `INPUT-ID`,
 `STEER-`, `START-kind`, `SERVE` and `GRANT-ALL` (3.5), `ADM-` for admission
 (3.6), `UNK-` (3.7), `LIM-` (3.8), `GATE-`, `MODE-` and `CLOCK-` (3.9),
 `STO-` and `ROT-` (3.10), `POL-` (3.11), `EV-` and `READ-state` (3.12),
-`B-` and `ENROL` (4.3), `W5-not-applied` (4.7.1), `GRAM-` and
+`B-`, `ENROL` and `ENROL-` (4.3), `W5-not-applied` (4.7.1), `GRAM-` and
 `GRANT-ruleset` (4.7.2), `BIND` (4.7.3), `RENEW` (4.7.4), `HELD-client`
 (4.7.5), `NPM` (4.7.6), `NI1` to `NI12` (4.7.7) and `HOLD-` (5).
 
@@ -88,12 +90,13 @@ events), the relay's settings below, `providers` (the configured names, which ac
 and `interrupt_stops_tools` (the manifest's capability, rows T4 and 30; on
 by default here so that most scenarios see the ordinary row T4, though the
 note's manifests declare it off until an admission shows otherwise).
-`start {mode, overrides, serves, turn, grant_expires, grant}` opens a session,
+`start {mode, overrides, serves, turn, grant_expires, grant, account}` opens a session,
 releases its launch and submits turn `t1`. `grant_expires` is when the
 session's grant ends by itself, in milliseconds from now; without it the
 grant has no expiry. `grant` is what the session's network grant asks for, a
 table from a repository's name to `read` or `write`; without it the grant
-names no repository.
+names no repository. `account` is the account the session runs on ("The
+owner's accounts", below).
 
 For the relay's writes, `config` also sets `repositories` (a table from a
 repository's name to the check record its configuration entry holds,
@@ -109,11 +112,12 @@ Without it every block is renewed in time. The profile's caps are the note's:
 no key changes them.
 
 **Commands.** `session.open {session, mode, overrides, serves, caller,
-opened_for, args, grant_expires, grant}` (`grant` from the owner only),
+opened_for, args, grant_expires, grant, account}` (`grant` and `account` from
+the owner only),
 `turn.submit {turn, caller, for_call,
 start, seed, size, seed_size}`, `turn.steer {turn, steer, caller, for_call,
 instance, size}`, `turn.cancel {turn}`, `session.close`, `session.restart
-{instance, start, seed, seed_size}`, `grant.revoke`, `session.mode {mode}`,
+{instance, start, seed, seed_size, account}`, `grant.revoke`, `session.mode {mode}`,
 `session.overrides {tools}`,
 `session.budget {value}`, `session.retry`, `session.abandon`,
 `approval.approve {call, other_approval}`, `approval.reject {call}`,
@@ -132,11 +136,11 @@ the child's configuration, compared with that operation's arguments.
 `instance` names the instance a steer is for, or the one a restart that
 only stops ends. `start` (`resume` or `fresh`) and `seed` (a label that
 stands for the seed's digest) patch the pending launch configuration
-(section 3.5, the start kind). Session and steer labels are the judge's
-handles: an owner's command naming a session no step opened, or a steer
-label already used, is a malformed scenario, not a refusal. The same holds
-for a label left behind in an earlier generation of the store: it names what
-it named, and nothing new.
+(section 3.5, the start kind), and so does a restart's `account`. Session and
+steer labels are the judge's handles: an owner's command naming a session no
+step opened, or a steer label already used, is a malformed scenario, not a
+refusal. The same holds for a label left behind in an earlier generation of
+the store: it names what it named, and nothing new.
 
 **A command's message.** Any command also takes what section 3.6 checks
 before the command itself:
@@ -173,6 +177,55 @@ a scenario's names the current one unless it says `old_generation = true`,
 which names the one before. That is how a command first sent before a
 rotation looks when it is sent again, and it is refused `stale` even when
 its session was left behind.
+
+**The owner's accounts** (section 4.3). A session runs on the `account` its
+open names. One whose open names none runs on an account of the judge's own,
+which the adapter makes; it leaves that account and its
+`relay.credential_issued` out of every observation.
+
+These come on a client's connection, so they take `caller` or `connection`,
+and `malformed`. They are no commands, and take no `id`:
+
+| Action | Reply |
+|---|---|
+| `account.add_key {label, kind, makes, value, looks_like, models}` | `added`; `added not_ready` for `ready: false`; or a refusal |
+| `account.replace_key {label, credential, makes, value, looks_like, models, at_issue}` | `replaced`, or a refusal |
+| `account.remove_key {label, credential, at_issue}` | `removed`, or a refusal |
+| `accounts.list` | `{ accounts = [...], refreshed = true }`, or a refusal |
+
+`account.enrol`, `account.replace` and `account.remove` are the Mac's own
+commands, with the same inputs and the same words for a reply. They have no
+caller, and work while the kernel is down. `account.enrol` also takes the two
+subscription kinds, which need `expires`, in milliseconds from now;
+`account.replace` takes `expires` too. `account.enrol` with `without_id = true`
+stands for an account saved before credentials had IDs.
+
+| Input | Meaning |
+|---|---|
+| `label` | The account's label, `main` by default |
+| `kind` | `anthropic-api-key`, the default, or `openai-api-key` |
+| `makes` | The judge's label for the credential that the change makes, if it is made. IDs are random, so an adapter learns the ID from the answer, or from the accounts read, and writes this label in its place. A label belongs to one step: only the same step sent again has it too, and if that makes another credential, the label is the newest one's |
+| `credential` | The credential the change names: such a label, or `none` |
+| `value` | The judge's label for the key itself, by default the one in `makes`. An adapter makes a value of its own for each label |
+| `looks_like` | The kind that the value's prefix shows. Without it the value fits the account's kind |
+| `at_issue = true` | The change arrives while a launch is asking for its credential, and the custodian takes it first. It waits for the next launch on a named account, so the step has no reply. An adapter's custodian makes the change when it is asked to issue, before it answers |
+
+An account is written as `main kind=anthropic-api-key state=usable
+credential=k1 at=0 by=client models=m1,m2`: `at` and `by` (`mac` or `client`)
+are the time and the way, and what an account does not have is left out. One
+that the kernel's view has as `not_enrolled` is left out whole.
+
+`custodian.status {answers}` makes the custodian stop answering
+`account.status`, or answer again; it still writes and issues.
+`custodian.fail_write {says, wrote}` makes its next write go wrong: it says
+`failed`, having written nothing, or says `nothing`, and then `wrote` tells
+whether the change is in its store.
+
+`observe.relay {session, instance}` returns `{ value = "k1" }`: the label of
+the key that the relay of that launch was given, by default the newest launch,
+or `none`. It is what the judge's relay received, and
+`relay.credential_issued` is what the kernel says of it. An instance that was
+never launched is `none` too.
 
 **Reading events** (section 3.12). `event.read {session, groups, after, keep,
 show}` returns `{ events = [...] }`, everything up to the head: an adapter
@@ -421,15 +474,20 @@ causes `left_over`, `stopped`, `kernel_restart` and `refused`, and on
 `op.reconciled` the field `outcome` (`completed` or `failed`).
 `not_applied`, which goes with a failure only, is written
 `not_applied=true` on `op.failed` and `op.reconciled`. `session.opening`
-carries `serves=` when the owner's open grants `deliver`, `grant=` when its
-network grant names a repository (`grant=app:write,docs:read`, by name, with
+carries `account=` when the open names one, `serves=` when the owner's open
+grants `deliver`, `grant=` when its network grant names a repository (`grant=app:write,docs:read`, by name, with
 the permission as the kernel reduced it), and, for a relaunch, the pending launch configuration it launched with (`start=`,
-`seed=` and `seed_origin=`); `resume` with nothing pending is the default
+`seed=`, `seed_origin=` and `account=`); `resume` with nothing pending is the default
 and is left unwritten, and so is the mode on a relaunch, which is the
 session's. `session.restart_requested` carries the whole
 pending configuration after its patch. A result over the bound is recorded
 with `truncated=true length=<full length> digest=<digest>`, and a turn's
 content as `turn.content t1 size=<units recorded>`.
+
+The issue of a credential is `relay.credential_issued s1 label=main
+kind=anthropic-api-key profile=model credential=k1`, with `expiry=` where the
+credential has one. A model credential is issued once for a launch, so
+`reenrolment` is always false and is left out.
 
 A relay's write is proposed as `op.proposed w1 class=R-push repository=app
 refs=create:refs/heads/topic turn=t1`: its class, and what its canonical
@@ -474,7 +532,8 @@ diagnostics at the end of every scenario.
 
 Revisions 20 and 21 settled the questions this model had left open against
 revision 19. The model follows the contract as it stood at revision 23, for
-every part it has. Revision 22 changed only the relay: its writes (kind R),
+every part it has, and of revisions 24 and 26 what is said
+below. Revision 22 changed only the relay: its writes (kind R),
 of which the model has the part said under "Row IDs", and the renewal of its
 credentials, which the relay's and the kernel's own tests cover (`RENEW`).
 Revision 23 settled reading 26:
@@ -488,6 +547,26 @@ Revision 23 settled reading 26:
   `mode-change-outlives-a-turn-end`), and an old "Auto" cannot undo a newer
   "Ask" (`mode-change-delayed-auto-is-stale`). Another policy change in
   between makes it `stale` (`pol-change-names-the-policy-revision`).
+
+Of revision 24 the model has the owner's keys (`ENROL-key`). Its larger tool
+calls are still to come: `too_large`, the call limit and the tool limit, with
+`STO-call` and `EV-call-whole`. Of revision 26 it has all that a kernel shows:
+
+- **A late or repeated change is `stale`.** A replacement and a removal name the
+  credential they change (`key-late-change-is-stale`), also after a removal and a
+  new add under the same label (`key-late-replacement-after-removal-and-add`,
+  `key-late-removal-after-removal-and-add`), and whichever of two devices, or a
+  device and the Mac, comes second (`key-two-devices-one-wins`).
+- **A launch never uses a credential that was replaced or removed before its
+  issue.** The scenarios make the change before the submit, between the submit
+  and the issue, and after the issue (`in-use-*`).
+
+Other tests have to show the rest, because this model can not: that the value is
+found nowhere but in the custodian's store; that two changes which truly run at
+once are taken one after the other; and that a crash in the middle of a rename
+leaves one of the two files. Of `ENROL-notice` the model has the two signs that
+the kernel gives, the accounts read and the chat's log; the notice on the
+owner's other devices is the application's.
 
 What revisions 20 and 21 settled:
 
@@ -815,3 +894,33 @@ the question is with the Mitzo Core seat for the note's next revision.
     whether the relay answers it alone. As with reading 50, the model sends
     nothing and an adapter leaves such a message out, so no scenario checks
     it.
+58. **A submit to a chat whose account has gone.** The text has the launch fail
+    at row S3. A kernel can know from its view that the account has gone, and
+    refuse the submit `account_missing` before it launches anything; the note's
+    next revision is to say so. Both are right here. The scenarios do not check
+    that reply, only that no harness starts and no relay gets a key
+    (`in-use-removed-under-a-running-chat`). They take the same for
+    `account_expired` (`enrol-expired-is-not-issued`).
+    `no_scenario_calls_an_early_account_refusal_wrong` runs every scenario
+    against such a kernel.
+59. **When a launch is issued its credential.** After `session.opening` is
+    durable; the note does not say how long after. The model does it in the same
+    call. An adapter waits until the credential is issued or refused before the
+    step ends, so that "after the issue" means the same for every kernel.
+60. **Which refusal comes first.** `ENROL-change` lists the refusals and gives
+    them no order. The model decides `forbidden`, `account_missing`,
+    `kind_not_changeable`, `stale` and then `invalid` for a value that does not
+    fit the kind. No scenario has a change that two of them fit.
+61. **The Mac's words.** The note does not say how the Mac's commands put a
+    refusal. An adapter writes the word that the same refusal has on the wire.
+62. **An account of another kind under the same label.** A chat uses an account
+    added later under its label "if it is of a kind and has a model they may
+    use". The judge's manifest does not say which kinds those are, so the model
+    takes only the kind the chat had: any other fails the launch,
+    `credential_unavailable`. No scenario encodes it.
+63. **A refused credential.** A new credential starts `usable` though the
+    provider refused the old one. The state `refused` comes with row B3, so no
+    scenario shows this yet.
+64. **After `store_unknown`.** The note does not say whether the kernel refreshes
+    its view then. The model does not: the next accounts read or start does. The
+    scenarios read the accounts first, as the owner is told to.

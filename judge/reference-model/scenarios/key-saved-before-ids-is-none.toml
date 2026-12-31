@@ -1,0 +1,31 @@
+format = 1
+id = "key-saved-before-ids-is-none"
+row = "ENROL-change"
+title = "An account saved before credentials had IDs is named by none, and only until it is replaced"
+
+[[step]]
+action = "account.enrol"
+input = { makes = "k1", without_id = true }
+expect = { reply = "added" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=anthropic-api-key state=usable credential=none",
+], refreshed = true }
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "none", makes = "k2" }
+expect = { reply = "replaced" }
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "none", makes = "k2" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=anthropic-api-key state=usable credential=k2 at=0 by=client",
+], refreshed = true }

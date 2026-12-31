@@ -27,7 +27,7 @@ const PENDING: &[&str] = &[
     "LIM-approval-expiry",
     // 3.12 The current-state reads (revision 21).
     "READ-state",
-    // 4.3 Budget, and the enrolment interface (revision 21).
+    // 4.3 Budget.
     "B1",
     "B2",
     "B3",
@@ -35,7 +35,6 @@ const PENDING: &[&str] = &[
     "B5",
     "B-two-crashes",
     "B-two-asks",
-    "ENROL",
     // 5 The recovery hold.
     "HOLD-at-risk",
     "HOLD-every-proposal",
@@ -84,6 +83,21 @@ fn no_scenario_depends_on_the_record_sizes() {
             report.render()
         );
     }
+}
+
+/// A chat's account has gone and the owner submits a turn: a kernel may refuse
+/// the submit, or admit it and fail the launch. No scenario may call either
+/// wrong.
+#[test]
+fn no_scenario_calls_an_early_account_refusal_wrong() {
+    let mut adapter = ModelAdapter::with_early_account_refusal();
+    let report = run_suite(&scenarios(), &mut adapter);
+    assert_eq!(
+        report.verdict(),
+        Verdict::Conformant,
+        "\n{}",
+        report.render()
+    );
 }
 
 #[test]

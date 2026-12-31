@@ -1,0 +1,72 @@
+format = 1
+id = "key-late-change-is-stale"
+row = "ENROL-change"
+title = "A replacement or a removal that was delayed, or is sent again, after a later replacement is stale and changes nothing"
+
+[[step]]
+action = "account.add_key"
+input = { makes = "k1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k2" }
+expect = { reply = "replaced" }
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "k2", makes = "k3" }
+expect = { reply = "replaced" }
+
+# The first replacement, sent again.
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k2" }
+expect = { reply = "stale" }
+
+# Another one, and a removal, written while k1 or k2 was there.
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k4" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "k2", makes = "k5" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "account.remove_key"
+input = { credential = "k1" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "account.remove_key"
+input = { credential = "k2" }
+expect = { reply = "stale" }
+
+# Nor can `none` stand for a credential that has an ID.
+[[step]]
+action = "account.replace_key"
+input = { credential = "none", makes = "k6" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "account.remove_key"
+input = { credential = "none" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=anthropic-api-key state=usable credential=k3 at=0 by=client",
+], refreshed = true }
+
+[[step]]
+action = "session.open"
+input = { account = "main" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.relay"
+expect = { value = "k3" }
