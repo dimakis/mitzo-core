@@ -402,5 +402,5 @@ too, and are all in `src/data/rooms/store.ts`:
   again unchanged and has one effect.
 - The composer's Stop needs no room route: it cancels each member's current
   turn and holds nothing.
-- `line-budget.test.ts` holds the view to the budget of `docs/rooms.md`
-  section 8.2.
+- The view has no line limit (`docs/rooms.md` section 8.2). To check one, run
+  the tests with `ROOM_VIEW_LINE_BUDGET=1500`, or any other number of lines.
