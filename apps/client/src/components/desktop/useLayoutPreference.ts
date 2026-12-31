@@ -1,13 +1,15 @@
 // A layout choice kept on this device, from today's
 // hooks/useLayoutPreference.ts. One that cannot be read or kept still applies
-// until the page is left, and the layout says so.
+// until the page is left, and the layout says so. A kept value that makes no
+// sense is the default, until the next change replaces it.
 
 import { useState } from 'react';
 
-function report(stage: 'read' | 'write', key: string, cause: unknown) {
-  console.warn('[mitzo] layout preference unavailable', {
+function report(stage: 'read' | 'decode' | 'write', key: string, cause: unknown) {
+  const what = stage === 'decode' ? 'invalid' : 'unavailable';
+  console.warn(`[mitzo] layout preference ${what}`, {
     stage: `layout_preference_${stage}`,
-    code: 'layout_preference_unavailable',
+    code: `layout_preference_${what}`,
     key,
     name: (cause as { name?: string } | null)?.name ?? 'UnknownError',
   });
@@ -15,12 +17,18 @@ function report(stage: 'read' | 'write', key: string, cause: unknown) {
 
 export function useLayoutPreference<T>(key: string, fallback: T, decode: (raw: string) => T) {
   const [state, setState] = useState(() => {
+    let saved: string | null;
     try {
-      const saved = localStorage.getItem(key);
-      return { value: saved === null ? fallback : decode(saved), kept: true };
+      saved = localStorage.getItem(key);
     } catch (cause) {
       report('read', key, cause);
       return { value: fallback, kept: false };
+    }
+    try {
+      return { value: saved === null ? fallback : decode(saved), kept: true };
+    } catch (cause) {
+      report('decode', key, cause);
+      return { value: fallback, kept: true };
     }
   });
   const save = (value: T) => {

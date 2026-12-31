@@ -205,8 +205,9 @@
   }
 }
 
-/* The item page's parts carry their own gutter. */
-.workspace-page:has(> .work-item-workspace) {
+/* The item page's parts carry their own gutter, in a wide window too: this
+   outweighs desktop.css, which may load before or after this sheet. */
+.workspace-frame > .workspace-page:has(> .work-item-workspace) {
   padding: 0 0 24px;
 }
 

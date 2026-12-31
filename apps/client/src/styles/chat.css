@@ -1051,8 +1051,8 @@
     padding: var(--space-2) var(--page-gutter);
   }
 
-  /* The chats are beside it. */
-  .workspace-controls-heading > .chat-top-action {
+  /* The chats, and a new one, are beside a chat. Nothing is beside a run. */
+  .workspace-controls--navigation .chat-top-action {
     display: none;
   }
 
