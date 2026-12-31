@@ -44,6 +44,13 @@ use crate::{Diagnostic, DiagnosticSink};
 /// Makes a new connection to the kernel's socket.
 pub type Connector = Arc<dyn Fn() -> io::Result<UnixStream> + Send + Sync>;
 
+/// How long each call to the kernel may take.
+const DEADLINE: Duration = Duration::from_secs(30);
+
+/// The longest that handing the kernel one thing takes: a new connection's
+/// authentication, and then the call, each with its own [`DEADLINE`].
+pub const LONGEST_CALL: Duration = Duration::from_secs(2 * DEADLINE.as_secs());
+
 /// How the gateway paces its kernel connection.
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
@@ -57,7 +64,7 @@ impl Default for Timing {
     fn default() -> Self {
         Self {
             retry: Duration::from_secs(1),
-            deadline: Duration::from_secs(30),
+            deadline: DEADLINE,
         }
     }
 }

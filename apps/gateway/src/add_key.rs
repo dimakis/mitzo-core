@@ -304,9 +304,12 @@ impl Asked {
     }
 }
 
-/// Whether what was typed as the name is the key, or a part of it.
+/// Whether what was typed as the name is the key, or a part of it. It may be,
+/// so nothing here copies it.
 fn is_key_like(label: &str, value: &str) -> bool {
-    label.to_ascii_lowercase().starts_with("sk-")
+    label
+        .get(..3)
+        .is_some_and(|p| p.eq_ignore_ascii_case("sk-"))
         || (label.len() >= KEY_LIKE && value.contains(label))
         || (value.len() >= KEY_LIKE && label.contains(value))
 }

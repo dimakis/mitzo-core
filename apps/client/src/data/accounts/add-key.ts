@@ -17,8 +17,12 @@ const PATH = '/api/accounts/add-key';
 /** The header the gateway takes a form's one-use token in. */
 const FORM_HEADER = 'x-mitzo-form';
 
-/** How long an answer is waited for: longer than the gateway waits for the kernel. */
-export const ANSWER_MS = 45_000;
+/**
+ * How long an answer is waited for. The gateway can take a minute: 30 seconds
+ * to connect to the kernel and 30 for its answer (`LONGEST_CALL` in
+ * apps/gateway). The rest is for its own record and the network.
+ */
+export const ANSWER_MS = 90_000;
 
 /** The kinds a device may add (`account.add_key`). */
 export const KEY_KINDS = ['anthropic-api-key', 'openai-api-key'] as const;

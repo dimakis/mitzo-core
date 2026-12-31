@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
 
+use crate::kernel::LONGEST_CALL;
 use crate::logins::Login;
 use crate::pg::Lazy;
 
@@ -138,9 +139,10 @@ const LISTED: usize = 20;
 /// How long a device goes on telling the owner of a try he has not seen.
 const TELL_DAYS: i32 = 30;
 
-/// How long after it was sent a try with no answer counts as one that lost
-/// it: longer than the gateway waits for the kernel.
-const ASKED_LOST_S: i32 = 60;
+/// How long after it was recorded a try with no answer counts as one that
+/// lost it, in seconds: the longest the kernel's answer can take, and half a
+/// minute for the gateway to start asking and to record what it said.
+const ASKED_LOST_S: u32 = LONGEST_CALL.as_secs() as u32 + 30;
 
 /// Where the tries are kept.
 #[derive(Debug)]
@@ -273,7 +275,7 @@ impl KeyTries {
                            t.login_id <> $1 \
                            AND t.tried_at > now() - make_interval(days => $3) \
                            AND (t.answer = ANY($2) OR (t.answer = 'asked' \
-                             AND t.tried_at < now() - make_interval(mins => $4) )) \
+                             AND t.tried_at < now() - make_interval(secs => $4))) \
                            AND NOT EXISTS (SELECT 1 FROM gateway.account_key_seen s \
                              WHERE s.login_id = $1 AND s.try_id = t.id) AS unseen \
                            FROM gateway.account_key_tries t) \
@@ -286,7 +288,7 @@ impl KeyTries {
                             &login_id,
                             &Answer::names(Answer::may_be_saved),
                             &TELL_DAYS,
-                            &(ASKED_LOST_S / 60),
+                            &f64::from(ASKED_LOST_S),
                             &(LISTED as i64),
                         ],
                     )
@@ -505,14 +507,17 @@ mod tests {
                 l.iter().filter(|t| t.unseen).map(|t| t.id).collect()
             };
             assert!(unseen().await.is_empty());
-            c.execute(
-                "UPDATE gateway.account_key_tries \
-                 SET tried_at = now() - interval '2 minutes' WHERE id = $1",
-                &[&lost],
-            )
-            .await
-            .unwrap();
-            assert_eq!(unseen().await, [lost]);
+            let waiting = LONGEST_CALL.as_secs_f64();
+            for (ago, told) in [(waiting, vec![]), (waiting + 60.0, vec![lost])] {
+                c.execute(
+                    "UPDATE gateway.account_key_tries \
+                     SET tried_at = now() - make_interval(secs => $2) WHERE id = $1",
+                    &[&lost, &ago],
+                )
+                .await
+                .unwrap();
+                assert_eq!(unseen().await, told, "{ago} s after");
+            }
         }
     }
 }

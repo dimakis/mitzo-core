@@ -495,6 +495,7 @@ async fn a_refusal_is_the_kernels_and_changes_nothing() {
         (key_form("other", ""), Some("value")),
         (pasted, Some("label")),
         (half, Some("label")),
+        (key_form("Sk-of-mine", &key), Some("label")),
     ] {
         let (s, b) = rig.add(&phone, body).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{member:?}");
@@ -526,6 +527,7 @@ async fn a_refusal_is_the_kernels_and_changes_nothing() {
             (Some("other"), None, "invalid"),
             (None, Some(KIND), "invalid"),
             (Some("other"), Some(KIND), "invalid"),
+            (None, Some(KIND), "invalid"),
             (None, Some(KIND), "invalid"),
             (None, Some(KIND), "invalid"),
         ]
