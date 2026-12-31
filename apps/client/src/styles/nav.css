@@ -33,6 +33,7 @@
 }
 
 .workspace-nav-link {
+  position: relative;
   display: flex;
   align-items: center;
   min-height: 44px;
@@ -61,15 +62,25 @@
   outline-offset: 2px;
 }
 
+/* Over the icon's corner and out of the flow. Under the label, where today's
+   phone has it, it is taller than the bar. */
 .notification-badge {
+  position: absolute;
+  top: 0;
+  left: 24px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  margin-left: 6px;
-  padding: 0 5px;
+  min-width: 16px;
+  padding: 1px 3px;
   border-radius: 6px;
   background: var(--workspace-panel);
   color: var(--workspace-accent);
-  font-size: 12px;
+  font-size: 10px;
+  line-height: 12px;
+}
+
+/* A tab's icon is in its middle. */
+.workspace-tabs .notification-badge {
+  left: calc(50% + 4px);
 }
