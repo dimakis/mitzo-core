@@ -8,7 +8,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ActionOutcome } from '../components/chat/ActionOutcome';
-import { Icon } from '../components/chat/Icon';
+import { Page } from '../components/Page';
 import { capText, requests } from '../data/accounts/describe';
 import { useAccounts, type ChatUsage, type DayUsage, type Reading } from '../data/accounts/store';
 import { useChat } from '../data/chat/store';
@@ -17,8 +17,6 @@ import { ACCESS_REASONS } from '../data/needs-you/describe';
 import { useNeedsYou } from '../data/needs-you/store';
 import { kindName, type AccountView } from '../data/open/picker';
 import { describeRefusal } from '../data/refusals';
-import '../styles/chat-shared.css';
-import '../styles/chat-list.css';
 import '../styles/accounts.css';
 
 /** The action key of the cap's commands: one change at a time. */
@@ -243,51 +241,45 @@ export function Accounts() {
   const used = [...(chats.value ?? [])].sort((a, b) => b.spent - a.spent);
 
   return (
-    <div className="session-list-page workspace-page conversation-library accounts-page">
-      <header className="session-list-header">
-        <div className="session-list-header-title">
-          <Link className="header-action" aria-label="Back to chats" to="/">
-            <Icon name="back" />
-          </Link>
-          <h1>Accounts and usage</h1>
-        </div>
-      </header>
-      <div className="session-list-scroll">
-        <section aria-label="Today">
-          <p className="conversation-list-caption">Today</p>
-          <Unread what="today’s usage" reading={day} />
-          {day.value && (
-            <div className="accounts-item">
-              <strong>{requests(day.value.count)}</strong>
-              <p className="accounts-detail">{capText(day.value)}</p>
-              <Cap day={day.value} />
-            </div>
-          )}
-        </section>
-        <section aria-label="Accounts">
-          <p className="conversation-list-caption">Accounts</p>
-          <Unread what="the accounts" reading={accounts} />
-          {accounts.value?.length === 0 && (
-            <p className="accounts-detail">No account is enrolled.</p>
-          )}
-          <ul className="accounts-list">
-            {accounts.value?.map((a) => <Account key={a.label} account={a} items={items} />)}
-          </ul>
-        </section>
-        <section aria-label="Chats">
-          <p className="conversation-list-caption">Open chats</p>
-          <Unread what="the chats’ usage" reading={chats} />
-          {chats.value?.length === 0 && <p className="accounts-detail">No chat is open.</p>}
-          <ul className="accounts-list">
-            {used.map((c) => (
-              <Chat key={c.session} chat={c} />
-            ))}
-          </ul>
-          <p className="accounts-detail">
-            Requests are counted for each chat and for the day, not for each account.
-          </p>
-        </section>
-      </div>
-    </div>
+    <Page
+      title="Accounts and usage"
+      description="Your model accounts and what they have used."
+      className="accounts-page"
+    >
+      <section aria-label="Today">
+        <p className="conversation-list-caption">Today</p>
+        <Unread what="today’s usage" reading={day} />
+        {day.value && (
+          <div className="accounts-item">
+            <strong>{requests(day.value.count)}</strong>
+            <p className="accounts-detail">{capText(day.value)}</p>
+            <Cap day={day.value} />
+          </div>
+        )}
+      </section>
+      <section aria-label="Accounts">
+        <p className="conversation-list-caption">Accounts</p>
+        <Unread what="the accounts" reading={accounts} />
+        {accounts.value?.length === 0 && (
+          <p className="accounts-detail">No account is enrolled.</p>
+        )}
+        <ul className="accounts-list">
+          {accounts.value?.map((a) => <Account key={a.label} account={a} items={items} />)}
+        </ul>
+      </section>
+      <section aria-label="Chats">
+        <p className="conversation-list-caption">Open chats</p>
+        <Unread what="the chats’ usage" reading={chats} />
+        {chats.value?.length === 0 && <p className="accounts-detail">No chat is open.</p>}
+        <ul className="accounts-list">
+          {used.map((c) => (
+            <Chat key={c.session} chat={c} />
+          ))}
+        </ul>
+        <p className="accounts-detail">
+          Requests are counted for each chat and for the day, not for each account.
+        </p>
+      </section>
+    </Page>
   );
 }

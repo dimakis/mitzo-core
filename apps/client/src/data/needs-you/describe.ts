@@ -80,7 +80,6 @@ export function kindTitle(kind: string): string {
 
 /** Labels for the commands an item can carry. */
 export const COMMAND_LABELS: Table = {
-  'op.approve': 'Approve',
   'op.reject': 'Reject',
   'op.acknowledge': 'Acknowledge',
   'session.retry_containment': 'Retry',

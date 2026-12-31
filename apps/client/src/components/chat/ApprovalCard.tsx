@@ -3,8 +3,15 @@
 // no timer of its own: it shows when the kernel will deny it, and goes away on
 // the event that answers it, from this device or another (docs/app.md 4.3).
 
+import { useEffect, useMemo, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useChat, actionKey, modeChanging } from '../../data/chat/store';
-import type { Mode, TranscriptItem } from '../../data/chat/model';
+import {
+  pendingApprovals,
+  type ChatSession,
+  type Mode,
+  type TranscriptItem,
+} from '../../data/chat/model';
 import { ActionOutcome } from './ActionOutcome';
 import { ApprovalRequestSummary } from './ApprovalRequestSummary';
 
@@ -53,6 +60,7 @@ export function ApprovalCard({
   op,
   count,
   mode,
+  opened = false,
 }: {
   session: string;
   op: OpRow;
@@ -60,6 +68,8 @@ export function ApprovalCard({
   count: number;
   /** The chat's mode. */
   mode: Mode;
+  /** Opened from a link that names it: focused. */
+  opened?: boolean;
 }) {
   const key = actionKey.op(session, op.op);
   const modeKey = actionKey.modeCard(session);
@@ -71,8 +81,14 @@ export function ApprovalCard({
   const switching = useChat((s) => modeChanging(s, session));
   const sending = action?.state === 'sending';
   const tier = tierOf(op);
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (opened) ref.current?.focus();
+  }, [opened]);
   return (
     <section
+      ref={ref}
+      tabIndex={-1}
       className={`perm-banner perm-banner--${tier}`}
       aria-label="Approval required"
       aria-busy={sending}
@@ -129,4 +145,23 @@ export function ApprovalCard({
       </div>
     </section>
   );
+}
+
+/** The card of a session's approvals: the one `?approval=` names, else the oldest. */
+export function PendingApproval({ session, mode }: { session: string; mode: Mode }) {
+  const chat: ChatSession | undefined = useChat(
+    (s) => s.transcripts[session]?.chats.sessions[session],
+  );
+  const approvals = useMemo(() => (chat ? pendingApprovals(chat) : []), [chat]);
+  const named = useSearchParams()[0].get('approval');
+  const op = approvals.find((a) => a.op === named) ?? approvals[0];
+  return op ? (
+    <ApprovalCard
+      session={session}
+      op={op}
+      count={approvals.length}
+      mode={mode}
+      opened={op.op === named}
+    />
+  ) : null;
 }

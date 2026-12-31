@@ -1,10 +1,10 @@
-// One chat, the phone shell. Everything it shows comes from the chat
-// controller (data/chat/store.ts); a desktop shell would sit over the same
-// controller (FE-01, FE-20).
+// One chat, on a phone or in a wide window (components/AppShell.tsx puts the
+// navigation and the chat list beside it there). Everything it shows comes
+// from the one chat controller, data/chat/store.ts (FE-01, FE-20).
 
-import { useEffect, useMemo } from 'react';
+import { useEffect } from 'react';
 import { useParams } from 'react-router-dom';
-import { ApprovalCard } from '../components/chat/ApprovalCard';
+import { PendingApproval } from '../components/chat/ApprovalCard';
 import { ChatHeader } from '../components/chat/ChatHeader';
 import { ChatNeedsYou } from '../components/chat/ChatNeedsYou';
 import { Composer } from '../components/chat/Composer';
@@ -12,7 +12,7 @@ import { StopStatus } from '../components/chat/StopStatus';
 import { Transcript } from '../components/chat/Transcript';
 import { streamText } from '../data/chat/describe';
 import { describeRefusal } from '../data/refusals';
-import { chatName, pendingApprovals } from '../data/chat/model';
+import { chatName } from '../data/chat/model';
 import { useChat } from '../data/chat/store';
 import { useOpen } from '../data/open/store';
 import '../styles/chat-shared.css';
@@ -29,7 +29,6 @@ export function Chat() {
   const transcript = useChat((s) => s.transcripts[session]?.chats.sessions[session]);
   const transcriptStream = useChat((s) => s.transcripts[session]?.stream);
   const chat = transcript ?? listed;
-  const approvals = useMemo(() => (transcript ? pendingApprovals(transcript) : []), [transcript]);
   const stopped = transcriptStream ? streamText(transcriptStream) : null;
   const outboxRead = useChat((s) => s.outboxRead);
   const name = listed ? chatName(listed) : transcript ? chatName(transcript) : `Chat ${session}`;
@@ -56,14 +55,7 @@ export function Chat() {
         </p>
       )}
       <ChatNeedsYou session={session} />
-      {approvals[0] && (
-        <ApprovalCard
-          session={session}
-          op={approvals[0]}
-          count={approvals.length}
-          mode={chat.view.mode}
-        />
-      )}
+      {chat && <PendingApproval session={session} mode={chat.view.mode} />}
       {outboxRead.state === 'failed' && (
         <p className="chat-status-message chat-status-message--error" role="status">
           Your waiting messages could not be read: {describeRefusal(outboxRead.refusal).text} Those
