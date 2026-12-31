@@ -1408,6 +1408,9 @@ at the owner's message with a mention, and at a `hold_ended` whose tap is
   questions it raised on 2026-12-22 (decisions 11 to 17). The view is
   built from that mock and his answers, ahead of the room service (decision
   5, as amended). He judges it on the phone before slice 7 is accepted.
+  Until 2026-12-31 this section said that he approves a mock of the view
+  before slice 7 is built. Dropping that wait is the coordinating agent's
+  reading of his answer in decision 5, not a decision he stated.
 
 ## 7. Review
 
