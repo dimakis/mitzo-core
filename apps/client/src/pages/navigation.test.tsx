@@ -154,16 +154,25 @@ describe('Today', () => {
     expect(await screen.findByText('Nothing is waiting for you in any chat.')).toBeVisible();
   });
 
-  it('opens what needs the owner in place, and an approval in its chat', async () => {
-    sessions = [wireView('1', { name: 'List the files', name_source: 'first_input' })];
-    needsItems = [approvalItem('1'), unknownItem('1', 'g1.2')];
+  it('opens what needs the owner in place, and an approval where its request is', async () => {
+    sessions = [
+      wireView('1', { name: 'List the files', name_source: 'first_input' }),
+      wireView('4', { name: 'Nightly tidy', run: { service: 'maintenance' } }),
+    ];
+    needsItems = [approvalItem('1'), unknownItem('1', 'g1.2'), approvalItem('4')];
     open('/');
     const needs = await screen.findByRole('region', { name: 'Needs you' });
-    const approval = await within(needs).findByRole('button', { name: /waiting for your approval/ });
+    const [approval, inRun] = await within(needs).findAllByRole('button', {
+      name: /waiting for your approval/,
+    });
     expect(approval).toHaveTextContent('List the files · Approval waiting');
     await userEvent.click(approval);
-    expect(within(needs).getByRole('link', { name: 'Open chat' })).toHaveAttribute('href', '/chats/1');
-    expect(within(needs).queryByRole('button', { name: 'Approve' })).toBeNull();
+    const review = () => within(needs).getByRole('link', { name: 'Review request' });
+    expect(review()).toHaveAttribute('href', '/chats/1?approval=g1.1');
+    expect(within(needs).getByRole('button', { name: 'Reject' })).toBeEnabled();
+    expect(inRun).toHaveTextContent('Nightly tidy');
+    await userEvent.click(inRun);
+    expect(review()).toHaveAttribute('href', '/pipelines/4?approval=g1.1');
 
     // One row is open at a time, with the Inbox's own command in it.
     await userEvent.click(within(needs).getByRole('button', { name: /took effect/ }));

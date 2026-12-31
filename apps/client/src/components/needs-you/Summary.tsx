@@ -1,6 +1,5 @@
 // What needs the owner, on Today, from today's components/NeedsYouList.tsx: the
-// Inbox's items as short rows that open. A row has the Inbox's own controls,
-// except that an approval is decided in its chat, where the whole request is.
+// Inbox's items as short rows that open to the Inbox's own controls.
 
 import { useId, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -27,8 +26,7 @@ function Row({
   onToggle: () => void;
 }) {
   const id = useId();
-  const place = usePlace(item);
-  const chat = item.session && `/chats/${encodeURIComponent(item.session)}`;
+  const { name, to } = usePlace(item);
   return (
     <li className="needs-you-row">
       <div className="needs-you-row-main">
@@ -42,7 +40,7 @@ function Row({
           <span className="needs-you-text">
             <strong>{itemSentence(item)}</strong>
             <small>
-              <span className="needs-you-place">{place}</span>
+              <span className="needs-you-place">{name}</span>
               {` · ${kindTitle(item.kind)} · ${relativeTime(item.since, now)}`}
             </small>
           </span>
@@ -50,24 +48,15 @@ function Row({
             <Icon name="down" size={16} />
           </span>
         </button>
-        {chat && (
-          <Link className="needs-you-jump" to={chat} aria-label={`Open chat: ${place}`}>
+        {to && (
+          <Link className="needs-you-jump" to={to} aria-label={`Open chat: ${name}`}>
             <Icon name="forward" />
           </Link>
         )}
       </div>
       {open && (
         <div id={id} className="needs-you-detail">
-          {item.kind === 'approval_waiting' && chat ? (
-            <>
-              <p className="workspace-muted">Open the chat to review the full request.</p>
-              <Link className="home-secondary" to={chat}>
-                Open chat <Icon name="forward" size={16} />
-              </Link>
-            </>
-          ) : (
-            <ItemControls item={item} />
-          )}
+          <ItemControls item={item} />
         </div>
       )}
     </li>

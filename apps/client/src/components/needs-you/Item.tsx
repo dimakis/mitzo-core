@@ -150,10 +150,27 @@ function DismissOutcome({ id }: { id: string }) {
   );
 }
 
-/** Where an item waits: its chat's name, or Mitzo itself. */
-export function usePlace(item: NeedsYouItem): string {
+/** Where an item waits: its chat or background run, or Mitzo itself, which has no page. */
+export function usePlace(item: NeedsYouItem): { name: string; to?: string } {
   const session = useChat((s) => (item.session ? s.sessions[item.session] : undefined));
-  return item.session ? (session ? chatName(session) : `Chat ${item.session}`) : 'Mitzo';
+  if (!item.session) return { name: 'Mitzo' };
+  return {
+    name: session ? chatName(session) : `Chat ${item.session}`,
+    to: `/${session?.run ? 'pipelines' : 'chats'}/${encodeURIComponent(item.session)}`,
+  };
+}
+
+/**
+ * In place of Approve, which is only where the whole request is (docs/kernel.md,
+ * revision 24): an item does not carry it. Opens the page that has it, at that request.
+ */
+function ReviewRequest({ item, op }: { item: NeedsYouItem; op: unknown }) {
+  const { to } = usePlace(item);
+  return to && typeof op === 'string' ? (
+    <Link className="needs-you-action" to={`${to}?approval=${encodeURIComponent(op)}`}>
+      Review request
+    </Link>
+  ) : null;
 }
 
 /** The commands that resolve an item, and what became of them. */
@@ -163,7 +180,9 @@ export function ItemControls({ item }: { item: NeedsYouItem }) {
       <div className="needs-you-actions">
         {item.resolve.map((r, i) =>
           r.by === 'command' ? (
-            r.needs?.includes('account') ? (
+            r.command.method === 'op.approve' ? (
+              <ReviewRequest key={i} item={item} op={r.command.op} />
+            ) : r.needs?.includes('account') ? (
               <ContinueElsewhere key={i} item={item} r={r} actionKey={itemKey(item)} />
             ) : (
               <CommandButton key={i} item={item} r={r} />
@@ -215,7 +234,7 @@ export const Item = memo(function Item({
   /** Shown in its own chat: the link to that chat is left out. */
   inChat?: boolean;
 }) {
-  const where = usePlace(item);
+  const { name, to } = usePlace(item);
   const ref = useRef<HTMLLIElement>(null);
   useEffect(() => {
     if (!opened || !ref.current) return;
@@ -235,12 +254,12 @@ export const Item = memo(function Item({
         <span className="needs-you-kind">{kindTitle(item.kind)}</span>
         <time dateTime={new Date(item.since).toISOString()}>{relativeTime(item.since, now)}</time>
       </div>
-      {inChat ? null : item.session ? (
-        <Link className="needs-you-where" to={`/chats/${encodeURIComponent(item.session)}`}>
-          {where}
+      {inChat ? null : to ? (
+        <Link className="needs-you-where" to={to}>
+          {name}
         </Link>
       ) : (
-        <span className="needs-you-where">{where}</span>
+        <span className="needs-you-where">{name}</span>
       )}
       <p className="needs-you-sentence">{itemSentence(item)}</p>
       <ItemControls item={item} />

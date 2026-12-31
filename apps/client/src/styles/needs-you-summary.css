@@ -135,11 +135,6 @@
   padding-bottom: var(--space-3);
 }
 
-.needs-you-detail > .workspace-muted {
-  margin-bottom: var(--space-2);
-  font-size: var(--text-sm);
-}
-
 .needs-you-more {
   margin-top: var(--space-2);
 }
