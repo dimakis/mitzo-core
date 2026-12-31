@@ -97,13 +97,15 @@ use mitzo_kernel::Config;
 use mitzo_kernel::fake::{FakeBackend, FakeHandle, FakeRandom, FakeTransport};
 use mitzo_kernel::ids::{InstanceNo, OwnerId, ProviderName, SessionId as KSession, ToolName};
 use mitzo_kernel::policy::ToolSpec;
-use mitzo_kernel::ports::{Account, Capabilities, HarnessEvent, Manifest};
+use mitzo_kernel::ports::{Account, Capabilities, Custodian, HarnessEvent, Manifest};
 use mitzo_kernel::record::{ContentKind, Digest as KDigest};
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kerneld::credentials::Store;
+use mitzo_kerneld::custodian::FileCustodian;
 use mitzo_kerneld::daemon::{Clock, Daemon, Effects, Options, system_clock};
 
 use super::*;
+use crate::kernel::Connector;
 
 /// The test approval's prompt and arguments: content, which no notice and
 /// no Needs-you item may carry.
@@ -492,7 +494,7 @@ const APPROVAL_EXPIRY_MS: u64 = 300_000;
 
 /// The daemon tests' kernel configuration, with a shell tool: in Agent mode
 /// its call waits for the owner's approval.
-fn kernel_config() -> Config {
+pub(super) fn kernel_config() -> Config {
     let tools = BTreeMap::from([
         (ToolName::new("Read"), ToolSpec::NativeRead),
         (ToolName::new("Bash"), ToolSpec::NativeShell),
@@ -564,13 +566,26 @@ pub(super) struct Kerneld {
     pub(super) daemon: Daemon,
     /// The kernel's random source: each turn's ID is queued on it.
     random: FakeRandom,
-    _backend: FakeHandle,
+    pub(super) backend: FakeHandle,
     // Last, so the daemon stops before its directory is removed.
-    _dir: tempfile::TempDir,
+    pub(super) dir: tempfile::TempDir,
 }
 
 impl Kerneld {
     pub(super) fn start(hub: HubConfig, clock: Clock) -> Self {
+        Self::start_with(hub, clock, kernel_config(), None, Arc::new(|_| {}))
+    }
+
+    /// With `kernel` as its configuration, and its accounts in files, as the
+    /// daemon keeps them, if `files` makes that custodian of the data
+    /// directory; the fake's otherwise.
+    pub(super) fn start_with(
+        hub: HubConfig,
+        clock: Clock,
+        kernel: Config,
+        files: Option<fn(&std::path::Path) -> FileCustodian>,
+        diagnostics: Arc<dyn Fn(mitzo_kerneld::daemon::Diagnostic) + Send + Sync>,
+    ) -> Self {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -584,12 +599,15 @@ impl Kerneld {
                 .map(|a| (a.to_owned(), Account::usable(ACCOUNT_KIND)))
                 .into();
         });
-        let custodian = handle.custodian();
+        let custodian: Box<dyn Custodian + Send> = match files {
+            Some(f) => Box::new(f(dir.path())),
+            None => Box::new(handle.custodian()),
+        };
         let random = FakeRandom::default();
         let kernel_random = random.clone();
         let opts = Options {
             data_dir: dir.path().to_owned(),
-            kernel: kernel_config(),
+            kernel,
             hub,
             server: ServerConfig {
                 poll: Duration::from_millis(20),
@@ -599,7 +617,7 @@ impl Kerneld {
             credential_poll: Duration::from_millis(40),
             latch: FailStop::isolated(),
             clock,
-            diagnostics: Arc::new(|_: mitzo_kerneld::daemon::Diagnostic| {}),
+            diagnostics,
         };
         let daemon = Daemon::start_unattached(
             opts,
@@ -609,7 +627,7 @@ impl Kerneld {
                     backend: Box::new(backend),
                     transport: Box::new(transport),
                     random: Box::new(kernel_random),
-                    custodian: Box::new(custodian),
+                    custodian,
                 }
             }),
         )
@@ -620,8 +638,8 @@ impl Kerneld {
             key: CredentialKey(id),
             daemon,
             random,
-            _backend: handle,
-            _dir: dir,
+            backend: handle,
+            dir,
         }
     }
 
@@ -722,16 +740,23 @@ pub(super) struct Gateway {
 impl Gateway {
     pub(super) fn start(kerneld: &Kerneld, deliverer: bool, diag: DiagnosticSink) -> Self {
         let server = kerneld.daemon.server().clone();
-        let kernel = Kernel::with_timing(
-            Arc::new(move || {
-                let (ours, theirs) = UnixStream::pair()?;
-                server.attach(theirs)?;
-                Ok(ours)
-            }),
-            kerneld.secret.clone(),
-            diag.clone(),
-            TIMING,
-        );
+        let connector: Connector = Arc::new(move || {
+            let (ours, theirs) = UnixStream::pair()?;
+            server.attach(theirs)?;
+            Ok(ours)
+        });
+        Self::over(kerneld, connector, TIMING, deliverer, diag)
+    }
+
+    /// The same, reaching the kernel through `connector`.
+    pub(super) fn over(
+        kerneld: &Kerneld,
+        connector: Connector,
+        timing: Timing,
+        deliverer: bool,
+        diag: DiagnosticSink,
+    ) -> Self {
+        let kernel = Kernel::with_timing(connector, kerneld.secret.clone(), diag.clone(), timing);
         let deliverer = deliverer.then(|| {
             crate::deliver::spawn(
                 crate::outbox::Outbox::Memory(Arc::default()),

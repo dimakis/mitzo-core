@@ -3,11 +3,12 @@ import { Link, Navigate, useLocation } from 'react-router-dom';
 import { describeRefusal } from '../data/refusals';
 import { useSession } from '../data/store';
 
-/** The Mitzo wordmark, linking home. */
-export function MitzoBrand({ className = '' }: { className?: string }) {
+/** The Mitzo wordmark, or its icon where there is no room, linking home. */
+export function MitzoBrand({ className = '', compact }: { className?: string; compact?: boolean }) {
+  const classes = ['mitzo-brand', compact && 'mitzo-brand--compact', className];
   return (
-    <Link to="/" className={`mitzo-brand${className ? ` ${className}` : ''}`} aria-label="Mitzo home">
-      <img src="/mitzo-wordmark.png" alt="" aria-hidden="true" />
+    <Link to="/" className={classes.filter(Boolean).join(' ')} aria-label="Mitzo home">
+      <img src={compact ? '/mitzo-icon.png' : '/mitzo-wordmark.png'} alt="" aria-hidden="true" />
     </Link>
   );
 }

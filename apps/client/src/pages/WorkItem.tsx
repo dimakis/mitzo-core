@@ -9,7 +9,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { TabBar } from '../components/TabBar';
+import { Masthead } from '../components/Page';
 import { Chevron, RefusalLine, bytes, levelLabel, when } from '../components/work';
 import { useRevalidateOnReturn, useWorkState } from '../data/work/context';
 import type { Write } from '../data/work/store';
@@ -311,7 +311,7 @@ function Artifacts({ itemId }: { itemId: string }) {
   );
 }
 
-export function WorkItem() {
+function ItemPage() {
   const { itemId = '' } = useParams();
   useRevalidateOnReturn({ kind: 'item', itemId });
   const page = useWorkState((s) => s.pages[itemId]);
@@ -338,8 +338,7 @@ export function WorkItem() {
   const item = page?.item;
   if (!item) {
     return (
-      <main className="work-page">
-        <TabBar />
+      <>
         <Link to="/work">Back to work</Link>
         {page?.state === 'failed' && page.refusal ? (
           <RefusalLine refusal={page.refusal}>
@@ -352,126 +351,133 @@ export function WorkItem() {
             Reading…
           </p>
         )}
-      </main>
+      </>
     );
   }
   const parentLink = item.parentId ? `/work/${encodeURIComponent(item.parentId)}` : '/work';
   return (
-    <main className="work-page">
-      <TabBar />
-      <article className="work-item-workspace">
-        <header className="work-item-heading">
-          <Link to={parentLink} aria-label="Back" className="work-back">
-            <span className="work-flip">
-              <Chevron open={false} />
-            </span>
-          </Link>
-          <div className="work-item-title">
-            {item.parentId && <Link to={parentLink}>{parentSummary ?? 'Parent item'}</Link>}
-            <h1>{item.summary}</h1>
-            <span className="work-node-meta">
-              <span>{levelLabel(item.workLevel)}</span>
-              <span>{item.status}</span>
-              <span>Updated {when(item.updatedAt)}</span>
-            </span>
-          </div>
-        </header>
-        {page.state === 'failed' && page.refusal && (
-          <RefusalLine refusal={page.refusal}>
-            <p>The page shows the item as last read.</p>
-          </RefusalLine>
-        )}
-        {page.changed && page.changed.length > 0 && !(page.write?.state === 'conflict') && (
-          <div className="work-notice" role="status">
-            <p>Changed elsewhere since you opened it: {page.changed.join(', ')}.</p>
-            <button type="button" onClick={() => dismissChanged(itemId)}>
-              Dismiss
-            </button>
-          </div>
-        )}
-        {page.write && <WriteNotice itemId={itemId} write={page.write} onSettled={() => setForm('none')} />}
-        <div className="work-actions work-item-actions">
-          <button type="button" aria-pressed={form === 'edit'} onClick={() => setForm(form === 'edit' ? 'none' : 'edit')}>
-            Edit the brief
-          </button>
-          <button
-            type="button"
-            aria-pressed={form === 'update'}
-            onClick={() => setForm(form === 'update' ? 'none' : 'update')}
-          >
-            Add an update
+    <article className="work-item-workspace">
+      <header className="work-item-heading">
+        <Link to={parentLink} aria-label="Back" className="work-back">
+          <span className="work-flip">
+            <Chevron open={false} />
+          </span>
+        </Link>
+        <div className="work-item-title">
+          {item.parentId && <Link to={parentLink}>{parentSummary ?? 'Parent item'}</Link>}
+          <h1>{item.summary}</h1>
+          <span className="work-node-meta">
+            <span>{levelLabel(item.workLevel)}</span>
+            <span>{item.status}</span>
+            <span>Updated {when(item.updatedAt)}</span>
+          </span>
+        </div>
+      </header>
+      {page.state === 'failed' && page.refusal && (
+        <RefusalLine refusal={page.refusal}>
+          <p>The page shows the item as last read.</p>
+        </RefusalLine>
+      )}
+      {page.changed && page.changed.length > 0 && !(page.write?.state === 'conflict') && (
+        <div className="work-notice" role="status">
+          <p>Changed elsewhere since you opened it: {page.changed.join(', ')}.</p>
+          <button type="button" onClick={() => dismissChanged(itemId)}>
+            Dismiss
           </button>
         </div>
-        {form === 'edit' && <EditBrief key={item.id} item={item} onDone={() => setForm('none')} />}
-        {form === 'update' && <AddUpdate key={item.id} item={item} onDone={() => setForm('none')} />}
-        <div className="work-dashboard">
-          <div className="work-workspace-content">
-            <section>
-              <h2>Brief</h2>
-              <p className="work-prose">{item.intent || 'Not recorded'}</p>
-            </section>
-            <section>
-              <h2>{item.workLevel === 'outcome' ? 'Features' : 'Child work'}</h2>
-              {item.children.length === 0 ? (
-                <p className="work-quiet">No child work.</p>
-              ) : (
-                <ul className="work-list">
-                  {item.children.map((c) => (
-                    <li key={c.id}>
-                      <Link to={`/work/${encodeURIComponent(c.id)}`}>{c.summary}</Link>{' '}
-                      <span className="work-node-status">{c.status}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-            <Artifacts itemId={item.id} />
-            <section>
-              <h2>Updates</h2>
-              {item.updates.length === 0 ? (
-                <p className="work-quiet">No updates yet.</p>
-              ) : (
-                <ol className="work-list" aria-label="Updates">
-                  {item.updates.map((u) => (
-                    <li key={`${u.sessionId}:${u.requestId}`}>
-                      <p className="work-prose">{u.note}</p>
-                      <span className="work-node-meta">
-                        <span>{when(u.createdAt)}</span>
-                        {u.oldStatus !== u.status && (
-                          <span>
-                            {u.oldStatus} → {u.status}
-                          </span>
-                        )}
-                      </span>
-                    </li>
-                  ))}
-                </ol>
-              )}
-            </section>
-          </div>
-          <aside className="work-brief" aria-label="Details">
-            <h2>Why this matters</h2>
-            <p>{item.rationale || 'Not recorded'}</p>
-            <h2>Done when</h2>
-            {item.acceptanceCriteria.length > 0 ? (
-              <ul>
-                {item.acceptanceCriteria.map((c, i) => (
-                  <li key={i}>{c}</li>
+      )}
+      {page.write && <WriteNotice itemId={itemId} write={page.write} onSettled={() => setForm('none')} />}
+      <div className="work-actions work-item-actions">
+        <button type="button" aria-pressed={form === 'edit'} onClick={() => setForm(form === 'edit' ? 'none' : 'edit')}>
+          Edit the brief
+        </button>
+        <button
+          type="button"
+          aria-pressed={form === 'update'}
+          onClick={() => setForm(form === 'update' ? 'none' : 'update')}
+        >
+          Add an update
+        </button>
+      </div>
+      {form === 'edit' && <EditBrief key={item.id} item={item} onDone={() => setForm('none')} />}
+      {form === 'update' && <AddUpdate key={item.id} item={item} onDone={() => setForm('none')} />}
+      <div className="work-dashboard">
+        <div className="work-workspace-content">
+          <section>
+            <h2>Brief</h2>
+            <p className="work-prose">{item.intent || 'Not recorded'}</p>
+          </section>
+          <section>
+            <h2>{item.workLevel === 'outcome' ? 'Features' : 'Child work'}</h2>
+            {item.children.length === 0 ? (
+              <p className="work-quiet">No child work.</p>
+            ) : (
+              <ul className="work-list">
+                {item.children.map((c) => (
+                  <li key={c.id}>
+                    <Link to={`/work/${encodeURIComponent(c.id)}`}>{c.summary}</Link>{' '}
+                    <span className="work-node-status">{c.status}</span>
+                  </li>
                 ))}
               </ul>
-            ) : (
-              <p>Not recorded</p>
             )}
-            <h2>Identity</h2>
-            <dl>
-              <dt>Item</dt>
-              <dd>{item.id}</dd>
-              <dt>Revision</dt>
-              <dd>{item.revision.slice(0, 12)}</dd>
-            </dl>
-          </aside>
+          </section>
+          <Artifacts itemId={item.id} />
+          <section>
+            <h2>Updates</h2>
+            {item.updates.length === 0 ? (
+              <p className="work-quiet">No updates yet.</p>
+            ) : (
+              <ol className="work-list" aria-label="Updates">
+                {item.updates.map((u) => (
+                  <li key={`${u.sessionId}:${u.requestId}`}>
+                    <p className="work-prose">{u.note}</p>
+                    <span className="work-node-meta">
+                      <span>{when(u.createdAt)}</span>
+                      {u.oldStatus !== u.status && (
+                        <span>
+                          {u.oldStatus} → {u.status}
+                        </span>
+                      )}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </section>
         </div>
-      </article>
-    </main>
+        <aside className="work-brief" aria-label="Details">
+          <h2>Why this matters</h2>
+          <p>{item.rationale || 'Not recorded'}</p>
+          <h2>Done when</h2>
+          {item.acceptanceCriteria.length > 0 ? (
+            <ul>
+              {item.acceptanceCriteria.map((c, i) => (
+                <li key={i}>{c}</li>
+              ))}
+            </ul>
+          ) : (
+            <p>Not recorded</p>
+          )}
+          <h2>Identity</h2>
+          <dl>
+            <dt>Item</dt>
+            <dd>{item.id}</dd>
+            <dt>Revision</dt>
+            <dd>{item.revision.slice(0, 12)}</dd>
+          </dl>
+        </aside>
+      </div>
+    </article>
+  );
+}
+
+export function WorkItem() {
+  return (
+    <Masthead>
+      <main className="workspace-page">
+        <ItemPage />
+      </main>
+    </Masthead>
   );
 }

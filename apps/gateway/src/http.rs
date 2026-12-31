@@ -16,6 +16,7 @@
 //! | `GET /api/installation` | `installation.state` |
 //! | `GET /api/accounts` | `accounts.list` |
 //! | `GET /api/manifests` | `manifests.list` |
+//! | `GET`, `POST /api/accounts/add-key`, `GET /api/accounts/key-tries`, `POST /api/accounts/key-tries/seen` | Adding an API key, and the record of tries ([`crate::add_key`]) |
 //! | `POST /api/messages` `{id, session, text}` | The owner's message, sent as a turn or a steer when the session can take it ([`crate::deliver`]); the same `id` again changes nothing |
 //! | `GET /api/messages?session=ID` | The messages not finished, and the holds |
 //! | `POST /api/messages/ID/take-back` | Takes back a message certainly not handed over (not one kept as `unsettled`) |
@@ -55,6 +56,9 @@
 //! kernel), `outbox` events (`{"message": …}` or `{"hold": {session,
 //! hold}}`: a change to the owner's messages or holds, with no `id`; a
 //! device lists them on connecting and keeps each message's highest `rev`),
+//! `accounts` events (`{}`, with no `id`, on a stream of every session's
+//! events: another device added an API key, or may have; a device reads
+//! `GET /api/accounts/key-tries` then, and on connecting),
 //! and ends after a `refused` event (the kernel's read refusal) or a
 //! `login` event (this device's login ended). A reconnecting browser sends
 //! `Last-Event-ID`, which takes the place of `after`.
@@ -88,6 +92,7 @@ use serde_json::json;
 use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 
+use crate::add_key::{self, AddKeys};
 use crate::client_files::{ClientFiles, security_headers};
 use crate::deliver::{Deliverer, Update, reserved_command_id};
 use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, code_str};
@@ -141,6 +146,8 @@ pub struct App {
     pub needs_you: Arc<NeedsYou>,
     /// The owner's dismissals of finished Needs-you items.
     pub dismissals: Arc<DismissStore>,
+    /// Adding an API key: its record and its notices.
+    pub add_keys: AddKeys,
     throttle: Mutex<HashMap<Option<IpAddr>, Throttle>>,
     sign_in: Semaphore,
 }
@@ -184,6 +191,7 @@ impl App {
             copying: tokio::sync::Mutex::new(()),
             needs_you: Arc::new(NeedsYou::new()),
             dismissals: Arc::new(DismissStore::memory()),
+            add_keys: AddKeys::default(),
             throttle: Mutex::new(HashMap::new()),
             sign_in: Semaphore::new(1),
         }
@@ -212,6 +220,12 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/sessions/{session}/turns", get(session_turns))
         .route("/api/installation", get(installation_state))
         .route("/api/accounts", get(accounts_list))
+        .route(
+            "/api/accounts/add-key",
+            get(add_key::form).post(add_key::add),
+        )
+        .route("/api/accounts/key-tries", get(add_key::tries))
+        .route("/api/accounts/key-tries/seen", post(add_key::seen))
         .route("/api/manifests", get(manifests_list))
         .route("/api/messages", get(messages_list).post(message_post))
         .route("/api/messages/{id}/take-back", post(message_take_back))
@@ -286,7 +300,7 @@ fn no_store(r: &mut Response) {
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
 }
 
-fn json_response(status: StatusCode, body: serde_json::Value) -> Response {
+pub(crate) fn json_response(status: StatusCode, body: serde_json::Value) -> Response {
     let mut r = (status, axum::Json(body)).into_response();
     no_store(&mut r);
     r
@@ -345,15 +359,19 @@ pub(crate) fn same_origin(headers: &HeaderMap, uri: &Uri) -> Result<(), Response
     }
 }
 
+/// Whether the request says that its body is JSON.
+pub(crate) fn is_json(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(';').next().map(str::trim) == Some("application/json"))
+}
+
 pub(crate) fn json_body<T: for<'de> Deserialize<'de>>(
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Option<T> {
-    let is_json = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.split(';').next().map(str::trim) == Some("application/json"));
-    if !is_json || body.len() > MAX_BODY {
+    if !is_json(headers) || body.len() > MAX_BODY {
         return None;
     }
     serde_json::from_slice(body).ok()
@@ -1079,6 +1097,9 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
     let mut live = app.kernel.live();
     let mut status = app.kernel.status();
     let mut outbox = app.deliverer.as_ref().map(Deliverer::updates);
+    // Only the stream of every session's events, which each device has one
+    // of, says that another device added an account.
+    let mut keys = filter.is_none().then(|| app.add_keys.told());
     let status_event = |s: &crate::kernel::Status| {
         SseEvent::default()
             .event("status")
@@ -1194,6 +1215,11 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
                         },
                         _ = live.recv() => {}
                         _ = status.changed() => {}
+                        by = keys_recv(&mut keys) => {
+                            if by != Some(login.id) && !send(&tx, accounts_event()).await {
+                                return;
+                            }
+                        }
                         u = outbox_recv(&mut outbox) => {
                             if !relay_update(&tx, filter.as_ref(), &mut outbox, u).await {
                                 return;
@@ -1232,6 +1258,11 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
                         return;
                     }
                 }
+                by = keys_recv(&mut keys) => {
+                    if by != Some(login.id) && !send(&tx, accounts_event()).await {
+                        return;
+                    }
+                }
                 u = outbox_recv(&mut outbox) => {
                     if !relay_update(&tx, filter.as_ref(), &mut outbox, u).await {
                         return;
@@ -1260,6 +1291,24 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
             }
         }
     }
+}
+
+/// The login whose device next adds an account; `None` when this stream fell
+/// behind and missed whose. Never, without a receiver.
+async fn keys_recv(rx: &mut Option<broadcast::Receiver<i64>>) -> Option<i64> {
+    match rx {
+        Some(r) => match r.recv().await {
+            Ok(login) => Some(login),
+            Err(broadcast::error::RecvError::Lagged(_)) => None,
+            // The gateway is stopping.
+            Err(broadcast::error::RecvError::Closed) => std::future::pending().await,
+        },
+        None => std::future::pending().await,
+    }
+}
+
+fn accounts_event() -> SseEvent {
+    SseEvent::default().event("accounts").data("{}")
 }
 
 /// The next change to the owner's messages or holds; never, without a

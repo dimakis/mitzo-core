@@ -207,6 +207,8 @@ pub struct Request {
 pub fn title(kind: &str) -> String {
     match kind {
         "approval_waiting" => "Approval waiting".into(),
+        "api_key_added" => "API key added".into(),
+        "api_key_may_be_added" => "API key may have been added".into(),
         other => {
             let words = other.replace('_', " ");
             let mut c = words.chars();
@@ -231,7 +233,7 @@ pub fn collapse_id(key: &str) -> String {
 /// What one job sends to one device.
 pub fn requests(job: &Job, device: &str) -> Vec<Request> {
     match job {
-        Job::Notify(n) => {
+        Job::Notify(n) | Job::NotifyOthers(n, _) => {
             let mut aps = json!({
                 "alert": {"title": title(&n.kind), "body": n.chat},
                 "sound": "default",
@@ -542,6 +544,8 @@ async fn exchange(
 pub enum Job {
     /// [`Push::notify`].
     Notify(Notice),
+    /// [`Push::notify_others`].
+    NotifyOthers(Notice, i64),
     /// [`Push::withdraw`].
     Withdraw(String, Option<u32>),
     /// [`Push::badge`].
@@ -630,10 +634,10 @@ impl Deliverer {
         }
     }
 
-    /// Sends `job` to every device with push.
+    /// Sends `job` to every device with push, less the one it leaves out.
     pub async fn deliver(&mut self, job: &Job) -> Delivered {
         let mut done = Delivered::default();
-        let devices = match self.devices.push_devices().await {
+        let mut devices = match self.devices.push_devices().await {
             Ok(d) => d,
             Err(e) => {
                 self.report("store_unavailable", e.to_string());
@@ -641,6 +645,9 @@ impl Deliverer {
                 return done;
             }
         };
+        if let Job::NotifyOthers(_, login) = job {
+            devices.retain(|d| d.login_id != *login);
+        }
         done.devices = devices.len();
         for device in devices {
             for req in requests(job, &device.token) {
@@ -758,6 +765,9 @@ impl ApnsPush {
 impl Push for ApnsPush {
     fn notify(&self, notice: Notice) {
         self.enqueue(Job::Notify(notice));
+    }
+    fn notify_others(&self, notice: Notice, login: i64) {
+        self.enqueue(Job::NotifyOthers(notice, login));
     }
     fn withdraw(&self, key: &str, badge: Option<u32>) {
         self.enqueue(Job::Withdraw(key.to_owned(), badge));

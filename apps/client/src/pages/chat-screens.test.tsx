@@ -211,7 +211,7 @@ describe('the chat list', () => {
       wireView('5', { name: 'Older chat', name_source: 'first_input', last_input_at: 1_000 }),
     ];
     listCursor = 'c1.50.0';
-    await open('/');
+    await open('/chats');
     const needs = await screen.findByRole('region', { name: 'Needs you' });
     expect(within(needs).getByRole('link', { name: 'Open List the files' })).toHaveTextContent(
       'Waiting for you',
@@ -246,7 +246,7 @@ describe('the chat list', () => {
   it('a new chat is named by the gateway once its first input arrives', async () => {
     views = [];
     listCursor = 'c1.50.0';
-    await open('/');
+    await open('/chats');
     expect(await screen.findByText('No open chats.')).toBeInTheDocument();
     views = [
       wireView('8', { name: 'Plan the release', name_source: 'first_input', last_input_at: 9 }),
