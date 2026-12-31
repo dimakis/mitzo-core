@@ -1,27 +1,22 @@
 // A room's composer: the chat's, with recipients. Who a message goes to is
 // picked, never read from its text, so the line over the field always says
-// who will get a turn (docs/rooms.md section 3.2). Its Stop is "Stop
+// who will get it (docs/rooms.md section 3.2). Its Stop is "Stop
 // talking": it cancels the members' current turns and nothing else
 // (decision 11).
 
-import { useState, type MouseEvent, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useChat } from '../../data/chat/store';
-import { budgetLine } from '../../data/rooms/describe';
-import { presentMembers, type Room } from '../../data/rooms/room';
+import { roomLine } from '../../data/rooms/describe';
+import type { Room } from '../../data/rooms/room';
 import { EMPTY_DRAFT, roomKey, useRooms, type Draft } from '../../data/rooms/store';
 import { ActionOutcome } from '../chat/ActionOutcome';
 import { ComposerFrame } from '../chat/ComposerFrame';
 import { Icon } from '../chat/Icon';
+import { HoldActions } from './Hold';
+import { memberColor, type Present } from './members';
 
 /** A mention being typed at the end of the text: it opens the picker, and is replaced by the pick. */
 const TYPING = /(^|\s)@([\w-]*)$/;
-
-/**
- * Keeps the focus where it is when a button is pressed. On a phone, taking it
- * from the field closes the keyboard and brings the tab bar back (nav.css),
- * which moves the button from under the finger before the tap is done.
- */
-const keepFocus = (e: MouseEvent) => e.preventDefault();
 
 /**
  * A message with picked recipients. Whose draft it is, who can be picked and
@@ -29,19 +24,22 @@ const keepFocus = (e: MouseEvent) => e.preventDefault();
  */
 export function MessageComposer({
   draftKey,
-  handles,
+  members,
   closed,
   summary,
-  running,
+  warning = false,
+  actions,
   notes,
   onSend,
   children,
 }: {
   draftKey: string;
-  handles: string[];
+  members: Present[];
   closed: boolean;
   summary: string;
-  running: boolean;
+  warning?: boolean;
+  /** Buttons at the end of the status line. */
+  actions?: ReactNode;
   notes?: ReactNode;
   onSend: (draft: Draft) => void;
   children?: ReactNode;
@@ -51,7 +49,9 @@ export function MessageComposer({
   const [picking, setPicking] = useState(false);
 
   const typed = TYPING.exec(draft.text)?.[2];
-  const offered = handles.filter((h) => h.startsWith(typed ?? ''));
+  const handles = members.map((m) => m.handle);
+  const offered = members.filter((m) => m.handle.startsWith(typed ?? ''));
+  const working = members.filter((m) => m.status.state === 'working');
   const to = draft.mentions.filter((h) => handles.includes(h));
   const pick = (mentions: string[]) => {
     setDraft(draftKey, { mentions, text: draft.text.replace(TYPING, '$1') });
@@ -67,37 +67,27 @@ export function MessageComposer({
     onSend({ ...draft, mentions: to });
   };
 
+  const others = to.length > 0 && working.some((m) => !to.includes(m.handle));
+  const goesTo =
+    to.length > 0 ? `To ${to.map((h) => `@${h}`).join(', ')}${others ? ' · others continue' : ''}` : 'No mention';
   return (
     <ComposerFrame
       summary={summary}
-      warning={false}
-      running={running}
-      notes={
+      warning={warning}
+      running={working.length > 0 && !warning}
+      aside={
         <>
-          {notes}
-          {/* Above the picker: when it wraps, the names under a finger stay where they are. */}
-          <p className="room-recipients" role="status">
-            {to.length > 0 ? `To ${to.map((h) => `@${h}`).join(', ')}` : 'To no one: it is posted, and starts no agent'}
-          </p>
-          {(picking || typed !== undefined) && (
-            <div className="room-picker" role="group" aria-label="Who gets this message" onMouseDown={keepFocus}>
-              {offered.map((h) => (
-                <button key={h} type="button" aria-pressed={to.includes(h)} onClick={() => toggle(h)}>
-                  @{h}
-                </button>
-              ))}
-              {!typed && handles.length > 1 && (
-                <button type="button" onClick={() => pick(handles)}>
-                  Everyone
-                </button>
-              )}
-              {offered.length === 0 && <span>No member has that name</span>}
-            </div>
+          {(to.length > 0 || !warning || !actions) && (
+            <span className="room-recipients" role="status" title={goesTo}>
+              {goesTo}
+            </span>
           )}
+          {actions}
         </>
       }
+      notes={notes}
       label="Message the room"
-      placeholder={closed ? 'This room is closed' : 'Message…'}
+      placeholder={closed ? 'This room is closed' : 'Message… @ to choose agents'}
       text={draft.text}
       onText={(text) => setDraft(draftKey, { text })}
       onSubmit={submit}
@@ -108,12 +98,50 @@ export function MessageComposer({
           className="chat-input-btn"
           aria-label="Choose who gets this message"
           aria-expanded={picking}
-          onMouseDown={keepFocus}
           disabled={closed}
           onClick={() => setPicking(!picking)}
         >
-          <Icon name="mention" />
+          <span className="room-at" aria-hidden="true">
+            @
+          </span>
+          <span className="room-at-dots" aria-hidden="true">
+            {members
+              .filter((m) => to.includes(m.handle))
+              .slice(0, 4)
+              .map((m) => (
+                <i key={m.handle} style={memberColor(m)} />
+              ))}
+          </span>
         </button>
+      }
+      picker={
+        (picking || typed !== undefined) && (
+          <div className="room-picker" role="group" aria-label="Who gets this message">
+            {!typed && members.length > 1 && (
+              <button
+                type="button"
+                aria-pressed={to.length === handles.length}
+                onClick={() => pick(to.length === handles.length ? [] : handles)}
+              >
+                All
+              </button>
+            )}
+            {offered.map((m) => (
+              <button
+                key={m.handle}
+                type="button"
+                aria-label={`@${m.handle}`}
+                aria-pressed={to.includes(m.handle)}
+                style={memberColor(m)}
+                onClick={() => toggle(m.handle)}
+              >
+                <i className="room-dot" aria-hidden="true" />@{m.handle}
+                <small>{m.status.label}</small>
+              </button>
+            ))}
+            {offered.length === 0 && <span>No member has that name</span>}
+          </div>
+        )
       }
     >
       {children}
@@ -121,8 +149,8 @@ export function MessageComposer({
         type="button"
         className="chat-input-btn chat-input-btn--send"
         aria-label="Send message"
+        title={to.length > 0 ? `Send ${goesTo.toLowerCase()}` : 'Send · no mention'}
         disabled={!canSend}
-        onMouseDown={keepFocus}
         onClick={submit}
       >
         <Icon name="sendPrompt" />
@@ -131,35 +159,35 @@ export function MessageComposer({
   );
 }
 
-export function RoomComposer({ id, room }: { id: string; room: Room }) {
+export function RoomComposer({ id, room, members }: { id: string; room: Room; members: Present[] }) {
   const post = useRooms((s) => s.post);
   const stopTalking = useRooms((s) => s.stopTalking);
-  const members = presentMembers(room);
-  const working = useChat(
-    (s) =>
-      members.filter((m) => {
-        const turn = s.sessions[m.session]?.view.turn;
-        return turn !== undefined && turn.state !== 'ended';
-      }).length,
+  // A turn that waits for an approval is one to cancel too.
+  const inTurn = useChat((s) =>
+    members.some((m) => {
+      const turn = s.sessions[m.session]?.view.turn;
+      return turn !== undefined && turn.state !== 'ended';
+    }),
   );
+  const line = roomLine(room, members);
   return (
     <MessageComposer
       draftKey={id}
-      handles={members.map((m) => m.handle)}
+      members={members}
       closed={room.closed}
-      summary={[budgetLine(room), working > 0 && `${working} working`].filter(Boolean).join(' · ')}
-      running={working > 0}
+      summary={line.text}
+      warning={line.warning}
+      actions={room.hold && <HoldActions id={id} room={room} />}
       notes={members.map((m) => (
         <ActionOutcome key={m.handle} actionKey={roomKey.cancel(m.session)} className="composer-status" />
       ))}
       onSend={(draft) => void post(id, draft)}
     >
-      {working > 0 && (
+      {inTurn && (
         <button
           type="button"
           className="room-stop-talking"
           title="Cancels the agents’ current turns, and nothing else"
-          onMouseDown={keepFocus}
           onClick={() => void stopTalking(id)}
         >
           <Icon name="stop" size={16} />

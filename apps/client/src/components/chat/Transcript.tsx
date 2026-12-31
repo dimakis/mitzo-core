@@ -20,7 +20,6 @@ import { EarlierMessages, readEarlierNear } from './EarlierMessages';
 import { Icon } from './Icon';
 import { AssistantBubble, UserBubble } from './MessageBubble';
 import { OutboxRows, useUnsentCount } from './Outbox';
-import { StatusLine } from './StatusLine';
 import { asText } from './toolText';
 
 type Item<K extends TranscriptItem['kind']> = Extract<TranscriptItem, { kind: K }>;
@@ -96,6 +95,14 @@ function SteerRow({ session, item }: { session: string; item: Item<'steer'> }) {
   );
 }
 
+function StatusLine({ text, error }: { text: string; error?: boolean }) {
+  return (
+    <div className={`chat-status-message${error ? ' chat-status-message--error' : ''}`} role="note">
+      <Icon name={error ? 'error' : 'clock'} size={16} />
+      <span>{text}</span>
+    </div>
+  );
+}
 
 function ContentRow({ item }: { item: Item<'content'> }) {
   switch (item.contentKind) {

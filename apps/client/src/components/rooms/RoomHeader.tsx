@@ -6,24 +6,14 @@
 import { useCallback, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useChat } from '../../data/chat/store';
-import { pinLabel, pullRequestText } from '../../data/rooms/describe';
-import { currentPins, presentMembers, stageOf, type Pin, type Room } from '../../data/rooms/room';
+import { pullRequestText } from '../../data/rooms/describe';
+import { presentMembers, type Room } from '../../data/rooms/room';
 import { roomKey, useRooms } from '../../data/rooms/store';
 import { ActionOutcome } from '../chat/ActionOutcome';
 import { Icon } from '../chat/Icon';
 import { useDismiss } from '../chat/useDismiss';
-import { MemberChip } from './members';
-
-function PinLine({ room, pin }: { room: Room; pin: Pin }) {
-  const reviewers = [...pin.latest.keys()].map((r) => `@${r}`);
-  return (
-    <p className="room-line">
-      <Icon name="pin" size={16} />
-      {pinLabel(pin.entry)} · {stageOf(room, pin)}
-      {reviewers.length > 0 && ` · reviewed by ${reviewers.join(', ')}`}
-    </p>
-  );
-}
+import { MemberChip, type Present } from './members';
+import { PinsLine } from './Pins';
 
 function StopPanel({ id, room, close }: { id: string; room: Room; close: () => void }) {
   const stop = useRooms((s) => s.stop);
@@ -37,7 +27,7 @@ function StopPanel({ id, room, close }: { id: string; room: Room; close: () => v
         Ends what an agent is doing and every process it started, drops what was on its way to it, and
         holds the room until you continue.
       </p>
-      <button type="button" className="room-tap--danger" onClick={() => run()}>
+      <button type="button" data-tone="danger" onClick={() => run()}>
         Stop the room
       </button>
       {presentMembers(room).map((m) => (
@@ -49,7 +39,7 @@ function StopPanel({ id, room, close }: { id: string; room: Room; close: () => v
   );
 }
 
-export function RoomHeader({ id, room }: { id: string; room: Room }) {
+export function RoomHeader({ id, room, members }: { id: string; room: Room; members: Present[] }) {
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -57,8 +47,6 @@ export function RoomHeader({ id, room }: { id: string; room: Room }) {
   const close = useCallback(() => setOpen(false), []);
   useDismiss(open, trigger, panel, close);
   const stopping = useChat((s) => s.actions[roomKey.stop(id)]?.state === 'sending');
-  const members = presentMembers(room);
-  const work = currentPins(room).filter((p) => p.entry.object.type !== 'pr').at(-1);
   const pullRequest = [...room.pullRequests.values()].at(-1);
   return (
     <header className="workspace-controls room-header">
@@ -85,17 +73,20 @@ export function RoomHeader({ id, room }: { id: string; room: Room }) {
             Stop
           </button>
         )}
+        <Link className="chat-top-action header-action" aria-label="New chat" to="/new">
+          <Icon name="edit" />
+        </Link>
       </div>
       <nav className="room-chips" aria-label="Members">
         {members.map((m) => (
           <MemberChip key={m.handle} member={m} />
         ))}
       </nav>
-      {work && <PinLine room={room} pin={work} />}
+      <PinsLine room={room} />
       {pullRequest && (
         <p className="room-line">
           <Icon name="pullRequest" size={16} />
-          {pullRequestText(pullRequest)}
+          <span>{pullRequestText(pullRequest)}</span>
         </p>
       )}
       {open && (

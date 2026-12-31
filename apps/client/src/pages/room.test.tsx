@@ -3,7 +3,7 @@
 // streams and a recorded room log played by the test. "Decision N" is the
 // owner's decision of that number in docs/rooms.md section 10.
 
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
@@ -156,7 +156,8 @@ describe('what a room shows', () => {
     expect(screen.getByRole('heading', { name: 'Kernel network design' })).toBeTruthy();
     for (const text of [
       'Plan the network slice.',
-      '@planner pinned Plan r2, which replaces Plan r1. Published by @planner (claude)',
+      '@planner pinned Plan r2',
+      'supersedes Plan r1',
       'The retry rule is missing.',
       '@builder was started',
       '@codereview joined',
@@ -164,17 +165,19 @@ describe('what a room shows', () => {
       expect(within(shown).getByText(text), text).toBeTruthy();
     }
     expect(within(shown).getAllByRole('group', { name: 'Message from @reviewer' })).toHaveLength(2);
-    expect(screen.getByText('3 of 12 agent turns')).toBeTruthy();
+    expect(screen.getByText('All idle · 3 of 12 agent turns')).toBeTruthy();
     // The room itself is only ever its stream.
     expect(read.filter((url) => url.includes('/api/rooms'))).toEqual([]);
   });
 
   it('a verdict on an older version is struck through and marked; the current one is not', async () => {
     await open(cycle('stop').entries);
-    const old = screen.getByText('@reviewer (gpt) asked for changes: Plan r1');
-    expect(old.tagName).toBe('S');
-    expect(old.parentElement?.textContent).toContain('Out of date');
-    expect(screen.getByText('@reviewer (gpt) approved: Plan r2').tagName).toBe('STRONG');
+    const row = (title: string) => screen.getByText(title).closest('[role="note"]') as HTMLElement;
+    expect(row('@reviewer on Plan r1').dataset.stale).toBe('true');
+    expect(row('@reviewer on Plan r1').textContent).toContain('changesstale · Plan r2 supersedes');
+    expect(row('@reviewer on Plan r2').dataset.stale).toBe('false');
+    expect(row('@reviewer on Plan r2').textContent).toContain('approve');
+    expect(row('@reviewer on Plan r2').textContent).toContain('publisher @planner (claude) · independent: not known');
   });
 
   it('a reconnecting client shows the same room from its cursor', async () => {
@@ -210,7 +213,7 @@ describe('what a room shows', () => {
     const r = after(entries);
     r.status('turn_ended', { handle: 'builder', how: 'no_post', turn: TURN_1 });
     await open([...entries, ...r.entries]);
-    const line = screen.getByText('@builder finished without posting').parentElement!;
+    const line = screen.getByText('@builder finished without posting').closest('[role="note"]') as HTMLElement;
     expect(within(line).getByRole('link', { name: 'Open its chat' }).getAttribute('href')).toBe(
       `/chats/${SESSIONS.builder}`,
     );
@@ -276,7 +279,7 @@ describe('writing to the room', () => {
   it('sends the members picked, never the names in the text', async () => {
     await open(cycle().entries);
     await userEvent.type(composer(), 'As @planner said, ship it');
-    expect(screen.getByText(/^To no one/)).toBeTruthy();
+    expect(screen.getByText('No mention')).toBeTruthy();
     await press('Send message');
     expect(room('posts')).toEqual([
       { id: expect.any(String), text: 'As @planner said, ship it', mentions: [] },
@@ -287,7 +290,7 @@ describe('writing to the room', () => {
     await open(cycle().entries);
     await userEvent.type(composer(), 'Look again @re');
     const picker = screen.getByRole('group', { name: 'Who gets this message' });
-    expect(within(picker).getAllByRole('button').map((b) => b.textContent)).toEqual(['@reviewer']);
+    expect(within(picker).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['@reviewer']);
     await press('@reviewer');
     expect(screen.getByText('To @reviewer')).toBeTruthy();
     await press('Choose who gets this message');
@@ -305,20 +308,30 @@ describe('writing to the room', () => {
     expect(composer()).toHaveProperty('value', '');
   });
 
-  it('picking a member leaves the field focused, and moves nothing under the finger', async () => {
+  it('picking a member leaves the field focused, and the picker open for the next', async () => {
     await open(cycle().entries);
     await userEvent.type(composer(), 'Look again ');
     await press('Choose who gets this message');
     expect(document.activeElement).toBe(composer());
-    const picker = screen.getByRole('group', { name: 'Who gets this message' });
     await press('@planner');
     expect(document.activeElement).toBe(composer());
-    // The line that grows with each name is before the picker, not between it and the field.
-    const line = screen.getByText('To @planner');
-    expect(line.compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // Still open, for the next one.
     await press('@builder');
     expect(screen.getByText('To @planner, @builder')).toBeTruthy();
+    await press('All');
+    expect(screen.getByText('To @planner, @reviewer, @builder, @codereview')).toBeTruthy();
+    await press('All');
+    expect(screen.getByText('No mention')).toBeTruthy();
+  });
+
+  it('says who works, where their last message is, and that they go on when others are mentioned', async () => {
+    views = members({ reviewer: running });
+    await open(cycle().entries);
+    expect(screen.getByText('@reviewer working · 3 of 12 agent turns')).toBeTruthy();
+    const posts = screen.getAllByRole('group', { name: 'Message from @reviewer' });
+    expect(posts.map((p) => p.textContent?.includes('Working…'))).toEqual([false, true]);
+    await userEvent.type(composer(), 'Look again @pla');
+    await press('@planner');
+    expect(screen.getByText('To @planner · others continue')).toBeTruthy();
   });
 
   it('a refused message says so, and goes back to the composer with its recipients', async () => {
@@ -388,9 +401,13 @@ describe('a held room', () => {
   it('decision 12: Drop is beside Continue, and asks first', async () => {
     const { entries, hold } = budgetUsed();
     await open(entries);
-    const held = within(screen.getByRole('region', { name: 'The room is held' }));
+    expect(screen.getByText('Turn budget used · 1 of 12')).toBeTruthy();
+    const held = within(screen.getByRole('group', { name: 'The room is held' }));
     expect(held.getAllByRole('button').map((b) => b.textContent)).toEqual(['Continue', 'Drop']);
+    await userEvent.click(composer());
     await press('Drop');
+    // The tap leaves the keyboard up, so nothing moves under the finger.
+    expect(document.activeElement).toBe(composer());
     expect(room('taps')).toEqual([]);
     expect(held.getByText('Drop the 1 waiting message?')).toBeTruthy();
     await press('Keep them');
@@ -405,8 +422,10 @@ describe('a held room', () => {
     await open(entries);
     const card = within(stopCard());
     expect(card.getByRole('heading').textContent).toBe('Start @builder on Plan r2?');
-    expect(stopCard().textContent).toContain('@reviewer (gpt) approved. Independent: not known.');
-    expect(stopCard().textContent).toContain('Published by @planner (claude)');
+    expect(stopCard().textContent).toContain('approved by @reviewer (gpt) · independent: not known');
+    expect(stopCard().textContent).toContain('CitedPlan r2 · current, not superseded');
+    expect(stopCard().textContent).toContain('Published by@planner (claude)');
+    expect(screen.getByText('Held · answer the stop')).toBeTruthy();
     expect(card.getAllByRole('button').map((b) => b.textContent)).toEqual(['Go', 'Not yet', 'Drop']);
     await userEvent.click(card.getByRole('button', { name: 'Go' }));
     expect(room('taps')).toEqual([{ id: expect.any(String), hold: entries.at(-1)?.seq, tap: 'go' }]);
@@ -414,7 +433,7 @@ describe('a held room', () => {
     expect(card.getByRole('button', { name: 'Go' })).toBeTruthy();
     await log(cycle('go').entries.slice(entries.length));
     expect(card.queryByRole('button')).toBeNull();
-    expect(stopCard().textContent).toContain('You answered: Go');
+    expect(stopCard().textContent).toContain('Go · you started @builder');
   });
 
   it('decision 13: the owner’s mention goes through while a stop is open, which stays open and says started', async () => {
@@ -436,8 +455,8 @@ describe('a held room', () => {
   });
 
   it.each([
-    ['agent', 'Agent mode', 'It asks you before it opens a pull request. Only you merge.'],
-    ['auto', 'Auto mode', 'In Auto it opens pull requests without asking you. Only you merge.'],
+    ['agent', 'Agent · not started in this room', 'It asks you before it opens a pull request. Only you merge.'],
+    ['auto', 'Auto · not started in this room', 'In Auto it opens pull requests without asking you. Only you merge.'],
   ])('decision 17: in %s, says who opens pull requests', async (mode, name, told) => {
     views = members({ builder: { mode } });
     await open(cycle('stop').entries);
@@ -460,6 +479,44 @@ it('decision 16: a pull request has a line in the header and an entry for each c
   const shown = within(screen.getByRole('log'));
   expect(shown.getByText('PR 31 · changes requested')).toBeTruthy();
   expect(shown.getByText('PR 31 · merged')).toBeTruthy();
+  // And its card, with the state now.
+  const card = shown.getByRole('region', { name: 'Pull request 31' });
+  expect(card.textContent).toContain('Add the retry rule');
+  expect(card.textContent).toContain('merged');
+  expect(card.textContent).not.toContain('changes requested');
+});
+
+it('the pins line opens every version, with what was said of each', async () => {
+  await open(cycle().entries);
+  await press('Pins · Plan r2 approved · Retry rule · 1a2b3c4 approved');
+  const sheet = within(screen.getByRole('dialog', { name: 'Pins and verdicts' }));
+  expect(sheet.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['Plan', 'Code', 'Pull request']);
+  const old = sheet.getByText('Plan r1').closest('[data-stale]') as HTMLElement;
+  expect(old.dataset.stale).toBe('true');
+  expect(old.textContent).toContain('stale · Plan r2 supersedes');
+  expect(old.textContent).toContain('@reviewer (gpt) changes');
+  expect(sheet.getByText('Plan r2 · current')).toBeTruthy();
+  await userEvent.click(sheet.getByRole('button', { name: 'Done' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('stays at the end when a card opens in it later, and not for a reader who has gone up', async () => {
+  views = members({ builder: { awaiting_approval: true, ...running } });
+  await open(cycle('go').entries);
+  const shown = screen.getByRole('log', { name: 'Room' });
+  Object.defineProperty(shown, 'scrollHeight', { configurable: true, value: 900 });
+  const own = `/api/events?after=start&session=${SESSIONS.builder}`;
+  await vi.waitFor(() => source(own));
+  await kernel(own, ...waitingSession(script(SESSIONS.builder)));
+  expect(within(shown).getByRole('button', { name: 'Approve' })).toBeTruthy();
+  expect(shown.scrollTop).toBe(900);
+
+  shown.scrollTop = 100;
+  fireEvent.scroll(shown);
+  const r = after(cycle('go').entries);
+  r.say('builder', 'Built.');
+  await log(r.entries);
+  expect(shown.scrollTop).toBe(100);
 });
 
 it('a message that points at another shows it, and goes to it', async () => {

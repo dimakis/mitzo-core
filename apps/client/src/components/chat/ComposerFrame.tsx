@@ -2,7 +2,7 @@
 // field that grows with its text, and the row of buttons under it. What the
 // buttons do is the caller's.
 
-import { useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 
 /** Enter sends on a device with a keyboard; on a phone it is a new line. */
 function enterSends(): boolean {
@@ -16,6 +16,7 @@ export function ComposerFrame({
   summary,
   warning,
   running,
+  aside,
   notes,
   label,
   placeholder,
@@ -24,12 +25,15 @@ export function ComposerFrame({
   onSubmit,
   disabled,
   tools,
+  picker,
   children,
 }: {
   /** The state in the status rail. */
   summary: string;
   warning: boolean;
   running: boolean;
+  /** At the end of the status rail. */
+  aside?: ReactNode;
   /** Lines between the rail and the field. */
   notes?: ReactNode;
   label: string;
@@ -41,6 +45,8 @@ export function ComposerFrame({
   disabled?: boolean;
   /** Controls at the start of the button row. */
   tools?: ReactNode;
+  /** A row under the buttons. */
+  picker?: ReactNode;
   /** The buttons at its end. */
   children: ReactNode;
 }) {
@@ -60,8 +66,15 @@ export function ComposerFrame({
     }
   };
 
+  // The field keeps the focus when a button here is pressed. On a phone, losing
+  // it closes the keyboard and brings the tab bar back (nav.css), which moves
+  // the button from under the finger before the tap is done.
+  const keepFocus = (e: MouseEvent) => {
+    if (e.target !== field.current) e.preventDefault();
+  };
+
   return (
-    <div className="chat-input chat-input--compact">
+    <div className="chat-input chat-input--compact" onMouseDown={keepFocus}>
       <div
         className="composer-status"
         role="region"
@@ -80,6 +93,7 @@ export function ComposerFrame({
         <span className="composer-status-summary" role="status">
           {summary}
         </span>
+        {aside}
       </div>
       {notes}
       <div className="chat-input-row">
@@ -98,6 +112,7 @@ export function ComposerFrame({
           {tools}
           <div className="composer-actions">{children}</div>
         </div>
+        {picker}
       </div>
     </div>
   );

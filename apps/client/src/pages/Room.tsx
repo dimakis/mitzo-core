@@ -5,17 +5,36 @@
 
 import { useEffect, useMemo } from 'react';
 import { useParams } from 'react-router-dom';
-import { HoldLine } from '../components/rooms/Hold';
-import { MemberNeeds } from '../components/rooms/members';
+import { MemberNeeds, usePresent } from '../components/rooms/members';
 import { RoomComposer } from '../components/rooms/RoomComposer';
 import { RoomHeader } from '../components/rooms/RoomHeader';
 import { RoomLog } from '../components/rooms/RoomLog';
 import { streamText } from '../data/chat/describe';
-import { presentMembers } from '../data/rooms/room';
-import { useRooms } from '../data/rooms/store';
+import type { Room as RoomState } from '../data/rooms/room';
+import { useRooms, type PendingPost } from '../data/rooms/store';
 import '../styles/chat-shared.css';
 import '../styles/chat.css';
 import '../styles/room.css';
+
+function OpenRoom({ id, room, pending, stopped }: { id: string; room: RoomState; pending: PendingPost[]; stopped: string | null }) {
+  const members = usePresent(room);
+  return (
+    <>
+      <RoomHeader id={id} room={room} members={members} />
+      {stopped && (
+        <p className="chat-status-message" role="status">
+          {stopped}
+        </p>
+      )}
+      <RoomLog key={id} id={id} room={room} entries={room.entries} pending={pending} members={members}>
+        {members.map((m) => (
+          <MemberNeeds key={m.handle} member={m} />
+        ))}
+      </RoomLog>
+      <RoomComposer id={id} room={room} members={members} />
+    </>
+  );
+}
 
 export function Room() {
   const { room: id = '' } = useParams();
@@ -28,21 +47,7 @@ export function Room() {
   return (
     <div className="chat-page workspace-chat room-page">
       {open && open.room.entries.length > 0 ? (
-        <>
-          <RoomHeader id={id} room={open.room} />
-          {stopped && (
-            <p className="chat-status-message" role="status">
-              {stopped}
-            </p>
-          )}
-          <RoomLog key={id} id={id} room={open.room} entries={open.room.entries} pending={pending}>
-            {presentMembers(open.room).map((m) => (
-              <MemberNeeds key={m.handle} member={m} />
-            ))}
-          </RoomLog>
-          <HoldLine id={id} room={open.room} />
-          <RoomComposer id={id} room={open.room} />
-        </>
+        <OpenRoom id={id} room={open.room} pending={pending} stopped={stopped ?? null} />
       ) : (
         <p className="chat-empty" role="status">
           {stopped || 'Loading this room…'}

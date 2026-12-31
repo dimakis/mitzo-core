@@ -214,7 +214,7 @@ describe('other words', () => {
     expect(pins.map((p) => pinLabel(p.entry))).toEqual(['Plan r1', 'Plan r2', 'Retry rule · 1a2b3c4', 'PR 31']);
     expect(publishersText(pins[1])).toBe('Published by @planner (claude)');
     const verdict = room.entries.find((e) => e.kind === 'verdict') as EntryOf<'verdict'>;
-    expect(independenceText(verdict)).toBe('Independent: not known');
+    expect(independenceText(verdict)).toBe('not known');
     const same = { ...verdict, independent: { answer: 'no', reason: 'same_family' } as const };
     expect(independenceText(same)).toContain('same model family');
   });
