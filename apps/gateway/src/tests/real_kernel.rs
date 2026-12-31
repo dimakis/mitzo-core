@@ -228,6 +228,21 @@ async fn every_connection_closed_mid_turn(end_while_away: bool) {
     }
 }
 
+/// A log write slower than the suite's short deadline delays a command's
+/// answer; it does not lose it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_waits_for_a_slow_log_write() {
+    let k = kerneld();
+    let generation = k.generation();
+    let gw = gateway(&k);
+    let cookie = gw.sign_in().await;
+    let slow = TIMING.deadline + Duration::from_millis(200);
+    let started = std::time::Instant::now();
+    k.stall(slow);
+    open_with_turn(&k, &gw, &cookie, generation).await;
+    assert!(started.elapsed() >= slow, "the kernel was not held");
+}
+
 /// Every client connection closes mid-turn; on return the turn is still
 /// running and the device has every event since its cursor, once.
 #[tokio::test(flavor = "multi_thread")]
