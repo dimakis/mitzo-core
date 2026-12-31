@@ -12,7 +12,6 @@
 import { useMemo } from 'react';
 import { useNeedsYou } from '../../data/needs-you/store';
 import { Item } from '../needs-you/Item';
-import '../../styles/needs-you.css';
 
 /** The kinds the chat already shows elsewhere. */
 const SHOWN_ELSEWHERE = new Set(['approval_waiting', 'approval_expired']);

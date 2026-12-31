@@ -1,0 +1,75 @@
+/* The app's navigation, from today's frontend (components/WorkspaceNav.tsx;
+   global.css, workspace.css, mobile-workspace.css, workspace-chat.css,
+   notifications.css), with its overrides resolved: a phone's tab bar here, a
+   wide window's rail in desktop.css. */
+
+/* The room the tab bar takes from every screen. */
+.phone-shell {
+  --tabs-height: calc(var(--mobile-tabs-height) + env(safe-area-inset-bottom));
+}
+
+/* While a message is written the keyboard is up, and the bar is out of its way. */
+.phone-shell:has(.chat-input-field:focus) {
+  --tabs-height: env(safe-area-inset-bottom);
+}
+
+.phone-shell:has(.chat-input-field:focus) > .workspace-tabs {
+  display: none;
+}
+
+.workspace-tabs {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 100;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-around;
+  height: var(--tabs-height);
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--workspace-line);
+  background: var(--color-bg);
+}
+
+.workspace-nav-link {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--workspace-muted);
+  text-decoration: none;
+}
+
+.workspace-tabs .workspace-nav-link {
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  min-height: 52px;
+  padding: 4px 2px;
+  border-radius: var(--radius-control);
+  font-size: 11px;
+}
+
+.workspace-nav-link--active {
+  background: var(--workspace-panel);
+  color: var(--workspace-accent);
+}
+
+.workspace-nav-link:focus-visible {
+  outline: 2px solid var(--workspace-accent);
+  outline-offset: 2px;
+}
+
+.notification-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--workspace-panel);
+  color: var(--workspace-accent);
+  font-size: 12px;
+}
