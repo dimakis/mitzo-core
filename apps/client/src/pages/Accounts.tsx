@@ -1,24 +1,26 @@
 // Accounts and usage (docs/app.md section 4.9; slice 24): the day's model
 // requests and their cap, which the owner sets, changes or removes here;
-// every enrolled account with its state; and each live chat's own count and
+// every enrolled account with its state, an API key to add, and the record of
+// the keys added from a device; and each live chat's own count and
 // budget, which the owner can raise before it runs out.
 // Every number is the kernel's. It counts for each chat and for the day, not
 // for each account, and the screen says so.
 
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { AddKey } from '../components/accounts/AddKey';
 import { ActionOutcome } from '../components/chat/ActionOutcome';
-import { Icon } from '../components/chat/Icon';
+import { Page } from '../components/Page';
+import { KEY_KINDS } from '../data/accounts/add-key';
 import { capText, requests } from '../data/accounts/describe';
 import { useAccounts, type ChatUsage, type DayUsage, type Reading } from '../data/accounts/store';
+import { answerText, useKeyTries } from '../data/accounts/tries';
 import { useChat } from '../data/chat/store';
 import type { NeedsYouItem } from '../data/gateway';
 import { ACCESS_REASONS } from '../data/needs-you/describe';
 import { useNeedsYou } from '../data/needs-you/store';
 import { kindName, type AccountView } from '../data/open/picker';
 import { describeRefusal } from '../data/refusals';
-import '../styles/chat-shared.css';
-import '../styles/chat-list.css';
 import '../styles/accounts.css';
 
 /** The action key of the cap's commands: one change at a time. */
@@ -194,6 +196,11 @@ function SignInAgain({ account, open }: { account: AccountView; open: boolean })
           <code>claude setup-token</code> prints a new one for a Claude subscription.
         </p>
       )}
+      {KEY_KINDS.some((k) => k === account.kind) && (
+        <p>
+          Or add a new key below under another name, and continue your chats on that account.
+        </p>
+      )}
       <p>A chat that is already open uses it once you restart its agent.</p>
     </details>
   );
@@ -217,6 +224,13 @@ function Account({ account, items }: { account: AccountView; items: NeedsYouItem
         {account.expiry !== undefined &&
           ` · ${account.state === 'expired' ? 'Expired' : 'Expires'} ${new Date(account.expiry).toLocaleString()}`}
       </p>
+      {account.added_at !== undefined && (
+        <p className="accounts-detail">
+          Added {new Date(account.added_at).toLocaleString()}
+          {account.added_by === 'client' && ' from a signed-in device'}
+          {account.added_by === 'mac' && ' at the Mac'}
+        </p>
+      )}
       {refusals.length === 0 ? (
         <p className="accounts-detail">{STATES[account.state]}</p>
       ) : (
@@ -228,6 +242,50 @@ function Account({ account, items }: { account: AccountView; items: NeedsYouItem
       )}
       {account.state !== 'not_enrolled' && <SignInAgain account={account} open={signIn} />}
     </li>
+  );
+}
+
+/** The form for a key, once asked for: closing it takes it away with what is in it. */
+function AddAnAccount() {
+  const [open, setOpen] = useState(false);
+  if (open) return <AddKey onClose={() => setOpen(false)} />;
+  return (
+    <div className="accounts-actions">
+      <button type="button" onClick={() => setOpen(true)}>
+        Add an API key
+      </button>
+    </div>
+  );
+}
+
+/** Every try to add a key from a device, as the gateway recorded it. */
+function KeyRecord() {
+  const tries = useKeyTries((s) => s.tries);
+  const refusal = useKeyTries((s) => s.refusal);
+  return (
+    <>
+      <Unread what="the record of added keys" reading={{ value: tries, refusal }} />
+      {tries !== null && tries.length > 0 && (
+        <details className="accounts-signin">
+          <summary>Keys added from a device</summary>
+          <div role="table" aria-label="Keys added from a device" className="accounts-tries">
+            {tries.map((t) => (
+              <div role="row" key={t.id}>
+                <strong role="cell">{t.label ?? 'No valid name'}</strong>
+                <span role="cell" className="accounts-detail">
+                  {t.kind && `${kindName(t.kind)} · `}
+                  {t.device}
+                  {t.self && ' (this device)'} · {new Date(t.at).toLocaleString()}
+                </span>
+                <span role="cell" className="accounts-detail">
+                  {answerText(t.answer)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+    </>
   );
 }
 
@@ -243,51 +301,47 @@ export function Accounts() {
   const used = [...(chats.value ?? [])].sort((a, b) => b.spent - a.spent);
 
   return (
-    <div className="session-list-page workspace-page conversation-library accounts-page">
-      <header className="session-list-header">
-        <div className="session-list-header-title">
-          <Link className="header-action" aria-label="Back to chats" to="/">
-            <Icon name="back" />
-          </Link>
-          <h1>Accounts and usage</h1>
-        </div>
-      </header>
-      <div className="session-list-scroll">
-        <section aria-label="Today">
-          <p className="conversation-list-caption">Today</p>
-          <Unread what="today’s usage" reading={day} />
-          {day.value && (
-            <div className="accounts-item">
-              <strong>{requests(day.value.count)}</strong>
-              <p className="accounts-detail">{capText(day.value)}</p>
-              <Cap day={day.value} />
-            </div>
-          )}
-        </section>
-        <section aria-label="Accounts">
-          <p className="conversation-list-caption">Accounts</p>
-          <Unread what="the accounts" reading={accounts} />
-          {accounts.value?.length === 0 && (
-            <p className="accounts-detail">No account is enrolled.</p>
-          )}
-          <ul className="accounts-list">
-            {accounts.value?.map((a) => <Account key={a.label} account={a} items={items} />)}
-          </ul>
-        </section>
-        <section aria-label="Chats">
-          <p className="conversation-list-caption">Open chats</p>
-          <Unread what="the chats’ usage" reading={chats} />
-          {chats.value?.length === 0 && <p className="accounts-detail">No chat is open.</p>}
-          <ul className="accounts-list">
-            {used.map((c) => (
-              <Chat key={c.session} chat={c} />
-            ))}
-          </ul>
-          <p className="accounts-detail">
-            Requests are counted for each chat and for the day, not for each account.
-          </p>
-        </section>
-      </div>
-    </div>
+    <Page
+      title="Accounts and usage"
+      description="Your model accounts and what they have used."
+      className="accounts-page"
+    >
+      <section aria-label="Today">
+        <p className="conversation-list-caption">Today</p>
+        <Unread what="today’s usage" reading={day} />
+        {day.value && (
+          <div className="accounts-item">
+            <strong>{requests(day.value.count)}</strong>
+            <p className="accounts-detail">{capText(day.value)}</p>
+            <Cap day={day.value} />
+          </div>
+        )}
+      </section>
+      <section aria-label="Accounts">
+        <p className="conversation-list-caption">Accounts</p>
+        <Unread what="the accounts" reading={accounts} />
+        {accounts.value?.length === 0 && (
+          <p className="accounts-detail">No account is enrolled.</p>
+        )}
+        <ul className="accounts-list">
+          {accounts.value?.map((a) => <Account key={a.label} account={a} items={items} />)}
+        </ul>
+        <AddAnAccount />
+        <KeyRecord />
+      </section>
+      <section aria-label="Chats">
+        <p className="conversation-list-caption">Open chats</p>
+        <Unread what="the chats’ usage" reading={chats} />
+        {chats.value?.length === 0 && <p className="accounts-detail">No chat is open.</p>}
+        <ul className="accounts-list">
+          {used.map((c) => (
+            <Chat key={c.session} chat={c} />
+          ))}
+        </ul>
+        <p className="accounts-detail">
+          Requests are counted for each chat and for the day, not for each account.
+        </p>
+      </section>
+    </Page>
   );
 }

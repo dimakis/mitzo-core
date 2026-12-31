@@ -890,9 +890,17 @@ Slice 15 turns it on, and no earlier change does, under these conditions:
 
 ### 4.1 Navigation
 
-Four tabs on the phone: **Needs you**, **Chats**, **Work**, **Pipelines**.
-Accounts and settings open from the header. A room, when rooms exist, is a
-row in Chats and not a fifth tab.
+Today's application's own navigation (the owner's decision, 2026-12-30: the
+same interface as today, not a new one). On the phone the tabs are **Today**,
+**Chats**, **Inbox** (Needs you, section 4.2), **Work** and **More**. Today
+has the first of what needs the owner and the latest chats; its search, seats,
+pins and briefing come with what answers them. **Pipelines**, **Accounts and
+usage**, **Settings** and **Devices** open from More; a wide window's rail also
+has Pipelines and Settings. A room, when rooms exist, is a row in Chats and not
+a tab.
+
+The options as they were weighed before that decision, which keeps the count
+on its own tab and changes only the names and the order:
 
 | Option | For | Against |
 |---|---|---|
@@ -1288,9 +1296,9 @@ reported it, and where the proposal changes, this section changes with it.
   of the kernel note has the call (kernel 4.3), and `docs/harnesses.md`,
   section 5.8, says what the application does: the key goes straight to
   the custodian, and the application never stores it, logs it or shows it
-  back. Until that slice is built, a key is entered at the owner's
-  machine. Replacing and removing a key from any device is decided too,
-  and waits for a later revision; until then both are done at the machine.
+  back. The accounts page has the form. Replacing and removing a key from
+  any device is decided too, and waits for a later revision; until then
+  both are done at the machine.
 - **For a chat, the harness, the account and the model are chosen when it
   is opened.** Version 1 of the kernel does not change the model
   mid-session.
@@ -1388,7 +1396,7 @@ person is the owner of a new installation. Nobody joins someone else's.
 |---|---|---|---|---|
 | **0. Install** | Runs one installer on a Mac. It installs the kernel, the gateway, services and PostgreSQL as supervised services, and creates an empty knowledge store in the default backend (section 3.10), whose first publication is verified and empty. A readiness page on the machine lists each piece with its health. | — | Each piece is its own row, with its own reason: an unsupported system; PostgreSQL not starting, with its log; the keychain refusing a credential, naming which; the disk below the kernel's bound. A harness whose manifest is not admitted is shown as not admitted, with the suite that failed, and the other harness can still be used. | Every row is healthy, or a harness is explicitly not admitted |
 | **1. The phone** | Signs the phone in with a code shown on the machine (section 3.8). The readiness page now opens on the phone. | — | The code has expired: show a new one. The phone cannot reach the gateway: says so, and that it is the network and not a login. | A signed-in device |
-| **2. Accounts and credentials** | Enrols at least one model account: an API key, added on the phone or at the machine, or a personal account signed in from the phone (section 4.9; adding a key on the phone is not built). Optionally connects outside services, each of which says what it enables: the read-only credential for the pull-request watch, and the agents' own principal for the network relay. | The Chats tab says that a chat needs a model account, with the button that adds one. The picker shows every kind, with the planned ones disabled and marked as planned. | The provider refuses the key, with its reason. A sign-in was abandoned or expired: start again. An account kind that no admitted manifest accepts is enrolled but shown as not usable, and why. | An enrolled account that an admitted manifest accepts |
+| **2. Accounts and credentials** | Enrols at least one model account: an API key, added on the phone or at the machine, or a personal account signed in from the phone (section 4.9; signing in from the phone is not built). Optionally connects outside services, each of which says what it enables: the read-only credential for the pull-request watch, and the agents' own principal for the network relay. | The Chats tab says that a chat needs a model account, with the button that adds one. The picker shows every kind, with the planned ones disabled and marked as planned. | The provider refuses the key, with its reason. A sign-in was abandoned or expired: start again. An account kind that no admitted manifest accepts is enrolled but shown as not usable, and why. | An enrolled account that an admitted manifest accepts |
 | **3. A first chat** | Opens a chat: harness, account, model and mode, with Ask offered first, and an optional working copy. Sends a first message, and meets a first approval card, which says once what an approval is. | The chat list says what a chat is and offers "New chat". | The kernel refuses the open, with its reason. A turn ends with a spent budget or a refused credential, each an item in Needs you with its reason (section 4.2). | A session that has completed a turn |
 | **4. Seats** | Makes a first seat from a charter template, and lets it open a first worker through its approval card (section 4.6). | The seats view says what a seat is (a lasting role with a charter and an address), with "New seat". | A seat without a charter cannot be made, and says so. A worker's open is refused, with the kernel's reason, on the card. | A seat with a session, and a worker it opened |
 | **5. Rooms** | Makes a first room, adds two members, mentions one, and meets the room's stop and turn budget (section 5.4 and the rooms design). | A room with no members says to add one; a room with members and no messages says to mention one, and that a message with no mention costs nothing. | A member's session cannot be opened, with the reason. The room is held by its budget or its stop, and says which, with the tap that continues. | A room in which an agent has posted |
@@ -2206,7 +2214,7 @@ repository (section 3.9).
 | 1 | Where does the application's code live? | (a) A new repository; (b) this repository; (c) today's app's repository | **(a)**. Section 3.9. | **Changed on 2026-12-14: (b).** Under `apps/`: the gateway a crate of the Rust workspace reusing the kernel's client library, the client a phone-first web app. The kernel never depends on `apps/`, and changes only to `apps/` skip the macOS containment jobs. Section 3.9. |
 | 2 | One application process or two? | (a) A gateway that holds the owner's credentials, and services that do not, each with its own store; (b) one process and one store, with a rule in the code | **(a)**. Section 3.4. | As recommended |
 | 3 | What is the client? | (a) One web client for phone and desktop in a thin native shell; (b) a native phone application and a web client | **(a)**. Section 4.10. | As recommended |
-| 4 | Home and navigation. | (a) Four tabs, Needs you first, chats grouped by who they answer to; (b) one home list with what needs the owner pinned on top | **(a)**. Sections 4.1 and 4.4. | As recommended |
+| 4 | Home and navigation. | (a) Four tabs, Needs you first, chats grouped by who they answer to; (b) one home list with what needs the owner pinned on top | **(a)**. Sections 4.1 and 4.4. | As recommended; since 2026-12-30 the tabs are the ones of today's application (section 4.1) |
 | 5 | How long does an approval wait? | (a) Two minutes; (b) fifteen minutes; (c) twenty-four hours; (d) no limit | **(c)**, as the kernel's policy value, with expired approvals kept and "Ask again". Section 4.3. | As recommended |
 | 6 | A seat at its context limit. | (a) The same session with a fresh context; (b) a new chat for each term | **(a)**. Section 4.6. | As recommended |
 | 7 | Timers and wakes. | (a) One-shot wakes are inbox rows in the application, everything recurring is a pipeline, and seats drop their check-in on a clock; (b) the same, and seats keep a recurring check-in as a pipeline; (c) every wake is a pipeline | **(a)**. Section 5.2. The line between a wake and a pipeline is already agreed between the two documents; what is asked is the check-in. | As recommended |

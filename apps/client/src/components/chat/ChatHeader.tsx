@@ -69,7 +69,7 @@ export function ChatHeader({
   return (
     <header className="workspace-controls workspace-controls--navigation workspace-controls--compact">
       <div className="workspace-controls-heading">
-        <Link className="chat-top-action header-action" aria-label="Back to chats" to="/">
+        <Link className="chat-top-action header-action" aria-label="Back to chats" to="/chats">
           <Icon name="back" />
         </Link>
         <div className="workspace-controls-context">

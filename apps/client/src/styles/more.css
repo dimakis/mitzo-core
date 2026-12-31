@@ -1,0 +1,63 @@
+/* More, from today's frontend (pages/MoreView.tsx; mobile-workspace.css,
+   workspace.css). */
+
+.more-group {
+  margin: 24px 0;
+}
+
+.more-group h2 {
+  margin: 0 0 10px;
+  font-size: var(--text-sm);
+}
+
+.access-row-group {
+  border: 1px solid var(--workspace-line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--workspace-bg) 78%, var(--workspace-panel));
+}
+
+.more-link {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+}
+
+.more-link:last-child {
+  border-bottom: 0;
+}
+
+.more-link:hover {
+  background: var(--color-panel);
+  text-decoration: none;
+}
+
+.more-link-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: var(--radius-control);
+  color: var(--color-accent);
+  background: var(--color-panel);
+}
+
+.more-link-chevron {
+  margin-left: auto;
+  color: var(--color-muted);
+}
+
+.more-signed-in {
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+.more-page .workspace-text-link {
+  color: var(--color-text);
+}

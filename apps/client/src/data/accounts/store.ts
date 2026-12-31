@@ -5,7 +5,7 @@
 // count from the log would run behind the kernel's.
 //
 // Read while the screen is open, and again when the device's one event
-// stream moves on; nothing polls. One read at a time: a change that arrives
+// stream moves on or says that there may be a new account; nothing polls. One read at a time: a change that arrives
 // during a read is read next.
 
 import { create } from 'zustand';
@@ -13,6 +13,7 @@ import { useChat } from '../chat/store';
 import { callGateway, type Refusal, type Result } from '../gateway';
 import type { AccountView } from '../open/picker';
 import { useSession } from '../store';
+import { onAccountsChange } from './signal';
 
 /** The day's model requests, and the cap if the owner has set one. */
 export interface DayUsage {
@@ -62,7 +63,9 @@ function parseAccount(v: unknown): AccountView | null {
     ACCOUNT_STATES.has(v.state) &&
     typeof v.renews === 'boolean' &&
     (v.reason === undefined || typeof v.reason === 'string') &&
-    (v.expiry === undefined || typeof v.expiry === 'number')
+    (v.expiry === undefined || typeof v.expiry === 'number') &&
+    (v.added_at === undefined || typeof v.added_at === 'number') &&
+    (v.added_by === undefined || v.added_by === 'mac' || v.added_by === 'client')
     ? (v as unknown as AccountView)
     : null;
 }
@@ -102,6 +105,30 @@ function listOf<T>(parse: (v: unknown) => T | null) {
     }
     return out;
   };
+}
+
+/** The accounts, and whether the kernel asked its custodian for them just now. */
+export interface AccountsNow {
+  accounts: AccountView[];
+  /** False when this is the kernel's last view: a key just saved may be missing from it. */
+  refreshed: boolean;
+}
+
+/** Reads the accounts once, for a question the list on the screen can't settle. */
+export async function readAccounts(): Promise<Result<AccountsNow>> {
+  const r = await callGateway('/api/accounts', { method: 'GET' }, { read: true });
+  const result = r.ok && isObject(r.value) ? r.value.result : undefined;
+  const accounts = isObject(result) ? listOf(parseAccount)(result.accounts) : null;
+  if (isObject(result) && accounts && typeof result.refreshed === 'boolean') {
+    return { ok: true, value: { accounts, refreshed: result.refreshed } };
+  }
+  const refusal = r.ok ? unexpected : r.refusal;
+  console.warn('[mitzo] accounts read failed', {
+    stage: 'accounts_settle',
+    source: refusal.source,
+    code: refusal.code,
+  });
+  return { ok: false, refusal };
 }
 
 const EMPTY = {
@@ -188,8 +215,10 @@ export function createAccountsStore(deps: AccountsDeps = {}) {
         const off = useChat.subscribe((s, prev) => {
           if (s.cursor !== prev.cursor) void get().load();
         });
+        const offAccounts = onAccountsChange(() => void get().load());
         return () => {
           off();
+          offAccounts();
           generation += 1;
           again = false;
           set(EMPTY);

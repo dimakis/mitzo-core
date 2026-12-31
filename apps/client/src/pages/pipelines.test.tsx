@@ -103,7 +103,7 @@ beforeEach(() => {
 
 beforeAll(async () => {
   // Load the lazily loaded screens once, so no test waits on their first transform.
-  await Promise.all([import('./Pipelines'), import('./Run'), import('./Chats'), import('./Chat')]);
+  await Promise.all([import('./Pipelines'), import('./Run'), import('./Chats'), import('./Chat'), import('./More')]);
 });
 
 afterEach(() => {
@@ -161,11 +161,12 @@ function working() {
 
 describe('the Pipelines tab', () => {
   it('lists a service’s runs with their state, last activity and budget, and the chat list does not', async () => {
-    await open('/');
+    await open('/chats');
     expect(await screen.findByRole('link', { name: 'Open My chat' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Open Read request 12' })).toBeNull();
 
-    await userEvent.click(screen.getByRole('link', { name: 'Pipelines' }));
+    await userEvent.click(screen.getByRole('link', { name: 'More' }));
+    await userEvent.click(await screen.findByRole('link', { name: 'Pipelines' }));
     const runs = await screen.findByRole('region', { name: 'Runs' });
     const row = within(runs).getByRole('link', { name: 'Open Read request 12' });
     expect(row).toHaveTextContent('Idle');
