@@ -7,8 +7,9 @@
 # Source: kernel design note, revision 21 (accepted 2026-12-14, with its
 # amendment of 2026-12-17; the public copy is docs/kernel.md), section 3,
 # the relay's write rows of section 4.7.1, the rules of sections 4.7.2 to
-# 4.7.7 that revision 22 (accepted 2026-12-26) added, and the rows of
-# sections 4.3 and 5 that section 3 depends on. Rows with a number or a
+# 4.7.7 that revision 22 (accepted 2026-12-26) added, the rows that revisions
+# 24 and 26 added, and the rows of sections 4.3 and 5 that section 3 depends
+# on. Rows with a number or a
 # letter-and-number ID in the note keep that ID. Every rule without a row
 # number has the identifier that section 3.13 gives it, listed under its
 # section below.
@@ -147,6 +148,9 @@ UNK-harness
 UNK-provider
 UNK-client
 
+# 3.2 What is asked, approved and run is one record (new in revision 24)
+CALL-whole
+
 # 3.8 Limits
 LIM-approvals
 LIM-in-flight
@@ -156,6 +160,7 @@ LIM-queries
 LIM-content
 LIM-native-pause
 LIM-approval-expiry
+LIM-call-size
 
 # 3.9 One order per session, the send gate, and mode changes
 GATE-order
@@ -176,6 +181,9 @@ STO-finished
 STO-step-unit
 STO-fail-stop
 STO-receipt
+STO-call
+LIM-tool-content
+CALL-one-copy
 F1
 F2
 F3
@@ -183,6 +191,7 @@ F4
 F5
 F6
 F7
+F8
 ROT-allowed
 ROT-carried
 ROT-cap-history
@@ -214,6 +223,7 @@ EV-login-expiry
 EV-needs-owner
 EV-content
 EV-command-id
+EV-call-whole
 READ-state
 
 # 4.3 The budget rows, the two histories the note names, and the enrolment
@@ -233,6 +243,9 @@ ENROL-key
 ENROL-change
 ENROL-in-use
 ENROL-notice
+# A provider's error never carries the key back (revision 24). It is about
+# bytes on the wire, so the relay's own tests show it (admission suite 2):
+RELAY-key-back reserved
 
 # 5 The recovery hold
 HOLD-at-risk

@@ -42,31 +42,32 @@ and `judge/table-rows.txt`, and `--allow-empty` goes from `run.sh`.
 
 ## Row IDs
 
-Rows with an ID in the note keep it (`1` to `30`, `R0` to `R6`, `T1` to
-`T10a` with `T9b`, `S1` to `S11`, `F1` to `F7`, `B1` to `B5`, and the
-relay's write rows `W1` to `W8` with `W1a`, `W2a`, `W2b`, `W6a` and `W6b`).
-Every rule without a row number has the identifier section 3.13 gives it.
-Revision 20 adopted the IDs this model had derived and added new ones, and
-revisions 21, 22, 24 and 26 added more; the prefix names the rule's section: `CMD-` and
-`ROLE-` for the command and role tables, `OPEN-`, `ORIGIN`, `INPUT-ID`,
-`STEER-`, `START-kind`, `SERVE` and `GRANT-ALL` (3.5), `ADM-` for admission
-(3.6), `UNK-` (3.7), `LIM-` (3.8), `GATE-`, `MODE-` and `CLOCK-` (3.9),
-`STO-` and `ROT-` (3.10), `POL-` (3.11), `EV-` and `READ-state` (3.12),
-`B-`, `ENROL` and `ENROL-` (4.3), `W5-not-applied` (4.7.1), `GRAM-` and
-`GRANT-ruleset` (4.7.2), `BIND` (4.7.3), `RENEW` (4.7.4), `HELD-client`
-(4.7.5), `NPM` (4.7.6), `NI1` to `NI12` (4.7.7) and `HOLD-` (5).
+Rows with an ID in the note keep it (`1` to `30`, `R0` to `R6`, `T1` to `T10a`
+with `T9b`, `S1` to `S11`, `F1` to `F8`, `B1` to `B5`, and the relay's write
+rows `W1` to `W8` with `W1a`, `W2a`, `W2b`, `W6a` and `W6b`). Every rule
+without a row number has the identifier section 3.13 gives it. Revision 20
+adopted the IDs this model had derived and added new ones, and revisions 21,
+22, 24 and 26 added more; the prefix names the rule's section: `CMD-` and
+`ROLE-` for the command and role tables, `CALL-whole` (3.2), `OPEN-`, `ORIGIN`,
+`INPUT-ID`, `STEER-`, `START-kind`, `SERVE` and `GRANT-ALL` (3.5), `ADM-` for
+admission (3.6), `UNK-` (3.7), `LIM-` (3.8), `GATE-`, `MODE-` and `CLOCK-`
+(3.9), `STO-`, `ROT-`, `LIM-tool-content` and `CALL-one-copy` (3.10), `POL-`
+(3.11), `EV-` and `READ-state` (3.12), `B-`, `ENROL`, `ENROL-` and
+`RELAY-key-back` (4.3), `W5-not-applied` (4.7.1), `GRAM-` and `GRANT-ruleset`
+(4.7.2), `BIND` (4.7.3), `RENEW` (4.7.4), `HELD-client` (4.7.5), `NPM` (4.7.6),
+`NI1` to `NI12` (4.7.7) and `HOLD-` (5).
 
 A row that must not be encoded here is listed as `reserved`. No scenario may
 cite it, and the coverage report lists it apart. The note reserves `S10`
-(until the boot identity is checked). The others are rules of revision 22
-about bytes on the wire, a real client or a real App, which this model cannot
-show; `table-rows.txt` names who tests each (section 15.3). The model has all
+(until the boot identity is checked). The others are rules of revisions 22
+and 24 about bytes on the wire, a real client or a real App, which this model
+cannot show; `table-rows.txt` names who tests each. The model has all
 of the relay's write rows, but for a stop with a released write (below). The
 `fresh` start kind, reserved in revision 19, is cited as `START-kind`.
 
 The test fails unless the uncovered rows are exactly the `PENDING` list in
 `tests/scenarios.rs`. Each pull request that adds scenarios removes the rows
-it covers, so the list can only shrink.
+it covers, so the list grows only when the note adds a rule.
 
 ## The scenario vocabulary
 
@@ -549,8 +550,14 @@ Revision 23 settled reading 26:
   between makes it `stale` (`pol-change-names-the-policy-revision`).
 
 Of revision 24 the model has the owner's keys (`ENROL-key`). Its larger tool
-calls are still to come: `too_large`, the call limit and the tool limit, with
-`STO-call` and `EV-call-whole`. Of revision 26 it has all that a kernel shows:
+calls are still to come. Seven rows are in the `PENDING` list for them:
+`CALL-whole`, `LIM-call-size`, `LIM-tool-content`, `CALL-one-copy`,
+`STO-call`, `F8` and `EV-call-whole`. The list can't show what revision 24
+changed in rows that already had scenarios: the reason `too_large` and its
+place in row 1a's order, a dispatch record that names the operation and does
+not repeat it (row 4), and the cause `tool_limit` (row T4).
+
+Of revision 26 the model has all that a kernel shows:
 
 - **A late or repeated change is `stale`.** A replacement and a removal name the
   credential they change (`key-late-change-is-stale`), also after a removal and a
