@@ -557,6 +557,13 @@ impl AccountStore {
 
     /// Makes what was put in or taken from the directory durable.
     fn flush(&self) -> Result<(), AccountError> {
+        #[cfg(test)]
+        if tests::FLUSH_FAILS.get() {
+            return Err(AccountError::Io(
+                "flush the directory",
+                io::ErrorKind::Other.into(),
+            ));
+        }
         fs::File::open(&self.dir)
             .and_then(|d| d.sync_all())
             .map_err(|e| AccountError::Io("flush the directory", e))
@@ -730,6 +737,13 @@ mod tests {
     use std::sync::Arc;
 
     const VALUE: &str = "sk-ant-api03-custodian-test-value";
+
+    thread_local! {
+        /// The directory's flush fails on this test's thread: no permission
+        /// makes it fail and lets the writes before it succeed.
+        pub(super) static FLUSH_FAILS: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
 
     fn enrolment(kind: &str, expiry_ms: Option<u64>) -> Enrolment {
         Enrolment {
@@ -1041,6 +1055,42 @@ mod tests {
         assert_eq!(all.len(), 4, "no identifier is used twice");
         assert!(!all.contains(&CredentialRef::None));
         assert_eq!(files(dir.path()), BTreeSet::from(["work.json".to_owned()]));
+    }
+
+    /// A write that is done, but may not outlast a crash, is never reported
+    /// as one that changed nothing.
+    #[test]
+    fn a_change_that_is_not_flushed_is_unknown_and_not_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::new(dir.path());
+        let mut c = custodian(dir.path(), 10);
+
+        FLUSH_FAILS.set(true);
+        let e = enrolment("anthropic-api-key", None);
+        assert!(matches!(
+            store.add("work", &e, 1),
+            Err(AddError::Unknown(_))
+        ));
+        let first = c.status("work").unwrap();
+        assert_eq!(first.state, AccountState::Usable);
+        assert!(matches!(
+            store.replace(
+                "work",
+                first.credential,
+                replacement(VALUE),
+                2,
+                AddedBy::Client
+            ),
+            Err(ChangeError::Unknown(_))
+        ));
+        let second = c.status("work").unwrap();
+        assert_ne!(second.credential, first.credential);
+        assert!(matches!(
+            store.remove("work", second.credential, AddedBy::Client),
+            Err(ChangeError::Unknown(_))
+        ));
+        FLUSH_FAILS.set(false);
+        assert_eq!(c.status("work").unwrap().state, AccountState::NotEnrolled);
     }
 
     /// A replacement keeps the kind, and the models unless there are new

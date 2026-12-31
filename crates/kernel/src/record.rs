@@ -1521,6 +1521,8 @@ impl Record {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ids::CredentialRef;
+    use crate::ports::CredentialProfile;
 
     #[test]
     fn a_step_round_trips_through_its_encoding() {
@@ -1540,6 +1542,40 @@ mod tests {
         };
         let back = Step::decode(&step.encode()).expect("decodes");
         assert_eq!(back, step);
+    }
+
+    /// Revision 26: the record names the credential, whichever it is. One
+    /// from before it has no such field, and is read as `none`.
+    #[test]
+    fn a_credential_record_names_the_credential_and_an_older_one_reads_as_none() {
+        let issued = |credential| Record::CredentialIssued {
+            session: SessionId(u64::MAX),
+            instance: InstanceNo(u64::MAX),
+            label: "l".repeat(64),
+            credential_kind: "anthropic-api-key".into(),
+            profile: CredentialProfile::Model,
+            expiry: Some(u64::MAX),
+            reenrolment: false,
+            credential,
+        };
+        for (credential, written) in [
+            (CredentialRef::None, "none".to_owned()),
+            (CredentialRef::Id(10), format!("{:032x}", 10)),
+        ] {
+            let record = issued(credential);
+            let mut v = serde_json::to_value(&record).expect("encodes");
+            assert_eq!(v["credential"], written);
+            assert_eq!(serde_json::from_value::<Record>(v.clone()).unwrap(), record);
+
+            v.as_object_mut().unwrap().remove("credential");
+            assert_eq!(
+                serde_json::from_value::<Record>(v).unwrap(),
+                issued(CredentialRef::None)
+            );
+        }
+        // Within the bound the launch's allowance pays for (section 3.10).
+        let longest = issued(CredentialRef::Id(u128::MAX)).encoded_len();
+        assert!(longest <= crate::reserve::ReserveConfig::default().record_bound);
     }
 
     #[test]

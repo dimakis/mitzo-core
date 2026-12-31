@@ -274,6 +274,42 @@ fn enrol_row_s8_a_reopen_issues_its_own_block_for_its_own_launch() {
     assert_eq!(rig.kernel.state().ledger.overdrawn(), 0);
 }
 
+/// Revision 26: each launch's record names the credential the custodian
+/// issued to it, even if the kernel's view does not have that one yet.
+#[test]
+fn enrol_each_launch_records_the_credential_it_was_issued() {
+    let mut rig = Rig::new();
+    let holds = |rig: &Rig, id| {
+        rig.backend.script(|sc| {
+            sc.accounts.get_mut(ACCOUNT).expect("enrolled").credential = CredentialRef::Id(id);
+        });
+    };
+    holds(&rig, 1);
+    let s = quiesced(&mut rig);
+    holds(&rig, 2);
+    receipt(rig.send(
+        json!({"method": "turn.submit", "session": s, "expect": rig.rev(s), "prompt": "again"}),
+    ));
+    let recorded: Vec<CredentialRef> = issued(&rig)
+        .into_iter()
+        .filter_map(|r| match r {
+            Record::CredentialIssued { credential, .. } => Some(credential),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(recorded, [CredentialRef::Id(1), CredentialRef::Id(2)]);
+    let handed = rig.backend.handed();
+    assert_eq!(
+        handed.iter().map(|h| h.2[0].credential).collect::<Vec<_>>(),
+        recorded
+    );
+    assert_ne!(
+        rig.kernel.accounts()[ACCOUNT].credential,
+        CredentialRef::Id(2),
+        "the view was not refreshed"
+    );
+}
+
 #[test]
 fn enrol_row_s8_a_refused_issue_stops_the_reopen_and_ends_its_waiting_turn() {
     let mut rig = Rig::new();
