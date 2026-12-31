@@ -290,8 +290,8 @@ describe('an artifact larger than one read', () => {
   it('opens by range, and joins the ranges into the document', async () => {
     // Over two reads' worth, with a character of three bytes across a boundary.
     const line = 'Plan line — with a dash.\n';
-    let content = '';
-    while (new TextEncoder().encode(content).length < READ_LIMIT * 2 + 100) content += line;
+    const bytes = new TextEncoder().encode(line).length;
+    const content = line.repeat(Math.ceil((READ_LIMIT * 2 + 100) / bytes));
     const big = 'b'.repeat(32);
     const stub = createWorkStub({
       items: [{ id: 'x', summary: 'Big document' }],
