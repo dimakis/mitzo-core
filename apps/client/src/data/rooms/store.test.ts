@@ -121,7 +121,8 @@ describe('the owner’s post', () => {
     await store.getState().post('r1', { text: 'Hi', mentions: [] });
     const key = roomKey.post('id1');
     expect(useChat.getState().actions[key]?.state).toBe('uncertain');
-    expect(store.getState().takeBack('id1')).toBeUndefined();
+    store.getState().takeBack('id1');
+    expect(Object.keys(store.getState().posts)).toEqual(['id1']);
     answer = () => ok;
     await useChat.getState().retry(key);
     expect(requests[1]).toEqual(requests[0]);
@@ -132,7 +133,8 @@ describe('the owner’s post', () => {
     const store = setup();
     answer = () => ({ status: 400, body: { gateway: { code: 'bad_request' } } });
     await store.getState().post('r1', { text: 'Hi', mentions: ['planner'] });
-    expect(store.getState().takeBack('id1')).toMatchObject({ text: 'Hi', mentions: ['planner'] });
+    store.getState().takeBack('id1');
+    expect(store.getState().drafts.r1).toMatchObject({ text: 'Hi', mentions: ['planner'] });
     expect(store.getState().posts).toEqual({});
     expect(useChat.getState().actions).toEqual({});
   });

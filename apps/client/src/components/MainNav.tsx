@@ -17,7 +17,7 @@ interface Place {
 
 const PRIMARY: Place[] = [
   { label: 'Today', icon: 'today', to: '/', paths: /^\/$/ },
-  { label: 'Chats', icon: 'chats', to: '/chats', paths: /^\/(new$|chats($|\/))/ },
+  { label: 'Chats', icon: 'chats', to: '/chats', paths: /^\/(new$|(chats|rooms)($|\/))/ },
   { label: 'Inbox', icon: 'inbox', to: '/needs-you', paths: /^\/needs-you$/ },
   { label: 'Work', icon: 'work', to: '/work', paths: /^\/work($|\/)/ },
 ];

@@ -10,6 +10,7 @@ import { SignIn } from './pages/SignIn';
 const Today = lazy(() => import('./pages/Today').then((m) => ({ default: m.Today })));
 const Chats = lazy(() => import('./pages/Chats').then((m) => ({ default: m.Chats })));
 const Chat = lazy(() => import('./pages/Chat').then((m) => ({ default: m.Chat })));
+const Room = lazy(() => import('./pages/Room').then((m) => ({ default: m.Room })));
 const Work = lazy(() => import('./pages/Work').then((m) => ({ default: m.Work })));
 const WorkItem = lazy(() => import('./pages/WorkItem').then((m) => ({ default: m.WorkItem })));
 const Pipelines = lazy(() => import('./pages/Pipelines').then((m) => ({ default: m.Pipelines })));
@@ -57,6 +58,7 @@ export function App() {
             <Route path="/needs-you" element={<NeedsYou />} />
             <Route path="/new" element={<NewChat />} />
             <Route path="/chats/:session" element={<Chat />} />
+            <Route path="/rooms/:room" element={<Room />} />
             <Route path="/work" element={<Work />} />
             <Route path="/work/:itemId" element={<WorkItem />} />
             <Route path="/pipelines" element={<Pipelines />} />

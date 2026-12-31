@@ -1,0 +1,351 @@
+/* A room (docs/rooms.md section 6): only what a chat's screen does not have.
+   The frame, the bubbles, the composer and the approval card are chat.css's. */
+
+.room-header h1 {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.room-stop-button {
+  color: var(--color-danger);
+  font-size: var(--text-sm);
+}
+
+/* The members: one row that scrolls sideways */
+.room-chips {
+  display: flex;
+  gap: var(--space-2);
+  padding: 0 var(--space-3) var(--space-2);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.room-chip {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: var(--space-1h);
+  min-height: var(--control-height);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--text-xs);
+  text-decoration: none;
+}
+
+.room-chip > strong {
+  font-weight: 500;
+}
+
+.room-chip > span {
+  color: var(--color-muted);
+}
+
+.room-chip > i {
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: 50%;
+  background: var(--agent-color);
+}
+
+.room-chip[data-state='not_started'] > i {
+  border: 1px solid var(--agent-color);
+  background: transparent;
+}
+
+.room-chip[data-state='working'] > i {
+  animation: session-activity-pulse var(--motion-duration-status) linear infinite;
+}
+
+.room-chip:is(
+    [data-state='needs_you'],
+    [data-state='recovery_hold'],
+    [data-state='blocked'],
+    [data-state='stop_unconfirmed']
+  )
+  > span {
+  color: var(--color-warning);
+}
+
+.room-chip:is([data-state='unavailable'], [data-state='stop_incomplete']) > span {
+  color: var(--color-danger);
+}
+
+.room-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0 var(--space-3) var(--space-2);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+.room-stop-panel {
+  gap: var(--space-2);
+  padding: var(--space-4);
+}
+
+.room-stop-panel > p {
+  margin: 0 0 var(--space-2);
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+}
+
+/* Buttons that answer the room */
+.room-taps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+:is(.room-taps, .room-stop-panel, .room-picker) > button,
+.room-hold > button,
+.room-stop-talking {
+  min-height: var(--control-height);
+  padding: 0 var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+}
+
+.room-page .room-tap--primary {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font-weight: 600;
+}
+
+.room-page .room-tap--danger,
+.room-stop-talking {
+  border-color: color-mix(in srgb, var(--color-danger) 45%, var(--color-border));
+  color: var(--color-danger);
+}
+
+.room-stop-talking {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1h);
+  padding: 0 var(--space-3);
+  font-size: var(--text-xs);
+}
+
+.room-hold {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-warning) 8%, var(--color-bg));
+  color: var(--color-warning);
+  font-size: var(--text-sm);
+}
+
+/* The log */
+.room-entry:empty {
+  display: none;
+}
+
+.room-entry > .chat-status-message {
+  padding-inline: 0;
+}
+
+.room-entry .chat-status-message a {
+  flex-shrink: 0;
+  color: var(--color-accent);
+}
+
+.room-post {
+  padding-left: var(--space-2);
+  border-left: 3px solid var(--agent-color);
+}
+
+.room-post-author {
+  margin-bottom: var(--space-1);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+.room-post-author > strong,
+.room-needs > strong {
+  color: color-mix(in srgb, var(--agent-color) 60%, var(--color-text));
+  font-weight: 600;
+}
+
+.room-handoff {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+.room-handoff:empty {
+  display: none;
+}
+
+.room-handoff > strong {
+  color: var(--color-text);
+  font-weight: 500;
+}
+
+.room-handoff[data-state='dropped'] > [role='status'] {
+  color: var(--color-warning);
+}
+
+.room-cite {
+  padding: 2px var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+.room-link {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--color-accent);
+  font-size: var(--text-xs);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.room-verdict {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: var(--space-3);
+  border-left: 3px solid var(--color-warning);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+.room-verdict[data-verdict='approve'] {
+  border-color: var(--color-success);
+}
+
+.room-verdict[data-verdict='reject'] {
+  border-color: var(--color-danger);
+}
+
+.room-verdict > strong {
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.room-verdict > p {
+  margin: 0;
+}
+
+/* The stop before an implementer */
+.room-stop {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-panel);
+  background: var(--color-surface);
+  font-size: var(--text-sm);
+}
+
+.room-stop[data-open='true'] {
+  border-color: var(--color-warning);
+}
+
+.room-stop > h2 {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+.room-stop > p {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+.room-stop > dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-2) var(--space-3);
+  margin: 0;
+}
+
+.room-stop dt {
+  color: var(--color-muted);
+}
+
+.room-stop dd {
+  margin: 0;
+}
+
+.room-stop dd > span {
+  display: block;
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+/* What a member needs: in the log, where a chat's approval is a sheet */
+.room-needs {
+  display: grid;
+  gap: var(--space-2);
+  padding-left: var(--space-2);
+  border-left: 3px solid var(--agent-color);
+  font-size: var(--text-sm);
+}
+
+.room-needs .perm-banner {
+  position: static;
+  width: auto;
+  max-height: none;
+  transform: none;
+  box-shadow: none;
+}
+
+.room-needs .chat-needs-you {
+  max-height: none;
+  padding: 0;
+  border-top: 0;
+}
+
+/* The recipients */
+.room-picker {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-bottom: var(--space-1);
+  overflow-x: auto;
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+.room-picker > button {
+  flex-shrink: 0;
+}
+
+.room-picker > [aria-pressed='true'] {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.room-recipients {
+  margin: 0;
+  padding: 0 var(--space-1) var(--space-1);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
