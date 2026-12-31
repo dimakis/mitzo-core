@@ -1,4 +1,6 @@
-/* The Needs-you list (docs/app.md section 4.2). */
+/* What needs the owner in its own chat, and the commands that resolve an item,
+   which the Inbox and Today have too. The buttons are today's
+   (notifications.css). */
 
 .needs-you-list {
   list-style: none;
@@ -16,16 +18,6 @@
   background: var(--color-surface);
 }
 
-/* Opened from a notification. */
-.needs-you-item[aria-current='true'] {
-  border-color: var(--color-accent);
-}
-
-.needs-you-item:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
 .needs-you-item-head {
   display: flex;
   justify-content: space-between;
@@ -36,8 +28,7 @@
   font-weight: 600;
 }
 
-.needs-you-item-head time,
-.needs-you-where {
+.needs-you-item-head time {
   color: var(--color-muted);
   font-size: 0.85rem;
 }
@@ -56,16 +47,18 @@
 .needs-you-action {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   min-height: 44px;
-  padding: 0 14px;
+  padding: 10px 14px;
   border-radius: 10px;
   border: 1px solid var(--color-border);
-  background: var(--color-panel);
+  background: var(--color-bg);
   color: var(--color-text);
+  font: inherit;
 }
 
 .needs-you-action:disabled {
-  opacity: 0.5;
+  opacity: 0.55;
 }
 
 .needs-you-value {

@@ -299,13 +299,19 @@ describe('the accounts screen', () => {
   });
 });
 
-describe('a refused account in Needs you', () => {
+describe('a refused account in the Inbox', () => {
+  /** The Inbox with the item opened: its commands are in the open item. */
+  const openRefused = async () => {
+    await open('/needs-you');
+    await userEvent.click(await screen.findByRole('button', { name: /refused the credential/ }));
+    return screen.findByRole('region', { name: 'Inbox details' });
+  };
+
   it('says which account, how to sign in again, and continues the chat on another one', async () => {
     items = [refusedItem('1', 'personal')];
     accounts.push(account('old', { state: 'expired' }));
-    await open('/needs-you');
     const user = userEvent.setup();
-    const item = await screen.findByRole('listitem');
+    const item = await openRefused();
     expect(item).toHaveTextContent('The model provider refused the credential. Account: personal.');
     expect(item).toHaveTextContent('Sign in again on the Mac, then restart the agent.');
     expect(within(item).getByRole('link', { name: 'Show me how' })).toHaveAttribute('href', '/accounts');
@@ -332,9 +338,8 @@ describe('a refused account in Needs you', () => {
   it('a refused restart says why, and the choice stays', async () => {
     refuseCommands = 'account_expired';
     items = [refusedItem('1', 'personal')];
-    await open('/needs-you');
     const user = userEvent.setup();
-    const item = await screen.findByRole('listitem');
+    const item = await openRefused();
     await user.click(within(item).getByRole('button', { name: 'Continue on another account' }));
     await user.click(await within(item).findByRole('radio', { name: /^work/ }));
     await user.click(within(item).getByRole('button', { name: 'Continue there' }));
@@ -345,8 +350,7 @@ describe('a refused account in Needs you', () => {
   it('with no other account, says so and offers nothing to send', async () => {
     accounts = [account('personal')];
     items = [refusedItem('1', 'personal')];
-    await open('/needs-you');
-    const item = await screen.findByRole('listitem');
+    const item = await openRefused();
     await userEvent.click(within(item).getByRole('button', { name: 'Continue on another account' }));
     expect(await within(item).findByText('No other account is enrolled.')).toBeInTheDocument();
     expect(within(item).queryByRole('button', { name: 'Continue there' })).toBeNull();

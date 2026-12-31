@@ -163,6 +163,13 @@ async function stream(...events: Wire[]) {
 
 const card = () => screen.queryByRole('region', { name: 'Approval required' });
 
+/** Opens the Inbox's nth row; its commands are in the open item. */
+async function openItem(n = 0) {
+  const row = (await screen.findAllByRole('listitem'))[n];
+  await userEvent.click(within(row).getByRole('button'));
+  return screen.findByRole('region', { name: 'Inbox details' });
+}
+
 const expiredItem = (): NeedsYouItem => ({
   id: 'approval_expired:1:g1.1',
   kind: 'approval_expired',
@@ -314,30 +321,33 @@ describe('the approval card', () => {
     expect(screen.queryByRole('button', { name: 'Ask again' })).toBeNull();
   });
 
-  it('an expired approval stays listed in Needs you, with Ask again and Not needed', async () => {
+  it('an expired approval stays listed in the Inbox, with Ask again and Not needed', async () => {
     const s = script();
     list = viewOf([expiredItem()]);
     await open('/needs-you');
+    const item = await openItem();
     // The item's chat is followed, as the chat page follows it.
     await vi.waitFor(() =>
       expect(FakeSource.opened.map((o) => o.url)).toContain('/api/events?after=start&session=1'),
     );
     await stream(...waitingSession(s), s.ev('op.denied', { op: 'g1.1', reason: 'expired' }));
-    const row = await screen.findByRole('listitem');
-    expect(row).toHaveTextContent('Expired, not answered');
-    expect(within(row).queryByRole('button', { name: 'Approve' })).toBeNull();
-    await userEvent.click(within(row).getByRole('button', { name: 'Ask again' }));
+    expect(item).toHaveTextContent('Expired, not answered');
+    expect(within(item).queryByRole('button', { name: 'Approve' })).toBeNull();
+    await userEvent.click(within(item).getByRole('button', { name: 'Ask again' }));
     await vi.waitFor(() => expect(outbox.of('post')).toHaveLength(1));
     expect(outbox.of('post')[0].body).toMatchObject({ id: 'ask.1.g1.1', session: '1' });
-    await userEvent.click(within(row).getByRole('button', { name: 'Not needed' }));
+    await userEvent.click(within(item).getByRole('button', { name: 'Not needed' }));
     await vi.waitFor(() => expect(dismissed).toEqual(['approval_expired:1:g1.1']));
-    expect(await screen.findByText('Nothing needs you.')).toBeVisible();
+    expect(await screen.findByText('That item no longer needs you')).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Back to Inbox' }));
+    expect(await screen.findByText('You’re all caught up')).toBeVisible();
   });
 
-  it('an Ask again already in the log is not offered in Needs you either, after a reload or on another device', async () => {
+  it('an Ask again already in the log is not offered in the Inbox either, after a reload or on another device', async () => {
     const s = script();
     list = viewOf([expiredItem()]);
     await open('/needs-you');
+    const item = await openItem();
     await vi.waitFor(() =>
       expect(FakeSource.opened.map((o) => o.url)).toContain('/api/events?after=start&session=1'),
     );
@@ -347,21 +357,20 @@ describe('the approval card', () => {
       s.ev('turn.ended', { turn: TURN_1, reason: 'completed' }),
       s.ev('turn.started', prompt('3'.repeat(32), askAgainPrompt('Bash', 'g1.1'))),
     );
-    const row = await screen.findByRole('listitem');
-    expect(row).toHaveTextContent('Asked the agent again');
-    expect(within(row).queryByRole('button', { name: 'Ask again' })).toBeNull();
-    expect(within(row).getByRole('button', { name: 'Not needed' })).toBeEnabled();
+    expect(item).toHaveTextContent('Asked the agent again');
+    expect(within(item).queryByRole('button', { name: 'Ask again' })).toBeNull();
+    expect(within(item).getByRole('button', { name: 'Not needed' })).toBeEnabled();
   });
 
   it('Ask again waits for the chat events before it can be tapped', async () => {
     const s = script();
     list = viewOf([expiredItem()]);
     await open('/needs-you');
-    const row = await screen.findByRole('listitem');
+    const item = await openItem();
     // The chat's stream is open, but its log has not arrived: whether the
     // operation was asked about before is not known yet, so an early tap
     // after a reload or on another device cannot submit a second turn.
-    const ask = within(row).getByRole('button', { name: 'Ask again' });
+    const ask = within(item).getByRole('button', { name: 'Ask again' });
     await vi.waitFor(() =>
       expect(FakeSource.opened.map((o) => o.url)).toContain('/api/events?after=start&session=1'),
     );
@@ -373,7 +382,7 @@ describe('the approval card', () => {
     expect(outbox.of('post')[0].body).toMatchObject({ id: 'ask.1.g1.1', session: '1' });
   });
 
-  it('two Needs-you items of one chat keep its events followed while either remains', async () => {
+  it('after one item of a chat is dismissed, its other one still follows the chat', async () => {
     const s = script();
     const second = (): NeedsYouItem => ({
       ...expiredItem(),
@@ -382,6 +391,7 @@ describe('the approval card', () => {
     });
     list = viewOf([expiredItem(), second()]);
     await open('/needs-you');
+    const other = await openItem(1);
     await vi.waitFor(() =>
       expect(FakeSource.opened.map((o) => o.url)).toContain('/api/events?after=start&session=1'),
     );
@@ -390,19 +400,21 @@ describe('the approval card', () => {
       s.ev('op.denied', { op: 'g1.1', reason: 'expired' }),
       s.ev('op.denied', { op: 'g1.2', reason: 'expired' }),
     );
-    const rows = screen.getAllByRole('listitem');
-    expect(rows).toHaveLength(2);
-    // The second item leaves: the chat's events stay followed for the first
-    // (its follower is not the dismissed item's to stop).
-    await userEvent.click(within(rows[1]).getByRole('button', { name: 'Not needed' }));
-    await vi.waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(1));
+    await userEvent.click(within(other).getByRole('button', { name: 'Not needed' }));
+    await screen.findByText('That item no longer needs you');
+    await userEvent.click(screen.getByRole('button', { name: 'Back to Inbox' }));
+    expect(await screen.findAllByRole('listitem')).toHaveLength(1);
+    const item = await openItem();
+    // It resumes where the dismissed one's stopped.
+    await vi.waitFor(() =>
+      expect(FakeSource.opened.map((o) => o.url)).toContain('/api/events?after=c1.8.0&session=1'),
+    );
     await stream(
       s.ev('turn.ended', { turn: TURN_1, reason: 'completed' }),
       s.ev('turn.started', prompt('3'.repeat(32), askAgainPrompt('Bash', 'g1.1'))),
     );
-    const row = screen.getByRole('listitem');
-    await vi.waitFor(() => expect(row).toHaveTextContent('Asked the agent again'));
-    expect(within(row).queryByRole('button', { name: 'Ask again' })).toBeNull();
+    await vi.waitFor(() => expect(item).toHaveTextContent('Asked the agent again'));
+    expect(within(item).queryByRole('button', { name: 'Ask again' })).toBeNull();
   });
 
   it('"Switch this chat to Auto" sends a mode change, and the approval resolves by the kernel’s rule', async () => {

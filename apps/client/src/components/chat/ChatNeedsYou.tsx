@@ -29,7 +29,7 @@ export function ChatNeedsYou({ session }: { session: string }) {
     <section className="chat-needs-you" aria-label="Needs you in this chat">
       <ul className="needs-you-list">
         {mine.map((i) => (
-          <Item key={i.id} item={i} now={now} opened={false} inChat />
+          <Item key={i.id} item={i} now={now} />
         ))}
       </ul>
     </section>
