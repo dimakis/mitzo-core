@@ -92,6 +92,17 @@ fn the_operator_is_told_what_is_set_up_and_what_cannot_be_used() {
         "{said}"
     );
     assert_eq!(lines[1], knowledge);
+    assert_eq!(lines[2], "web: the owner's setting can be read");
+
+    // No file says how free the web is, so there is none to have been read.
+    let free = changed(
+        dir.path(),
+        &publisher,
+        without("/provider/web", "setting_file"),
+    );
+    let said = check::report(&free).expect("usable");
+    let web = "web: no setting file, so every public page may be read";
+    assert_eq!(said.lines().next_back(), Some(web), "{said}");
 
     // One that others can write, which the process would not serve.
     let open = std::fs::Permissions::from_mode(0o775);
@@ -114,4 +125,11 @@ fn the_operator_is_told_what_is_set_up_and_what_cannot_be_used() {
     });
     let said = check::report(&little).expect("usable");
     assert_eq!(said.lines().count(), 1, "{said}");
+
+    // Nor is the knowledge, when nothing runs that would read it.
+    let none = changed(dir.path(), &publisher, |f| {
+        without("", "provider")(f);
+        f["knowledge"]["publications"] = json!(dir.path().join("none"));
+    });
+    assert_eq!(check::report(&none).expect("usable"), "tools: none");
 }

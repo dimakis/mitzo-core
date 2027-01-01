@@ -262,7 +262,8 @@ Print it again after an update that changes a tool, or a change to what
 `FILE` sets up, and make no other edit by hand. Any change to it, a
 description included, changes the launch manifest's digest.
 
-`check` prints the tools that `FILE` sets up. It fails if the publication that
+`check` prints the tools that `FILE` sets up, the knowledge's revision, and
+whether a setting says how free the web is. It fails if the publication that
 `knowledge` names does not pass its checks, or if the web setting cannot be
 read. `serve` starts all the same and says so at each call, so run `check`
 before a start with a new configuration. It reads files only: it does not say

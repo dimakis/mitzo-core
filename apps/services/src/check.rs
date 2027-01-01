@@ -24,6 +24,10 @@ pub fn report(config: &Config) -> Result<String, String> {
         [] => "tools: none".into(),
         names => format!("tools: {}", names.join(" ")),
     }];
+    // Without the provider nothing here reads the knowledge or the web.
+    let Some(provider) = &config.provider else {
+        return Ok(lines.join("\n"));
+    };
     if let Some(source) = &config.knowledge {
         // The failure is in the answer, so it is not reported a second time.
         // The patience is for an agent's read, which this is not.
@@ -35,9 +39,14 @@ pub fn report(config: &Config) -> Result<String, String> {
             latest.revision
         ));
     }
-    if let Some(web) = config.provider.as_ref().and_then(|p| p.web.as_ref()) {
-        web::check_setting(web.setting.as_deref()).map_err(|e| format!("web: {e}"))?;
-        lines.push("web: the owner's setting can be read".into());
+    if let Some(web) = &provider.web {
+        lines.push(match &web.setting {
+            None => "web: no setting file, so every public page may be read".into(),
+            Some(path) => {
+                web::check_setting(path).map_err(|e| format!("web: {e}"))?;
+                "web: the owner's setting can be read".into()
+            }
+        });
     }
     Ok(lines.join("\n"))
 }

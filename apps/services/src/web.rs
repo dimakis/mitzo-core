@@ -56,10 +56,9 @@ pub fn provider_name() -> Name {
     Name::new(PROVIDER).unwrap_or_else(|e| unreachable!("the provider's name is one: {e}"))
 }
 
-/// Whether the owner's setting at `path` can be read, or why not. Without a
-/// file there is nothing to read.
-pub(crate) fn check_setting(path: Option<&Path>) -> Result<(), String> {
-    Setting::read(path).map(drop)
+/// Whether the owner's setting at `path` can be read, or why not.
+pub(crate) fn check_setting(path: &Path) -> Result<(), String> {
+    Setting::read(Some(path)).map(drop)
 }
 
 /// The longest one read may take, its redirects included.
