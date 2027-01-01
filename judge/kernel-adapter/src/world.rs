@@ -161,11 +161,12 @@ impl World {
             "draw" => self.draw(),
             "account_labels" => json!({ "ok": [ACCOUNT] }),
             "account_status" if ask["label"] == ACCOUNT => json!({ "ok": {
-                "kind": ACCOUNT_KIND, "state": "usable", "expiry": null, "models": [] } }),
+                "kind": ACCOUNT_KIND, "state": "usable", "expiry": null, "models": [], "added": null } }),
             "account_status" => json!({ "ok": {
-                "kind": "", "state": "not_enrolled", "expiry": null, "models": [] } }),
+                "kind": "", "state": "not_enrolled", "expiry": null, "models": [], "added": null } }),
             "credential_issue" => json!({ "block": {
-                "kind": ACCOUNT_KIND, "expiry": null, "value": "issued by the judge" } }),
+                "profile": ask["profile"], "kind": ACCOUNT_KIND, "expiry": null, "metadata": {},
+                "value": "issued by the judge" } }),
             other => return Err(format!("the kernel has a port '{other}' the judge has not")),
         })
     }

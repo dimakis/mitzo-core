@@ -239,7 +239,7 @@ fn defaults() -> Value {
             "approval_hold_ms": 150_000,
         } },
         "accounts": [ACCOUNT],
-        "services": [],
+        "services": {},
         "max_served_names": 8,
         "max_grant_all_ms": 86_400_000,
         "max_id_draws": 4,
@@ -384,7 +384,7 @@ impl Run {
             "command": command,
         });
         let returned = self.raw_call(json!({ "call": "command", "caller": "owner",
-            "raw": raw.to_string(), "now": self.now }))?;
+            "raw": { "text": raw.to_string() }, "now": self.now }))?;
         if let Some(code) = returned.get("refused") {
             return Ok(word(code));
         }

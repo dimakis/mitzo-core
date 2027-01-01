@@ -42,7 +42,9 @@ impl Store {
         let answer = match port {
             "storage_list" => Ok(json!(self.names.keys().collect::<Vec<_>>())),
             "storage_create" => text(ask, "name").and_then(|name| self.create(name)),
-            "storage_open" => text(ask, "name").and_then(|name| self.find(name)),
+            "storage_open" | "storage_open_read_only" => {
+                text(ask, "name").and_then(|name| self.find(name))
+            }
             "storage_rename" => text(ask, "from")
                 .and_then(|from| Ok((from, text(ask, "to")?)))
                 .and_then(|(from, to)| self.rename(from, to)),
