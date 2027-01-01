@@ -14,6 +14,10 @@
 //!     "work_items": {
 //!       "url": "http://127.0.0.1:3103/work-items",
 //!       "credential_file": "/path/work-items-credential"
+//!     },
+//!     "web": {
+//!       "credential_file": "/path/web-provider-credential",
+//!       "setting_file": "/path/web.json"
 //!     }
 //!   },
 //!   "knowledge": {
@@ -54,6 +58,12 @@
 //!   this process's own there, not the gateway's. Without it those tools say
 //!   that the service cannot be used. There is no field for the service's
 //!   store: nothing here opens it.
+//! - `provider.web`, which may be left out, lets agents read public web pages
+//!   (`src/web.rs`). It is a provider of its own, `provider:web`, with its
+//!   own credential, and `kerneld.json` must name `web` in `providers` too. It
+//!   is the named service `web`. `setting_file` names the owner's setting of
+//!   how free that is (`src/web/setting.rs`), which is read at every call.
+//!   Without it, every public page may be read.
 //! - `knowledge`, which may be left out, names the owner's published knowledge
 //!   (`src/knowledge.rs`): the directory that holds the publications, and the
 //!   name of the directory in each that holds its files. Every session may
@@ -83,6 +93,7 @@ use std::io::Read;
 use std::net::SocketAddr;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use mitzo_client_events::Name;
 use serde::Deserialize;
@@ -91,6 +102,7 @@ use crate::knowledge::Source;
 use crate::service::Timing;
 use crate::store;
 use crate::tools;
+use crate::web::{self, fetch};
 use crate::work_service::WorkService;
 
 /// The checked configuration. Its `Debug` form leaves out every credential.
@@ -135,6 +147,26 @@ pub struct Provider {
     pub credential: String,
     /// The work-item service its tools ask, if there is one.
     pub work_items: Option<WorkService>,
+    /// The web provider, if agents may read the web.
+    pub web: Option<Web>,
+}
+
+/// How agents read the web.
+pub struct Web {
+    /// The web provider's credential at the kernel.
+    pub credential: String,
+    /// The file with the owner's setting, if there is one.
+    pub setting: Option<PathBuf>,
+    /// The way to the internet.
+    pub(crate) way: Arc<dyn fetch::Way>,
+}
+
+impl std::fmt::Debug for Web {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Web")
+            .field("setting", &self.setting)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for Provider {
@@ -142,6 +174,7 @@ impl std::fmt::Debug for Provider {
         f.debug_struct("Provider")
             .field("kernel_socket", &self.kernel_socket)
             .field("work_items", &self.work_items)
+            .field("web", &self.web)
             .finish_non_exhaustive()
     }
 }
@@ -182,6 +215,16 @@ struct FileProvider {
     credential_file: PathBuf,
     #[serde(default)]
     work_items: Option<FileWorkItems>,
+    #[serde(default)]
+    web: Option<FileWeb>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileWeb {
+    credential_file: PathBuf,
+    #[serde(default)]
+    setting_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -220,6 +263,17 @@ pub fn load(path: &Path) -> Result<Config, String> {
     check(&f)
 }
 
+fn web_of(w: &FileWeb) -> Result<Web, String> {
+    if w.setting_file.as_ref().is_some_and(|p| !p.is_absolute()) {
+        return Err("provider.web: setting_file must be an absolute path".into());
+    }
+    Ok(Web {
+        credential: read_secret(&w.credential_file)?,
+        setting: w.setting_file.clone(),
+        way: Arc::new(fetch::Internet::new()?),
+    })
+}
+
 /// The checks, on the parsed file, so a test can run them on a value.
 fn check(f: &FileConfig) -> Result<Config, String> {
     if !f.listen.ip().is_loopback() {
@@ -245,11 +299,13 @@ fn check(f: &FileConfig) -> Result<Config, String> {
             if !p.kernel_socket.is_absolute() {
                 return Err("provider: kernel_socket must be an absolute path".into());
             }
-            if services.contains_key(&tools::provider_name()) {
-                return Err(format!(
-                    "service {:?} has the tool provider's name",
-                    tools::PROVIDER
-                ));
+            for (name, taken) in [
+                (tools::provider_name(), true),
+                (web::provider_name(), p.web.is_some()),
+            ] {
+                if taken && services.contains_key(&name) {
+                    return Err(format!("service {name} has a tool provider's name"));
+                }
             }
             Some(Provider {
                 kernel_socket: p.kernel_socket.clone(),
@@ -259,6 +315,7 @@ fn check(f: &FileConfig) -> Result<Config, String> {
                     .as_ref()
                     .map(|w| WorkService::new(&w.url, &read_secret(&w.credential_file)?))
                     .transpose()?,
+                web: p.web.as_ref().map(web_of).transpose()?,
             })
         }
     };

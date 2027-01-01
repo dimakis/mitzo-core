@@ -2,7 +2,7 @@
 # Tests for secret-scan.sh, against throwaway repositories. Needs gitleaks on
 # PATH (the Secrets scan job installs the pinned one first).
 #
-# The flagged string is made at run time, so this file holds none.
+# The flagged string is assembled at run time, so this file holds none.
 set -euo pipefail
 
 scan="$(cd "$(dirname "$0")" && pwd)/secret-scan.sh"
@@ -10,9 +10,12 @@ work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/secret-scan-test.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 failures=0
 
-# An AWS-style access key ID, random each run.
+# An AWS-style access key ID, the same on every run and not a real one. It is
+# fixed because gitleaks skips a key whose Shannon entropy is 3 bits or less,
+# which a random key now and then is. This one has 19 different characters in
+# 20 (4.2 bits), so it is always flagged; the control in case 1 fails if not.
 secret() {
-  printf 'AK%s%s' 'IA' "$(LC_ALL=C tr -dc 'A-Z2-7' < /dev/urandom | head -c 16)"
+  printf '%s' 'AK' 'IA' 'Q7RZ' '2MWX' '5TNB' '4VHC'
 }
 
 g() { git -C "$repo" -c user.name=test -c user.email=secret-scan-test -c commit.gpgsign=false "$@"; }

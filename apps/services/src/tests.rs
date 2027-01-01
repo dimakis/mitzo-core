@@ -42,6 +42,7 @@ mod inbox;
 mod knowledge;
 mod provider;
 mod pull_requests;
+mod web;
 
 /// A connection that no test here needs.
 fn nowhere() -> crate::feed::Connect {
@@ -217,7 +218,7 @@ fn a_provider_is_configured_with_the_kernels_socket_and_its_credential() {
     let err = load("kernel.sock", &[]).expect_err("a relative path");
     assert!(err.contains("absolute"), "{err}");
     let err = load("/tmp/kernel.sock", &[("mitzo", secret.clone())]).expect_err("its name");
-    assert!(err.contains("the tool provider's name"), "{err}");
+    assert!(err.contains("a tool provider's name"), "{err}");
 }
 
 /// The work-item service is named by a loopback URL with a credential of its
@@ -256,6 +257,38 @@ fn the_work_item_service_is_configured_by_its_address_only() {
         let err = load(work_items).expect_err("refused");
         assert!(err.contains(why), "{err}");
     }
+}
+
+/// The web provider has a credential of its own and the name of its own
+/// service, and the owner's setting is named by an absolute path.
+#[test]
+fn the_web_is_configured_with_its_own_credential_and_setting() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secret = secret_file(dir.path(), "provider", "provider-secret");
+    let own = secret_file(dir.path(), "web", "web-secret");
+    let load = |web: serde_json::Value, services: &[(&str, PathBuf)]| {
+        let mut file: serde_json::Value =
+            serde_json::from_str(&config_json(Path::new("/tmp/feed.sock"), services))
+                .expect("JSON");
+        file["provider"] = serde_json::json!({
+            "kernel_socket": "/tmp/kernel.sock", "credential_file": secret, "web": web,
+        });
+        load_config(dir.path(), &file.to_string())
+    };
+    let web = |setting: &str| serde_json::json!({"credential_file": own, "setting_file": setting});
+    let cfg = load(web("/tmp/web.json"), &[]).expect("loads");
+    let shown = format!("{cfg:?}");
+    assert!(shown.contains("/tmp/web.json"), "{shown}");
+    assert!(!shown.contains("web-secret"), "{shown}");
+    load(serde_json::json!({"credential_file": own}), &[]).expect("no setting is needed");
+
+    let err = load(web("web.json"), &[]).expect_err("a relative path");
+    assert!(
+        err.contains("setting_file must be an absolute path"),
+        "{err}"
+    );
+    let err = load(web("/tmp/web.json"), &[("web", own.clone())]).expect_err("its name");
+    assert!(err.contains("a tool provider's name"), "{err}");
 }
 
 /// A credential file readable by others is refused.
