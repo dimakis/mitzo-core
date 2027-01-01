@@ -401,6 +401,11 @@ PY
 
 at_terminal() { [ -t 0 ]; }
 
+# An account's name: the kernel's own rule, `account_label` in
+# schemas/client/v1/account-methods.schema.json. An account can be added from
+# a device under any of these, and is signed in again here.
+ACCOUNT_LABEL='^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$'
+
 # Enrols a new account, or gives one that is there a new value. The kernel
 # never puts a value over another by itself: it is told which credential to
 # replace, by the ID it lists. That is read before the question, so if a
@@ -415,15 +420,19 @@ cmd_enrol() {
     esac
     case "$kind" in anthropic-oauth | anthropic-api-key | openai-api-key) ;; *) die "--kind is anthropic-oauth, anthropic-api-key or openai-api-key" ;; esac
   done
-  [[ "$account" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || die "enrol needs a LABEL matching [a-z][a-z0-9-]{0,31}"
+  [[ "$account" =~ $ACCOUNT_LABEL ]] ||
+    die "enrol needs a LABEL: 1 to 64 letters, digits, dots, dashes and underscores, not starting with a dot"
   need mitzo-kerneld
   check_root 1
   [ -e "$KD/kerneld.json" ] || die "the kernel is not configured; run: $0 kerneld"
   at_terminal || die "enrol reads the value from the terminal; run it in a Terminal window"
   accounts="$("$BIN/mitzo-kerneld" account list --data-dir "$KD")" || die "enrol: cannot list the accounts"
   # LABEL, kind, state and credential ID, or LABEL and why it is unreadable.
-  line="$(printf '%s\n' "$accounts" | awk -F '\t' -v label="$account" '$1 == label')"
+  # Compared as text: awk would take the names 1 and 1.0 for one number.
+  line="$(printf '%s\n' "$accounts" | awk -F '\t' -v label="$account" '($1 "") == (label "")')"
   if [ -z "$line" ]; then
+    # A device can have added such a name; a new one here is a missing LABEL.
+    case "$account" in --*) die "enrol needs a LABEL first, and a new one does not start with --" ;; esac
     kind="${kind:-anthropic-oauth}"
     printf 'Paste the %s value for %s (not shown), then Return: ' "$kind" "$account" >&2
   else

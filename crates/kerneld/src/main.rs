@@ -436,16 +436,17 @@ fn expiry(args: &[String]) -> Result<Option<u64>, String> {
         .transpose()
 }
 
-/// The LABEL and the credential that `replace` and `remove` name.
-fn named(args: &[String]) -> Result<(&str, CredentialRef), String> {
-    let label = args
-        .get(1)
-        .filter(|a| !a.starts_with("--"))
-        .ok_or("name the account's LABEL")?;
-    let credential = flag(args, "--credential").ok_or_else(|| {
+/// The LABEL and the credential that `replace` and `remove` name, and the
+/// flags. The LABEL comes first whatever it looks like: a client can add a
+/// key under a name that starts with `--`.
+fn named(args: &[String]) -> Result<(&str, CredentialRef, &[String]), String> {
+    let [_, label, flags @ ..] = args else {
+        return Err("name the account's LABEL".into());
+    };
+    let credential = flag(flags, "--credential").ok_or_else(|| {
         format!("--credential says which credential of {label} is meant; `account list` shows it")
     })?;
-    Ok((label, credential.parse()?))
+    Ok((label, credential.parse()?, flags))
 }
 
 /// A change that was not made, for the person at the Mac.
@@ -496,8 +497,8 @@ fn account(args: &[String], dir: &Path) -> Result<(), String> {
             Ok(())
         }
         Some("replace") => {
-            let (label, credential) = named(args)?;
-            let expiry_ms = expiry(args)?;
+            let (label, credential, flags) = named(args)?;
+            let expiry_ms = expiry(flags)?;
             let value = read_value()?;
             // Told apart here from an account that is not there; the store
             // looks again, under its lock.
@@ -507,7 +508,7 @@ fn account(args: &[String], dir: &Path) -> Result<(), String> {
                 check_model_value(&there.kind, value.expose(), expiry_ms)?;
             }
             let new = Replacement {
-                models: models(args),
+                models: models(flags),
                 expiry_ms,
                 value,
             };
@@ -528,7 +529,7 @@ fn account(args: &[String], dir: &Path) -> Result<(), String> {
             Ok(())
         }
         Some("remove") => {
-            let (label, credential) = named(args)?;
+            let (label, credential, _) = named(args)?;
             store
                 .remove(label, credential, AddedBy::Mac)
                 .map_err(|e| not_changed(label, &e))?;
