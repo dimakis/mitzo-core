@@ -1,0 +1,54 @@
+format = 1
+id = "lim-tool-apart-from-content"
+row = "LIM-tool-content"
+title = "Calls do not count against the content limit, and the model's output does not count against the tool limit"
+
+[[step]]
+action = "config"
+input = { tool_limit = 400000, content_limit = 500000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.content"
+input = { size = 300000 }
+expect = {}
+
+# Together they are past either limit.
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit", size = 250000 }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "harness.content"
+input = { size = 150000 }
+expect = {}
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "running" }
+
+# Past the content limit, and the cause says which limit it was.
+[[step]]
+action = "harness.content"
+input = { size = 100000 }
+expect = { sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "harness.turn_result"
+input = { error = true }
+expect = {}
+
+[[step]]
+action = "event.read"
+input = { after = "start", groups = ["turn"] }
+expect = { events = ["turn.started t1 origin=owner", "turn.cancelling t1 cause=content_limit", "turn.ended t1 reason=limit"] }

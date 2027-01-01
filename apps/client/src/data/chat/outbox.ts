@@ -80,6 +80,8 @@ export interface Hold {
   commands: StopCommand[];
   /** In the gateway's store; `false`: only in its local file, and the stop is incomplete. */
   recorded: boolean;
+  /** The services process has not confirmed it, and the stop is incomplete until it does. */
+  unconfirmed: boolean;
 }
 
 /** A change from the event stream's `outbox` events. */
@@ -244,6 +246,8 @@ export function parseHold(v: unknown): Hold | null {
     placedAt: v.placed_at_ms,
     commands,
     recorded: v.recorded === true,
+    // Left out once confirmed, and by a gateway that has no services.
+    unconfirmed: v.unconfirmed === true,
   };
 }
 

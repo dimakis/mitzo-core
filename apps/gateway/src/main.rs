@@ -37,6 +37,7 @@ use mitzo_gateway::outbox::{HoldFile, Outbox, PgOutbox};
 use mitzo_gateway::passphrase::PassphraseHash;
 use mitzo_gateway::push::{NoPush, Notice, Push};
 use mitzo_gateway::service_feed;
+use mitzo_gateway::services::{self, Services, changes::ServiceChanges};
 use mitzo_gateway::{DiagnosticSink, stderr_diagnostics};
 
 const USAGE: &str = "usage:
@@ -197,15 +198,43 @@ async fn serve(cfg: Config) -> Result<(), String> {
     ));
     let tries = Arc::new(KeyTries::Postgres(store.connection()));
     let add_keys = AddKeys::new(tries, push.clone());
+    // The channel to services: one end tells them of the holds, the other is
+    // the deliverer's, which places them.
+    let (hold_link, channel) = match cfg.services {
+        Some(s) => {
+            let (link, holds) = services::hold_link(s.confirm);
+            (Some(link), Some((s, holds)))
+        }
+        None => (None, None),
+    };
     // The owner's waiting messages and stops' holds, subscribed to the live
     // feed before the pump starts.
     let messages = deliver::spawn(
         Outbox::Postgres(PgOutbox::new(cfg.database.clone(), diag.clone())),
         kernel.clone(),
         HoldFile::new(cfg.state_dir.as_deref()),
+        hold_link,
         diag.clone(),
         std::time::Duration::from_secs(2),
     )?;
+    if let Some((s, holds)) = channel {
+        eprintln!(
+            "mitzo-gateway: services on {}, a stop waits {:?} for them",
+            s.socket.display(),
+            s.confirm
+        );
+        let socket = s.socket;
+        let services = Services {
+            connect: Arc::new(move || std::os::unix::net::UnixStream::connect(&socket)),
+            credential: s.credential,
+            kernel: kernel.clone(),
+            holds,
+            changes: Arc::new(ServiceChanges::postgres(store.connection())),
+            diag: diag.clone(),
+            timing: services::Timing::default(),
+        };
+        tokio::spawn(services.run());
+    }
     let pump = kernel
         .start_subscription()
         .map_err(|e| format!("start the subscription: {e}"))?;

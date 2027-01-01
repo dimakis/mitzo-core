@@ -131,7 +131,9 @@ export const Composer = memo(function Composer({ session }: { session: string })
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
         />
-        <div className="composer-toolbar">
+        {/* A press leaves the focus in the field. Were it to go, a phone's tab bar
+            would come back and move the button before the tap ended. */}
+        <div className="composer-toolbar" onMouseDown={(e) => e.preventDefault()}>
           <div className="composer-actions">
             {running && steers && text.trim() && (
               <button

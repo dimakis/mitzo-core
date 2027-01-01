@@ -16,6 +16,13 @@
 //! | K, read-only | allow | allow | allow | `POL-K-read-only` |
 //! | K, effectful | ask | ask | allow | `POL-K-effectful` |
 //! | K, effectful, marked "always asks" | ask | ask | ask | `POL-K-always-asks` |
+//! | R, a push to branches, none deleted | ask | ask | allow | `POL-R-push` |
+//! | R, a push that deletes a branch | ask | ask | ask | `POL-R-push-delete` |
+//! | R, a push with a command on a tag | ask | ask | ask | `POL-R-push-tag` |
+//! | R, opening a pull request | ask | ask | allow | `POL-R-pr-open` |
+//! | R, a write to the agent's own pull request | ask | ask | allow | `POL-R-pr-write` |
+//! | R, a review of the agent's own pull request | ask | ask | allow | `POL-R-pr-review` |
+//! | R, either on someone else's pull request | ask | ask | ask | `POL-R-pr-other` |
 //!
 //! Named-tool overrides (`POL-override`, decision V10) are checked before the
 //! table. The recovery hold of section 5 is not here: it is computed from
@@ -24,6 +31,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use mitzo_relay_control::write::WriteClass;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{ProviderName, ToolName};
@@ -285,9 +293,47 @@ pub fn decide(view: &PolicyView<'_>) -> Decision {
     }
 }
 
+/// Section 3.11, the lines of kind R: decide on a write by its class. It
+/// takes no override, because none can name a class of write.
+pub fn decide_write(class: WriteClass, mode: Mode) -> Decision {
+    let (rule, always_asks) = match class {
+        WriteClass::Push => ("POL-R-push", false),
+        WriteClass::PushDelete => ("POL-R-push-delete", true),
+        WriteClass::PushTag => ("POL-R-push-tag", true),
+        WriteClass::PrOpen => ("POL-R-pr-open", false),
+        WriteClass::PrWrite => ("POL-R-pr-write", false),
+        WriteClass::PrReview => ("POL-R-pr-review", false),
+        WriteClass::PrOther => ("POL-R-pr-other", true),
+    };
+    match mode {
+        Mode::Auto if !always_asks => Decision::Allow { rule },
+        Mode::Ask | Mode::Agent | Mode::Auto => Decision::Ask { rule },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The judge's `pol-r-*` scenarios, as far as they read the table.
+    #[test]
+    fn a_write_is_decided_by_its_class_and_the_mode() {
+        for class in WriteClass::ALL {
+            let follows_mode = matches!(
+                class,
+                WriteClass::Push | WriteClass::PrOpen | WriteClass::PrWrite | WriteClass::PrReview
+            );
+            for mode in [Mode::Ask, Mode::Agent, Mode::Auto] {
+                let decision = decide_write(class, mode);
+                let allowed = follows_mode && mode == Mode::Auto;
+                assert_eq!(decision.is_ask(), !allowed, "{class:?} {mode:?}");
+                assert!(!decision.is_deny());
+                let (Decision::Allow { rule } | Decision::Ask { rule } | Decision::Deny { rule }) =
+                    decision;
+                assert_eq!(rule, format!("POL-{}", class.code()));
+            }
+        }
+    }
 
     #[test]
     fn a_path_is_inside_a_root_by_whole_components() {

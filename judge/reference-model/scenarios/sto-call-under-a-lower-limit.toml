@@ -1,0 +1,110 @@
+format = 1
+id = "sto-call-under-a-lower-limit"
+row = "STO-call"
+title = "What is set aside does not depend on the call limit: this history, under a lower one"
+
+[[step]]
+action = "config"
+input = { call_limit = 262144 }
+
+# `the_same_history_runs_under_two_call_limits` checks that the steps from
+# here on are the same in both files. Each admission finds room for its
+# allowance, and none for a call at the limit beside it.
+# A session and its launch.
+[[step]]
+action = "storage.fill"
+input = { leave = { records = 60, receipts = 10 } }
+expect = {}
+
+[[step]]
+action = "session.open"
+expect = { reply = "ok" }
+
+[[step]]
+action = "launch.ready"
+expect = {}
+
+# A turn.
+[[step]]
+action = "storage.fill"
+input = { leave = { records = 11, receipts = 2, contents = 1 } }
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness prompt t1"] }
+
+# A small call: the eleven records and the rest of its allowance, and one
+# record at most for the proposal.
+[[step]]
+action = "storage.fill"
+input = { leave = { records = 12, receipts = 2, results = 1 } }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+# A large call: the same, and its own bytes.
+[[step]]
+action = "storage.fill"
+input = { leave = { records = 12, receipts = 2, results = 1, bytes = 200000 } }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Edit", size = 200000 }
+expect = { sent = ["harness allow c2 hook"] }
+
+# Its bytes, and not all of its allowance.
+[[step]]
+action = "storage.fill"
+input = { leave = { records = 10, receipts = 2, results = 1, bytes = 200000 } }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Edit", size = 200000 }
+expect = { sent = ["harness deny c3 hook capacity"] }
+
+# A steer.
+[[step]]
+action = "storage.fill"
+input = { leave = { records = 5, receipts = 1 } }
+expect = {}
+
+[[step]]
+action = "turn.steer"
+input = { turn = "t1", steer = "st1" }
+expect = { reply = "ok", sent = ["harness steer st1"] }
+
+# At the bound a cancel, a revocation and a close are paid for.
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "grant.revoke"
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.session"
+input = { session = "s1" }
+expect = { state = "closed" }

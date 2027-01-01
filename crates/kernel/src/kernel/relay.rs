@@ -246,7 +246,7 @@ impl<S: Storage> Kernel<S> {
     ) -> Answer {
         // Rule `CLOCK-first`: due deadlines and expiries apply first. A
         // kernel that is failing answers nothing but no.
-        if self.live().is_err() || self.clock(now).is_err() {
+        if self.live().is_err() || self.clock_for_relay(now).is_err() {
             return Answer::No(NoReason::GateClosed);
         }
         if !self.current_launch(session, instance, "ask") || !self.launch_live(session, "ask") {
@@ -351,7 +351,7 @@ impl<S: Storage> Kernel<S> {
         report: &Report,
         now: u64,
     ) {
-        if self.live().is_err() || self.clock(now).is_err() {
+        if self.live().is_err() || self.clock_for_relay(now).is_err() {
             return;
         }
         if !self.current_launch(session, instance, "report") || !self.launch_live(session, "report")
@@ -400,7 +400,7 @@ impl<S: Storage> Kernel<S> {
         refusal: &LocalRefusal,
         now: u64,
     ) {
-        if self.live().is_err() || self.clock(now).is_err() {
+        if self.live().is_err() || self.clock_for_relay(now).is_err() {
             return;
         }
         if !self.current_launch(session, instance, "refused_locally")
@@ -470,7 +470,12 @@ impl<S: Storage> Kernel<S> {
     /// earlier launch is answered and recorded for nothing. Interim, see
     /// r21 question: the note does not say what an earlier launch's relay
     /// is told; R1 and row S4 end it.
-    fn current_launch(&mut self, session: SessionId, instance: InstanceNo, what: &str) -> bool {
+    pub(super) fn current_launch(
+        &mut self,
+        session: SessionId,
+        instance: InstanceNo,
+        what: &str,
+    ) -> bool {
         let current = self
             .state
             .sessions
@@ -499,7 +504,7 @@ impl<S: Storage> Kernel<S> {
     }
 
     /// [`Self::allowance_live`], with a diagnostic when it is not.
-    fn launch_live(&mut self, session: SessionId, what: &str) -> bool {
+    pub(super) fn launch_live(&mut self, session: SessionId, what: &str) -> bool {
         let live = self.allowance_live(session);
         if !live {
             self.relay_diagnostic(session, "launch_ended", what.to_owned());
@@ -521,6 +526,15 @@ impl<S: Storage> Kernel<S> {
                 .get(sid)
                 .is_some_and(|s| s.instance == *instance && live_state(&s.state))
         });
+    }
+
+    /// Whether the relay of this launch has sent its final report, which
+    /// nothing follows.
+    pub(super) fn relay_finished(&self, session: SessionId, instance: InstanceNo) -> bool {
+        self.budget
+            .launches
+            .get(&(session, instance))
+            .is_some_and(|l| l.finished)
     }
 
     /// The number of relay launches whose channel state is kept.
@@ -612,7 +626,7 @@ impl<S: Storage> Kernel<S> {
 
     /// The relay broke its channel's protocol: it has failed, and its
     /// session stops (row S4, cause `relay_failed`).
-    fn relay_broke_protocol(&mut self, session: SessionId, detail: &str, now: u64) {
+    pub(super) fn relay_broke_protocol(&mut self, session: SessionId, detail: &str, now: u64) {
         self.relay_diagnostic(session, "relay_protocol", detail.to_owned());
         let stoppable = self
             .state
@@ -626,7 +640,12 @@ impl<S: Storage> Kernel<S> {
         }
     }
 
-    fn relay_diagnostic(&mut self, session: SessionId, code: &'static str, detail: String) {
+    pub(super) fn relay_diagnostic(
+        &mut self,
+        session: SessionId,
+        code: &'static str,
+        detail: String,
+    ) {
         self.diagnose(Diagnostic {
             stage: "relay",
             code,

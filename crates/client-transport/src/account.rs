@@ -2,7 +2,7 @@
 //! client wire, version 1 (`schemas/client/v1/account-methods.schema.json`;
 //! kernel note revisions 24 and 26, section 4.3, rules `ENROL-key` and
 //! `ENROL-change`): the owner adds, replaces or removes an API key from a
-//! client. The server takes only the first yet.
+//! client.
 //!
 //! None is a command: they have no command ID, receipt, digest, record or
 //! event. **Nothing here says any of the value.** Its type prints as

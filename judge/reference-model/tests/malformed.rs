@@ -69,6 +69,97 @@ fn storage_and_content_steps_are_checked() {
     );
 }
 
+/// The size of a call, and the limits that go with it.
+#[test]
+fn the_size_of_a_call_is_checked() {
+    let mut adapter = ModelAdapter::new();
+    for bounds in [
+        "buffer_bytes = 200000",
+        "delivery_bytes = 200000",
+        "page_bytes = 200000",
+        "call_limit = 16000000",
+    ] {
+        refused(
+            step(&mut adapter, "config", bounds),
+            "must each hold the largest event",
+        );
+        // A configuration is never half taken over.
+        adapter = ModelAdapter::new();
+    }
+    step(&mut adapter, "start", "").expect("the preamble");
+    let call = "call = \"c1\"\ntool = \"Edit\"\n";
+    for (action, more, why) in [
+        ("harness.report", "size = 255", "at least 256"),
+        ("harness.report", "size = -1", "non-negative"),
+        ("harness.report", "ends = \"a\"", "goes with a size"),
+        ("harness.report", "long_id = 1", "true or false"),
+        ("harness.calls_until_denied", "size = 255", "at least 256"),
+        ("harness.calls_until_denied", "", "non-negative"),
+        (
+            "harness.calls_until_denied",
+            "size = 512\nargs = {}",
+            "no 'args'",
+        ),
+        // The preamble's records have not been read.
+        (
+            "harness.calls_until_denied",
+            "size = 512",
+            "read the log first",
+        ),
+        ("harness.echo", "", "non-negative"),
+    ] {
+        refused(step(&mut adapter, action, &format!("{call}{more}")), why);
+    }
+    refused(
+        step(&mut adapter, "kernel.restart", "call_limit = \"large\""),
+        "non-negative",
+    );
+    step(&mut adapter, "harness.turn_result", "").expect("the turn ends");
+    refused(
+        step(&mut adapter, "harness.echo", "call = \"c1\"\nsize = 512"),
+        "there is none",
+    );
+}
+
+/// Calls that are made until one is denied need labels of their own, and a log
+/// that was read. A refusal leaves the log as it was.
+#[test]
+fn calls_until_denied_start_from_nothing() {
+    let mut adapter = ModelAdapter::new();
+    step(&mut adapter, "start", "").expect("the preamble");
+    let calls = "call = \"c\"\ntool = \"Edit\"\nsize = 512";
+    for _ in 0..2 {
+        refused(
+            step(&mut adapter, "harness.calls_until_denied", calls),
+            "read the log first",
+        );
+    }
+    let third = "call = \"c.3\"\ntool = \"Edit\"";
+    step(&mut adapter, "harness.report", third).expect("a call");
+    step(&mut adapter, "observe.log", "").expect("the log");
+    refused(
+        step(&mut adapter, "harness.calls_until_denied", calls),
+        "'c.3' is already in use",
+    );
+}
+
+/// A start that refuses its configuration answers nothing, until one that
+/// can carry every call.
+#[test]
+fn a_refused_configuration_stays_refused() {
+    let mut adapter = ModelAdapter::new();
+    step(&mut adapter, "start", "").expect("the preamble");
+    for (action, input, answer) in [
+        ("kernel.restart", "buffer_bytes = 200000", "config_refused"),
+        ("turn.submit", "turn = \"t2\"", "config_refused"),
+        ("kernel.restart", "", "config_refused"),
+        ("kernel.restart", "buffer_bytes = 8000000", "ok"),
+    ] {
+        let observation = step(&mut adapter, action, input).expect(action);
+        assert_eq!(reply(&observation), answer, "{action} {input}");
+    }
+}
+
 /// Labels of an earlier generation: what a scenario may not reuse, and that
 /// nothing about a session left behind by a rotation panics.
 #[test]
@@ -405,6 +496,7 @@ fn subscriptions_are_the_scenarios_own() {
     step(&mut adapter, "start", "").expect("the start");
     for action in [
         "observe.delivered",
+        "observe.deliveries",
         "observe.subscription",
         "subscriber.reading",
     ] {
@@ -414,6 +506,14 @@ fn subscriptions_are_the_scenarios_own() {
         );
     }
     let subscribe = "subscription = \"a\"\nafter = \"head\"";
+    refused(
+        step(
+            &mut adapter,
+            "event.subscribe",
+            &format!("{subscribe}\npages = true"),
+        ),
+        "only a read's answer",
+    );
     step(&mut adapter, "event.subscribe", subscribe).expect("the subscription");
     refused(
         step(&mut adapter, "event.subscribe", subscribe),
