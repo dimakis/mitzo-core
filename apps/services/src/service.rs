@@ -4,7 +4,9 @@
 //! pull-request watch and the flow runner) is one thread of this process with
 //! its own connection. The tool provider's is to the kernel, where it runs
 //! the calls it is sent ([`provider`]), and so is the web provider's
-//! ([`crate::web`]). Every other one follows the gateway's
+//! ([`crate::web`]). The pull-request watch asks GitHub, and learns what to
+//! watch over the gateway's channel ([`crate::pull_requests`]). Every other
+//! one follows the gateway's
 //! feed — read, subscribe, persist its cursor ([`feed`]) — and nothing else;
 //! what it *does* with the state it follows arrives with the slice that owns
 //! it.
@@ -38,6 +40,7 @@ use crate::config::Config;
 use crate::feed::{self, Connect, Follower, Status};
 use crate::knowledge::Library;
 use crate::provider::{self, ToolProvider};
+use crate::pull_requests::{self, Parts, Worker};
 use crate::store::Store;
 use crate::tools;
 use crate::web::Web;
@@ -113,6 +116,8 @@ enum Work {
     Tools(ToolProvider),
     /// It reads the web for the kernel.
     Web(WebProvider),
+    /// It watches pull requests.
+    PullRequests(Worker),
 }
 
 /// Why a named service's session ended.
@@ -128,6 +133,7 @@ impl Work {
             Work::Feed(f) => &f.name,
             Work::Tools(p) => &p.name,
             Work::Web(p) => &p.name,
+            Work::PullRequests(w) => &w.name,
         }
     }
 
@@ -136,6 +142,7 @@ impl Work {
             Work::Feed(f) => f.timing,
             Work::Tools(p) => p.timing,
             Work::Web(p) => p.timing,
+            Work::PullRequests(w) => w.timing,
         }
     }
 
@@ -168,6 +175,14 @@ impl Work {
                     code: e.code(),
                     detail: e.to_string(),
                 })
+            }
+            Work::PullRequests(w) => {
+                w.session(store, handle, stop, status)
+                    .map_err(|detail| Failure {
+                        stage: "pull_request_watch",
+                        code: "store_unavailable",
+                        detail,
+                    })
             }
         }
     }
@@ -293,6 +308,19 @@ impl Registry {
             handle,
             diag,
         }
+    }
+
+    /// Adds the pull-request watch, made of `parts`. Nothing runs yet.
+    pub fn with_pull_requests(mut self, parts: Parts, timing: Timing) -> Self {
+        let worker = Worker {
+            name: pull_requests::service_name(),
+            parts,
+            timing,
+            diag: Arc::clone(&self.diag),
+        };
+        let entry = Entry::new(Work::PullRequests(worker));
+        self.entries.insert(pull_requests::service_name(), entry);
+        self
     }
 
     fn entry(&self, name: &Name) -> Result<&Entry, ServiceError> {

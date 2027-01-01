@@ -6,7 +6,7 @@
 //!   "database": "host=/path/to/socket-dir dbname=mitzo user=mitzo_services",
 //!   "feed_socket": "/path/to/gateway/feed.sock",
 //!   "services": [
-//!     {"name": "pr-watch", "credential_file": "/path/service-credential"}
+//!     {"name": "flows", "credential_file": "/path/service-credential"}
 //!   ],
 //!   "provider": {
 //!     "kernel_socket": "/path/to/kerneld/kernel.sock",
@@ -27,6 +27,9 @@
 //!   "gateway": {
 //!     "socket": "/path/to/services/channel.sock",
 //!     "credential_file": "/path/gateway-credential"
+//!   },
+//!   "pull_requests": {
+//!     "credential_file": "/path/github-read-only-credential"
 //!   }
 //! }
 //! ```
@@ -75,6 +78,15 @@
 //!   credential in `credential_file`: `gateway.json`'s `services` names the
 //!   same socket and the same credential. Without it the session inbox
 //!   delivers nothing.
+//! - `pull_requests`, which may be left out, starts the pull-request watch
+//!   (`src/pull_requests.rs`) as the named service `pr-watch`, so no entry of
+//!   `services` may have that name. It needs `gateway`, which says what to
+//!   watch. `credential_file` holds a credential for GitHub that is the
+//!   watch's own and can only read: pull requests, checks, commit statuses
+//!   and contents of the repositories to watch. Never put the owner's login
+//!   there. The file is read for every request and not at the start, so that
+//!   a renewed credential is used at once; while it cannot be read, the
+//!   watch says so in the health report.
 //! - Each `credential_file` of a service holds the credential the gateway's
 //!   `service_feed` configuration names for that service. Every one must be a
 //!   regular file of at most 4 KiB whose mode gives nobody but its owner any
@@ -84,8 +96,8 @@
 //!   replace the file is the directory's to say. The one kernel credential
 //!   here is a provider's, which can answer the calls it is sent and command
 //!   no session. There is no field for the owner's, which the kernel refuses
-//!   under a provider's name, and none for a GitHub login of any kind. Both
-//!   belong to the gateway, which is the point of there being two processes.
+//!   under a provider's name, and none for his GitHub login. Both belong to
+//!   the gateway, which is the point of there being two processes.
 //! - Every path is absolute.
 
 use std::collections::BTreeMap;
@@ -99,6 +111,7 @@ use mitzo_client_events::Name;
 use serde::Deserialize;
 
 use crate::knowledge::Source;
+use crate::pull_requests::{self, Credential};
 use crate::service::Timing;
 use crate::store;
 use crate::tools;
@@ -121,6 +134,8 @@ pub struct Config {
     pub knowledge: Option<Source>,
     /// The gateway's channel, if this process serves it.
     pub gateway: Option<Gateway>,
+    /// The pull-request watch's own credential for GitHub, if it is to run.
+    pub pull_requests: Option<Credential>,
 }
 
 /// Where the gateway connects, and how it shows who it is.
@@ -192,6 +207,14 @@ struct FileConfig {
     knowledge: Option<FileKnowledge>,
     #[serde(default)]
     gateway: Option<FileGateway>,
+    #[serde(default)]
+    pull_requests: Option<FilePullRequests>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FilePullRequests {
+    credential_file: PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
@@ -251,6 +274,7 @@ impl std::fmt::Debug for Config {
             .field("provider", &self.provider)
             .field("knowledge", &self.knowledge)
             .field("gateway", &self.gateway)
+            .field("pull_requests", &self.pull_requests)
             .finish()
     }
 }
@@ -344,6 +368,19 @@ fn check(f: &FileConfig) -> Result<Config, String> {
             credential: read_secret(&g.credential_file)?,
         }),
     };
+    let pull_requests = match &f.pull_requests {
+        None => None,
+        Some(p) if !p.credential_file.is_absolute() => {
+            return Err("pull_requests: credential_file must be an absolute path".into());
+        }
+        Some(_) if gateway.is_none() => {
+            return Err("pull_requests needs gateway, which says what to watch".into());
+        }
+        Some(_) if services.contains_key(&pull_requests::service_name()) => {
+            return Err("a service has the pull-request watch's name".into());
+        }
+        Some(p) => Some(Credential::at(p.credential_file.clone())),
+    };
     Ok(Config {
         listen: f.listen,
         database: store::local_database(&f.database)?,
@@ -352,6 +389,7 @@ fn check(f: &FileConfig) -> Result<Config, String> {
         provider,
         knowledge,
         gateway,
+        pull_requests,
     })
 }
 

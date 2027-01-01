@@ -40,6 +40,13 @@ Its PostgreSQL tables (application spec, section 3.5):
   under the ID of the device's request, and what services answered. One
   without an answer is pending and is sent until it has one. An answered one
   is kept for a week. Nothing makes one yet.
+- `gateway.session_copies` (`migrations/0010_session_copies.sql`), **owned**:
+  which configured repository each `session.open` from a device named a working
+  copy of, and the session it opened (the `services::copies` module). It is
+  written before the open is sent, and an open that cannot be written down is
+  refused as `store_unavailable`. Nothing prunes it: the services process is
+  always told of all of them. A session opened before there was this table is
+  not in it.
 
 And one small file, `holds.json` in `state_dir`: a stop's hold that the
 database could not take, until it can. If that file exists and cannot be
@@ -132,7 +139,11 @@ gateway's closed list of codes (`{"gateway": {"code": …}}`).
    a directory only the gateway's user can open (`chmod 700`), where a
    stop's hold is kept while the database is down. `working_copies`
    names the repositories a chat can have a working copy of, and the
-   directory copies are made in; leave it out for chats without one.
+   directory copies are made in; leave it out for chats without one. Its
+   `github` gives a repository its name there (`{"mitzo-core":
+   "owner/name"}`), so that the services process watches its pull requests
+   while a chat works in a copy of it. One that is added later also counts for
+   the chats that are open.
 5. **Work items** (optional). `"work_items": {"url":
    "http://127.0.0.1:PORT/PATH", "credential_file": "FILE"}` names the
    work-item service on this machine and the gateway's credential at it,
@@ -143,8 +154,9 @@ gateway's closed list of codes (`{"gateway": {"code": …}}`).
    "credential_file": "FILE"}` names the socket the services process listens
    on and the credential this gateway shows there, both of which
    `services.json` names under `gateway` (`apps/services/README.md`). Over it
-   the gateway passes on the owner's holds and changes, and every session's
-   state without content (the `services` module). A stop waits up to
+   the gateway passes on the owner's holds and changes, every session's
+   state without content, and which session works in a copy of which
+   repository (the `services` module). A stop waits up to
    `confirm_ms` (2000 if it is left out) for services to confirm its hold,
    then goes ahead and says "stop incomplete" until they do. It does not
    wait for services that are not connected.

@@ -63,7 +63,7 @@
 //! `login` event (this device's login ended). A reconnecting browser sends
 //! `Last-Event-ID`, which takes the place of `after`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -85,7 +85,9 @@ use mitzo_client_transport::state::{
     AccountsListResult, InstallationStateResult, ManifestsListResult, NoParams, SessionStateParams,
     SessionStateResult, SessionsListParams, SessionsListResult, method,
 };
-use mitzo_client_transport::wire::{CommandParams, ReadParams, ReadRefusal, ReadRefusalCode};
+use mitzo_client_transport::wire::{
+    Command, CommandParams, ReadParams, ReadRefusal, ReadRefusalCode,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -100,6 +102,7 @@ use crate::logins::{Check, DEVICE_MAX, Login, Logins, is_push_token};
 use crate::needs_you::{DismissStore, Dismissable, NeedsYou};
 use crate::outbox::decimal;
 use crate::passphrase::PassphraseHash;
+use crate::services::copies::SessionCopies;
 use crate::work_items::{self, WorkItems};
 use crate::working_copies::{CopyError, WorkingCopies};
 use crate::{Diagnostic, DiagnosticSink};
@@ -140,6 +143,8 @@ pub struct App {
     pub deliverer: Option<Deliverer>,
     /// The repositories a chat can have a working copy of, when configured.
     pub working_copies: Option<WorkingCopies>,
+    /// Which session works in which copy, when repositories are configured.
+    pub session_copies: Option<Arc<SessionCopies>>,
     /// One working copy is made at a time.
     copying: tokio::sync::Mutex<()>,
     /// The Needs-you index, kept by [`crate::needs_you::follow`].
@@ -188,6 +193,7 @@ impl App {
             work_items: None,
             deliverer: None,
             working_copies: None,
+            session_copies: None,
             copying: tokio::sync::Mutex::new(()),
             needs_you: Arc::new(NeedsYou::new()),
             dismissals: Arc::new(DismissStore::memory()),
@@ -732,6 +738,10 @@ async fn command(
     if reserved_command_id(&params.id) {
         return refusal(GatewayCode::BadRequest);
     }
+    if let Err(e) = record_copies(&app, &params).await {
+        app.report("session_copies", "store_unavailable", e);
+        return refusal(GatewayCode::StoreUnavailable);
+    }
     let kernel = app.kernel.clone();
     let answer = match tokio::task::spawn_blocking(move || kernel.command(&params)).await {
         Ok(a) => a,
@@ -747,6 +757,23 @@ async fn command(
         }
         Err(CommandError::Gateway(code)) => refusal(code),
     }
+}
+
+/// Records which repositories a `session.open` names a working copy of, before
+/// it is sent ([`crate::services::copies`]). After an error it is not sent.
+async fn record_copies(app: &App, params: &CommandParams) -> Result<(), String> {
+    let Command::SessionOpen { config, .. } = &params.command else {
+        return Ok(());
+    };
+    let (Some(copies), Some(record)) = (&app.working_copies, &app.session_copies) else {
+        return Ok(());
+    };
+    let roots = config.write_roots.iter().flatten();
+    let named: BTreeSet<&str> = roots.filter_map(|r| copies.repository_of(r)).collect();
+    if named.is_empty() {
+        return Ok(());
+    }
+    record.opening(&params.id, &named).await
 }
 
 /// The deliverer, for a device already checked: same origin for a write,

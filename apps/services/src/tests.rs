@@ -73,6 +73,7 @@ fn test_config(socket: &Path, services: &[(&str, &str)]) -> Config {
         provider: None,
         knowledge: None,
         gateway: None,
+        pull_requests: None,
     }
 }
 

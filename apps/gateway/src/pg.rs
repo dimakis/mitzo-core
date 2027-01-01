@@ -34,10 +34,28 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0006_service_changes",
         include_str!("../migrations/0006_service_changes.sql"),
     ),
+    (
+        "0010_session_copies",
+        include_str!("../migrations/0010_session_copies.sql"),
+    ),
 ];
 
 /// The longest a connection attempt may take.
 pub const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The longest a call under [`within`] may take.
+const WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `call`, or an error if the database does not answer in time: that must not
+/// look like one that has nothing. `what` names the call in the error.
+pub(crate) async fn within<T>(
+    what: &str,
+    call: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::time::timeout(WITHIN, call)
+        .await
+        .unwrap_or_else(|_| Err(format!("{what}: no answer within {WITHIN:?}")))
+}
 
 /// One connection, made on first use and again after it closes.
 pub struct Lazy {

@@ -12,6 +12,9 @@
 //!   they are at, and the kernel's log is read from there. If the kernel can
 //!   no longer read from it, they are sent each session's current state and
 //!   the feed goes on from the cursor of that.
+//! - **Which session works in a copy of which repository** on GitHub, always
+//!   all of them ([`copies`]). Nothing that is delivered waits for it, so it is
+//!   no part of the exchange below.
 //!
 //! When the channel comes up, services hand nothing over until they are told
 //! that the exchange is complete. That is once they have applied every hold,
@@ -22,6 +25,7 @@
 //! one.
 
 pub mod changes;
+pub mod copies;
 #[path = "../../services/src/channel/wire.rs"]
 pub mod wire;
 
@@ -43,7 +47,8 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use crate::kernel::{Connector, Kernel, Live, ReadError, code_str};
 use crate::{Diagnostic, DiagnosticSink};
 use changes::ServiceChanges;
-use wire::{SessionNow, ToGateway, ToServices};
+use copies::SessionCopies;
+use wire::{CopyOf, SessionNow, ToGateway, ToServices};
 
 /// Where services listen, and how the gateway shows who it is.
 pub struct ServicesConfig {
@@ -225,6 +230,8 @@ pub struct Services {
     pub holds: HoldsEnd,
     /// The owner's changes.
     pub changes: Arc<ServiceChanges>,
+    /// The sessions' working copies. Without it there are none.
+    pub copies: Option<Arc<SessionCopies>>,
     /// Where failures are reported.
     pub diag: DiagnosticSink,
     /// Its pace.
@@ -383,6 +390,7 @@ impl Services {
             ended = self.send_holds(&line, &done) => ended,
             ended = self.send_changes(&line, &done) => ended,
             ended = self.send_feed(&line, &done, cursor) => ended,
+            ended = self.send_copies(&line) => ended,
             ended = async {
                 let all = |d: &Done| d.holds && d.changes && d.feed;
                 let mut parts = done.subscribe();
@@ -501,6 +509,63 @@ impl Services {
             }
         }
         Ok(Ok(none))
+    }
+
+    /// Sends the sessions' working copies, now and whenever one more is known.
+    /// While they cannot be read, services know what they were last told.
+    async fn send_copies(&self, line: &Line) -> Result<Infallible, Ended> {
+        let Some(copies) = &self.copies else {
+            Self::tell_copies(line, 1, BTreeSet::new()).await?;
+            return std::future::pending().await;
+        };
+        let mut recorded = copies.recorded();
+        let mut index = copies.index().watch();
+        let mut sent = None;
+        let mut n = 0;
+        let mut failing = false;
+        loop {
+            recorded.borrow_and_update();
+            index.borrow_and_update();
+            let chats = copies.index().chats();
+            let known = match copies.known(&chats).await {
+                Ok(known) => known,
+                Err(e) => {
+                    if !std::mem::replace(&mut failing, true) {
+                        self.report("store_unavailable", e);
+                    }
+                    tokio::time::sleep(self.timing.retry).await;
+                    continue;
+                }
+            };
+            failing = false;
+            if sent.as_ref() != Some(&known.copies) {
+                n += 1;
+                Self::tell_copies(line, n, known.copies.clone()).await?;
+                sent = Some(known.copies);
+            }
+            // The log says something new of the chats: maybe the session that
+            // an open is waiting for.
+            let learns = async {
+                while index.changed().await.is_ok() {
+                    if !Arc::ptr_eq(&chats, &copies.index().chats()) {
+                        return;
+                    }
+                }
+                std::future::pending().await
+            };
+            tokio::select! {
+                // `copies` holds the sender, so this is no error.
+                _ = recorded.changed() => {}
+                () = learns, if known.waiting => {}
+            }
+        }
+    }
+
+    async fn tell_copies(line: &Line, n: u64, copies: BTreeSet<CopyOf>) -> Result<(), Ended> {
+        match line.ask(ToServices::Copies { n, copies }).await? {
+            ToGateway::CopiesApplied { n: of } if of == n => Ok(()),
+            other => Err(protocol(format!("the copies were answered {other:?}"))),
+        }
     }
 
     /// Forwards the sessions' states from `at` on.

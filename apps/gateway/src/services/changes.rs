@@ -12,18 +12,13 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use mitzo_client_transport::ids::GeneralId;
 use tokio::sync::watch;
 
 use super::wire::{Answer, Change};
 use crate::outbox::FINISHED_KEPT_DAYS;
-use crate::pg::Lazy;
-
-/// The longest one call may take: a database that does not answer must not
-/// look like one that has nothing to send.
-const WITHIN: Duration = Duration::from_secs(5);
+use crate::pg::{Lazy, within};
 
 /// How many changes are read at once.
 const READ: i64 = 100;
@@ -58,12 +53,6 @@ fn text(what: &str, value: &impl serde::Serialize) -> Result<String, String> {
 
 fn parsed<T: serde::de::DeserializeOwned>(what: &str, text: &str) -> Result<T, String> {
     serde_json::from_str(text).map_err(|e| format!("a stored {what}: {e}"))
-}
-
-async fn within<T>(call: impl Future<Output = Result<T, String>>) -> Result<T, String> {
-    tokio::time::timeout(WITHIN, call)
-        .await
-        .unwrap_or_else(|_| Err(format!("service changes: no answer within {WITHIN:?}")))
 }
 
 impl ServiceChanges {
@@ -111,7 +100,9 @@ impl ServiceChanges {
         change: &Change,
     ) -> Result<Result<Option<Answer>, IdReused>, String> {
         let (before, answer) = match &self.store {
-            Store::Postgres(c) => within(Self::make_in(c, id, change)).await?,
+            Store::Postgres(c) => {
+                within("make a service change", Self::make_in(c, id, change)).await?
+            }
             Store::Memory(rows, down) => {
                 let mut rows = Self::rows(rows, down)?;
                 match rows.iter().find(|(of, ..)| of == id) {
@@ -170,7 +161,7 @@ impl ServiceChanges {
     pub(super) async fn unanswered(&self) -> Result<Vec<(GeneralId, Change)>, String> {
         match &self.store {
             Store::Postgres(connection) => {
-                within(async {
+                within("read the service changes", async {
                     let c = connection.client().await?;
                     let rows = c
                         .query(
@@ -204,7 +195,7 @@ impl ServiceChanges {
     pub(super) async fn answered(&self, id: &GeneralId, answer: Answer) -> Result<(), String> {
         match &self.store {
             Store::Postgres(connection) => {
-                within(async {
+                within("answer a service change", async {
                     let c = connection.client().await?;
                     c.execute(
                         "UPDATE gateway.service_changes SET answer = $2, answered_at = now() \

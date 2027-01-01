@@ -49,7 +49,9 @@
 //! - `working_copies` (optional) names the repositories a chat can have a
 //!   working copy of, and where copies are made (see `working_copies`):
 //!   `{"root": "/abs/copies", "repositories": {"mitzo-core": "/abs/repo"}}`,
-//!   with `git` (the program) and `clone_timeout_s` optional.
+//!   with `git` (the program) and `clone_timeout_s` optional. Also optional,
+//!   `github` says what a repository is on GitHub, so that the services
+//!   process can watch its pull requests: `{"mitzo-core": "owner/name"}`.
 //! - `push` (optional) sends notifications to the phone shell through APNs
 //!   (see `apns`): `{"apns": {"key_file": "/abs/AuthKey.p8", "key_id":
 //!   "ABC123DEFG", "team_id": "TEAM123456", "topic": "dev.mitzo.core",

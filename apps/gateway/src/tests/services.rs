@@ -4,6 +4,8 @@
 //! by a pair of sockets. What a stop does with a confirmation is tested in
 //! `src/tests/deliver.rs`.
 
+use std::collections::BTreeSet;
+
 use mitzo_client_events::{Cursor, Group, LoggedEvent, Name};
 use mitzo_client_transport::ids::GeneralId;
 use mitzo_client_transport::state::SessionStateName;
@@ -11,6 +13,7 @@ use mitzo_kernel::ports::HarnessEvent;
 use mitzo_services::channel::wire as theirs;
 use mitzo_services::channel::{Channel, Server as Process, Status};
 use mitzo_services::inbox::{HandOver, State};
+use mitzo_services::pull_requests::{self, Copies as _};
 use mitzo_services::store::Store;
 use tokio::io::BufReader;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
@@ -20,9 +23,13 @@ use tokio::task::JoinSet;
 use super::backends::{SECRET_ARGS, SECRET_PROMPT};
 use super::*;
 use crate::kernel::Connector;
+use crate::needs_you::{self, IndexStore, NeedsYou};
+use crate::push::NoPush;
 use crate::services::changes::ServiceChanges;
-use crate::services::wire::{self, Answer, Change, SessionNow, ToGateway, ToServices};
+use crate::services::copies::SessionCopies;
+use crate::services::wire::{self, Answer, Change, CopyOf, SessionNow, ToGateway, ToServices};
 use crate::services::{self, HoldLink, hold_link};
+use crate::working_copies::{FileWorkingCopies, WorkingCopies};
 
 const CHANNEL_SECRET: &str = "the-channels-secret";
 
@@ -135,7 +142,24 @@ impl Link {
         link
     }
 
+    /// With every hold passed on, and the sessions' working copies.
+    fn with_copies(app: &App, connect: Connector, copies: Arc<SessionCopies>) -> Self {
+        let link = Self::over(app, connect, CHANNEL_SECRET, PACE, Some(copies));
+        link.holds(&[], true);
+        link
+    }
+
     fn with(app: &App, connect: Connector, credential: &str, timing: services::Timing) -> Self {
+        Self::over(app, connect, credential, timing, None)
+    }
+
+    fn over(
+        app: &App,
+        connect: Connector,
+        credential: &str,
+        timing: services::Timing,
+        copies: Option<Arc<SessionCopies>>,
+    ) -> Self {
         let (holds, end) = hold_link(WAIT);
         let changes = Arc::new(ServiceChanges::memory());
         let diags: Arc<Mutex<Vec<Diagnostic>>> = Arc::default();
@@ -146,6 +170,7 @@ impl Link {
             kernel: app.kernel.clone(),
             holds: end,
             changes: changes.clone(),
+            copies,
             diag: Arc::new(move |x| {
                 eprintln!("gateway: {}: {}: {}", x.stage, x.code, x.detail);
                 d.lock().unwrap().push(x);
@@ -326,6 +351,8 @@ struct Wire {
     write: OwnedWriteHalf,
     /// The changes it was sent.
     changes: Vec<GeneralId>,
+    /// The sets of working copies it was sent.
+    copies: Vec<BTreeSet<CopyOf>>,
     /// The events it was sent.
     events: Vec<LoggedEvent>,
     /// Where it is.
@@ -355,6 +382,7 @@ impl Wire {
             read: BufReader::new(read),
             write,
             changes: Vec::new(),
+            copies: Vec::new(),
             events: Vec::new(),
             at,
         };
@@ -391,6 +419,11 @@ impl Wire {
             let kind = message.kind();
             match message {
                 ToServices::Holds { n, .. } => self.says(ToGateway::HoldsApplied { n }).await,
+                ToServices::Copies { n, copies } => {
+                    self.copies.push(copies);
+                    assert_eq!(n, self.copies.len() as u64, "each has the next number");
+                    self.says(ToGateway::CopiesApplied { n }).await;
+                }
                 ToServices::Change { id, .. } => {
                     self.changes.push(id.clone());
                     if let Some(answer) = answer {
@@ -650,4 +683,188 @@ async fn services_know_a_session_as_the_kernel_does() {
     rig.admit(Command::Close { session: s, expect });
     let closing = same(&session, "a close").await;
     assert_ne!(closing["state"], "open");
+}
+
+/// Two configured repositories, of which `project` is on GitHub, and where
+/// their copies go. No copy is made: only its path counts.
+fn repositories(dir: &std::path::Path) -> WorkingCopies {
+    let [root, project, local] = ["copies", "project", "local"].map(|d| dir.join(d));
+    for d in [&root, &project, &local] {
+        std::fs::create_dir(d).unwrap();
+    }
+    WorkingCopies::load(FileWorkingCopies {
+        root,
+        repositories: [("project".into(), project), ("local".into(), local)].into(),
+        github: [("project".into(), "Example/Project".parse().unwrap())].into(),
+        git: None,
+        clone_timeout_s: None,
+    })
+    .unwrap()
+}
+
+/// The index of `app`'s kernel's log, kept up to date in `index` and `store`.
+fn follow(app: &App, index: &Arc<NeedsYou>, store: &Arc<IndexStore>) -> JoinSet<()> {
+    let mut running = JoinSet::new();
+    running.spawn(needs_you::follow(
+        index.clone(),
+        app.kernel.clone(),
+        store.clone(),
+        Arc::new(NoPush),
+        Arc::new(|d: Diagnostic| eprintln!("index: {}: {}", d.code, d.detail)),
+    ));
+    running
+}
+
+/// Waits until services know of the working copies. Returns the first answer.
+async fn first_told(copies: &pull_requests::Gateway) -> Vec<u64> {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        match copies.open().await {
+            Ok(open) => {
+                let on = |c: &pull_requests::WorkingCopy| c.repository.to_string();
+                assert!(open.iter().all(|c| on(c) == "example/project"));
+                return open.iter().map(|c| c.session.0).collect();
+            }
+            Err(why) => assert!(tokio::time::Instant::now() < deadline, "{why}"),
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+async fn told(copies: &pull_requests::Gateway, sessions: &[u64]) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while first_told(copies).await != sessions {
+        assert!(tokio::time::Instant::now() < deadline, "never {sessions:?}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// The session that the gateway's answer to an open names.
+fn opened((status, body): (StatusCode, Value)) -> u64 {
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let session = &body["result"]["receipt"]["admitted"]["session"];
+    let session = session.as_str().unwrap_or_else(|| panic!("{body}"));
+    session.parse().unwrap()
+}
+
+/// Services know which open sessions work in a copy of which repository, from
+/// the open that a device makes and the log. They are told of all of them or of
+/// none: also after either process starts again, and when the gateway's index is
+/// lost (slice 25).
+#[tokio::test(flavor = "multi_thread")]
+async fn services_know_the_repository_of_every_session_with_a_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = RealRig::start(Setup::default());
+    let repositories = repositories(dir.path());
+    let root = dir.path().join("copies").canonicalize().unwrap();
+    let copy = |of: &str| root.join(of).to_str().unwrap().to_owned();
+    let app = rig.app_mut();
+    let record = SessionCopies::memory(repositories.github().clone(), app.needs_you.clone());
+    let record = Arc::new(record);
+    app.working_copies = Some(repositories);
+    app.session_copies = Some(record.clone());
+    let index = Arc::new(IndexStore::memory());
+    let following = follow(rig.app(), &rig.app().needs_you, &index);
+    let cookie = rig.sign_in().await;
+    let open = async |id: &str, root: &str| {
+        let open = rig.open_in(id, root);
+        rig.command(Some(&cookie), &open).await
+    };
+
+    let services = Services::new();
+    let channel = services.start();
+    let said = pull_requests::Gateway::new(channel.clone(), services.store.clone());
+    assert!(said.open().await.is_err(), "the gateway has said nothing");
+    let gateway = Link::with_copies(rig.app(), services.connector(), record.clone());
+    assert_eq!(first_told(&said).await, [] as [u64; 0]);
+    // Neither a session without a copy, nor one whose repository is not on
+    // GitHub, is in it.
+    opened(open("no-copy", "/workspace").await);
+    opened(open("not-on-github", &copy("local/r1")).await);
+    let first = opened(open("first", &copy("project/r1")).await);
+    told(&said, &[first]).await;
+
+    // What cannot be recorded is not sent to the kernel.
+    record.set_unavailable(true);
+    let before = rig.log().len();
+    let (status, body) = open("second", &copy("project/r2")).await;
+    assert_eq!(
+        (status, gateway_code(&body)),
+        (StatusCode::SERVICE_UNAVAILABLE, "store_unavailable")
+    );
+    assert_eq!(rig.log().len(), before);
+    record.set_unavailable(false);
+
+    // One that is opened while services are down is there when they are back.
+    services.stop();
+    until(&channel, "gone", |s| !s.connected).await;
+    assert!(said.open().await.is_err());
+    let second = opened(open("second", &copy("project/r2")).await);
+    let channel = services.start();
+    let said = pull_requests::Gateway::new(channel.clone(), services.store.clone());
+    told(&said, &[first, second]).await;
+
+    // The gateway stops right after an open, before its index has read of it.
+    drop(following);
+    let third = opened(open("third", &copy("project/r3")).await);
+    drop(gateway);
+    until(&channel, "gone", |s| !s.connected).await;
+    assert!(said.open().await.is_err());
+    // It starts again. What it says first has all that was known before.
+    let view = Arc::new(NeedsYou::new());
+    let record = Arc::new(record.restarted(view.clone()));
+    let gateway = Link::with_copies(rig.app(), services.connector(), record.clone());
+    assert_eq!(first_told(&said).await, [first, second]);
+    let following = follow(rig.app(), &view, &index);
+    told(&said, &[first, second, third]).await;
+
+    // And again, with an index that knows nothing.
+    drop((gateway, following));
+    until(&channel, "gone", |s| !s.connected).await;
+    let record = Arc::new(record.restarted(Arc::new(NeedsYou::new())));
+    let _gateway = Link::with_copies(rig.app(), services.connector(), record);
+    assert_eq!(first_told(&said).await, [first, second, third]);
+
+    // A session that is closed works in nothing. Until its instance has
+    // stopped it is not closed.
+    let session = SessionId(second);
+    let expect = rig.state(second).session.session_revision;
+    rig.admit(Command::Close { session, expect });
+    services.knows(second, SessionStateName::Stopping).await;
+    assert_eq!(first_told(&said).await, [first, second, third]);
+    rig.stopped(second);
+    told(&said, &[first, third]).await;
+}
+
+/// While the gateway cannot read the working copies it says none, rather than
+/// that there are none; and nothing that is delivered waits for them.
+#[tokio::test(flavor = "multi_thread")]
+async fn copies_that_cannot_be_read_are_not_said_and_hold_nothing_up() {
+    let rig = Rig::new();
+    let (connect, mut connections) = scripted();
+    let github = [("project".to_owned(), "example/project".parse().unwrap())].into();
+    let record = Arc::new(SessionCopies::memory(github, rig.app.needs_you.clone()));
+    record.set_unavailable(true);
+    let gateway = Link::with_copies(&rig.app, connect, record.clone());
+    let mut services = Wire::next(&mut connections, None).await;
+    services.takes(None, |_, kind| kind == "exchanged").await;
+    gateway.reported("store_unavailable").await;
+    assert_eq!(services.copies, [] as [BTreeSet<CopyOf>; 0]);
+    record.set_unavailable(false);
+    services.takes(None, |_, kind| kind == "copies").await;
+    assert_eq!(services.copies, [BTreeSet::new()]);
+    // Once while it repeats.
+    let failures = gateway.diags.lock().unwrap().len();
+    assert_eq!(failures, 1);
+}
+
+/// A gateway without working copies says that there are none.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_working_copies_services_are_told_that_there_are_none() {
+    let rig = Rig::new();
+    let (connect, mut connections) = scripted();
+    let _gateway = Link::ready(&rig.app, connect);
+    let mut services = Wire::next(&mut connections, None).await;
+    services.takes(None, |_, kind| kind == "copies").await;
+    assert_eq!(services.copies, [BTreeSet::new()]);
 }

@@ -37,6 +37,7 @@ use mitzo_gateway::outbox::{HoldFile, Outbox, PgOutbox};
 use mitzo_gateway::passphrase::PassphraseHash;
 use mitzo_gateway::push::{NoPush, Notice, Push};
 use mitzo_gateway::service_feed;
+use mitzo_gateway::services::copies::SessionCopies;
 use mitzo_gateway::services::{self, Services, changes::ServiceChanges};
 use mitzo_gateway::{DiagnosticSink, stderr_diagnostics};
 
@@ -217,6 +218,11 @@ async fn serve(cfg: Config) -> Result<(), String> {
         diag.clone(),
         std::time::Duration::from_secs(2),
     )?;
+    let session_copies = cfg.working_copies.as_ref().map(|copies| {
+        let github = copies.github().clone();
+        let copies = SessionCopies::postgres(store.connection(), github, needs_you.clone());
+        Arc::new(copies)
+    });
     if let Some((s, holds)) = channel {
         eprintln!(
             "mitzo-gateway: services on {}, a stop waits {:?} for them",
@@ -230,6 +236,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
             kernel: kernel.clone(),
             holds,
             changes: Arc::new(ServiceChanges::postgres(store.connection())),
+            copies: session_copies.clone(),
             diag: diag.clone(),
             timing: services::Timing::default(),
         };
@@ -273,6 +280,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
         }
     }
     app.working_copies = cfg.working_copies;
+    app.session_copies = session_copies;
     let app = Arc::new(app);
     let handle = listener::Handle::new();
     let shutdown = handle.clone();

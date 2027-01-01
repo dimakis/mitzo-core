@@ -29,6 +29,8 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::services::wire::Repository;
+
 /// The configuration block, `working_copies` in `gateway.json`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +39,11 @@ pub struct FileWorkingCopies {
     pub root: PathBuf,
     /// Each repository by name: an absolute path to a Git repository.
     pub repositories: BTreeMap<String, PathBuf>,
+    /// What each of them is on GitHub, as `owner/name`, for those that are
+    /// there: services watch its pull requests for the chats that work in a
+    /// copy of it (see [`crate::services::copies`]).
+    #[serde(default)]
+    pub github: BTreeMap<String, Repository>,
     /// The `git` program. Absent: `git` on the gateway's `PATH`.
     #[serde(default)]
     pub git: Option<PathBuf>,
@@ -78,6 +85,7 @@ pub fn valid_request(s: &str) -> bool {
 pub struct WorkingCopies {
     root: PathBuf,
     repositories: BTreeMap<String, PathBuf>,
+    github: BTreeMap<String, Repository>,
     git: PathBuf,
     timeout: Duration,
 }
@@ -157,10 +165,16 @@ impl WorkingCopies {
             }
             repositories.insert(name, source);
         }
+        if let Some(name) = f.github.keys().find(|n| !repositories.contains_key(*n)) {
+            return Err(format!(
+                "working_copies.github names {name:?}, which is not among the repositories"
+            ));
+        }
         let timeout = Duration::from_secs(f.clone_timeout_s.unwrap_or(300).max(1));
         Ok(Self {
             root,
             repositories,
+            github: f.github,
             git: f.git.unwrap_or_else(|| PathBuf::from("git")),
             timeout,
         })
@@ -169,6 +183,22 @@ impl WorkingCopies {
     /// The configured repositories' names, in order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.repositories.keys().map(String::as_str)
+    }
+
+    /// What each repository is on GitHub, by its name here.
+    pub fn github(&self) -> &BTreeMap<String, Repository> {
+        &self.github
+    }
+
+    /// The repository that `root` is a copy of, if [`make`](Self::make) gives
+    /// out that path. Told from the path alone: nothing is read.
+    pub fn repository_of(&self, root: &str) -> Option<&str> {
+        let (rest, request) = root.rsplit_once('/')?;
+        let (_, name) = rest.rsplit_once('/')?;
+        let (name, _) = self.repositories.get_key_value(name)?;
+        // As text: two paths are also equal when only one ends with a `/`.
+        let given = valid_request(request) && self.place(name, request).to_str() == Some(root);
+        given.then_some(name)
     }
 
     /// Removes the staging directories a gateway that stopped during a clone
@@ -357,6 +387,7 @@ mod tests {
         let copies = WorkingCopies::load(FileWorkingCopies {
             root: root.clone(),
             repositories: [("project".to_owned(), src)].into(),
+            github: BTreeMap::new(),
             git: None,
             clone_timeout_s: None,
         })
@@ -379,11 +410,30 @@ mod tests {
         let copies = WorkingCopies::load(FileWorkingCopies {
             root,
             repositories: [("a".to_owned(), src.clone()), ("a--b".to_owned(), src)].into(),
+            github: BTreeMap::new(),
             git: None,
             clone_timeout_s: None,
         })
         .unwrap();
         assert_ne!(copies.place("a", "b--c"), copies.place("a--b", "c"));
+        // And each is told from its path, which need not be there.
+        let of = |path: PathBuf| copies.repository_of(path.to_str().unwrap());
+        assert_eq!(of(copies.place("a", "b--c")), Some("a"));
+        assert_eq!(of(copies.place("a--b", "c")), Some("a--b"));
+        for other in [
+            copies.root.join("a"),
+            copies.place("a", "c/src"),
+            copies.place("a", "c/.."),
+            copies.place("a", "c/"),
+            copies.place("a", "C"),
+            copies.place("b", "c"),
+            copies.place("x/../a", "c"),
+            d.path().join("a/c"),
+            "a/c".into(),
+            "c".into(),
+        ] {
+            assert_eq!(of(other.clone()), None, "{}", other.display());
+        }
         // One case only: "R1" is not a request, so it cannot alias "r1".
         assert!(!valid_request("R1"));
     }
@@ -398,6 +448,7 @@ mod tests {
         let block = |root: &Path, name: &str, src: &Path| FileWorkingCopies {
             root: root.to_owned(),
             repositories: [(name.to_owned(), src.to_owned())].into(),
+            github: BTreeMap::new(),
             git: None,
             clone_timeout_s: None,
         };
@@ -407,6 +458,12 @@ mod tests {
         assert!(WorkingCopies::load(block(&root, "Bad", &src)).is_err());
         assert!(WorkingCopies::load(block(&root, "ok", Path::new("src"))).is_err());
         assert!(WorkingCopies::load(block(&root, "ok", &d.path().join("none"))).is_err());
+        let github = |name: &str| FileWorkingCopies {
+            github: [(name.to_owned(), "example/ok".parse().unwrap())].into(),
+            ..block(&root, "ok", &src)
+        };
+        assert!(WorkingCopies::load(github("ok")).is_ok());
+        assert!(WorkingCopies::load(github("other")).is_err());
         let inside = root.join("x");
         std::fs::create_dir(&inside).unwrap();
         assert!(WorkingCopies::load(block(&root, "ok", &inside)).is_err());

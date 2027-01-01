@@ -19,11 +19,17 @@
 //! 3. [`ToServices::Exchanged`], once all of that has been answered.
 //! 4. The same messages again whenever something changes.
 //!
+//! The sessions' working copies ([`ToServices::Copies`]) are no part of the
+//! exchange: they come whenever the gateway has them, and nothing that is
+//! delivered waits for them.
+//!
 //! **No content crosses it.** An event is sent with its content removed, and
 //! a session's state is the few facts a delivery has to name
 //! ([`SessionNow`]).
 
 use std::collections::BTreeSet;
+use std::fmt;
+use std::str::FromStr;
 
 use mitzo_client_events::{Cursor, LoggedEvent};
 use mitzo_client_transport::ids::{GeneralId, SessionId};
@@ -33,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// The version of this wire. Services refuse another.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The one caller the channel has.
 pub const CALLER: &str = "gateway";
@@ -64,6 +70,15 @@ pub enum ToServices {
         n: u64,
         /// The sessions.
         sessions: BTreeSet<SessionId>,
+    },
+    /// The working copy of every session that was opened with one of a
+    /// repository on GitHub, whatever became of the session. It replaces what
+    /// services knew, so it is never a part of them.
+    Copies {
+        /// The number of this set. A later set has a higher one.
+        n: u64,
+        /// The copies.
+        copies: BTreeSet<CopyOf>,
     },
     /// A change of the owner's. It is sent again until it is answered.
     Change {
@@ -99,6 +114,7 @@ impl ToServices {
         match self {
             ToServices::Hello { .. } => "hello",
             ToServices::Holds { .. } => "holds",
+            ToServices::Copies { .. } => "copies",
             ToServices::Change { .. } => "change",
             ToServices::States { .. } => "states",
             ToServices::Events { .. } => "events",
@@ -133,6 +149,11 @@ pub enum ToGateway {
     /// The holds of this number are in force. No row is handed over for a
     /// held session from here on.
     HoldsApplied {
+        /// The set's number.
+        n: u64,
+    },
+    /// The working copies of this number are known.
+    CopiesApplied {
         /// The set's number.
         n: u64,
     },
@@ -219,6 +240,85 @@ impl From<SessionView> for SessionNow {
             turn: v.turn,
             steer_pending: v.steer_pending,
         }
+    }
+}
+
+/// A session's working copy. Where it is stays out of this: nothing outside a
+/// sandbox reads one.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopyOf {
+    /// The session.
+    pub session: SessionId,
+    /// What it is a copy of, by the owner's configuration and never by what
+    /// the copy itself says.
+    pub repository: Repository,
+}
+
+/// A repository on GitHub, as `owner/name`. GitHub ignores the case of both,
+/// so they are kept in lower case.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Repository {
+    owner: String,
+    name: String,
+}
+
+impl Repository {
+    /// The account it belongs to.
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+
+    /// Its name there.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl fmt::Display for Repository {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.owner, self.name)
+    }
+}
+
+impl FromStr for Repository {
+    type Err = String;
+
+    /// Only the characters GitHub gives a name, so one is safe in a path and
+    /// in a query.
+    fn from_str(s: &str) -> Result<Self, String> {
+        let plain = |part: &str, more: &[u8]| {
+            (1..=100).contains(&part.len())
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || more.contains(&b))
+        };
+        match s.split_once('/') {
+            Some((owner, name))
+                if plain(owner, b"-_") && plain(name, b"-_.") && !matches!(name, "." | "..") =>
+            {
+                Ok(Repository {
+                    owner: owner.to_ascii_lowercase(),
+                    name: name.to_ascii_lowercase(),
+                })
+            }
+            _ => Err(format!("{s:?} is not a repository, as owner/name")),
+        }
+    }
+}
+
+impl TryFrom<String> for Repository {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, String> {
+        s.parse()
+    }
+}
+
+impl From<Repository> for String {
+    fn from(r: Repository) -> String {
+        r.to_string()
     }
 }
 

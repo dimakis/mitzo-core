@@ -10,6 +10,10 @@
 //!   answered the same way when it comes again.
 //! - **Every session's state**, from the kernel's log and without content,
 //!   stored together with the cursor it is at (`channel/store.rs`).
+//! - **The sessions' working copies**: which session was opened with a copy of
+//!   which repository on GitHub, always all of them. They too are kept in
+//!   memory, and only while the gateway is connected: what it says next may
+//!   be something else ([`Channel::copies`]).
 //!
 //! **Nothing is handed to a session that the gateway might have stopped.**
 //! Whoever hands an input over first calls [`Channel::enter`]. That gives
@@ -42,7 +46,7 @@ use tokio::task::JoinSet;
 use crate::store::Store;
 use crate::{Diagnostic, DiagnosticSink};
 use store::NotApplied;
-use wire::{RefusalCode, ToGateway, ToServices};
+use wire::{CopyOf, RefusalCode, ToGateway, ToServices};
 
 /// How long a caller has to say who it is.
 const HELLO_WITHIN: Duration = Duration::from_secs(5);
@@ -73,6 +77,8 @@ struct Shared {
     status: watch::Sender<Status>,
     /// Where to ask, while the exchange is complete.
     gate: Mutex<Option<mpsc::Sender<Ask>>>,
+    /// The sessions' working copies, once this connection has said them.
+    copies: Mutex<Option<Arc<BTreeSet<CopyOf>>>>,
 }
 
 /// The channel, for the rest of the process. Cheap to clone.
@@ -130,12 +136,13 @@ impl std::fmt::Debug for Server {
 }
 
 /// The gateway's place on the channel, which one connection has at a time.
-/// Dropping it closes the gate.
+/// Dropping it closes the gate, and forgets the working copies.
 struct Place<'a>(&'a Shared);
 
 impl Drop for Place<'_> {
     fn drop(&mut self) {
         self.0.set_gate(None);
+        self.0.set_copies(None);
         self.0.status.send_modify(|s| {
             s.connected = false;
             s.exchanged = false;
@@ -146,6 +153,10 @@ impl Drop for Place<'_> {
 impl Shared {
     fn set_gate(&self, gate: Option<mpsc::Sender<Ask>>) {
         *self.gate.lock().unwrap_or_else(PoisonError::into_inner) = gate;
+    }
+
+    fn set_copies(&self, copies: Option<BTreeSet<CopyOf>>) {
+        *self.copies.lock().unwrap_or_else(PoisonError::into_inner) = copies.map(Arc::new);
     }
 
     /// Takes the gateway's place, unless a connection has it.
@@ -163,6 +174,7 @@ impl Channel {
             shared: Arc::new(Shared {
                 status: watch::Sender::new(Status::default()),
                 gate: Mutex::new(None),
+                copies: Mutex::new(None),
             }),
         }
     }
@@ -181,6 +193,14 @@ impl Channel {
     /// every session the kernel had when it was.
     pub fn exchanged(&self) -> bool {
         self.shared.status.borrow().exchanged
+    }
+
+    /// The working copy of every session that was opened with one, closed
+    /// sessions included, or `None` while that is not known: the gateway is not
+    /// connected, or has not said yet.
+    pub fn copies(&self) -> Option<Arc<BTreeSet<CopyOf>>> {
+        let copies = self.shared.copies.lock();
+        copies.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Leave to hand over inputs, or `None` while nothing may be handed over
@@ -376,6 +396,10 @@ impl Server {
                 ToServices::Holds { n, sessions } => {
                     told.holds = Some(Arc::new(sessions));
                     ToGateway::HoldsApplied { n }
+                }
+                ToServices::Copies { n, copies } => {
+                    self.channel.shared.set_copies(Some(copies));
+                    ToGateway::CopiesApplied { n }
                 }
                 ToServices::Change { id, change } => {
                     let applied = self.store.apply_change(&id, &change).await;

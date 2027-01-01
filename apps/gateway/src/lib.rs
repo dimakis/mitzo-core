@@ -23,8 +23,9 @@
 //!   from a message a signed-in device sent.
 //! - **Services are told what only the gateway knows.** Over one local
 //!   channel ([`services`]): the owner's holds, his changes to what services
-//!   own, and every session's state without content. A stop waits a short
-//!   time for services to confirm its hold, and never depends on them.
+//!   own, every session's state without content, and which session works in a
+//!   copy of which repository. A stop waits a short time for services to
+//!   confirm its hold, and never depends on them.
 //! - **An API key passes through, once.** The owner adds one from a signed-in
 //!   device; the gateway hands it to the kernel, keeps none of it, and
 //!   records the try ([`add_key`], [`key_tries`]).

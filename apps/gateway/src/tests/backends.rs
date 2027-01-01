@@ -99,7 +99,9 @@ use mitzo_kernel::Config;
 use mitzo_kernel::fake::{FakeBackend, FakeHandle, FakeRandom, FakeTransport};
 use mitzo_kernel::ids::{InstanceNo, OwnerId, ProviderName, SessionId as KSession, ToolName};
 use mitzo_kernel::policy::ToolSpec;
-use mitzo_kernel::ports::{Account, Capabilities, Custodian, HarnessEvent, Manifest};
+use mitzo_kernel::ports::{
+    Account, Capabilities, ContainOutcome, Custodian, HarnessEvent, Manifest,
+};
 use mitzo_kernel::record::{ContentKind, Digest as KDigest};
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kerneld::credentials::Store;
@@ -929,6 +931,29 @@ impl RealRig {
         session.to_string()
     }
 
+    /// The open `id` of a session that may write in `root`, as a device sends
+    /// it.
+    pub(super) fn open_in(&self, id: &str, root: &str) -> CommandParams {
+        CommandParams {
+            id: id.parse().unwrap(),
+            owner: OWNER.parse().unwrap(),
+            generation: self.kerneld.generation(),
+            command: Command::SessionOpen {
+                config: SessionConfig {
+                    write_roots: Some(vec![root.into()]),
+                    ..session_config()
+                },
+                opened_for: None,
+                serves: Vec::new(),
+            },
+        }
+    }
+
+    /// The gateway's state, to change before anything else holds it.
+    pub(super) fn app_mut(&mut self) -> &mut App {
+        Arc::get_mut(&mut self.gateway.app).expect("nothing else holds the app yet")
+    }
+
     /// [`SERVICE`]'s input to `session`, as a turn that starts at once.
     pub(super) fn service_turn(&self, session: &str, prompt: &str) -> LoggedEvent {
         let s = session_no(session);
@@ -972,6 +997,19 @@ impl RealRig {
     /// Its current policy revision, which a change of mode names.
     fn policy_revision(&self, session: u64) -> u64 {
         self.state(session).session.policy_revision
+    }
+
+    /// The backend's report that `session`'s first instance has stopped.
+    pub(super) fn stopped(&self, session: u64) {
+        self.kerneld.drive(move |k, now| {
+            k.containment_returned(
+                KSession(session),
+                InstanceNo(1),
+                ContainOutcome::Quiesced,
+                now,
+            )
+            .expect("the instance stopped");
+        });
     }
 
     /// A report from the harness of `session`.

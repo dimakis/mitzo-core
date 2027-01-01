@@ -17,6 +17,7 @@ use crate::pull_requests::{
 };
 
 pub(super) mod watch;
+mod worker;
 
 /// Answers with what it was given, in order, and keeps what it was asked.
 #[derive(Default)]

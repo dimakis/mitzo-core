@@ -29,6 +29,7 @@ use mitzo_services::boundary;
 use mitzo_services::channel::{self, Channel, Server};
 use mitzo_services::config::{self, Config};
 use mitzo_services::http;
+use mitzo_services::pull_requests::{Gateway, Github, Https, NoPushes, NotYet, Parts};
 use mitzo_services::service::Registry;
 use mitzo_services::stderr_diagnostics;
 use mitzo_services::store::Store;
@@ -81,13 +82,23 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         let server = Server::new(gateway.clone(), &g.credential, store.clone(), diag.clone());
         served_gateway.spawn(async move { server.serve(listener).await });
     }
-    let registry = Arc::new(Registry::new(
+    let mut registry = Registry::new(
         &cfg,
         cfg.timing(),
         store.clone(),
         tokio::runtime::Handle::current(),
         diag,
-    ));
+    );
+    if let Some(credential) = cfg.pull_requests.take() {
+        let parts = Parts {
+            github: Github::new(Arc::new(Https::new()?), credential),
+            copies: Arc::new(Gateway::new(gateway.clone(), store.clone())),
+            pushes: Arc::new(NoPushes),
+            wakes: Arc::new(NotYet),
+        };
+        registry = registry.with_pull_requests(parts, cfg.timing());
+    }
+    let registry = Arc::new(registry);
     // One that does not start is reported as a diagnostic.
     registry.start_all();
     for (name, status) in registry.statuses() {

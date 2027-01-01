@@ -3,9 +3,10 @@
 //!
 //! There are two parts. The reader asks GitHub. The watch ([`Watch`]) keeps
 //! each pull request's last reading, and wakes the session it is of when
-//! something about it changed. **Nothing starts the watch yet**: the gateway
-//! does not say which working copies the sessions have, the kernel's events do
-//! not show pushes, and nothing delivers a wake.
+//! something about it changed. It runs as the named service `pr-watch`
+//! ([`Worker`]), and the gateway says which working copies the sessions have
+//! ([`Gateway`]). **It wakes nobody yet**: the kernel's events do not show
+//! pushes, and nothing delivers a wake.
 //!
 //! Of the reader:
 //!
@@ -27,12 +28,14 @@ mod query;
 mod reading;
 mod store;
 mod watch;
+mod worker;
 
 pub use github::{Credential, Failure, Github, Listed, OpenPull, Read};
 pub use https::Https;
 pub use reading::{Check, Mergeable, Outcome, PullState, Reading, Review, Thread, Verdict};
 pub use store::{Pull, Tracked, Trouble, Wake, Watched};
 pub use watch::{Copies, Handed, Later, Parts, Problem, Push, Pushes, Wakes, Watch, WorkingCopy};
+pub use worker::{Gateway, NoPushes, NotYet, Worker, service_name};
 
 pub(crate) use store::MemoryPulls;
 
@@ -41,81 +44,13 @@ pub(crate) use github::{AT_ONCE, limited_until};
 #[cfg(test)]
 pub(crate) use https::{ANSWER_MAX, exchange};
 
-use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::str::FromStr;
 
 use axum::body::Bytes;
 use axum::http::HeaderMap;
-use serde::{Deserialize, Serialize};
 
-/// A repository on GitHub, as `owner/name`. GitHub ignores the case of both,
-/// so they are kept in lower case.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct Repository {
-    owner: String,
-    name: String,
-}
-
-impl Repository {
-    /// The account it belongs to.
-    pub fn owner(&self) -> &str {
-        &self.owner
-    }
-
-    /// Its name there.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-}
-
-impl fmt::Display for Repository {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.owner, self.name)
-    }
-}
-
-impl FromStr for Repository {
-    type Err = String;
-
-    /// Only the characters GitHub gives a name, so one is safe in a path and
-    /// in a query.
-    fn from_str(s: &str) -> Result<Self, String> {
-        let plain = |part: &str, more: &[u8]| {
-            (1..=100).contains(&part.len())
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || more.contains(&b))
-        };
-        match s.split_once('/') {
-            Some((owner, name))
-                if plain(owner, b"-_") && plain(name, b"-_.") && !matches!(name, "." | "..") =>
-            {
-                Ok(Repository {
-                    owner: owner.to_ascii_lowercase(),
-                    name: name.to_ascii_lowercase(),
-                })
-            }
-            _ => Err(format!("{s:?} is not a repository, as owner/name")),
-        }
-    }
-}
-
-impl TryFrom<String> for Repository {
-    type Error = String;
-
-    fn try_from(s: String) -> Result<Self, String> {
-        s.parse()
-    }
-}
-
-impl From<Repository> for String {
-    fn from(r: Repository) -> String {
-        r.to_string()
-    }
-}
+pub use crate::channel::wire::Repository;
 
 /// One read of GitHub.
 #[derive(Debug, Clone, PartialEq, Eq)]

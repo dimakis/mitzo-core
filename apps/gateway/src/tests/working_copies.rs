@@ -65,6 +65,7 @@ fn rig_with(repos: &Repos, extra: &[(&str, &Path)]) -> Rig {
     let copies = WorkingCopies::load(FileWorkingCopies {
         root: repos.root.clone(),
         repositories,
+        github: std::collections::BTreeMap::new(),
         git: None,
         clone_timeout_s: None,
     })

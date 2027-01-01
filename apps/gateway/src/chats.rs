@@ -45,6 +45,9 @@
 //! - its first input came from `x`;
 //! - the owner has never written in it.
 //!
+//! [`Chats::opened_with`] says which command opened a session, for the sessions'
+//! working copies (`services::copies`).
+//!
 //! What the index does not know makes a session a chat, so a chat is never
 //! hidden: one whose opening the log no longer held when it was read is a
 //! chat, and any input of the owner's makes a run a chat for good.
@@ -53,7 +56,7 @@ use std::collections::BTreeMap;
 
 use mitzo_client_events::event::Event;
 use mitzo_client_events::{
-    Cursor, LoggedEvent, Name, Origin, Position, Principal, SessionId, TurnId,
+    CommandId, Cursor, LoggedEvent, Name, Origin, Position, Principal, SessionId, TurnId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -110,6 +113,9 @@ pub struct Chat {
     /// other than the application. `false` also when that is not known.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub opened_outside_app: bool,
+    /// The owner's command that opened it, if its first launch was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_with: Option<CommandId>,
     /// Who its first input came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_from: Option<Origin>,
@@ -186,7 +192,7 @@ impl Chats {
     /// - a `turn.waiting`, or a `turn.started` not begun as a steer, starts a
     ///   turn ([`TurnStart`]); `after` is the cursor of the event before `e`
     ///   in the log, as the follower read it;
-    /// - the first launch says whether the application opened the session,
+    /// - the first launch says which command of the owner's opened the session,
     ///   and the first input who wrote it (what [`Chats::run`] is made of);
     /// - any input and a turn's end move the last activity to the event's
     ///   time.
@@ -202,16 +208,17 @@ impl Chats {
             Event::SessionOpening(o) => {
                 // Later launches carry the command that made them, not the
                 // one that opened the session.
-                let outside = o.instance == 1
-                    && o.opened_by == Principal::Owner
-                    && e.command_id
-                        .as_ref()
-                        .is_some_and(|c| !opened_in_app(c.as_str()));
-                if !outside {
+                let Some(command) = e
+                    .command_id
+                    .as_ref()
+                    .filter(|_| o.instance == 1 && o.opened_by == Principal::Owner)
+                else {
                     return false;
-                }
+                };
                 let chat = self.sessions.entry(session.clone()).or_default();
-                return !std::mem::replace(&mut chat.opened_outside_app, true);
+                chat.opened_outside_app |= !opened_in_app(command.as_str());
+                let before = chat.opened_with.replace(command.clone());
+                return before.as_ref() != Some(command);
             }
             Event::TurnEnded(_) => {
                 self.sessions
@@ -290,6 +297,9 @@ impl Chats {
                 chat.first_from = old.first_from;
             }
             chat.opened_outside_app |= old.opened_outside_app;
+            if old.opened_with.is_some() {
+                chat.opened_with = old.opened_with;
+            }
             // `None` is less than any time.
             chat.last_input_at = chat.last_input_at.max(old.last_input_at);
             chat.last_activity_at = chat.last_activity_at.max(old.last_activity_at);
@@ -319,6 +329,13 @@ impl Chats {
             }
             _ => None,
         }
+    }
+
+    /// Every session that a command of the owner's is known to have opened,
+    /// with that command.
+    pub fn opened_with(&self) -> impl Iterator<Item = (&SessionId, &CommandId)> {
+        let opened = self.sessions.iter();
+        opened.filter_map(|(session, chat)| Some((session, chat.opened_with.as_ref()?)))
     }
 
     /// When the session last had an input, whoever wrote it, or a turn's
@@ -820,6 +837,32 @@ mod tests {
         wrote.apply1(&logged(3, 30, "7", steer(Origin::Owner)));
         now.absorb(wrote);
         assert_eq!(now.run(&sid("7")), None);
+    }
+
+    #[test]
+    fn the_command_that_opened_a_session_is_kept() {
+        let opened = launch(1, 1, Principal::Owner, Some(APP));
+        let mut c = Chats::default();
+        assert!(c.apply1(&opened), "written at once");
+        let once = c.clone();
+        assert!(!c.apply1(&opened), "and only once");
+        assert_eq!(c, once);
+        // Neither a later launch nor one that no command is known of counts.
+        assert!(!c.apply1(&launch(2, 2, Principal::Owner, Some(SETUP))));
+        assert!(!c.apply1(&launch(2, 1, Principal::Owner, None)));
+        let known = |c: &Chats| -> Vec<(String, String)> {
+            c.opened_with()
+                .map(|(s, command)| (s.as_str().to_owned(), command.as_str().to_owned()))
+                .collect()
+        };
+        assert_eq!(known(&c), [("7".to_owned(), APP.to_owned())]);
+        // It outlives a rotation: the log no longer says it, and the stored
+        // copy does.
+        let text = serde_json::to_string(&c).unwrap();
+        let mut now = after_all(&[logged(9, 90, "7", waiting(Origin::Owner, "Ninth"))]);
+        assert_eq!(known(&now), []);
+        now.absorb(serde_json::from_str(&text).unwrap());
+        assert_eq!(known(&now), known(&c));
     }
 
     #[test]

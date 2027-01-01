@@ -20,7 +20,9 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use super::*;
 use crate::Diagnostic;
 use crate::channel::store::NotApplied;
-use crate::channel::wire::{self, Answer, Change, RefusalCode, SessionNow, ToGateway, ToServices};
+use crate::channel::wire::{
+    self, Answer, Change, CopyOf, RefusalCode, SessionNow, ToGateway, ToServices,
+};
 use crate::channel::{Channel, Server, listen};
 use crate::inbox::{HandOver, Refusal, State, Withdrawn};
 
@@ -37,21 +39,21 @@ pub(super) fn open(session: u64) -> SessionNow {
     }
 }
 
-fn cursor(seq: u64) -> Cursor {
+pub(super) fn cursor(seq: u64) -> Cursor {
     Cursor::try_from(format!("c1.{seq}.0")).expect("a cursor")
 }
 
 /// The channel over a store in memory. A connection is a pair of sockets, as
 /// the kernel's tests make theirs; the listener has its own test.
-struct Rig {
+pub(super) struct Rig {
     server: Server,
-    channel: Channel,
-    store: Store,
+    pub(super) channel: Channel,
+    pub(super) store: Store,
     diags: Arc<Mutex<Vec<Diagnostic>>>,
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let (channel, store) = (Channel::new(), Store::memory());
         let diags = Arc::new(Mutex::new(Vec::new()));
         let d = Arc::clone(&diags);
@@ -76,7 +78,7 @@ impl Rig {
     }
 
     /// The gateway, welcomed.
-    async fn gateway(&self) -> Wire {
+    pub(super) async fn gateway(&self) -> Wire {
         let mut wire = self.connect().await;
         let welcome = wire.ask(&hello("gateway", SECRET)).await;
         assert!(matches!(welcome, Some(ToGateway::Welcome { .. })));
@@ -99,7 +101,7 @@ impl Rig {
         gateway
     }
 
-    async fn until(&self, is: impl Fn(&crate::channel::Status) -> bool) {
+    pub(super) async fn until(&self, is: impl Fn(&crate::channel::Status) -> bool) {
         let mut changes = self.channel.changes();
         tokio::time::timeout(Duration::from_secs(5), changes.wait_for(|s| is(s)))
             .await
@@ -114,7 +116,7 @@ impl Rig {
 }
 
 /// One end of a connection to the channel.
-struct Wire {
+pub(super) struct Wire {
     read: BufReader<OwnedReadHalf>,
     write: OwnedWriteHalf,
 }
@@ -132,9 +134,36 @@ impl Wire {
         next.expect("in time").unwrap_or(None)
     }
 
-    async fn ask(&mut self, message: &ToServices) -> Option<ToGateway> {
+    pub(super) async fn ask(&mut self, message: &ToServices) -> Option<ToGateway> {
         self.say(message).await;
         self.hears().await
+    }
+
+    /// Says that these are all the working copies there are.
+    pub(super) async fn copies(&mut self, n: u64, copies: &[(u64, &str)]) {
+        let copies = copies
+            .iter()
+            .map(|(session, repository)| CopyOf {
+                session: SessionId(*session),
+                repository: repository.parse().expect("a repository"),
+            })
+            .collect();
+        let applied = self.ask(&ToServices::Copies { n, copies }).await;
+        assert_eq!(applied, Some(ToGateway::CopiesApplied { n }));
+    }
+
+    /// Says what state every session is in.
+    pub(super) async fn states(&mut self, seq: u64, states: &[(u64, SessionStateName)]) {
+        let cursor = cursor(seq);
+        let sessions = states
+            .iter()
+            .map(|(session, state)| SessionNow {
+                state: *state,
+                ..open(*session)
+            })
+            .collect();
+        let applied = self.ask(&ToServices::States { cursor, sessions }).await;
+        assert_eq!(applied, Some(ToGateway::Applied { cursor }));
     }
 
     async fn holds(&mut self, n: u64, sessions: &[u64]) {

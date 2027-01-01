@@ -11,11 +11,11 @@ use crate::pull_requests::{
 };
 
 const BRANCH: &str = "feat/a-branch";
-const CREDENTIAL: &str = "the-watchs-own";
+pub(super) const CREDENTIAL: &str = "the-watchs-own";
 
 /// GitHub, with these pull requests.
 #[derive(Default)]
-struct Hub {
+pub(super) struct Hub {
     pulls: Mutex<BTreeMap<(Repository, u64), Value>>,
     /// Answered to everything, if it is set.
     fails: Mutex<Option<Answer>>,
@@ -27,7 +27,7 @@ struct Hub {
 impl Hub {
     /// Puts a pull request there, or changes it. Its time of change moves only
     /// if the change does that.
-    fn put(&self, repository: &Repository, number: u64, pull: Value) {
+    pub(super) fn put(&self, repository: &Repository, number: u64, pull: Value) {
         let mut pulls = self.pulls.lock().expect("pulls");
         pulls.insert((repository.clone(), number), pull);
     }
@@ -292,7 +292,7 @@ impl World {
 }
 
 /// A pull request whose branch is [`BRANCH`], with these checks.
-fn with_checks(head: &str, checks: &[Value]) -> Value {
+pub(super) fn with_checks(head: &str, checks: &[Value]) -> Value {
     let mut pull = pull(head);
     pull["headRefName"] = json!(BRANCH);
     pull["commits"] = commits(head, page(json!(checks), None));

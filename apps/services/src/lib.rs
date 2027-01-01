@@ -26,8 +26,9 @@
 //! - **It reads the public web for agents** ([`web`]), as a provider of its own,
 //!   `provider:web`, because a page can be slow.
 //! - **It hosts named services** ([`service`]): the tool provider, the
-//!   pull-request watch and the flow runner (decision F1). All but the tool
-//!   provider follow the gateway's channel: each reads the content-free
+//!   pull-request watch and the flow runner (decision F1). The watch asks
+//!   GitHub. All others but the tool
+//!   provider follow the gateway's feed: each reads the content-free
 //!   session state the gateway forwards (`apps/gateway/src/service_feed.rs`)
 //!   as `service:<name>`, from its own stored cursor, and persists that
 //!   cursor. Each has its own connection, so one starting or stopping does
@@ -37,11 +38,13 @@
 //!   over or delivers one yet.
 //! - **It can watch pull requests on GitHub** ([`pull_requests`]), with a
 //!   credential of its own that can only read: it keeps what each was last
-//!   like, and wakes the session it is of when something changed. Nothing
-//!   starts the watch yet.
+//!   like, and wakes the session it is of when something changed. It is a
+//!   named service, if the configuration has the credential. Nothing records a
+//!   session's push and nothing delivers a wake yet, so it only keeps readings.
 //! - **It takes from the gateway what only the gateway knows** ([`channel`]):
-//!   the owner's holds, his changes to what services own, and every session's
-//!   state without content. No other caller is accepted there.
+//!   the owner's holds, his changes to what services own, every session's
+//!   state without content, and which session works in a copy of which
+//!   repository. No other caller is accepted there.
 //! - **It reports health and takes local control** ([`http`]): one loopback
 //!   listener, `GET /health` and a start and stop for each named service.
 //!   This is the process's own control surface for its operator, not for

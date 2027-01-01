@@ -21,9 +21,9 @@ crate: nothing under `crates/` may depend on it.
   that is not `mitzo_services`, or that has gained an administrator's right
   or a membership in another role, is refused.
 - **It hosts named services**: the two tool providers, the pull-request watch
-  and the flow runner (decision F1). All but the tool providers follow the
-  gateway's channel — the feed of content-free session state
-  (`apps/gateway/src/service_feed.rs`) — reading and subscribing as
+  and the flow runner (decision F1). The watch asks GitHub. All others but the
+  tool providers follow the gateway's feed of content-free session state
+  (`apps/gateway/src/service_feed.rs`), reading and subscribing as
   `service:<name>` from their own stored cursors. Each has
   its own connection, so one starting or stopping does not touch another,
   and a bounded queue, so a slow one is dropped and catches up by its cursor
@@ -71,14 +71,14 @@ crate: nothing under `crates/` may depend on it.
   error and never an empty answer. The watch keeps the last reading of each,
   with its time, and makes one wake for each change, for the session that
   pushed the branch. See "The pull-request watch" below.
-  **Nothing starts it yet**: the gateway does not say which working copies the
-  sessions have, the kernel's events do not show pushes, the configuration has
-  no field for the credential, and nothing delivers a wake.
+  It runs if the configuration has `pull_requests`. **It wakes nobody yet**: the
+  kernel's events do not show pushes, and nothing delivers a wake.
 - **It takes from the gateway what only the gateway knows** (slice 18,
   `src/channel.rs`; `docs/app.md` section 3.4), over one local socket on
   which it accepts no other caller: the owner's holds, his changes to what
-  this process owns (each applied once and answered the same way again), and
-  every session's state without content, from the kernel's log. The gateway
+  this process owns (each applied once and answered the same way again),
+  every session's state without content, from the kernel's log, and which
+  session was opened with a copy of which repository. The gateway
   passes on everything it holds each time the channel comes up. Until that
   is complete, and while the channel is down, nothing may be handed to a
   session, so a stop made while this process was down is in force first.
@@ -259,8 +259,11 @@ list of sites under `only` is what narrows this.
 ## The pull-request watch
 
 - **A repository is watched exactly while the working copy of a session that is
-  not closed is of it.** If the watch cannot learn which copies there are, the
-  last answer stands.
+  not closed is of it.** The gateway says which copies there are, always all of
+  them; which sessions are closed this process knows itself. While the gateway
+  is not connected, or has not said, the last answer stands. The repositories
+  are those that `gateway.json` gives a name on GitHub
+  (`apps/gateway/README.md`).
 - **A pull request is of the session that pushed the commit at its head.** That
   comes from the application's own record of pushes, which the kernel's relay
   makes as they pass through it (`docs/kernel.md`, section 4.7.1), and never
@@ -316,7 +319,10 @@ credential that `mitzo-kerneld credential add provider:web` made and, if the
 owner wants one, the setting's file. For the gateway's channel
 it names, under `gateway`, the socket to listen on (in a directory only its
 owner can open) and the file with the credential the gateway shows there;
-`gateway.json`'s `services` names the same two. SIGTERM, which launchd sends,
+`gateway.json`'s `services` names the same two. To watch pull requests,
+`pull_requests` names the file with a GitHub credential that is the watch's own
+and can only read, never the owner's login; the watch is then the named service
+`pr-watch`, and needs the gateway's channel. SIGTERM, which launchd sends,
 and SIGINT stop every named service and then the process, also while it is
 still starting.
 
