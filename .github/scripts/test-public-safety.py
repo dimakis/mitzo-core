@@ -15,6 +15,7 @@ from pathlib import Path
 CHECK = Path(__file__).resolve().parent / "check-public-safety.py"
 PRIVATE = "/" + "Users/somebody"
 OTHER = "/" + "Users/other"
+SCRIPT = ".github/scripts/check-public-safety.py"
 failed = False
 
 
@@ -46,7 +47,9 @@ class Repo:
         return self.git("rev-parse", "HEAD")
 
     def check(self, *args: str) -> tuple[int, str]:
-        done = subprocess.run([sys.executable, str(CHECK), str(self.root), *args], capture_output=True, text=True)
+        own = self.root / SCRIPT
+        command = [sys.executable, str(own if own.is_file() else CHECK), str(self.root), *args]
+        done = subprocess.run(command, capture_output=True, text=True)
         return done.returncode, done.stdout + done.stderr
 
     def pull_request(self) -> tuple[int, str]:
@@ -83,6 +86,22 @@ exempt = f"a.md\t{PRIVATE}\ta reason\n"
 allow = ".github/public-safety-allowlist.tsv"
 scenario("the head's exemption covers the commits", [{"a.md": PRIVATE}, {"a.md": PRIVATE, allow: exempt}], 0)
 scenario("an exemption is for one exact text", [{"a.md": OTHER}, {"a.md": PRIVATE, allow: exempt}], 1, OTHER)
+scenario(
+    "an exemption that a later commit removes is read",
+    [{"a.md": PRIVATE, allow: exempt}, {"a.md": "one\n", allow: "# none\n"}], 1, f"{allow}: [local-path]",
+)  # fmt: skip
+scenario("so is one whose file is deleted", [{allow: exempt}, {allow: None}], 1, f"{allow}: [local-path]")
+scenario(
+    "text removed from the allowlist is read when other text stays",
+    [{"a.md": PRIVATE, allow: f"# {OTHER}\n{exempt}"}, {allow: exempt}], 1, f"{allow}: [local-path]", OTHER,
+)  # fmt: skip
+
+script = CHECK.read_text(encoding="utf-8")
+scenario("the scan's own rules pass", [{SCRIPT: script + "# one\n"}, {SCRIPT: script}], 0)
+scenario(
+    "text that a later commit removes from the scan is read",
+    [{SCRIPT: f"{script}# {PRIVATE}\n"}, {SCRIPT: script}], 1, f"{SCRIPT}: [local-path]",
+)  # fmt: skip
 
 with tempfile.TemporaryDirectory() as tmp:
     repo = Repo(Path(tmp))

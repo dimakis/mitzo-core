@@ -114,13 +114,14 @@ def load_allowlist(root: Path) -> tuple[dict[tuple[str, str], int], list[str]]:
     return entries, problems
 
 
-def skipped(root: Path, rel: str) -> bool:
-    path = root / rel
-    return (
-        path.resolve() == Path(__file__).resolve()
-        or Path(rel) == ALLOWLIST
-        or path.suffix.lower() in SKIP_SUFFIXES
-    )
+def not_text(rel: str) -> bool:
+    return Path(rel).suffix.lower() in SKIP_SUFFIXES
+
+
+def owner_reviewed(root: Path, rel: str) -> bool:
+    """This script and the allowlist must name what they look for, so their final
+    text is left to the owner's review."""
+    return (root / rel).resolve() == Path(__file__).resolve() or Path(rel) == ALLOWLIST
 
 
 def findings(line: str) -> list[tuple[str, str, str]]:
@@ -138,7 +139,7 @@ def scan(root: Path) -> list[str]:
     used: set[tuple[str, str]] = set()
     for rel in tracked_files(root):
         path = root / rel
-        if skipped(root, rel) or not path.is_file():
+        if not_text(rel) or owner_reviewed(root, rel) or not path.is_file():
             continue
         try:
             text = path.read_text(encoding="utf-8")
@@ -164,9 +165,18 @@ def git(root: Path, *args: str) -> str:
     return out.decode("utf-8", errors="replace")
 
 
+def head_texts(root: Path, head: str, rel: str) -> set[str]:
+    """The exact texts the rules match in the head's version of a file, if it has one."""
+    if not git(root, "--literal-pathspecs", "ls-tree", "-z", head, "--", rel):
+        return set()
+    return {found for line in git(root, "show", f"{head}:{rel}").split("\n") for _, _, found in findings(line)}
+
+
 def scan_commits(root: Path, head: str) -> list[str]:
     """What each of the pull request's own commits adds. Merge commits are left
-    out, as a rebase merge leaves them out. The exemptions are the head's."""
+    out, as a rebase merge leaves them out. The exemptions are the head's. The
+    owner reviews the final text of the owner-reviewed files, never what a later
+    commit took out again, so there only text that the head still has passes."""
     parents = git(root, "rev-list", "--parents", "-n", "1", "HEAD").split()[1:]
     if len(parents) != 2 or parents[1] != head:
         return [f"HEAD is not GitHub's merge commit for {head!r}; its commits cannot be scanned"]
@@ -176,8 +186,9 @@ def scan_commits(root: Path, head: str) -> list[str]:
         # -z keeps unusual names unquoted; no renames, so a moved file is read whole.
         names = git(root, "diff-tree", "--root", "--no-commit-id", "--name-only", "--no-renames", "-r", "-z", commit)
         for rel in filter(None, names.split("\0")):
-            if skipped(root, rel):
+            if not_text(rel):
                 continue
+            reviewed = head_texts(root, head, rel) if owner_reviewed(root, rel) else set()
             # After the first hunk header, a line that starts with + is an added one.
             patch = git(
                 root, "--literal-pathspecs", "diff-tree", "--root", "--no-commit-id", "-p", "-U0", "--text",
@@ -188,7 +199,7 @@ def scan_commits(root: Path, head: str) -> list[str]:
                 if not line.startswith("+"):
                     continue
                 for name, why, found in findings(line[1:]):
-                    if (rel, found) not in allowed:
+                    if (rel, found) not in allowed and found not in reviewed:
                         problems.append(f"commit {commit[:12]}, {rel}: [{name}] {why}: {found!r}")
     if problems:
         problems.append(
