@@ -390,9 +390,10 @@ mod tests {
 
     #[test]
     fn a_configuration_that_cannot_be_used_is_refused() {
+        type Break = fn(&mut NetworkConfig);
         let good = || config(Permission::Write, Some(passed()));
         assert_eq!(good().check(1024), Ok(()));
-        let broken: [(&str, fn(&mut NetworkConfig)); 11] = [
+        let broken: [(&str, Break); 11] = [
             ("no label", |c| c.label.clear()),
             ("no App", |c| c.app = AppId(0)),
             ("no installation", |c| c.installation = InstallationId(0)),
