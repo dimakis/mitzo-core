@@ -28,6 +28,7 @@ use crate::operations::{Answer, Outcome};
 use crate::tools;
 use crate::work_service::WorkService;
 
+mod web;
 pub(super) mod work;
 
 const OWNER: &str = "owner";
@@ -39,6 +40,8 @@ const DEADLINE_MS: u64 = 600_000;
 struct Kerneld {
     owner: String,
     credential: String,
+    /// The web provider's.
+    web: String,
     harness: TransportHandle,
     daemon: Daemon,
     _dir: tempfile::TempDir,
@@ -58,7 +61,8 @@ impl Kerneld {
             "mitzo_tools": mitzo_tools,
         }))
         .expect("the harness section");
-        let providers = BTreeSet::from([ProviderName::new(tools::PROVIDER)]);
+        let providers = [tools::PROVIDER, crate::web::PROVIDER].map(ProviderName::new);
+        let providers = BTreeSet::from(providers);
         session::check_mitzo_tools(&section.mitzo_tools, &providers).expect("taken");
         let plan = session::plan(&section, DEADLINE_MS).expect("a plan");
         let manifest = session::manifest(&plan, &section).expect("a manifest");
@@ -94,6 +98,7 @@ impl Kerneld {
         let callers = credentials::Store::new(dir.path());
         let secret = |caller: &str| callers.add(caller).expect("added").1;
         let (owner, credential) = (secret("owner"), secret("provider:mitzo"));
+        let web = secret("provider:web");
         let (backend, fake) = FakeBackend::new();
         fake.script(|s| {
             let usable = Account::usable(session::ANTHROPIC_KINDS[0]);
@@ -128,6 +133,7 @@ impl Kerneld {
         Kerneld {
             owner: owner.to_string(),
             credential: credential.to_string(),
+            web: web.to_string(),
             harness,
             daemon,
             _dir: dir,
@@ -167,7 +173,7 @@ impl Kerneld {
         credential: &str,
         work_items: Option<WorkService>,
     ) -> Services {
-        self.services_of(store, credential, work_items, None)
+        self.services_of(store, credential, work_items, None, None)
     }
 
     fn services_of(
@@ -176,6 +182,7 @@ impl Kerneld {
         credential: &str,
         work_items: Option<WorkService>,
         knowledge: Option<Source>,
+        web: Option<config::Web>,
     ) -> Services {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -187,6 +194,7 @@ impl Kerneld {
             kernel_socket: PathBuf::new(),
             credential: credential.to_owned(),
             work_items,
+            web,
         });
         config.knowledge = knowledge;
         let (connect, opened) = self.connector();
@@ -256,13 +264,18 @@ impl Kerneld {
 
     /// An open session in Auto mode with a running turn.
     fn session(&self, id: &str) -> SessionId {
+        self.session_in(id, Mode::Auto)
+    }
+
+    /// The same, in `mode`.
+    fn session_in(&self, id: &str, mode: Mode) -> SessionId {
         let open = Command::SessionOpen {
             config: SessionConfig {
                 harness: session::HARNESS.into(),
                 account: ACCOUNT.into(),
                 model: MODEL.into(),
                 instructions: WireDigest([7; 32]),
-                mode: Mode::Auto,
+                mode,
                 overrides: None,
                 budget: 100,
                 grant_expiry: None,
@@ -345,6 +358,13 @@ impl Kerneld {
 
     /// The type and data of each event of `op`.
     fn events_of(&self, op: OpId) -> Vec<(String, Value)> {
+        let mut events = self.events();
+        events.retain(|e| e.1["op"] == json!(op));
+        events
+    }
+
+    /// The type and data of every event.
+    fn events(&self) -> Vec<(String, Value)> {
         let c = self.client();
         c.authenticate(CallerName::Owner, self.owner.as_str())
             .expect("the owner");
@@ -359,7 +379,6 @@ impl Kerneld {
         page.events
             .iter()
             .map(|e| serde_json::to_value(e).expect("encodes"))
-            .filter(|e| e["data"]["op"] == json!(op))
             .map(|e| {
                 let kind = e["type"].as_str().expect("a type").to_owned();
                 (kind, e["data"].clone())
@@ -790,7 +809,7 @@ fn an_agent_reads_the_owners_knowledge_from_the_latest_publication() {
     let k = Kerneld::new();
     let publisher = Publisher::new();
     let knowledge = Some(publisher.source());
-    let services = k.services_of(Store::memory(), &k.credential, None, knowledge);
+    let services = k.services_of(Store::memory(), &k.credential, None, knowledge, None);
     services.start();
     let a = k.session("a");
     once_connected(&k, a, "handover_read", json!({}));

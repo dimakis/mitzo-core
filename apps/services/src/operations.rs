@@ -88,7 +88,7 @@ impl Answer {
     }
 
     /// What `tool` said, cut to its limit, or why it refused.
-    fn of(tool: &Tool, said: Result<Reply, String>) -> Self {
+    pub(crate) fn of(tool: &Tool, said: Result<Reply, String>) -> Self {
         match said {
             Ok(reply) => Answer::done(tool.result(reply)),
             Err(why) => Answer::refused(why),
@@ -116,7 +116,7 @@ pub enum Outcome {
 const NEVER_RAN: &str = "This call never ran, and nothing was changed.";
 
 /// The same, for a call that waited here past its deadline.
-const TOO_LATE: &str = "The call's time ran out before it started. Nothing was changed.";
+pub(crate) const TOO_LATE: &str = "The call's time ran out before it started. Nothing was changed.";
 
 /// The same, for a call whose operation ID another call has.
 const ID_TAKEN: &str = "Nothing was changed. Another call is recorded under this call's operation \
@@ -221,6 +221,7 @@ pub struct MemoryTables {
 /// What `invoke` asks for at `now`, or why it is refused.
 fn asked(invoke: &Invoke, now: u64) -> Result<(&'static Tool, Action), String> {
     let tool = tools::find(&invoke.tool)
+        .filter(|t| t.provider == tools::PROVIDER)
         .ok_or_else(|| format!("There is no tool named {:?}.", invoke.tool))?;
     if now >= invoke.deadline {
         return Err(TOO_LATE.into());
@@ -344,6 +345,7 @@ impl Store {
                             }
                             Action::ReadKnowledge(_) => read,
                             Action::Work(_) => unreachable!("begun above"),
+                            Action::ReadWeb(_) => unreachable!("another provider's"),
                         };
                         Answer::of(tool, said)
                     }
@@ -584,5 +586,6 @@ async fn act(
         }
         Action::ReadKnowledge(_) => Ok(read),
         Action::Work(_) => unreachable!("begun before this"),
+        Action::ReadWeb(_) => unreachable!("another provider's"),
     }
 }
