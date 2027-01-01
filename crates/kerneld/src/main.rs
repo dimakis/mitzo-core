@@ -49,7 +49,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mitzo_client_events::{HubConfig, Name};
+use mitzo_client_events::HubConfig;
 use mitzo_client_transport::ServerConfig;
 use mitzo_client_transport::account::KeyValue;
 use mitzo_journal::FailStop;
@@ -65,9 +65,9 @@ use mitzo_kerneld::custodian::{
 use mitzo_kerneld::daemon::{
     Daemon, Diagnostic, DiagnosticSink, EffectsFactory, Options, system_clock,
 };
+use mitzo_kerneld::installation::{FileConfig, PROVIDER_DEADLINE_MS};
 use mitzo_kerneld::nolauncher;
 use mitzo_kerneld::session::{self, LauncherSection};
-use serde::Deserialize;
 use zeroize::Zeroizing;
 
 const USAGE: &str = "usage:
@@ -81,79 +81,10 @@ const USAGE: &str = "usage:
   mitzo-kerneld account replace LABEL --credential ID [--models M1,M2] [--expiry MS] --data-dir DIR  (value on stdin)
   mitzo-kerneld account remove LABEL --credential ID --data-dir DIR";
 
-/// `DIR/kerneld.json`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileConfig {
-    /// The installation's one owner.
-    owner: String,
-    /// The log's bound, in bytes.
-    capacity: u64,
-    /// Section 4.3: a budget count is written every this many requests. After
-    /// each start of the kernel, every open session's count resumes this
-    /// many higher than last written, so a session loses up to this much of
-    /// its budget to each restart.
-    #[serde(default = "default_budget_interval")]
-    budget_interval: u64,
-    /// Section 4.3: the installation's time zone, minutes east of UTC.
-    #[serde(default)]
-    utc_offset_minutes: i32,
-    /// Section 3.5 (revision 21): the configured service names. A name here
-    /// may be granted `deliver` and `restart` in a session by the owner's
-    /// `serves` on `session.open` or by `session.serve`; a name not here is
-    /// refused `invalid`. Configuration names no sessions: the grants are
-    /// the owner's, recorded in the log.
-    #[serde(default)]
-    services: Vec<String>,
-    /// Section 3.2: the configured provider names. Only a name here may
-    /// authenticate as `provider:<name>` and carry the operations of the
-    /// Mitzo tools that name it. A credential for any other is refused.
-    #[serde(default)]
-    providers: Vec<String>,
-    /// Section 3.8, row 9: how long an approval lasts, in milliseconds,
-    /// unless its tool has a value below. The kernel caps it, for each
-    /// session, at the hold its manifest's admission showed to work
-    /// (section 4.6): for `claude-code`, `session::admitted_hold_ms`.
-    #[serde(default = "default_approval_expiry_ms")]
-    approval_expiry_ms: u64,
-    /// Section 3.8: an expiry for named tools, by their name in the
-    /// manifest's tool table (`Bash`, `Edit`, `work_update`, …), capped at the
-    /// same hold. A name the manifest does not have stops the start.
-    #[serde(default)]
-    approval_expiry_by_tool: BTreeMap<String, u64>,
-    /// Real sessions (macOS): the launcher, the harness and the relay.
-    /// Absent: this daemon launches nothing and its self-test does not pass.
-    #[serde(default)]
-    launcher: Option<LauncherSection>,
-}
-
-fn default_budget_interval() -> u64 {
-    10
-}
-
-/// One hour: the owner's default (note section 14.22). Until a longer hold
-/// is admitted, the manifest's hold caps it.
-fn default_approval_expiry_ms() -> u64 {
-    3_600_000
-}
-
-/// The names listed under `field`, each checked as the client wire names it
-/// (`service:<name>`, `provider:<name>`) and listed once.
-fn configured_names(field: &str, names: &[String]) -> Result<BTreeSet<ProviderName>, String> {
-    let mut out = BTreeSet::new();
-    for n in names {
-        Name::new(n).map_err(|e| format!("kerneld.json {field}: {n:?}: {e}"))?;
-        if !out.insert(ProviderName::new(n.clone())) {
-            return Err(format!("kerneld.json {field}: {n:?} is named twice"));
-        }
-    }
-    Ok(out)
-}
-
 /// The configured service names. Each maps to no sessions: revision 21's
 /// configuration grants nothing itself (section 3.5).
-fn service_names(names: &[String]) -> Result<BTreeMap<ProviderName, BTreeSet<SessionId>>, String> {
-    Ok(configured_names("services", names)?
+fn service_names(f: &FileConfig) -> Result<BTreeMap<ProviderName, BTreeSet<SessionId>>, String> {
+    Ok(f.service_names()?
         .into_iter()
         .map(|n| (n, BTreeSet::new()))
         .collect())
@@ -189,7 +120,7 @@ fn kernel_config(
         max_grant_all_ms: 86_400_000,
         launch_deadline_ms: 60_000,
         providers,
-        provider_deadline_ms: 60_000,
+        provider_deadline_ms: PROVIDER_DEADLINE_MS,
         native_deadline_ms: 600_000,
         cancel_deadline_ms: 30_000,
         // Row 9: the policy values. The kernel caps each, for each session,
@@ -207,6 +138,7 @@ fn kernel_config(
         steer_deadline_ms: 10_000,
         budget_interval: f.budget_interval.max(1),
         utc_offset_minutes: f.utc_offset_minutes,
+        writes: Default::default(),
     }
 }
 
@@ -233,13 +165,10 @@ fn data_dir(args: &[String]) -> Result<PathBuf, String> {
 }
 
 fn load_config(dir: &Path) -> Result<(Config, Option<LauncherSection>), String> {
-    let path = dir.join("kerneld.json");
-    let text = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let file: FileConfig =
-        serde_json::from_slice(&text).map_err(|e| format!("kerneld.json: {e}"))?;
+    let file = FileConfig::read(dir)?;
     let accounts = AccountStore::new(dir).labels().map_err(|e| e.to_string())?;
-    let services = service_names(&file.services)?;
-    let providers = configured_names("providers", &file.providers)?;
+    let services = service_names(&file)?;
+    let providers = file.provider_names()?;
     let kernel = kernel_config(&file, accounts, services, providers);
     Ok((kernel, file.launcher))
 }
@@ -618,7 +547,9 @@ mod tests {
     use super::*;
 
     fn names(n: &[&str]) -> Result<BTreeMap<ProviderName, BTreeSet<SessionId>>, String> {
-        service_names(&n.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
+        let mut f = file(r#"{"owner":"o","capacity":1}"#);
+        f.services = n.iter().map(|s| (*s).to_owned()).collect();
+        service_names(&f)
     }
 
     #[test]
@@ -637,22 +568,6 @@ mod tests {
         assert!(names(&["service:maintenance"]).is_err());
     }
 
-    #[test]
-    fn services_is_optional_and_a_list() {
-        let f: FileConfig = serde_json::from_str(r#"{"owner": "o", "capacity": 1}"#).unwrap();
-        assert!(f.services.is_empty());
-        let f: FileConfig =
-            serde_json::from_str(r#"{"owner": "o", "capacity": 1, "services": ["maintenance"]}"#)
-                .unwrap();
-        assert_eq!(f.services, ["maintenance"]);
-        assert!(
-            serde_json::from_str::<FileConfig>(
-                r#"{"owner": "o", "capacity": 1, "services": "maintenance"}"#
-            )
-            .is_err()
-        );
-    }
-
     /// Nothing in this file may turn the network on (section 4.7).
     #[test]
     fn a_network_in_the_file_stops_the_start_and_the_kernel_is_given_none() {
@@ -665,44 +580,21 @@ mod tests {
         assert_eq!(c.network, None);
     }
 
+    /// Section 3.10: the reserve holds a violation record for each provider.
     #[test]
-    fn providers_is_an_optional_list_of_names_checked_as_services_is() {
-        let read = |json: &str| {
-            let f = file(json);
-            configured_names("providers", &f.providers)
-        };
-        assert!(
-            read(r#"{"owner":"o","capacity":1}"#).unwrap().is_empty(),
-            "none may connect unless it is named"
-        );
-        // One name may be both a service and a provider.
-        let got = read(
-            r#"{"owner":"o","capacity":1,"services":["mitzo"],"providers":["mitzo","notes"]}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            got,
-            BTreeSet::from([ProviderName::new("mitzo"), ProviderName::new("notes")])
-        );
-        // Section 3.10: the reserve holds a violation record for each.
-        let config = |providers| {
+    fn the_reserve_has_room_for_each_provider() {
+        let config = |providers: &BTreeSet<ProviderName>| {
             let f = file(r#"{"owner":"o","capacity":1}"#);
-            kernel_config(&f, BTreeSet::new(), BTreeMap::new(), providers)
+            kernel_config(&f, BTreeSet::new(), BTreeMap::new(), providers.clone())
         };
-        assert_eq!(config(got.clone()).reserve.providers, 2);
-        assert_eq!(config(got.clone()).providers, got);
+        let two = BTreeSet::from([ProviderName::new("mitzo"), ProviderName::new("notes")]);
+        assert_eq!(config(&two).reserve.providers, 2);
+        assert_eq!(config(&two).providers, two);
         assert_eq!(
-            config(BTreeSet::new()).reserve,
+            config(&BTreeSet::new()).reserve,
             ReserveConfig::default(),
             "unchanged where none is configured"
         );
-        for bad in [r#"["mitzo","mitzo"]"#, r#"[""]"#, r#"["provider:mitzo"]"#] {
-            let why = read(&format!(
-                r#"{{"owner":"o","capacity":1,"providers":{bad}}}"#
-            ))
-            .unwrap_err();
-            assert!(why.starts_with("kerneld.json providers: "), "{why}");
-        }
     }
 
     fn file(json: &str) -> FileConfig {
