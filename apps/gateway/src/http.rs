@@ -25,6 +25,9 @@
 //! | `POST /api/holds/ID/lift` | Lifts session `ID`'s hold |
 //! | `GET /api/repositories` | `{repositories: [{name}]}`: the repositories a chat can have a working copy of |
 //! | `POST /api/working-copies` `{repository, request}` | A new working copy of `repository` for one open, `{repository, path}`; the same `request` again gets the same copy ([`crate::working_copies`]) |
+//! | `GET /api/knowledge` | `{revision}`: the owner's published knowledge that a chat opened now would be told, or `knowledge_unavailable` with `why` |
+//! | `POST /api/instructions` `{working_copy, knowledge}` | What a chat about to open is told, `{digest, text, parts}` ([`crate::instructions`]). `knowledge` is `latest`, or `none` if the owner chose to open without it. The open names the digest |
+//! | `GET /api/instructions/DIGEST` | The same, for a chat that was opened with `DIGEST` |
 //! | `POST /api/push/device` `{token}` | This device's APNs token: notifications go to it until it signs out |
 //! | `DELETE /api/push/device` | Ends this device's push. Its login is unchanged. |
 //! | `GET /api/devices` | Every device's login, live or expired: `{"devices": [{id, device, expires_at, state, push, this}]}`, oldest first, `this` marking the asking device |
@@ -44,6 +47,7 @@
 //!   (`unknown_session`), 503 (`read_failed`), or otherwise 409.
 //! - `{"gateway": {"code": …}}`: the gateway's own refusal (see
 //!   [`GatewayCode`]), with 400, 401, 403, 404, 409, 429 or 503.
+//!   `knowledge_unavailable` also has `why`, the code of the reason.
 //! - `200 {"message": …}`, `{"hold": …}` or `{"messages": […], "holds":
 //!   […]}`: the gateway's record of the owner's messages and holds.
 //!
@@ -95,6 +99,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use crate::add_key::{self, AddKeys};
 use crate::client_files::{ClientFiles, security_headers};
 use crate::deliver::{Deliverer, Update, reserved_command_id};
+use crate::instructions::{self, Texts};
 use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, code_str};
 use crate::logins::{Check, DEVICE_MAX, Login, Logins, is_push_token};
 use crate::needs_you::{DismissStore, Dismissable, NeedsYou};
@@ -140,6 +145,8 @@ pub struct App {
     pub deliverer: Option<Deliverer>,
     /// The repositories a chat can have a working copy of, when configured.
     pub working_copies: Option<WorkingCopies>,
+    /// What chats are told when they open.
+    pub instructions: Texts,
     /// One working copy is made at a time.
     copying: tokio::sync::Mutex<()>,
     /// The Needs-you index, kept by [`crate::needs_you::follow`].
@@ -188,6 +195,7 @@ impl App {
             work_items: None,
             deliverer: None,
             working_copies: None,
+            instructions: Texts::memory(None),
             copying: tokio::sync::Mutex::new(()),
             needs_you: Arc::new(NeedsYou::new()),
             dismissals: Arc::new(DismissStore::memory()),
@@ -234,6 +242,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/holds/{session}/lift", post(hold_lift))
         .route("/api/repositories", get(repositories))
         .route("/api/working-copies", post(working_copy))
+        .route("/api/knowledge", get(instructions::knowledge))
+        .route("/api/instructions", post(instructions::prepare))
+        .route("/api/instructions/{digest}", get(instructions::read))
         .route(
             "/api/push/device",
             post(push_register).delete(push_unregister),
@@ -270,8 +281,11 @@ fn status_for(code: GatewayCode) -> StatusCode {
         GatewayCode::UnknownRepository => StatusCode::NOT_FOUND,
         GatewayCode::ForbiddenOrigin => StatusCode::FORBIDDEN,
         GatewayCode::SignInThrottled => StatusCode::TOO_MANY_REQUESTS,
-        GatewayCode::UnknownMessage => StatusCode::NOT_FOUND,
-        GatewayCode::IdReused | GatewayCode::NotWaiting => StatusCode::CONFLICT,
+        GatewayCode::UnknownMessage | GatewayCode::UnknownInstructions => StatusCode::NOT_FOUND,
+        GatewayCode::IdReused
+        | GatewayCode::NotWaiting
+        | GatewayCode::KnowledgeUnavailable
+        | GatewayCode::InstructionsTooLong => StatusCode::CONFLICT,
         GatewayCode::StoreUnavailable
         | GatewayCode::KernelUnreachable
         | GatewayCode::KernelCredentialRefused
@@ -280,6 +294,7 @@ fn status_for(code: GatewayCode) -> StatusCode {
         | GatewayCode::OutcomeUnknown
         | GatewayCode::WorkItemsUnavailable
         | GatewayCode::WorkingCopyFailed
+        | GatewayCode::InstructionsFailed
         | GatewayCode::IndexBehind => StatusCode::SERVICE_UNAVAILABLE,
     }
 }

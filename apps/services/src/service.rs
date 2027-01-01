@@ -276,7 +276,12 @@ impl Registry {
             entries.insert(name, Entry::new(Work::Tools(provider)));
             if let Some(w) = &p.web {
                 let name = crate::web::provider_name();
-                let web = Web::new(Arc::clone(&w.way), w.setting.clone(), Arc::clone(&diag));
+                let web = Web::new(
+                    Arc::clone(&w.way),
+                    w.setting.clone(),
+                    w.search.clone(),
+                    Arc::clone(&diag),
+                );
                 let provider = WebProvider {
                     name: name.clone(),
                     credential: w.credential.clone(),

@@ -345,7 +345,9 @@ impl Store {
                             }
                             Action::ReadKnowledge(_) => read,
                             Action::Work(_) => unreachable!("begun above"),
-                            Action::ReadWeb(_) => unreachable!("another provider's"),
+                            Action::ReadWeb(_) | Action::SearchWeb(_) => {
+                                unreachable!("another provider's")
+                            }
                         };
                         Answer::of(tool, said)
                     }
@@ -586,6 +588,6 @@ async fn act(
         }
         Action::ReadKnowledge(_) => Ok(read),
         Action::Work(_) => unreachable!("begun before this"),
-        Action::ReadWeb(_) => unreachable!("another provider's"),
+        Action::ReadWeb(_) | Action::SearchWeb(_) => unreachable!("another provider's"),
     }
 }
