@@ -1879,6 +1879,7 @@ impl<S: Storage> Kernel<S> {
                 profile: b.profile,
                 expiry: b.expiry,
                 reenrolment: false,
+                credential: b.credential,
             })
             .collect();
         // Durable before the block is passed: a failed write is fail-stop

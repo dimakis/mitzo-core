@@ -1,5 +1,7 @@
 //! The inbox's tables, on PostgreSQL and in memory: single reads and writes,
 //! and no rule. The rules are in the parent module, once for both stores.
+//! What the gateway's channel keeps is read and written in the same
+//! transactions (`channel/store.rs`).
 //!
 //! **One lock for every write.** A transaction that writes takes the lock on
 //! `inbox_rows` before it reads anything, so transactions that write run one
@@ -10,12 +12,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use mitzo_client_events::Name;
+use mitzo_client_events::{Cursor, Name};
 use mitzo_client_transport::ids::{GeneralId, OpId, SessionId, TurnId};
 use tokio::sync::OwnedMutexGuard;
 use tokio_postgres::types::ToSql;
 
 use super::{HandOver, Input, InputKind, Row, State, Withdrawn};
+use crate::channel::wire::{Answer, Change, SessionNow};
 use crate::store::Store;
 
 /// Begins a transaction that writes. The server gives up before the caller
@@ -42,6 +45,12 @@ pub struct MemoryInbox {
     rows: Vec<(String, Row, Option<Withdrawn>)>,
     /// The cancelled keys and what was answered.
     cancels: BTreeMap<(String, String), Withdrawn>,
+    /// What the gateway forwarded of each session (`channel/store.rs`).
+    pub(crate) sessions: BTreeMap<SessionId, SessionNow>,
+    /// How far into the kernel's log that is.
+    pub(crate) feed: Option<Cursor>,
+    /// The owner's changes that were answered.
+    pub(crate) changes: BTreeMap<GeneralId, (Change, Answer)>,
 }
 
 /// The tables, for one transaction. What was written is there for others once
@@ -49,7 +58,7 @@ pub struct MemoryInbox {
 ///
 /// In memory a write cannot fail, and the rules write nothing before their
 /// last check, so nothing there has to be taken back.
-pub(super) enum Tables {
+pub(crate) enum Tables {
     /// A connection of its own. Dropping it rolls back what is open on it.
     Postgres(Arc<tokio_postgres::Client>),
     /// The tables themselves, held.
@@ -58,12 +67,12 @@ pub(super) enum Tables {
 
 /// A row as the removal of its group needs it. Its text may be long, and is
 /// not read while the lock is held.
-pub(super) struct Member {
-    pub(super) id: String,
-    pub(super) key: GeneralId,
-    pub(super) state: State,
+pub(crate) struct Member {
+    pub(crate) id: String,
+    pub(crate) key: GeneralId,
+    pub(crate) state: State,
     /// What was answered of it when its group was removed, if it was.
-    pub(super) removed: Option<Withdrawn>,
+    pub(crate) removed: Option<Withdrawn>,
 }
 
 /// An answer as its column has it.
@@ -117,7 +126,9 @@ fn unsigned(n: i64) -> Result<u64, String> {
     u64::try_from(n).map_err(|e| format!("a stored number: {e}"))
 }
 
-fn stored<T: std::str::FromStr<Err: std::fmt::Display>>(text: &str) -> Result<T, String> {
+pub(crate) fn stored<T: std::str::FromStr<Err: std::fmt::Display>>(
+    text: &str,
+) -> Result<T, String> {
     text.parse().map_err(|e| format!("a stored value: {e}"))
 }
 
@@ -172,7 +183,7 @@ fn decode(r: &tokio_postgres::Row) -> Result<Row, String> {
 }
 
 /// Runs one statement that writes.
-async fn write(
+pub(crate) async fn write(
     c: &tokio_postgres::Client,
     what: &str,
     sql: &str,
@@ -193,7 +204,7 @@ fn pair(creator: &Name, id: &GeneralId) -> (String, String) {
 impl Tables {
     /// The tables, to read and write. No other transaction that writes them
     /// runs until this one is committed or dropped.
-    pub(super) async fn begin(store: &Store) -> Result<Self, String> {
+    pub(crate) async fn begin(store: &Store) -> Result<Self, String> {
         let tables = Self::read(store).await?;
         if let Tables::Postgres(c) = &tables {
             c.batch_execute(BEGIN)
@@ -204,7 +215,7 @@ impl Tables {
     }
 
     /// The tables, for one read.
-    pub(super) async fn read(store: &Store) -> Result<Self, String> {
+    pub(crate) async fn read(store: &Store) -> Result<Self, String> {
         Ok(match store {
             Store::Postgres(pg) => Tables::Postgres(pg.client().await?),
             Store::Memory(m) => Tables::Memory(m.inbox().await),
@@ -212,7 +223,7 @@ impl Tables {
     }
 
     /// Makes what was written last.
-    pub(super) async fn commit(self) -> Result<(), String> {
+    pub(crate) async fn commit(self) -> Result<(), String> {
         match self {
             Tables::Postgres(c) => c
                 .batch_execute("COMMIT")
@@ -223,7 +234,7 @@ impl Tables {
     }
 
     /// The generation `creator`'s group is at, if it was ever made.
-    pub(super) async fn generation(
+    pub(crate) async fn generation(
         &self,
         creator: &Name,
         group: &GeneralId,
@@ -243,7 +254,7 @@ impl Tables {
         }
     }
 
-    pub(super) async fn set_generation(
+    pub(crate) async fn set_generation(
         &mut self,
         creator: &Name,
         group: &GeneralId,
@@ -269,7 +280,7 @@ impl Tables {
     }
 
     /// What was answered when `creator`'s `key` was cancelled, if it was.
-    pub(super) async fn cancelled(
+    pub(crate) async fn cancelled(
         &self,
         creator: &Name,
         key: &GeneralId,
@@ -288,7 +299,7 @@ impl Tables {
         }
     }
 
-    pub(super) async fn set_cancelled(
+    pub(crate) async fn set_cancelled(
         &mut self,
         creator: &Name,
         key: &GeneralId,
@@ -313,7 +324,7 @@ impl Tables {
     }
 
     /// The row of `creator`'s `key`.
-    pub(super) async fn row(&self, creator: &Name, key: &GeneralId) -> Result<Option<Row>, String> {
+    pub(crate) async fn row(&self, creator: &Name, key: &GeneralId) -> Result<Option<Row>, String> {
         match self {
             Tables::Postgres(c) => {
                 let sql = format!(
@@ -333,9 +344,30 @@ impl Tables {
         }
     }
 
+    /// The state of the row `id`, whoever its creator is.
+    pub(crate) async fn state(&self, id: &str) -> Result<Option<State>, String> {
+        match self {
+            Tables::Postgres(c) => c
+                .query_opt(
+                    "SELECT state, refusal, input_kind, input FROM services.inbox_rows \
+                     WHERE id = $1",
+                    &[&id],
+                )
+                .await
+                .map_err(|e| format!("read a row's state: {e}"))?
+                .map(|r| decode_state(&r))
+                .transpose(),
+            Tables::Memory(m) => Ok(m
+                .rows
+                .iter()
+                .find(|(_, row, _)| row.id == id)
+                .map(|(_, row, _)| row.state.clone())),
+        }
+    }
+
     /// The undelivered rows of `creator`'s `group`, of every generation, in
     /// the order they came.
-    pub(super) async fn undelivered(
+    pub(crate) async fn undelivered(
         &self,
         creator: &Name,
         group: &GeneralId,
@@ -362,7 +394,7 @@ impl Tables {
     }
 
     /// How many of those are for `session`.
-    pub(super) async fn count_undelivered(
+    pub(crate) async fn count_undelivered(
         &self,
         creator: &Name,
         group: &GeneralId,
@@ -390,7 +422,7 @@ impl Tables {
 
     /// The rows of one generation of `creator`'s `group`, in the order they
     /// came, without what was handed over.
-    pub(super) async fn members(
+    pub(crate) async fn members(
         &self,
         creator: &Name,
         group: &GeneralId,
@@ -431,7 +463,7 @@ impl Tables {
     }
 
     /// Adds a row, after every other.
-    pub(super) async fn insert(&mut self, creator: &Name, row: &Row) -> Result<(), String> {
+    pub(crate) async fn insert(&mut self, creator: &Name, row: &Row) -> Result<(), String> {
         match self {
             Tables::Postgres(c) => {
                 let given = &row.given;
@@ -472,7 +504,7 @@ impl Tables {
     }
 
     /// Sets the state of the row `id`.
-    pub(super) async fn set_state(&mut self, id: &str, state: &State) -> Result<(), String> {
+    pub(crate) async fn set_state(&mut self, id: &str, state: &State) -> Result<(), String> {
         match self {
             Tables::Postgres(c) => {
                 let (state, refusal, kind, input) = encode(state);
@@ -490,7 +522,7 @@ impl Tables {
     }
 
     /// Records what was answered of the row `id` when its group was removed.
-    pub(super) async fn set_removed(&mut self, id: &str, answer: Withdrawn) -> Result<(), String> {
+    pub(crate) async fn set_removed(&mut self, id: &str, answer: Withdrawn) -> Result<(), String> {
         match self {
             Tables::Postgres(c) => {
                 write(
