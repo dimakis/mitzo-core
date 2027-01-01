@@ -40,6 +40,10 @@ Its PostgreSQL tables (application spec, section 3.5):
   under the ID of the device's request, and what services answered. One
   without an answer is pending and is sent until it has one. An answered one
   is kept for a week. Nothing makes one yet.
+- `gateway.agent_profiles` and `gateway.agent_profile_revisions`
+  (`migrations/0012_agent_profiles.sql`), **owned**: the owner's agent
+  profiles, and every revision of each with its chat settings. Revisions
+  are only added: the database refuses to change or remove one.
 
 And one small file, `holds.json` in `state_dir`: a stop's hold that the
 database could not take, until it can. If that file exists and cannot be
@@ -87,6 +91,11 @@ written in it, `last_input_at`, from the gateway's index (the `chats`
 module). A service's background run, which the Pipelines tab lists and the
 chat list leaves out, also carries `run: {"service": NAME}`; that module has
 the rule.
+`GET /api/profiles` lists the owner's agent profiles with every revision,
+`POST /api/profiles/save` adds a revision, and `POST /api/profiles/retire`
+takes a profile out of a new chat's choices or brings it back (the
+`profiles` module). A save names the revision it was edited from, and is
+refused if there is a newer one.
 And `POST /api/work/{operation}`, the owner's reads and edits of work items
 passed through to the work-item service (the `work_items` module: a closed
 list of operations, the body and the service's answer unchanged, nothing

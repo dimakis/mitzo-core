@@ -143,6 +143,21 @@ pub enum GatewayCode {
     /// The gateway's index of the chats has not reached the kernel's answer
     /// yet (or cannot be read): ask again.
     IndexBehind,
+    /// A field of an agent profile cannot be as it is. The answer's `why`
+    /// names it. Nothing was saved.
+    InvalidProfile,
+    /// No agent profile has this ID.
+    UnknownProfile,
+    /// A new agent profile has the ID of one there is. Nothing was saved.
+    ProfileExists,
+    /// The agent profile has a newer revision than the one that was edited.
+    /// Nothing was saved.
+    ProfileChanged,
+    /// The owner has set up no account with this label. Nothing was saved.
+    UnknownAccount,
+    /// No admitted agent software offers this model with this account.
+    /// Nothing was saved.
+    UnknownModel,
 }
 
 impl GatewayCode {
@@ -167,6 +182,12 @@ impl GatewayCode {
         Self::UnknownRepository,
         Self::WorkingCopyFailed,
         Self::IndexBehind,
+        Self::InvalidProfile,
+        Self::UnknownProfile,
+        Self::ProfileExists,
+        Self::ProfileChanged,
+        Self::UnknownAccount,
+        Self::UnknownModel,
     ];
 }
 
@@ -711,5 +732,11 @@ pub fn code_str(code: GatewayCode) -> &'static str {
         GatewayCode::UnknownRepository => "unknown_repository",
         GatewayCode::WorkingCopyFailed => "working_copy_failed",
         GatewayCode::IndexBehind => "index_behind",
+        GatewayCode::InvalidProfile => "invalid_profile",
+        GatewayCode::UnknownProfile => "unknown_profile",
+        GatewayCode::ProfileExists => "profile_exists",
+        GatewayCode::ProfileChanged => "profile_changed",
+        GatewayCode::UnknownAccount => "unknown_account",
+        GatewayCode::UnknownModel => "unknown_model",
     }
 }

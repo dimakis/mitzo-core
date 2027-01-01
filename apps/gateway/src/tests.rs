@@ -1094,6 +1094,10 @@ mod outbox;
 
 mod working_copies;
 
+// ----- The owner's agent profiles (slice 49) -----
+
+mod profiles;
+
 // ----- Needs you -----
 
 mod needs_you;

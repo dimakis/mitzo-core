@@ -35,6 +35,7 @@ use mitzo_gateway::logins::{Logins, PgLogins};
 use mitzo_gateway::needs_you::{self, DismissStore, IndexStore, NeedsYou, PgIndex};
 use mitzo_gateway::outbox::{HoldFile, Outbox, PgOutbox};
 use mitzo_gateway::passphrase::PassphraseHash;
+use mitzo_gateway::profiles::Profiles;
 use mitzo_gateway::push::{NoPush, Notice, Push};
 use mitzo_gateway::service_feed;
 use mitzo_gateway::services::{self, Services, changes::ServiceChanges};
@@ -250,6 +251,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
         }
         _ => None,
     };
+    let profiles = Profiles::Postgres(store.connection());
     let mut app = App::new(
         kernel,
         Logins::Postgres(store),
@@ -260,6 +262,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
     app.needs_you = needs_you;
     app.dismissals = dismissals;
     app.add_keys = add_keys;
+    app.profiles = profiles;
     if let Some(dir) = &cfg.client_dir {
         app.client = Some(ClientFiles::load(dir)?);
     }

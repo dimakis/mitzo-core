@@ -25,6 +25,9 @@
 //! | `POST /api/holds/ID/lift` | Lifts session `ID`'s hold |
 //! | `GET /api/repositories` | `{repositories: [{name}]}`: the repositories a chat can have a working copy of |
 //! | `POST /api/working-copies` `{repository, request}` | A new working copy of `repository` for one open, `{repository, path}`; the same `request` again gets the same copy ([`crate::working_copies`]) |
+//! | `GET /api/profiles` | The owner's agent profiles ([`crate::profiles`]), the oldest first: `{profiles: [{id, retired, revisions: [{revision, saved_at, device, definition, imported}]}]}`, each one's newest revision first. `imported` is there only when true |
+//! | `POST /api/profiles/save` `{id, from, request, definition, imported}` | The profile's next revision, edited from revision `from`, or a new profile if that is 0: `{profile}`. The same `request` again makes no second one |
+//! | `POST /api/profiles/retire` `{id, retired}` | Takes a profile out of a new chat's choices, or brings it back: `{profile}` |
 //! | `POST /api/push/device` `{token}` | This device's APNs token: notifications go to it until it signs out |
 //! | `DELETE /api/push/device` | Ends this device's push. Its login is unchanged. |
 //! | `GET /api/devices` | Every device's login, live or expired: `{"devices": [{id, device, expires_at, state, push, this}]}`, oldest first, `this` marking the asking device |
@@ -44,6 +47,7 @@
 //!   (`unknown_session`), 503 (`read_failed`), or otherwise 409.
 //! - `{"gateway": {"code": …}}`: the gateway's own refusal (see
 //!   [`GatewayCode`]), with 400, 401, 403, 404, 409, 429 or 503.
+//!   `invalid_profile` also has `why`, the name of the field.
 //! - `200 {"message": …}`, `{"hold": …}` or `{"messages": […], "holds":
 //!   […]}`: the gateway's record of the owner's messages and holds.
 //!
@@ -100,6 +104,7 @@ use crate::logins::{Check, DEVICE_MAX, Login, Logins, is_push_token};
 use crate::needs_you::{DismissStore, Dismissable, NeedsYou};
 use crate::outbox::decimal;
 use crate::passphrase::PassphraseHash;
+use crate::profiles::{self, Profiles};
 use crate::work_items::{self, WorkItems};
 use crate::working_copies::{CopyError, WorkingCopies};
 use crate::{Diagnostic, DiagnosticSink};
@@ -140,6 +145,8 @@ pub struct App {
     pub deliverer: Option<Deliverer>,
     /// The repositories a chat can have a working copy of, when configured.
     pub working_copies: Option<WorkingCopies>,
+    /// The owner's agent profiles.
+    pub profiles: Profiles,
     /// One working copy is made at a time.
     copying: tokio::sync::Mutex<()>,
     /// The Needs-you index, kept by [`crate::needs_you::follow`].
@@ -188,6 +195,7 @@ impl App {
             work_items: None,
             deliverer: None,
             working_copies: None,
+            profiles: Profiles::memory(),
             copying: tokio::sync::Mutex::new(()),
             needs_you: Arc::new(NeedsYou::new()),
             dismissals: Arc::new(DismissStore::memory()),
@@ -234,6 +242,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/holds/{session}/lift", post(hold_lift))
         .route("/api/repositories", get(repositories))
         .route("/api/working-copies", post(working_copy))
+        .route("/api/profiles", get(profiles::list))
+        .route("/api/profiles/save", post(profiles::save))
+        .route("/api/profiles/retire", post(profiles::retire))
         .route(
             "/api/push/device",
             post(push_register).delete(push_unregister),
@@ -261,17 +272,23 @@ async fn client_file(State(app): State<Arc<App>>, method: Method, uri: Uri) -> R
     }
 }
 
-fn status_for(code: GatewayCode) -> StatusCode {
+pub(crate) fn status_for(code: GatewayCode) -> StatusCode {
     match code {
         GatewayCode::NotSignedIn | GatewayCode::LoginExpired | GatewayCode::SignInRefused => {
             StatusCode::UNAUTHORIZED
         }
-        GatewayCode::BadRequest => StatusCode::BAD_REQUEST,
-        GatewayCode::UnknownRepository => StatusCode::NOT_FOUND,
+        GatewayCode::BadRequest | GatewayCode::InvalidProfile => StatusCode::BAD_REQUEST,
+        GatewayCode::UnknownRepository
+        | GatewayCode::UnknownProfile
+        | GatewayCode::UnknownAccount
+        | GatewayCode::UnknownModel => StatusCode::NOT_FOUND,
         GatewayCode::ForbiddenOrigin => StatusCode::FORBIDDEN,
         GatewayCode::SignInThrottled => StatusCode::TOO_MANY_REQUESTS,
         GatewayCode::UnknownMessage => StatusCode::NOT_FOUND,
-        GatewayCode::IdReused | GatewayCode::NotWaiting => StatusCode::CONFLICT,
+        GatewayCode::IdReused
+        | GatewayCode::NotWaiting
+        | GatewayCode::ProfileExists
+        | GatewayCode::ProfileChanged => StatusCode::CONFLICT,
         GatewayCode::StoreUnavailable
         | GatewayCode::KernelUnreachable
         | GatewayCode::KernelCredentialRefused
@@ -1430,7 +1447,11 @@ where
 
 /// The kernel's answer to one current-state read, or the response that
 /// refuses it.
-async fn state_answer<T, P>(app: &Arc<App>, method: &'static str, params: P) -> Result<T, Response>
+pub(crate) async fn state_answer<T, P>(
+    app: &Arc<App>,
+    method: &'static str,
+    params: P,
+) -> Result<T, Response>
 where
     T: DeserializeOwned + Send + 'static,
     P: Serialize + Send + 'static,

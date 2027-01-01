@@ -32,6 +32,9 @@
 //!   repositories the owner configured, a new clone the session will own
 //!   ([`working_copies`]). The device names it in the open it makes; the
 //!   gateway never runs Git in it afterwards.
+//! - **The owner's agent profiles are kept here.** What an agent is told, and
+//!   what a new chat with it starts with, in revisions that never change
+//!   ([`profiles`]).
 //!
 //! # A login is not a grant
 //!
@@ -55,6 +58,7 @@ pub mod needs_you;
 pub mod outbox;
 pub mod passphrase;
 pub mod pg;
+pub mod profiles;
 pub mod push;
 pub mod service_feed;
 pub mod services;
