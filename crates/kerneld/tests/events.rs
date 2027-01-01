@@ -20,7 +20,7 @@ use mitzo_kernel::ids::{
     SessionRevision, ToolName, TurnId,
 };
 use mitzo_kernel::log::DataDirLock;
-use mitzo_kernel::op::{CancelCause, ConnectionId, EffectClass, OpId};
+use mitzo_kernel::op::{CancelCause, ConnectionId, EffectClass, OpId, OpKind};
 use mitzo_kernel::policy::{Mark, ToolSpec};
 use mitzo_kernel::ports::{
     Account, Capabilities, ContainOutcome, HarnessEvent, Manifest, ProviderMsg,
@@ -97,6 +97,7 @@ fn config(steering: bool) -> Config {
         steer_deadline_ms: 2_000,
         budget_interval: 4,
         utc_offset_minutes: 0,
+        writes: Default::default(),
     }
 }
 
@@ -1263,6 +1264,33 @@ fn a_record_the_client_cannot_show_is_an_error_naming_it() {
             },
             "budget.day",
             MapFailure::Identifier(Day::new("14/12/2026").unwrap_err()),
+        ),
+        // Row W1: the client schema has no form for a write yet.
+        (
+            Record::OpProposed {
+                op: OpId {
+                    generation: 1,
+                    n: 1,
+                },
+                session: SessionId(1),
+                instance: InstanceNo(1),
+                turn: None,
+                op_kind: OpKind::R,
+                tool: ToolName::new("R-push"),
+                tool_call: String::new(),
+                args: json!({"body": null, "title": null}),
+                digest: Digest([1; 32]),
+                args_digest: Digest([2; 32]),
+                class: EffectClass::Effectful,
+                policy: PolicyRevision(1),
+                held: Some(true),
+                write: None,
+            },
+            "op.proposed",
+            MapFailure::NoClientValue {
+                field: "kind",
+                value: "relay",
+            },
         ),
         // A cancel cause outside its row's list: `session_stopped` is row
         // 10's alone, never a send gate's (row 29).

@@ -33,13 +33,15 @@
 //!   section 5's recovery hold (row 3a), opening a session from inside
 //!   another (section 3.5, rules `OPEN-*`), the budget rows B1 to B5 over
 //!   the relay's control channel, and log rotation with its closed carried
-//!   list (section 3.10, rules `ROT-*`).
+//!   list (section 3.10, rules `ROT-*`), and the record of a write that a
+//!   session's relay holds (section 4.7.1, rows W1 and W1a).
 //! - [`serve`]: what a configured name may do in a session (revision 21,
 //!   rule `SERVE`): read, deliver and restart, and where each comes from.
 //!
 //! # What is not built yet
 //!
-//! The client-event mapping, and playback of an earlier log generation
+//! What becomes of a held write (rows W2 to W7), the client-event mapping, and
+//! playback of an earlier log generation
 //! after a rotation (section 3.10), follow in later slices. Row S10 is
 //! reserved by the note and is not built, so an abandoned session's markers
 //! carried by a rotation stay owed until it is.
@@ -63,6 +65,6 @@ pub mod state;
 pub use admission::{Answer, Caller, Command, CommandEnvelope, Refusal};
 pub use kernel::{
     ANSWERED_BOUND, Clock, Config, DIAGNOSTICS_BOUND, Diagnostic, Kernel, Ports, REASON_BOUND,
-    RelayLink, StartError, StartReport,
+    RelayLink, StartError, StartReport, WriteLimits,
 };
 pub use record::{Record, Scope, Step};

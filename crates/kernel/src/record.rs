@@ -12,12 +12,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use mitzo_relay_control::write::WriteClass;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{
     CommandId, Epoch, InstanceNo, OwnerId, PolicyRevision, Position, ProviderName, SessionId,
     SessionRevision, ToolName, TurnId,
 };
+use crate::network::{InstallationId, RepositoryId};
 use crate::op::{
     ApprovalId, BoundedResult, CancelCause, DenyReason, DiscardCause, EffectClass, OpId, OpKind,
     Origin, QueryAnswer, TurnCancelCause, TurnEndReason, UnknownReason,
@@ -26,6 +28,30 @@ use crate::reserve::ReserveConfig;
 
 /// The envelope version of an encoded [`Step`].
 pub const STEP_VERSION: u16 = 1;
+
+/// What `op.proposed` holds of a write beside what every operation has (row
+/// W1 and section 4.7.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriteProposal {
+    /// Its class.
+    pub class: WriteClass,
+    /// The relay's ID for the request, which keys the operation within its
+    /// launch.
+    pub request: u64,
+    /// The target repository, from the wire binding.
+    pub repository: RepositoryId,
+    /// The App installation whose token would send it.
+    pub installation: InstallationId,
+    /// The digest of the session's network grant as `session.opening`
+    /// records it. Nothing changes a grant within a session.
+    pub grant: Digest,
+    /// The held body's length in bytes, from the wire binding.
+    pub body_len: u64,
+    /// The wire binding, exactly as the relay sent it.
+    pub binding: String,
+    /// The SHA-256 of `binding`.
+    pub binding_digest: Digest,
+}
 
 /// One durable step: the records a row writes together.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -807,18 +833,22 @@ pub enum Record {
         session: SessionId,
         /// The harness instance that proposed it.
         instance: InstanceNo,
-        /// The turn it belongs to.
-        turn: TurnId,
-        /// K or N.
+        /// The turn it belongs to. R (row W1): the turn that was running, if
+        /// any, as information only; the operation belongs to its session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<TurnId>,
+        /// K, N or R.
         op_kind: OpKind,
-        /// The tool's exact name.
+        /// The tool's exact name. R: its class, which is no tool of any
+        /// manifest's table and is never looked up in one.
         tool: ToolName,
         /// The harness's tool-call ID (for K, the in-band request's ID).
+        /// Empty for R, whose key is the relay's request ID.
         tool_call: String,
-        /// The canonical arguments.
+        /// The canonical arguments. R: the text the owner is shown.
         args: serde_json::Value,
         /// The canonical operation's digest (section 2), over its tool and
-        /// its arguments.
+        /// its arguments. R: over what section 4.7.3 says it binds.
         digest: Digest,
         /// Section 3.12: the digest of its canonical arguments alone, which
         /// a client is shown in place of the arguments.
@@ -833,6 +863,9 @@ pub enum Record {
         /// manifest cannot change whether it can be at risk.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         held: Option<bool>,
+        /// Row W1, for R and only for R.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        write: Option<Box<WriteProposal>>,
     },
     /// Rows 3 and 3a.
     #[serde(rename = "op.awaiting_approval")]

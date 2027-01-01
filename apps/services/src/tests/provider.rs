@@ -80,6 +80,7 @@ impl Kerneld {
             steer_deadline_ms: DEADLINE_MS,
             budget_interval: 4,
             utc_offset_minutes: 0,
+            writes: Default::default(),
         };
 
         let dir = tempfile::tempdir().expect("tempdir");
