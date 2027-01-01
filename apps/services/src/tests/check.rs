@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::knowledge::{DOCUMENTS, Publisher, revision};
 use super::*;
+use crate::knowledge::part::MAX_BYTES;
 use crate::{check, tools};
 
 /// `whole_config` after `change`, loaded.
@@ -57,6 +58,10 @@ fn a_tool_is_offered_only_if_what_it_needs_is_set_up() {
         but(&["knowledge_read"])
     );
     assert_eq!(
+        of(|f| without("/provider", "gws")(f)),
+        but(&["gws_read", "gws_run"])
+    );
+    assert_eq!(
         of(|f| without("/provider", "web")(f)),
         but(&["web_read", "web_search"])
     );
@@ -82,6 +87,7 @@ fn a_tool_is_offered_only_if_what_it_needs_is_set_up() {
         of(|f| {
             without("", "knowledge")(f);
             without("/provider", "web")(f);
+            without("/provider", "gws")(f);
             without("/provider", "work_items")(f);
         }),
         ["handover_read", "handover_write"]
@@ -99,6 +105,7 @@ fn the_operator_is_told_where_searches_go_and_what_is_wrong_with_the_key() {
     let report = |setting: &str, search: Value| {
         let config = changed(dir.path(), &publisher, |f| {
             without("", "knowledge")(f);
+            without("/provider", "gws")(f);
             f["provider"]["web"]["search"] = search;
         });
         std::fs::write(dir.path().join("web.json"), setting).expect("write");
@@ -164,14 +171,16 @@ fn the_operator_is_told_what_is_set_up_and_what_cannot_be_used() {
     let said = check::report(&whole()).expect("usable");
     let knowledge = format!("knowledge: 3 documents, revision {}", revision('a'));
     let lines: Vec<&str> = said.lines().collect();
-    assert_eq!(lines.len(), 4, "{said}");
+    assert_eq!(lines.len(), 5, "{said}");
     assert!(
-        lines[0].starts_with("tools: handover_read handover_write knowledge_read "),
+        lines[0]
+            .starts_with("tools: handover_read handover_write gws_read gws_run knowledge_read "),
         "{said}"
     );
     assert_eq!(lines[1], knowledge);
     assert_eq!(lines[2], "web: the owner's setting can be read");
     assert_eq!(lines[3], "search: Brave Search, and its key can be read");
+    assert!(lines[4].starts_with("gws: the program is there"), "{said}");
 
     // No file says how free the web is, so there is none to have been read.
     let free = changed(
@@ -197,18 +206,71 @@ fn the_operator_is_told_what_is_set_up_and_what_cannot_be_used() {
     let why = check::report(&config).expect_err("refused");
     assert!(why.starts_with("web: "), "{why}");
 
+    // No `gws` there, or one that cannot be run.
+    let missing = changed(dir.path(), &publisher, |f| {
+        f["provider"]["gws"]["program"] = json!(dir.path().join("none"));
+    });
+    let why = check::report(&missing).expect_err("refused");
+    assert!(why.starts_with("gws: "), "{why}");
+    let file = changed(dir.path(), &publisher, |f| {
+        f["provider"]["gws"]["program"] = json!(dir.path().join("web.json"));
+    });
+    let why = check::report(&file).expect_err("refused");
+    assert!(why.ends_with("is not a program"), "{why}");
+
     // What is left out is not looked at.
     let little = changed(dir.path(), &publisher, |f| {
         without("", "knowledge")(f);
         f["provider"]["web"] = json!(null);
+        f["provider"]["gws"] = json!(null);
     });
     let said = check::report(&little).expect("usable");
     assert_eq!(said.lines().count(), 1, "{said}");
 
-    // Nor is the knowledge, when nothing runs that would read it.
+    // Nor is the knowledge, when nothing would read it.
     let none = changed(dir.path(), &publisher, |f| {
         without("", "provider")(f);
         f["knowledge"]["publications"] = json!(dir.path().join("none"));
     });
     assert_eq!(check::report(&none).expect("usable"), "tools: none");
+}
+
+/// The documents that new chats start with are made into their text, as the
+/// process would, so one that is missing is found here. That needs no
+/// provider: chats are told them without a tool.
+#[test]
+fn the_operator_is_told_what_new_chats_start_with_or_why_it_cannot_be() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let publisher = Publisher::new();
+    publisher.publish('a', DOCUMENTS);
+    let starting = |with: &[&str], provider: bool| {
+        let config = changed(dir.path(), &publisher, |f| {
+            f["knowledge"]["start_with"] = json!(with);
+            if !provider {
+                without("", "provider")(f);
+            }
+        });
+        check::report(&config)
+    };
+    for provider in [true, false] {
+        let said = starting(&["notes.md", "guides/lamp.md"], provider).expect("usable");
+        let lines: Vec<&str> = said.lines().collect();
+        let knowledge = format!("knowledge: 3 documents, revision {}", revision('a'));
+        assert_eq!(lines[1], knowledge);
+        assert!(
+            lines[2].starts_with("new chats start with: 2 of them, "),
+            "{said}"
+        );
+        // Nothing reads the web without the provider.
+        assert_eq!(said.contains("\nweb: "), provider, "{said}");
+
+        let why = starting(&["notes.md", "gone.md"], provider).expect_err("refused");
+        assert!(why.starts_with("knowledge: "), "{why}");
+        assert!(why.contains("\"gone.md\""), "{why}");
+        assert!(why.ends_with("(knowledge_document_missing)"), "{why}");
+    }
+
+    publisher.publish('b', &[("long.md", &"x".repeat(MAX_BYTES))]);
+    let why = starting(&["long.md"], true).expect_err("refused");
+    assert!(why.ends_with("(knowledge_too_long)"), "{why}");
 }

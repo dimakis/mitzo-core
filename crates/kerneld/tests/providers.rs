@@ -1112,9 +1112,10 @@ fn an_allow_under_an_expired_grant_does_not_reach_a_harness_that_reads_again() {
     assert!(!rig.turn_runs(sid));
 }
 
-/// `launcher.harness` of a `kerneld.json` with one Mitzo tool.
+/// An entry of `kerneld.json`'s `launcher.harnesses`, with one Mitzo tool.
 fn harness_section() -> HarnessSection {
     serde_json::from_value(json!({
+        "kind": "claude-code",
         "program": "/opt/claude",
         "digest": format!("sha256:{}", "0".repeat(64)),
         "model": MODEL,
@@ -1126,11 +1127,12 @@ fn harness_section() -> HarnessSection {
             "description": "Updates a work item. Use it when its status changes.",
             "input_schema": {"type": "object", "properties": {"note": {"type": "string"}}},
         }],
+        "relay": {"base_url": "https://api.anthropic.com"},
     }))
     .unwrap()
 }
 
-/// The daemon of an installation whose `launcher.harness` is `h`.
+/// The daemon of an installation whose one harness is `h`.
 fn installed(h: &HarnessSection) -> impl FnOnce(&Path, &Time) -> Run {
     let plan = session::plan(h, 60_000).unwrap();
     let mut kernel = config();

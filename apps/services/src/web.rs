@@ -30,7 +30,6 @@
 
 pub(crate) mod address;
 pub(crate) mod fetch;
-pub mod provider;
 pub mod search;
 mod setting;
 mod text;
@@ -41,10 +40,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use mitzo_client_events::Name;
+use mitzo_client_transport::provider::Invoke;
 use serde::Deserialize;
 use serde_json::json;
 use url::Url;
 
+use crate::operations::Answer;
+use crate::parallel::{Begun, Runs};
 use crate::tools::{self, Action, Class, Load, Needs, RESULT_LIMIT_MAX, Reply, Tool};
 use crate::{Diagnostic, DiagnosticSink};
 use fetch::{Page, Way};
@@ -263,5 +265,49 @@ impl Web {
             page.url
         );
         Ok(Reply::part(head, "page", &page.text, ask.from))
+    }
+}
+
+impl Runs for Web {
+    fn stage(&self) -> &'static str {
+        "web_provider"
+    }
+
+    fn too_many(&self) -> &'static str {
+        "Too many pages and searches are under way at once. Try again in a little while."
+    }
+
+    fn cut_short(&self) -> &'static str {
+        "The read was cut short. Make it again if you still need it."
+    }
+
+    fn only_reads(&self) -> bool {
+        true
+    }
+
+    fn begin(
+        self: Arc<Self>,
+        tool: &'static Tool,
+        invoke: Invoke,
+        left: Duration,
+    ) -> Result<Begun, String> {
+        let action = (tool.action)(&invoke.args)?;
+        let run = async move {
+            let read = async {
+                match action {
+                    Action::ReadWeb(ask) => self.read(ask).await,
+                    Action::SearchWeb(ask) => self.search(ask).await,
+                    other => unreachable!("not this provider's: {other:?}"),
+                }
+            };
+            Some(match tokio::time::timeout(left, read).await {
+                Ok(said) => Answer::of(tool, said),
+                Err(_) => Answer::refused(self.cut_short()),
+            })
+        };
+        Ok(Begun {
+            changes: false,
+            run: Box::pin(run),
+        })
     }
 }

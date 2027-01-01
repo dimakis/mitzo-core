@@ -35,6 +35,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use mitzo_crypto_provider::digest::sha256 as digest;
+use mitzo_harness::HarnessKind;
 use mitzo_kernel::ids::{InstanceNo, SessionId};
 use mitzo_kernel::ports::{CredentialProfile, Custodian, IssueRequest};
 use mitzo_kerneld::custodian::FileCustodian;
@@ -120,7 +121,6 @@ struct Rig {
     _dirs: (tempfile::TempDir, tempfile::TempDir),
     data: PathBuf,
     harness: HarnessSection,
-    relay: RelaySection,
     stub: StubUpstream,
 }
 
@@ -133,6 +133,7 @@ fn rig() -> Rig {
     let ca = files.path().join("stub-ca.pem");
     std::fs::write(&ca, stub.ca_pem()).unwrap();
     let harness = HarnessSection {
+        kind: HarnessKind::ClaudeCode,
         program,
         digest: sha256(b"not really claude"),
         model: MODEL.into(),
@@ -142,17 +143,16 @@ fn rig() -> Rig {
         mitzo_tools: Vec::new(),
         instructions: None,
         instructions_dir: None,
-    };
-    let relay = RelaySection {
-        base_url: format!("https://localhost:{}", stub.addr().port()),
-        ca_pem: Some(ca),
-        budget: None,
+        relay: RelaySection {
+            base_url: format!("https://localhost:{}", stub.addr().port()),
+            ca_pem: Some(ca),
+            budget: None,
+        },
     };
     Rig {
         data: data.path().to_owned(),
         _dirs: (data, files),
         harness,
-        relay,
         stub,
     }
 }
@@ -184,7 +184,7 @@ fn an_enrolled_claude_account_reaches_the_upstream_only_through_the_sessions_rel
     );
     let stand_in = StandIn::generate().unwrap();
     let presented = stand_in.expose().to_owned();
-    let setup = relay_setup(&r.relay, &r.harness).expect("the relay setup is built");
+    let setup = relay_setup(&r.harness).expect("the relay setup is built");
     let host = HostLink::embedded(Arc::new(LocalBudget::new(8)));
     let config = setup("model-path", stand_in, &[block], host).expect("the relay is configured");
     let log = Arc::new(MemoryLog::default());
@@ -306,7 +306,7 @@ fn an_unexpired_enrolment_with_an_expiry_is_issued_with_it() {
     );
     let block = FileCustodian::system(&r.data).issue(&request()).unwrap();
     assert_eq!(block.expiry, Some(u64::try_from(later).unwrap()));
-    let setup = relay_setup(&r.relay, &r.harness).unwrap();
+    let setup = relay_setup(&r.harness).unwrap();
     let host = HostLink::embedded(Arc::new(LocalBudget::new(0)));
     assert!(setup("model-path", StandIn::generate().unwrap(), &[block], host).is_ok());
 }

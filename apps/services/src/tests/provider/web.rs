@@ -3,11 +3,9 @@
 use mitzo_client_transport::ids::TurnId as WireTurn;
 
 use super::*;
+use crate::parallel::{AT_ONCE, WAITING_MAX};
 use crate::tests::web::{Stub, answer};
-use crate::web::{
-    self,
-    provider::{AT_ONCE, WAITING_MAX},
-};
+use crate::web;
 
 /// The daemon, and both providers over a stub with one page and one site that
 /// never answers.
@@ -28,6 +26,7 @@ fn rig() -> (Kerneld, Services) {
             search: web::search::Keys::default(),
             way: stub,
         }),
+        None,
     );
     (k, services)
 }
