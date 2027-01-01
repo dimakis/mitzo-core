@@ -655,10 +655,10 @@ fn the_provider_methods_and_samples_agree() {
 fn state_methods_and_views_agree() {
     use mitzo_client_events::{CredentialRef, Cursor, Name, Position};
     use mitzo_client_transport::state::{
-        AccountStateName, AccountView, AccountsListResult, AddedBy, CapabilitiesView, GrantAllView,
-        InstallationStateResult, InstallationView, ManifestView, ManifestsListResult, PendingStart,
-        PendingView, PowerSource, PowerView, SessionStateName, SessionStateResult, SessionView,
-        SessionsListResult, TurnStateName, TurnView, method,
+        AccountFileReason, AccountStateName, AccountView, AccountsListResult, AddedBy,
+        CapabilitiesView, GrantAllView, InstallationStateResult, InstallationView, ManifestView,
+        ManifestsListResult, PendingStart, PendingView, PowerSource, PowerView, SessionStateName,
+        SessionStateResult, SessionView, SessionsListResult, TurnStateName, TurnView, method,
     };
     let s = schema("state-methods.schema.json");
     let d = defs(&s);
@@ -745,14 +745,14 @@ fn state_methods_and_views_agree() {
 
     let account = AccountView {
         label: "work".into(),
-        kind: "anthropic-api-key".into(),
+        kind: Some("anthropic-api-key".into()),
         state: AccountStateName::Expired,
         reason: Some(serde_json::from_value(json!("credential_expired")).unwrap()),
         expiry: Some(6),
         renews: false,
         added_at: Some(5),
         added_by: Some(AddedBy::Mac),
-        credential: Some(CredentialRef::None),
+        credential: Some(CredentialRef::None.into()),
     };
     let v = serde_json::to_value(&account).unwrap();
     assert_eq!(
@@ -825,10 +825,23 @@ fn state_methods_and_views_agree() {
         enum_of(&d["power_source"])
     );
     use AccountStateName as A;
-    let accounts = [A::Usable, A::Expired, A::Refused, A::NotEnrolled];
+    let accounts = [
+        A::Usable,
+        A::Expired,
+        A::Refused,
+        A::NotEnrolled,
+        A::Unreadable,
+        A::Unknown,
+    ];
     assert_eq!(
         names(accounts.iter().map(|x| json!(x)).collect()),
         enum_of(&d["account_view"]["properties"]["state"])
+    );
+    use AccountFileReason as F;
+    let reasons = [F::ReadFailed, F::Exposed, F::Newer, F::Damaged];
+    assert_eq!(
+        names(reasons.iter().map(|x| json!(x)).collect()),
+        enum_of(&d["account_file_reason"])
     );
     assert_eq!(
         names([AddedBy::Mac, AddedBy::Client].map(|x| json!(x)).to_vec()),
@@ -882,7 +895,63 @@ fn state_methods_and_views_agree() {
     }
 }
 
-/// The account methods (`account-methods.schema.json`, revisions 24 and 26):
+/// What `accounts.list` shows of an account (`account_view`; revision 27,
+/// `ENROL-unreadable`): its samples are read as the schema says, unchanged,
+/// and an answer with a refused one is not read.
+#[test]
+fn the_account_views_and_samples_agree() {
+    use mitzo_client_events::CredentialId;
+    use mitzo_client_transport::state::{AccountStateName, AccountsListResult};
+
+    let read = |account: &Value| -> Option<Value> {
+        let answer = json!({"cursor": "c1.4.0", "accounts": [account], "refreshed": true});
+        let r: AccountsListResult = serde_json::from_value(answer).ok()?;
+        Some(json!(r.accounts[0]))
+    };
+    let id = CredentialId::from_bits(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef).to_string();
+    let samples: Value = serde_json::from_str(
+        &schema("examples/account-views.json")
+            .to_string()
+            .replace("$CREDENTIAL", &id),
+    )
+    .unwrap();
+    let state_methods = schema("state-methods.schema.json");
+    let view = &defs(&state_methods)["account_view"];
+    let mut members = BTreeSet::new();
+    let mut states = BTreeSet::new();
+    for x in samples["valid"].as_array().unwrap() {
+        let account = &x["account"];
+        assert_eq!(read(account).as_ref(), Some(account));
+        members.extend(keys(account));
+        states.insert(account["state"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(
+        members,
+        keys(&view["properties"]),
+        "samples use every member"
+    );
+    let all = enum_of(&view["properties"]["state"]);
+    assert_eq!(states, all.into_iter().collect(), "and every state");
+    for x in samples["invalid"].as_array().unwrap() {
+        assert_eq!(read(&x["account"]), None, "refused sample accepted: {x}");
+    }
+    // A provider's reason and a file's share no word, so each is read as what
+    // it is.
+    let common = schema("common.schema.json");
+    let upstream = enum_of(&defs(&common)["upstream_refusal"]);
+    let file = enum_of(&defs(&state_methods)["account_file_reason"]);
+    assert!(file.iter().all(|r| !upstream.contains(r)));
+    for r in file {
+        let reason: mitzo_client_transport::state::AccountFileReason =
+            serde_json::from_value(json!(r)).unwrap();
+        assert!(matches!(
+            reason.state(),
+            AccountStateName::Unreadable | AccountStateName::Unknown
+        ));
+    }
+}
+
+/// The account methods (`account-methods.schema.json`, revisions 24, 26 and 27):
 /// every closed list and bound is the wire's, and each definition's samples
 /// decode as the schema says, unchanged.
 #[test]

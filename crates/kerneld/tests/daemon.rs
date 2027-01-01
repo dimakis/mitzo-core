@@ -12,8 +12,9 @@ use std::time::Duration;
 
 use mitzo_client_events::{After, CredentialRef, Cursor, Event, HubConfig, LoggedEvent, Position};
 use mitzo_client_transport::account::{
-    AddKeyParams, AddKeyRefusal, AddKeyRefusalCode, ApiKeyKind, ChangeKeyRefusal,
-    ChangeKeyRefusalCode, ChangeMember, KeyValue, Member, RemoveKeyParams, ReplaceKeyParams,
+    AccountCredential, AddKeyParams, AddKeyRefusal, AddKeyRefusalCode, ApiKeyKind,
+    ChangeKeyRefusal, ChangeKeyRefusalCode, ChangeMember, KeyValue, Member, RemoveKeyParams,
+    ReplaceKeyParams,
 };
 use mitzo_client_transport::ids::Digest;
 use mitzo_client_transport::state::{
@@ -998,11 +999,15 @@ fn a_key_added_by_the_owner_is_used_by_the_next_session() {
     assert!(l.refreshed);
     assert_eq!(l.accounts.len(), 1);
     let a = &l.accounts[0];
-    assert_eq!((a.label.as_str(), a.kind.as_str()), ("phone", KEY_KIND));
+    assert_eq!(
+        (a.label.as_str(), a.kind.as_deref()),
+        ("phone", Some(KEY_KIND))
+    );
     assert_eq!(a.state, AccountStateName::Usable);
     assert_eq!(a.added_by, Some(AddedBy::Client));
     assert!((before..=now()).contains(&a.added_at.unwrap()));
-    assert_eq!(a.credential, added.credential.map(CredentialRef::Id));
+    let held = added.credential.map(|id| CredentialRef::Id(id).into());
+    assert_eq!(a.credential, held);
     assert!(added.credential.is_some());
 
     // A second one is refused, and the first stays.
@@ -1147,10 +1152,10 @@ fn replace(credential: CredentialRef, value: &str) -> ReplaceKeyParams {
     }
 }
 
-fn remove(credential: CredentialRef) -> RemoveKeyParams {
+fn remove(credential: impl Into<AccountCredential>) -> RemoveKeyParams {
     RemoveKeyParams {
         label: "phone".into(),
-        credential,
+        credential: credential.into(),
     }
 }
 
@@ -1314,7 +1319,7 @@ fn a_replaced_key_is_used_from_the_next_launch() {
     let a = accounts(&c).accounts.remove(0);
     assert_eq!(
         (a.credential, a.state),
-        (Some(new), AccountStateName::Usable)
+        (Some(new.into()), AccountStateName::Usable)
     );
     assert_eq!(a.added_by, Some(AddedBy::Client));
     assert!((before..=now()).contains(&a.added_at.unwrap()));
@@ -1335,6 +1340,9 @@ fn a_replaced_key_is_used_from_the_next_launch() {
         assert_eq!(change_refused(c.replace_key(&replace(named, KEY))), stale);
         assert_eq!(change_refused(c.remove_key(&remove(named))), stale);
     }
+    let word = change_refused(c.remove_key(&remove(AccountCredential::Unreadable)));
+    let invalid = ChangeKeyRefusal::invalid(Some(ChangeMember::Credential));
+    assert_eq!(word, invalid, "not taken before revision 27 is built");
     assert_eq!(std::fs::read(&file).unwrap(), held);
 
     assert_eq!(holding(dir.path(), KEY), Vec::<std::path::PathBuf>::new());
@@ -1505,7 +1513,7 @@ fn of_two_devices_at_once_one_is_stale() {
         };
         assert_eq!(change_refused(lost).code, ChangeKeyRefusalCode::Stale);
         id = CredentialRef::Id(won.credential);
-        assert_eq!(accounts(&c).accounts[0].credential, Some(id));
+        assert_eq!(accounts(&c).accounts[0].credential, Some(id.into()));
         assert_eq!(holding(dir.path(), value).len(), 1);
     }
 }

@@ -35,9 +35,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mitzo_client_events::{CredentialRef, Hub, HubConfig, ReadRules, SourceError};
 use mitzo_client_transport::account::{
-    AddKeyParams, AddKeyRefusal, AddKeyRefusalCode, AddKeyResult, ChangeKeyRefusal,
-    ChangeKeyRefusalCode, ChangeMember, Member, RemoveKeyParams, RemoveKeyResult, ReplaceKeyParams,
-    ReplaceKeyResult,
+    AccountCredential, AddKeyParams, AddKeyRefusal, AddKeyRefusalCode, AddKeyResult,
+    ChangeKeyRefusal, ChangeKeyRefusalCode, ChangeMember, Member, RemoveKeyParams, RemoveKeyResult,
+    ReplaceKeyParams, ReplaceKeyResult,
 };
 use mitzo_client_transport::client::CLIENT_MAX_LINE;
 use mitzo_client_transport::ids::GeneralId;
@@ -553,9 +553,13 @@ impl Service for KernelService {
         Ok(ReplaceKeyResult { credential })
     }
 
-    /// `account.remove_key` (section 4.3, `ENROL-change`).
+    /// `account.remove_key` (section 4.3, `ENROL-change`). The word
+    /// `unreadable` (revision 27) is not taken yet.
     fn remove_key(&self, params: RemoveKeyParams) -> Result<RemoveKeyResult, ChangeKeyRefusal> {
         let RemoveKeyParams { label, credential } = params;
+        let AccountCredential::Held(credential) = credential else {
+            return Err(ChangeKeyRefusal::invalid(Some(ChangeMember::Credential)));
+        };
         self.accounts
             .remove(&label, kernel_credential(credential), AddedBy::Client)
             .map_err(|e| self.not_changed("remove_key", e))?;

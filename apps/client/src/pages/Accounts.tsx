@@ -19,7 +19,7 @@ import { useChat } from '../data/chat/store';
 import type { NeedsYouItem } from '../data/gateway';
 import { ACCESS_REASONS } from '../data/needs-you/describe';
 import { useNeedsYou } from '../data/needs-you/store';
-import { kindName, type AccountView } from '../data/open/picker';
+import { fileReason, fileUnusable, kindName, type AccountView } from '../data/open/picker';
 import { describeRefusal } from '../data/refusals';
 import '../styles/accounts.css';
 
@@ -175,12 +175,19 @@ function Chat({ chat }: { chat: ChatUsage }) {
   );
 }
 
-const STATES: Record<AccountView['state'], string> = {
+const STATES: Record<Exclude<AccountView['state'], 'unreadable' | 'unknown'>, string> = {
   usable: 'Ready to use',
   expired: 'Expired. Nothing renews it.',
   refused: 'Refused by the provider.',
   not_enrolled: 'Not enrolled.',
 };
+
+/** An account's state in words. */
+function stateText(account: AccountView): string {
+  return account.state === 'unreadable' || account.state === 'unknown'
+    ? `${fileReason(account)} No chat can start on it.`
+    : STATES[account.state];
+}
 
 /** How to sign in again at the Mac. */
 function SignInAgain({ account, open }: { account: AccountView; open: boolean }) {
@@ -232,7 +239,7 @@ function Account({ account, items }: { account: AccountView; items: NeedsYouItem
         </p>
       )}
       {refusals.length === 0 ? (
-        <p className="accounts-detail">{STATES[account.state]}</p>
+        <p className="accounts-detail">{stateText(account)}</p>
       ) : (
         [...new Set(refusals.map((i) => i.reason))].map((reason) => (
           <p key={reason} className="accounts-problem">
@@ -240,7 +247,10 @@ function Account({ account, items }: { account: AccountView; items: NeedsYouItem
           </p>
         ))
       )}
-      {account.state !== 'not_enrolled' && <SignInAgain account={account} open={signIn} />}
+      {/* Enrolling under a name whose file can't be used is refused while the file is there. */}
+      {account.state !== 'not_enrolled' && !fileUnusable(account) && (
+        <SignInAgain account={account} open={signIn} />
+      )}
     </li>
   );
 }

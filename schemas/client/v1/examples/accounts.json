@@ -139,6 +139,13 @@
       }
     },
     {
+      "def": "account.remove_key.params",
+      "params": {
+        "label": "work",
+        "credential": "unreadable"
+      }
+    },
+    {
       "def": "account.remove_key.result",
       "params": {}
     },
@@ -473,6 +480,15 @@
       }
     },
     {
+      "def": "account.replace_key.params",
+      "why": "a file that cannot be used is never replaced",
+      "params": {
+        "label": "work",
+        "credential": "unreadable",
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
       "def": "account.replace_key.result",
       "why": "a replaced key has an identifier, never none",
       "params": {
@@ -513,6 +529,22 @@
       "why": "a label is needed",
       "params": {
         "credential": "$CREDENTIAL"
+      }
+    },
+    {
+      "def": "account.remove_key.params",
+      "why": "an account that is unknown cannot be removed by a client",
+      "params": {
+        "label": "work",
+        "credential": "unknown"
+      }
+    },
+    {
+      "def": "account.remove_key.params",
+      "why": "the word is lower case",
+      "params": {
+        "label": "work",
+        "credential": "Unreadable"
       }
     },
     {

@@ -19,7 +19,7 @@ background services (timers, pull-request triggers, pipelines).
 | `account-methods.schema.json` | `account.add_key`, `account.replace_key` and `account.remove_key`: params, results and refusals |
 | `command.schema.json` | `command`: the envelope and the closed list of seventeen commands, the result (a receipt or `no_effect`), and the closed list of refusal codes |
 | `provider-methods.schema.json` | What a provider's connection carries besides commands: the notifications `provider.invoke`, `provider.cancel` and `provider.query`, and the requests `provider.result` and `provider.query_answer` |
-| `examples/` | Accepted and refused samples of every command (`commands.json`), of `caller.authenticate` (`caller.json`), of read refusals (`read-refusals.json`), of the provider methods (`provider.json`) and of the account methods (`accounts.json`), each refused one with its reason |
+| `examples/` | Accepted and refused samples of every command (`commands.json`), of `caller.authenticate` (`caller.json`), of read refusals (`read-refusals.json`), of the provider methods (`provider.json`), of the account methods (`accounts.json`) and of an account as `accounts.list` shows it (`account-views.json`), each refused one with its reason |
 
 **What implements this, and what checks it.** The Rust crate
 `crates/client-events` implements the event half; its `tests/schema.rs`
@@ -28,11 +28,11 @@ identifier form against these files (#70). The transport crate
 (`crates/client-transport`, #67) implements the methods, and its
 `tests/schema.rs` checks the codes and members against them.
 `examples/` holds accepted and refused samples of every command, of
-caller authentication, of read refusals, of the provider methods and of the
-account methods, each refused one with its reason. They were validated against these schemas with a
-draft 2020-12 validator when they were written, and the transport crate's
-tests decode every one, those of `provider.json` from the change that
-implements the provider methods.
+caller authentication, of read refusals, of the provider methods, of the
+account methods and of an account's view, each refused one with its reason.
+They were validated against these schemas with a draft 2020-12 validator when
+they were written, and the transport crate's tests decode every one, those of
+`provider.json` from the change that implements the provider methods.
 
 ## An event
 
@@ -238,8 +238,24 @@ has neither. After `account.replace_key` they are the new credential's.
 `credential` says which credential the account holds, for a change to name
 (below): its identifier, or `none` for one saved before revision 26. A kernel
 before that revision leaves it out, which is read as `none`. `refreshed` is
-false when the kernel could not ask the custodian about every account for this
-answer, so the answer is its last view.
+false when the kernel did not hear from the custodian about every account for
+this answer.
+
+**An account whose file cannot be used** is in the list too (revision 27, section
+4.3, rule `ENROL-unreadable`), with one of two states and a reason from a closed
+list of their own, `account_file_reason`. The custodian gives the first that fits:
+
+| State and reason | What it found | `credential` |
+|---|---|---|
+| `unknown`, `read_failed` | The system did not let it read the file just now | absent |
+| `unreadable`, `exposed` | Other users of the Mac may read or change the file: the key may be good, and someone else may have it | `unreadable` |
+| `unknown`, `newer` | The file is whole, and a newer version saved it | absent |
+| `unreadable`, `damaged` | What is there is not an account | `unreadable` |
+
+Nothing starts on such an account. `kind` is left out unless it can be read and
+the kernel knows it, and `added_at`, `added_by` and `expiry` always are. The
+custodian has answered for these accounts, so `refreshed` stays true, except for
+`read_failed`.
 
 A refusal is a read refusal (above): `invalid`, `forbidden` (a service
 asking about a session it does not read, whether or not it exists, or a
@@ -273,8 +289,7 @@ only. `mitzo-kerneld` serves it.
 an account, and `account.remove_key {label, credential}` removes the account
 (kernel note revision 26, section 4.3, rules `ENROL-change` and
 `ENROL-in-use`). Both are the owner's only, and act on the two API key kinds
-only. **No kernel serves them yet:** until the change that builds them lands,
-each is an unknown method and is refused as one.
+only, with one exception for a removal (below). `mitzo-kerneld` serves both.
 
 - **They are not commands**, and the value is write-only, as for adding (above).
 - **`credential` is the one the owner was shown**, from `accounts.list`: its
@@ -283,20 +298,33 @@ each is an unknown method and is refused as one.
   later change, and two devices cannot overwrite each other unseen. After a
   removal, one that is repeated is `account_missing`, or `stale` if a key was
   added under the label since.
+- **An account that is `unreadable` is removed by that word** (revision 27, rule
+  `ENROL-unreadable`): `account.remove_key {label, credential: "unreadable"}`. The
+  custodian looks at the file again in the same step. It is `stale` if the file can
+  be used by then or is `newer`, `store_failed` if it cannot be read just now, and
+  `kind_not_changeable` if its kind can be read and is not an API key's. If the
+  kind cannot be read, the account is removed, and it may have been a
+  subscription's: a client warns of that first. `account.replace_key` does not take
+  the word (`invalid`). A change that names an identifier or `none` is `stale` when
+  the file cannot be used, and `store_failed` when it cannot be read just now.
+  `mitzo-kerneld` does not take the word yet: until the change that builds it
+  lands, it is `invalid`, as on any kernel before that revision.
 - **A replacement keeps the account's kind**, and its models unless new ones are
   given.
 - **The answers.** `{credential}`, the new identifier, for a replacement and `{}`
   for a removal, once the change is durable.
 - **Running sessions are not touched.** Each keeps the key it was launched with.
-  Its next launch uses the new key, or after a removal fails with
-  `credential_unavailable`.
+  After a replacement its next launch uses the new key. After a removal, a turn
+  that would start it again is refused `account_missing`; if the kernel's view does
+  not show the removal yet, the launch ends `credential_unavailable`.
 - **Refusals** are a closed list of seven: `invalid`, `forbidden`,
   `account_missing`, `kind_not_changeable` (not an API key: changed at the Mac),
   `stale`, `store_failed` (nothing was written) and `store_unknown` (it is not
   known). `invalid` can name the member at fault. None has free text.
 - **A lost answer is settled by `accounts.list`.** The same `credential`: nothing
   changed. Another: the key was replaced. No account, or one that is
-  `not_enrolled`: it was removed.
+  `not_enrolled`: it was removed. `unreadable`: a file that cannot be used is still
+  there.
 
 ## `kernel.failing`
 
@@ -316,9 +344,8 @@ with no cursor. After the kernel restarts, clients read from their cursors.
 - **Client requests:** `caller.authenticate`, `command`, `event.read`,
   `event.subscribe`, `event.unsubscribe`, and the current-state reads
   `session.state`, `sessions.list`, `installation.state`, `accounts.list`
-  and `manifests.list`, and `account.add_key` (all above).
-  `account.replace_key` and `account.remove_key` (above) are specified and not
-  served yet. A provider also sends `provider.result` and
+  and `manifests.list`, and `account.add_key`, `account.replace_key` and
+  `account.remove_key` (all above). A provider also sends `provider.result` and
   `provider.query_answer`. **Kernel notifications:** `event.batch`,
   `event.end` and `kernel.failing`, and to a provider `provider.invoke`,
   `provider.cancel` and `provider.query`. Nothing else.
@@ -574,6 +601,11 @@ and `credential` on `relay.credential_issued`, on an account and in the result
 of `account.add_key`. Names the note leaves to this schema: the form of an
 identifier, and the second refusal's `member`.
 
+Revision 27 adds the account states `unreadable` and `unknown` with a closed list
+of reasons, and the word `unreadable` for `credential` in `accounts.list` and in
+`account.remove_key`. An account's `kind` may now be left out. Names the note
+leaves to this schema: `account_file_reason` and `account_credential`.
+
 The command lists follow kernel note revision 20, which spells them out: the
 refusal codes are section 3.5's code table, in its order, and the methods and
 their members are those of `crates/kernel` (`admission.rs`). The kernel's
@@ -624,3 +656,10 @@ the three when it carries the member, so **clients are updated before the
 kernel**. A client from this change on reads both: the member is optional, and
 an event or an account without it is read as `none`. The kernel sends it from
 the change that serves the two new methods.
+
+**Revision 27 adds to version 1**, by the same exception: two account states,
+their reasons and the word `unreadable`. It also lets an account leave out
+`kind`, only in those two states. A client from before this change refuses the
+whole `accounts.list` answer that has such an account, so again **clients are
+updated before the kernel**. The kernel sends none of it until the change that
+builds revision 27 lands.

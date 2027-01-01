@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/dimakis/mitzo-core/schemas/client/v1/account-methods.schema.json",
   "title": "Mitzo kernel client account methods, version 1",
-  "description": "account.add_key, account.replace_key and account.remove_key: the owner adds, replaces or removes an API key from a client (kernel note revisions 24 and 26, section 4.3, rules ENROL-key and ENROL-change). None is a command: they have no command ID, no receipt, no digest and no event, because each of those is kept in the log. account.add_key never replaces or removes a credential. The other two name the credential they change, so a late or repeated one cannot undo a later change. The JSON-RPC 2.0 envelope is the transport's.",
+  "description": "account.add_key, account.replace_key and account.remove_key: the owner adds, replaces or removes an API key from a client (kernel note revisions 24, 26 and 27, section 4.3, rules ENROL-key, ENROL-change and ENROL-unreadable). None is a command: they have no command ID, no receipt, no digest and no event, because each of those is kept in the log. account.add_key never replaces or removes a credential. The other two name the credential they change, so a late or repeated one cannot undo a later change. The JSON-RPC 2.0 envelope is the transport's.",
   "$defs": {
     "account_label": {
       "type": "string",
@@ -78,7 +78,7 @@
         },
         "credential": {
           "$ref": "common.schema.json#/$defs/credential",
-          "description": "The credential the owner was shown, from accounts.list. If the account now holds another, the call is refused stale."
+          "description": "The credential the owner was shown, from accounts.list. If the account now holds another, the call is refused stale. Never the word unreadable, which is invalid here: a file that cannot be used is never replaced."
         },
         "models": {
           "type": "array",
@@ -127,8 +127,8 @@
           "$ref": "#/$defs/account_label"
         },
         "credential": {
-          "$ref": "common.schema.json#/$defs/credential",
-          "description": "The credential the owner was shown, from accounts.list. If the account now holds another, the call is refused stale."
+          "$ref": "state-methods.schema.json#/$defs/account_credential",
+          "description": "The credential the owner was shown, from accounts.list. If the account now holds another, the call is refused stale. From revision 27 it can be the word unreadable, for an account shown in that state: the custodian looks at the file again, in the same step as the removal, and removes it only if it still cannot be used. Before that revision the word is invalid."
         }
       },
       "required": [
@@ -141,7 +141,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {},
-      "description": "The account is removed, durably. A running session keeps the key it was launched with, and its next launch fails. The key is not cancelled at its provider."
+      "description": "The account is removed, durably. A running session keeps the key it was launched with. A turn that would start a session on the account again is refused account_missing, or if the kernel's view does not show the removal yet, its launch ends credential_unavailable. The key is not cancelled at its provider."
     },
     "refusal": {
       "type": "object",
@@ -201,7 +201,7 @@
             "store_failed",
             "store_unknown"
           ],
-          "description": "invalid: the params do not fit this schema, or the value's prefix contradicts the account's kind. forbidden: the caller is not the owner. account_missing: there is no account under the label. kind_not_changeable: the account is not an API key, and is changed at the Mac. stale: the account holds another credential than the one named, and is unchanged. store_failed: the custodian says it wrote nothing. store_unknown: it is not known whether the change was made; read accounts.list before trying again."
+          "description": "invalid: the params do not fit this schema, or the value's prefix contradicts the account's kind. forbidden: the caller is not the owner. account_missing: there is no account under the label. kind_not_changeable: the account is not an API key, and is changed at the Mac. That includes one named unreadable whose file still gives its kind. stale: the account holds another credential than the one named, and is unchanged. From revision 27 also when an identifier or none is named and the file cannot be used, and when unreadable is named and the file can be used or a newer version saved it. store_failed: the custodian says it wrote nothing, or could not read the file just now. store_unknown: it is not known whether the change was made; read accounts.list before trying again."
         },
         "member": {
           "enum": [

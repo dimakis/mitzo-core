@@ -79,14 +79,14 @@ pub(super) fn answer(
         StateRequest::Accounts => StateAnswer::Accounts {
             accounts: vec![AccountView {
                 label: "work".into(),
-                kind: "claude-oauth".into(),
+                kind: Some("claude-oauth".into()),
                 state: AccountStateName::Usable,
                 reason: None,
                 expiry: None,
                 renews: false,
                 added_at: Some(1_798_000_000_000),
                 added_by: Some(AddedBy::Client),
-                credential: Some(CredentialRef::None),
+                credential: Some(CredentialRef::None.into()),
             }],
             refreshed: true,
         },

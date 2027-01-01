@@ -13,13 +13,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mitzo_client_events::CredentialRef;
 use mitzo_client_events::Cursor;
 use mitzo_client_events::Name;
 use mitzo_client_events::event::{UnavailableReason, UpstreamRefusal};
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::account::AccountCredential;
 use crate::ids::{SessionId, TurnId};
 use crate::wire::{CallerName, Mode, StartKind, present};
 
@@ -134,9 +135,9 @@ pub enum StateAnswer {
     Installation(InstallationView),
     /// `accounts.list`.
     Accounts {
-        /// Each enrolled credential, in label order.
+        /// Each account the custodian has a file for, in label order.
         accounts: Vec<AccountView>,
-        /// Whether the custodian was asked about every one for this answer.
+        /// Whether the custodian answered for every one for this answer.
         refreshed: bool,
     },
     /// `manifests.list`.
@@ -205,11 +206,21 @@ pub struct InstallationStateResult {
 pub struct AccountsListResult {
     /// Subscribe after this to miss nothing since the answer.
     pub cursor: Cursor,
-    /// Each enrolled credential, in label order.
+    /// Each account the custodian has a file for, in label order.
+    #[serde(deserialize_with = "checked")]
     pub accounts: Vec<AccountView>,
-    /// Revision 24: whether the kernel asked the custodian about every
-    /// account for this answer. False: this is its last view.
+    /// Revision 24: whether the kernel heard from the custodian about every
+    /// account for this answer. False: an account is `read_failed`, or this is
+    /// the kernel's last view.
     pub refreshed: bool,
+}
+
+fn checked<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<AccountView>, D::Error> {
+    let accounts = Vec::<AccountView>::deserialize(d)?;
+    for a in &accounts {
+        a.check().map_err(D::Error::custom)?;
+    }
+    Ok(accounts)
 }
 
 /// `manifests.list`'s result.
@@ -406,6 +417,45 @@ pub enum AccountStateName {
     Refused,
     /// The custodian holds no such label.
     NotEnrolled,
+    /// Revision 27: its file cannot be used, and a client may remove it.
+    Unreadable,
+    /// Revision 27: its file cannot be used, and the key may be good.
+    Unknown,
+}
+
+/// Why an account's file cannot be used (revision 27, section 4.3, rule
+/// `ENROL-unreadable`): the first that fits, in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountFileReason {
+    /// The system did not let the custodian read it just now.
+    ReadFailed,
+    /// Other users of the Mac may read or change it.
+    Exposed,
+    /// It is whole, and holds something this version does not know.
+    Newer,
+    /// What is there is not an account.
+    Damaged,
+}
+
+impl AccountFileReason {
+    /// The state this is a reason of.
+    pub fn state(self) -> AccountStateName {
+        match self {
+            Self::ReadFailed | Self::Newer => AccountStateName::Unknown,
+            Self::Exposed | Self::Damaged => AccountStateName::Unreadable,
+        }
+    }
+}
+
+/// Why an account cannot be used: a list for each kind of trouble.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AccountReason {
+    /// Row B3's reason, for `expired` and `refused`.
+    Upstream(UpstreamRefusal),
+    /// The file's, for `unreadable` and `unknown`.
+    File(AccountFileReason),
 }
 
 /// Which way an account's present credential was added, or put in place of
@@ -420,19 +470,23 @@ pub enum AddedBy {
     Client,
 }
 
-/// One item of `accounts.list`. Never the secret.
+/// One item of `accounts.list`. Never the secret. An answer with one that
+/// breaks a rule of [`check`](Self::check) is not read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountView {
     /// Its label.
     pub label: String,
-    /// Its credential kind.
-    pub kind: String,
+    /// Its credential kind. Absent only when its file cannot be used and the
+    /// kind cannot be read from it or is not one the kernel knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     /// Its state.
     pub state: AccountStateName,
-    /// Row B3's reason, when `expired` or `refused`.
+    /// Why, when `expired` or `refused`, and always when `unreadable` or
+    /// `unknown`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<UpstreamRefusal>,
+    pub reason: Option<AccountReason>,
     /// Its expiry, in milliseconds since the Unix epoch, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expiry: Option<u64>,
@@ -448,13 +502,48 @@ pub struct AccountView {
     pub added_by: Option<AddedBy>,
     /// Revision 26: which credential the account holds, for
     /// `account.replace_key` and `account.remove_key` to name. Absent from a
-    /// kernel before that revision, and read as `none`.
+    /// kernel before that revision, and read as `none`; absent too when
+    /// `unknown`. Revision 27: `unreadable` for an account in that state.
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    pub credential: Option<CredentialRef>,
+    pub credential: Option<AccountCredential>,
+}
+
+impl AccountView {
+    /// The schema's ties between the state and the rest. A view this refuses
+    /// is not one the kernel may send.
+    pub fn check(&self) -> Result<(), &'static str> {
+        use AccountStateName as S;
+        if !matches!(self.state, S::Unreadable | S::Unknown) {
+            return if self.kind.is_none() {
+                Err("only an account whose file cannot be used has no kind")
+            } else if matches!(self.reason, Some(AccountReason::File(_))) {
+                Err("the reason is one of a file that cannot be used")
+            } else if self.credential == Some(AccountCredential::Unreadable) {
+                Err("the credential says that the file cannot be used")
+            } else {
+                Ok(())
+            };
+        }
+        let Some(AccountReason::File(reason)) = self.reason else {
+            return Err("an account whose file cannot be used says why");
+        };
+        let named = (self.state == S::Unreadable).then_some(AccountCredential::Unreadable);
+        if reason.state() != self.state {
+            Err("the reason is not one of the state")
+        } else if self.credential != named {
+            Err("the credential is not the state's")
+        } else if self.expiry.is_some() || self.added_at.is_some() || self.added_by.is_some() {
+            Err("what a file that cannot be used says is not relied on")
+        } else if reason == AccountFileReason::ReadFailed && self.kind.is_some() {
+            Err("a file that was not read has no kind")
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// What a harness can do.
