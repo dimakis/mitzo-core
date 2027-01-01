@@ -346,6 +346,10 @@ pub(super) async fn a_refusal_ends_one_attempt(store: Store) {
         Code::Stale,
         Code::Unavailable,
         Code::OutcomeUnknown,
+        Code::Capacity,
+        Code::Reservation,
+        Code::SelfTest,
+        Code::IdentifierUnavailable,
     ]
     .into_iter()
     .enumerate()
@@ -371,7 +375,6 @@ pub(super) async fn a_refusal_ends_one_attempt(store: Store) {
         Code::Closed,
         Code::Limit,
         Code::Unsupported,
-        Code::Capacity,
         Code::Mismatch,
     ]
     .into_iter()
@@ -693,8 +696,8 @@ pub(super) async fn a_steer_that_was_not_taken_goes_as_a_turn(store: Store) {
     assert!(matches!(sent.command, Command::SubmitTurn { .. }));
 }
 
-/// A creator's rule that answers what the test says, and counts in the store
-/// how often it said go.
+/// A creator's rule that answers what the test says. It counts in the store
+/// how often it answered, and takes a slot when it lets a new attempt go.
 #[derive(Default)]
 struct Rule {
     says: Mutex<Option<Result<Verdict, String>>>,
@@ -713,6 +716,8 @@ impl Rule {
 
 /// The group whose generation is the number of slots taken, and one.
 const SLOTS: &str = "slots";
+/// The same for how often the rule answered.
+const ANSWERS: &str = "answers";
 
 impl Check for Rule {
     fn ask<'a>(&'a self, tables: &'a mut Tables, row: &'a Row, case: Case) -> Asked<'a> {
@@ -720,27 +725,28 @@ impl Check for Rule {
             assert_eq!(row.given.session, SESSION);
             self.asked.lock().expect("asked").push(case);
             let says = self.says.lock().expect("says").clone();
-            let verdict = says.expect("the test has said");
-            if verdict == Ok(Verdict::Go) && case == Case::New {
-                let (by, slots) = (name("rooms"), id(SLOTS));
-                let taken = tables.generation(&by, &slots).await?.unwrap_or(1);
-                tables.set_generation(&by, &slots, taken + 1).await?;
+            let verdict = says.expect("the test has said")?;
+            let goes = verdict == Verdict::Go && case == Case::New;
+            for counted in [Some(ANSWERS), goes.then_some(SLOTS)].into_iter().flatten() {
+                let (by, group) = (name("rooms"), id(counted));
+                let n = tables.generation(&by, &group).await?.unwrap_or(1);
+                tables.set_generation(&by, &group, n + 1).await?;
             }
-            verdict
+            Ok(verdict)
         })
     }
 }
 
 /// A creator's rule is asked before every attempt, and told which case it is.
-/// What it answers and the attempt are one write. A rule that changes while a
-/// row waits stops the delivery, and a creator without a rule is not stopped
-/// by another's.
+/// What it answers, what it writes and the attempt are one write, whatever it
+/// answers. A rule that changes while a row waits stops the delivery, and a
+/// creator without a rule is not stopped by another's.
 pub(super) async fn a_rule_is_asked_before_every_attempt(store: Store) {
     let rule = Arc::new(Rule::default());
     let mut rooms = Rooms::new(store).await;
     rooms.checks = Checks::default().with(name("rooms"), rule.clone());
-    let slots = || async {
-        let made = rooms.store.inbox_group(&name("rooms"), &id(SLOTS)).await;
+    let count = async |store: &Store, of: &str| {
+        let made = store.inbox_group(&name("rooms"), &id(of)).await;
         made.expect("the store answers") - 1
     };
     rooms.hands_over(Rooms::given("k")).await;
@@ -754,26 +760,31 @@ pub(super) async fn a_rule_is_asked_before_every_attempt(store: Store) {
     rule.says(Ok(Verdict::Wait));
     assert_eq!(rooms.next().await, None);
     assert_eq!(rule.was_asked(), [Case::New, Case::New]);
-    assert_eq!((rooms.attempts("k").await.len(), slots().await), (0, 0));
+    assert!(rooms.attempts("k").await.is_empty());
+    assert_eq!(count(&rooms.store, SLOTS).await, 0);
+    assert_eq!(count(&rooms.store, ANSWERS).await, 1);
 
     // It changes between the two steps.
     rule.says(Ok(Verdict::Go));
     let first = rooms.next().await.expect("an attempt");
-    assert_eq!((rooms.attempts("k").await.len(), slots().await), (1, 1));
+    assert_eq!(rooms.attempts("k").await, [AttemptState::Stored]);
+    assert_eq!(count(&rooms.store, SLOTS).await, 1);
     rule.says(Ok(Verdict::Wait));
     assert_eq!(rooms.hand_over(&first).await, HandedOver::Stop);
     assert_eq!(rule.was_asked(), [Case::New, Case::HandOver]);
     assert_eq!(rooms.attempts("k").await, [AttemptState::Withdrawn]);
     assert_eq!(rooms.state("k").await, State::Pending);
+    assert_eq!(count(&rooms.store, ANSWERS).await, 3);
 
     // A lost answer: a repeat only on a go, until the session has moved.
     rule.says(Ok(Verdict::Go));
     let (second, sent) = rooms.sends().await;
     rule.was_asked();
-    for verdict in [Verdict::Wait, Verdict::Drop] {
+    for (verdict, answers) in [(Verdict::Wait, 6), (Verdict::Drop, 7)] {
         rule.says(Ok(verdict));
         assert_eq!(rooms.recovers().await, None);
         assert_eq!(rule.was_asked(), [Case::Recovery]);
+        assert_eq!(count(&rooms.store, ANSWERS).await, answers);
         assert_eq!(rooms.state("k").await, State::Unanswered);
     }
     rule.says(Ok(Verdict::Go));
@@ -791,6 +802,7 @@ pub(super) async fn a_rule_is_asked_before_every_attempt(store: Store) {
     assert_eq!(rooms.next().await, None);
     assert_eq!(rooms.state("k").await, State::Cancelled);
     assert_eq!(rooms.attempts("k").await.len(), 2);
+    assert_eq!(count(&rooms.store, ANSWERS).await, 9);
 
     // Dropped between the two steps.
     rooms.hands_over(Rooms::given("dropped")).await;
@@ -826,7 +838,7 @@ impl Check for Fails {
     }
 }
 
-/// What a rule wrote is there only if the attempt is. A store in memory takes
+/// What a rule wrote before it failed is not there. A store in memory takes
 /// nothing back, so this is for PostgreSQL alone.
 pub(super) async fn a_rule_that_fails_leaves_nothing_of_what_it_wrote(store: Store) {
     let mut rooms = Rooms::new(store).await;

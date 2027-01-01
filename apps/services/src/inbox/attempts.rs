@@ -217,10 +217,13 @@ pub type Asked<'a> = Pin<Box<dyn Future<Output = Result<Verdict, String>> + Send
 /// The rule of a creator for its own rows, asked before every attempt.
 ///
 /// It runs inside the write that its answer decides, so what it reads is
-/// current then, and what it writes is there if and only if the attempt is.
+/// current then. What it writes is one write with its answer, and **is kept
+/// whatever it answers**: a rule can note why a row does not go. So it is to
+/// take what an attempt uses up only when it answers [`Verdict::Go`]. An
+/// attempt is stored, handed over or repeated if and only if it does.
 pub trait Check: Send + Sync {
     /// Whether `row` may go now. An error says that the store did not answer;
-    /// nothing is written then.
+    /// nothing is written then, by the check or by the inbox.
     fn ask<'a>(&'a self, tables: &'a mut Tables, row: &'a Row, case: Case) -> Asked<'a>;
 }
 
@@ -273,6 +276,9 @@ fn waits(code: Code, kind: InputKind) -> bool {
         | Code::SteerPending
         | Code::Unavailable
         | Code::OutcomeUnknown => true,
+        // The kernel itself cannot take it now, and has written nothing. That
+        // says nothing against the row.
+        Code::Capacity | Code::Reservation | Code::SelfTest | Code::IdentifierUnavailable => true,
         // It goes as a turn instead (`may_steer`).
         Code::Unsupported | Code::Limit => kind == InputKind::Steer,
         _ => false,
@@ -484,6 +490,7 @@ impl Store {
     ) -> Result<Option<(AttemptId, CommandParams)>, String> {
         let mut t = Tables::begin(self).await?;
         let known = t.sessions(&[session]).await?.remove(&session);
+        let mut again = None;
         for attempt in &t.live(session).await? {
             if attempt.state != AttemptState::HandedOver {
                 continue;
@@ -501,11 +508,13 @@ impl Store {
                     && checks.ask(&mut t, &entry, Case::Recovery).await? == Verdict::Go);
             if goes {
                 let params = command(attempt, &entry.row, &sender.owner)?;
-                t.commit().await?;
-                return Ok(Some((attempt.id.clone(), params)));
+                again = Some((attempt.id.clone(), params));
+                break;
             }
         }
-        Ok(None)
+        // Also when nothing goes: a check may have written why.
+        t.commit().await?;
+        Ok(again)
     }
 
     /// Records what the kernel answered to the attempt `id`. Not to be called
