@@ -199,12 +199,8 @@ fn check_kinds(harnesses: &[HarnessSection]) -> Result<(), String> {
     }
     let mut kinds = BTreeSet::new();
     for h in harnesses {
-        if h.kind != HarnessKind::ClaudeCode {
-            return Err(format!(
-                "launcher.harnesses: this build does not run {}",
-                h.kind
-            ));
-        }
+        h.runs_here()
+            .map_err(|e| format!("launcher.harnesses: {e}"))?;
         if !kinds.insert(h.kind) {
             return Err(format!("launcher.harnesses: {} is listed twice", h.kind));
         }
@@ -263,6 +259,17 @@ impl HarnessSection {
     /// `why`, for the operator, with the harness it is about.
     pub(crate) fn fault(&self, why: &str) -> String {
         format!("launcher harness {}: {why}", self.kind)
+    }
+
+    /// Refuses a kind that this build does not run. The file is checked as it
+    /// is read; what makes a launch of a section checks too, because a
+    /// section can be made without a file, and everything here is Claude
+    /// Code's.
+    fn runs_here(&self) -> Result<(), String> {
+        match self.kind {
+            HarnessKind::ClaudeCode => Ok(()),
+            other => Err(format!("this build does not run {other}")),
+        }
     }
 }
 
@@ -536,6 +543,7 @@ fn plan_with(
     provider_deadline_ms: u64,
     session: Option<&str>,
 ) -> Result<LaunchPlan, String> {
+    h.runs_here()?;
     let cc = ClaudeCode::new(h.digest.clone())?;
     let at = |d: &str| PathBuf::from(format!("{PLACEHOLDER}/{d}"));
     let inputs = LaunchInputs {
@@ -828,6 +836,7 @@ pub fn relay_setup(
     h: &HarnessSection,
     accounts: &BTreeMap<String, Upstream>,
 ) -> Result<RelayBuild, String> {
+    h.runs_here()?;
     let default = upstream(&h.relay.base_url, h.relay.ca_pem.as_deref())?;
     let own = accounts.clone();
     let policy =
@@ -1098,6 +1107,23 @@ mod tests {
                 budget: None,
             },
         }
+    }
+
+    /// A section made in code is not checked as a file is, and would
+    /// otherwise run Claude Code under another kind's name.
+    #[test]
+    fn a_section_of_another_kind_makes_no_launch() {
+        let (_dir, p, d) = fake_program();
+        let mut h = harness(&p, &d);
+        let installed = |h: &HarnessSection| {
+            installation::installed(h, &BTreeSet::new(), PROVIDER_DEADLINE_MS).map(|_| ())
+        };
+        let relay = |h: &HarnessSection| relay_setup(h, &BTreeMap::new()).map(|_| ());
+        assert_eq!((installed(&h), relay(&h)), (Ok(()), Ok(())));
+        h.kind = HarnessKind::Codex;
+        let why = "this build does not run codex";
+        assert_eq!(installed(&h), Err(format!("launcher harness codex: {why}")));
+        assert_eq!(relay(&h), Err(why.to_owned()));
     }
 
     fn fake_program() -> (tempfile::TempDir, PathBuf, String) {

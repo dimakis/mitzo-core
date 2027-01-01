@@ -399,10 +399,13 @@ mod tests {
     fn a_harness_section_that_cannot_run_is_refused() {
         let refused = |change: fn(&mut Value)| {
             let (data, _other) = installation(change);
-            FileConfig::read(data.path())
+            let why = FileConfig::read(data.path())
                 .unwrap()
                 .installed()
-                .unwrap_err()
+                .unwrap_err();
+            // The file can have more than one harness, so each says which.
+            assert!(why.starts_with("launcher harness claude-code: "), "{why}");
+            why
         };
         let why = refused(|c| c["launcher"]["harness"]["program"] = json!("claude"));
         assert!(why.contains("must be absolute"), "{why}");
