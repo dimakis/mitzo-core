@@ -238,15 +238,15 @@ function Account({ account, items }: { account: AccountView; items: NeedsYouItem
           {account.added_by === 'mac' && ' at the Mac'}
         </p>
       )}
-      {refusals.length === 0 ? (
+      {/* A refusal says more than the kernel's state, but not that the file can't be used. */}
+      {(refusals.length === 0 || fileUnusable(account)) && (
         <p className="accounts-detail">{stateText(account)}</p>
-      ) : (
-        [...new Set(refusals.map((i) => i.reason))].map((reason) => (
-          <p key={reason} className="accounts-problem">
-            {ACCESS_REASONS[reason] ?? reason} <Link to="/needs-you">Open Needs you</Link>
-          </p>
-        ))
       )}
+      {[...new Set(refusals.map((i) => i.reason))].map((reason) => (
+        <p key={reason} className="accounts-problem">
+          {ACCESS_REASONS[reason] ?? reason} <Link to="/needs-you">Open Needs you</Link>
+        </p>
+      ))}
       {/* Enrolling under a name whose file can't be used is refused while the file is there. */}
       {account.state !== 'not_enrolled' && !fileUnusable(account) && (
         <SignInAgain account={account} open={signIn} />
