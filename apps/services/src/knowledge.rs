@@ -53,7 +53,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::tools::{self, Action, Class, Load, RESULT_LIMIT_MAX, Reply, Tool};
+use crate::tools::{self, Action, Class, Load, Needs, RESULT_LIMIT_MAX, Reply, Tool};
 use crate::{Diagnostic, DiagnosticSink, sha256_hex};
 
 /// The most files a publication may have.
@@ -353,6 +353,7 @@ pub struct Ask {
 pub const READ: Tool = Tool {
     name: "knowledge_read",
     provider: tools::PROVIDER,
+    needs: Needs::Knowledge,
     class: Class::ReadOnly,
     load: Load::OnDemand,
     description: "Reads the owner's published knowledge: decisions, guidance and background. Use \

@@ -3,7 +3,8 @@
 //!
 //! ```text
 //! mitzo-services serve --config FILE
-//! mitzo-services tools
+//! mitzo-services check --config FILE
+//! mitzo-services tools [--config FILE]
 //! ```
 //!
 //! `serve` first runs itself again with a clean environment and no
@@ -17,9 +18,13 @@
 //! feed session ends, its cursor stays), and nothing here has ever sent a
 //! command to the kernel, in any name.
 //!
+//! `check` says what `FILE` sets up, and fails if the publication or the web
+//! setting it names cannot be used (see the `check` module). It starts
+//! nothing.
+//!
 //! `tools` prints the table of Mitzo's own tools (see the `tools` module) as
-//! `kerneld.json` takes it, in `launcher.harness.mitzo_tools`. It reads no
-//! configuration.
+//! `kerneld.json` takes it, in `launcher.harness.mitzo_tools`: those that
+//! `FILE` sets up, or all of them without one.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -27,6 +32,7 @@ use std::sync::Arc;
 
 use mitzo_services::boundary;
 use mitzo_services::channel::{self, Channel, Server};
+use mitzo_services::check;
 use mitzo_services::config::{self, Config};
 use mitzo_services::http;
 use mitzo_services::knowledge::part;
@@ -38,7 +44,8 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 
 const USAGE: &str = "usage:
   mitzo-services serve --config FILE
-  mitzo-services tools";
+  mitzo-services check --config FILE
+  mitzo-services tools [--config FILE]";
 
 fn config_path(args: &[String]) -> Result<std::path::PathBuf, String> {
     let at = args
@@ -48,6 +55,21 @@ fn config_path(args: &[String]) -> Result<std::path::PathBuf, String> {
     args.get(at + 1)
         .map(std::path::PathBuf::from)
         .ok_or_else(|| "--config needs a file".into())
+}
+
+/// The configuration that `args`, a command and nothing but `--config FILE`,
+/// name.
+fn configured(args: &[String]) -> Result<Config, String> {
+    if args.len() != 3 {
+        return Err(USAGE.into());
+    }
+    config::load(&config_path(args)?)
+}
+
+/// Writes `text` and a line's end. Not `println`, which panics when its
+/// reader has gone.
+fn print(text: &str) -> Result<(), String> {
+    writeln!(std::io::stdout(), "{text}").map_err(|e| format!("print: {e}"))
 }
 
 async fn serve(mut cfg: Config) -> Result<(), String> {
@@ -139,10 +161,12 @@ fn main() -> ExitCode {
                     .map_err(|e| format!("start the runtime: {e}"))?
                     .block_on(serve(cfg))
             }),
-        // Not `println`, which panics when its reader has gone.
-        Some("tools") if args.len() == 1 => {
-            writeln!(std::io::stdout(), "{:#}", tools::configured())
-                .map_err(|e| format!("print the tools: {e}"))
+        Some("check") => configured(&args)
+            .and_then(|cfg| check::report(&cfg))
+            .and_then(|said| print(&said)),
+        Some("tools") if args.len() == 1 => print(&format!("{:#}", tools::configured())),
+        Some("tools") => {
+            configured(&args).and_then(|cfg| print(&format!("{:#}", tools::set_up(&cfg))))
         }
         _ => Err(USAGE.into()),
     };

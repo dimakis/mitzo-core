@@ -33,7 +33,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::tools::{Action, Asks, Class, Load, PROVIDER, RESULT_LIMIT_MAX, Reply, Tool, arguments};
+use crate::tools::{
+    Action, Asks, Class, Load, Needs, PROVIDER, RESULT_LIMIT_MAX, Reply, Tool, arguments,
+};
 
 /// The items one search shows.
 const PAGE: usize = 20;
@@ -53,6 +55,7 @@ const SETTABLE: &[&str] = &["active", "acknowledged", "completed"];
 pub const SEARCH: Tool = Tool {
     name: "work_search",
     provider: PROVIDER,
+    needs: Needs::WorkItems,
     class: Class::ReadOnly,
     load: Load::OnDemand,
     description: "Lists work items, or finds those whose text has some words. Use it to get an \
@@ -98,6 +101,7 @@ pub const SEARCH: Tool = Tool {
 pub const READ: Tool = Tool {
     name: "work_read",
     provider: PROVIDER,
+    needs: Needs::WorkItems,
     class: Class::ReadOnly,
     load: Load::OnDemand,
     description: "Reads a work item: its goal, criteria, status, the items under it and its latest \
@@ -136,6 +140,7 @@ pub const READ: Tool = Tool {
 pub const UPDATE: Tool = Tool {
     name: "work_update",
     provider: PROVIDER,
+    needs: Needs::WorkItems,
     class: Class::Effectful(Asks::ByMode),
     load: Load::OnDemand,
     description: "Changes a work item: adds a progress note, and sets its status or rewrites parts \
@@ -171,6 +176,7 @@ pub const UPDATE: Tool = Tool {
 pub const DOCUMENT: Tool = Tool {
     name: "document_read",
     provider: PROVIDER,
+    needs: Needs::WorkItems,
     class: Class::ReadOnly,
     load: Load::OnDemand,
     description: "Reads a document saved with a work item, such as a plan or a handover. Give the \
