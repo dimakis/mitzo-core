@@ -26,6 +26,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use mitzo_services::boundary;
+use mitzo_services::channel::{self, Channel, Server};
 use mitzo_services::config::{self, Config};
 use mitzo_services::http;
 use mitzo_services::service::Registry;
@@ -48,7 +49,7 @@ fn config_path(args: &[String]) -> Result<std::path::PathBuf, String> {
         .ok_or_else(|| "--config needs a file".into())
 }
 
-async fn serve(cfg: Config) -> Result<(), String> {
+async fn serve(mut cfg: Config) -> Result<(), String> {
     let diag = stderr_diagnostics();
     // Before anything starts, so a process that cannot be told to stop does
     // not run: launchd sends SIGTERM, and a terminal SIGINT.
@@ -67,6 +68,19 @@ async fn serve(cfg: Config) -> Result<(), String> {
         _ = terminate.recv() => return Ok(()),
         _ = interrupt.recv() => return Ok(()),
     }
+    let gateway = Channel::new();
+    // It ends with this function, and what it had not committed is rolled
+    // back: the gateway sends it again.
+    let mut served_gateway = tokio::task::JoinSet::new();
+    if let Some(g) = cfg.gateway.take() {
+        let listener = channel::listen(&g.socket).map_err(|e| format!("the channel: {e}"))?;
+        eprintln!(
+            "mitzo-services: the gateway's channel on {}",
+            g.socket.display()
+        );
+        let server = Server::new(gateway.clone(), &g.credential, store.clone(), diag.clone());
+        served_gateway.spawn(async move { server.serve(listener).await });
+    }
     let registry = Arc::new(Registry::new(
         &cfg,
         cfg.timing(),
@@ -81,7 +95,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
             eprintln!("mitzo-services: {name} started");
         }
     }
-    let app = http::router(Arc::clone(&registry), store).into_make_service();
+    let app = http::router(Arc::clone(&registry), store, gateway).into_make_service();
     eprintln!("mitzo-services: listening on {}", cfg.listen);
     let served = axum::serve(listener, app)
         .with_graceful_shutdown(async move {

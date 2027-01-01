@@ -37,8 +37,8 @@ pub use hub::{
     Subscription,
 };
 pub use ids::{
-    ApprovalId, CommandId, Day, Digest, Name, OperationId, Origin, Principal, SessionId, SteerId,
-    TurnId,
+    ApprovalId, CommandId, CredentialId, CredentialRef, Day, Digest, Name, OperationId, Origin,
+    Principal, SessionId, SteerId, TurnId,
 };
 pub use logged::{InvalidEvent, LoggedEvent};
 pub use rules::{Filter, ReadRules, Reader, ServiceGrant, Visibility};

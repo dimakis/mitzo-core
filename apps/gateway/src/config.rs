@@ -28,6 +28,13 @@
 //!   `{"socket": "/abs/feed.sock", "services": [{"name": "maintenance",
 //!   "credential_file": "/path", "sessions": ["7"]}]}`. Each credential file
 //!   must be readable by its owner only.
+//! - `services` (optional) is the channel to the services process (see
+//!   `services`): `{"socket": "/abs/channel.sock", "credential_file":
+//!   "/path", "confirm_ms": 2000}`. `services.json`'s `gateway` names the same
+//!   socket and the same credential; the credential file must be readable by
+//!   its owner only. `confirm_ms` (optional) is how long a stop waits for
+//!   services to confirm its hold, up to 10000. Without `services`, nothing
+//!   that is not the owner's is delivered, and a stop waits for nobody.
 //! - `work_items` (optional) is the work-item service the owner's Work tab reads
 //!   and edits through (see `work_items`):
 //!   `{"url": "http://127.0.0.1:3100/PATH", "credential_file": "/path"}`. The
@@ -54,6 +61,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use mitzo_client_events::{Name, SessionId};
 use serde::Deserialize;
@@ -61,6 +69,7 @@ use serde::Deserialize;
 use crate::apns::{ApnsConfig, Environment, ProviderKey, is_topic};
 use crate::passphrase::PassphraseHash;
 use crate::service_feed::{FeedConfig, FeedService};
+use crate::services::ServicesConfig;
 use crate::work_items::WorkItems;
 use crate::working_copies::{FileWorkingCopies, WorkingCopies};
 
@@ -93,6 +102,8 @@ struct FileConfig {
     #[serde(default)]
     service_feed: Option<FileFeed>,
     #[serde(default)]
+    services: Option<FileServices>,
+    #[serde(default)]
     work_items: Option<FileWorkItems>,
     #[serde(default)]
     state_dir: Option<PathBuf>,
@@ -100,6 +111,36 @@ struct FileConfig {
     working_copies: Option<FileWorkingCopies>,
     #[serde(default)]
     push: Option<FilePush>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileServices {
+    socket: PathBuf,
+    credential_file: PathBuf,
+    #[serde(default)]
+    confirm_ms: Option<u64>,
+}
+
+/// How long a stop waits for services to confirm its hold, by default.
+const CONFIRM_MS: u64 = 2_000;
+
+/// The longest that may be configured: a stop is not to wait longer.
+const CONFIRM_MS_MAX: u64 = 10_000;
+
+fn services(f: FileServices) -> Result<ServicesConfig, String> {
+    if !f.socket.is_absolute() {
+        return Err("services.socket must be an absolute path".into());
+    }
+    let confirm = f.confirm_ms.unwrap_or(CONFIRM_MS);
+    if !(1..=CONFIRM_MS_MAX).contains(&confirm) {
+        return Err(format!("services.confirm_ms is 1 to {CONFIRM_MS_MAX}"));
+    }
+    Ok(ServicesConfig {
+        socket: f.socket,
+        credential: read_secret(&f.credential_file)?,
+        confirm: Duration::from_millis(confirm),
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -204,6 +245,8 @@ pub struct Config {
     pub client_dir: Option<PathBuf>,
     /// The service state feed, if any.
     pub service_feed: Option<FeedConfig>,
+    /// The channel to the services process, if any.
+    pub services: Option<ServicesConfig>,
     /// The work-item service, if any.
     pub work_items: Option<WorkItems>,
     /// The gateway's own directory for what must not wait on the database:
@@ -244,6 +287,7 @@ pub fn load(path: &Path) -> Result<Config, String> {
         login_hours: f.login_hours,
         client_dir: f.client_dir,
         service_feed: f.service_feed.map(feed).transpose()?,
+        services: f.services.map(services).transpose()?,
         work_items: f
             .work_items
             .map(|w| WorkItems::new(&w.url, &read_secret(&w.credential_file)?))
@@ -387,6 +431,49 @@ mod tests {
         ];
         for feed in cases {
             assert!(with_feed(p, feed.clone()).is_err(), "{feed}");
+        }
+    }
+
+    fn with_services(dir: &Path, services: serde_json::Value) -> Result<Config, String> {
+        config(dir, "127.0.0.1:8443", false, 0o600)?;
+        let p = dir.join("gateway.json");
+        let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        v["services"] = services;
+        load(&write(dir, "gateway.json", &v.to_string(), 0o600))
+    }
+
+    #[test]
+    fn a_services_block_loads() {
+        let d = tempfile::tempdir().unwrap();
+        let cred = write(d.path(), "services", "channel-secret\n", 0o600);
+        let block = serde_json::json!({"socket": "/run/c.sock", "credential_file": cred});
+        let c = with_services(d.path(), block.clone()).unwrap();
+        let s = c.services.expect("a channel");
+        assert_eq!(s.credential, "channel-secret");
+        assert_eq!(s.confirm, Duration::from_secs(2));
+        assert!(!format!("{s:?}").contains("channel-secret"));
+        let mut quick = block;
+        quick["confirm_ms"] = 250.into();
+        let s = with_services(d.path(), quick).unwrap().services.unwrap();
+        assert_eq!(s.confirm, Duration::from_millis(250));
+        let none = config(d.path(), "127.0.0.1:8443", false, 0o600).unwrap();
+        assert!(none.services.is_none());
+    }
+
+    #[test]
+    fn a_bad_services_block_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let cred = write(d.path(), "services", "channel-secret\n", 0o600);
+        let open = write(d.path(), "open", "channel-secret\n", 0o644);
+        for bad in [
+            serde_json::json!({"socket": "c.sock", "credential_file": cred}),
+            serde_json::json!({"socket": "/c.sock", "credential_file": open}),
+            serde_json::json!({"socket": "/c.sock"}),
+            serde_json::json!({"socket": "/c.sock", "credential_file": cred, "confirm_ms": 0}),
+            serde_json::json!({"socket": "/c.sock", "credential_file": cred, "confirm_ms": 10_001}),
+            serde_json::json!({"socket": "/c.sock", "credential_file": cred, "extra": 1}),
+        ] {
+            assert!(with_services(d.path(), bad.clone()).is_err(), "{bad}");
         }
     }
 

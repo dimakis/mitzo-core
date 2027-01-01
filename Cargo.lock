@@ -948,6 +948,7 @@ dependencies = [
  "mitzo-kernel",
  "mitzo-kerneld",
  "mitzo-relay-control",
+ "mitzo-services",
  "rustix",
  "rustls",
  "serde",

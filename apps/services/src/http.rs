@@ -1,16 +1,14 @@
 //! The process's own control surface: one loopback listener, plain HTTP.
 //!
 //! `GET /health` reports whether the process answers, whether its store
-//! answers, and each named service's state (running, its cursor, its last
-//! failure). `POST /services/<name>/start` and `/stop` start and stop one
-//! named service.
+//! answers, the state of the gateway's channel, and each named service's
+//! state (running, its cursor, its last failure). `POST
+//! /services/<name>/start` and `/stop` start and stop one named service.
 //!
 //! This is for the operator of this machine, not a phone or the network:
 //! `config.rs` refuses any listener that is not loopback. It carries no
-//! credential, answers no request that changes a session, and is not one
-//! of the application's two authenticated callers (the gateway's channel
-//! and the orchestrator's hand-over interface), which arrive with the
-//! slices that own them.
+//! credential and answers no request that changes a session. The gateway
+//! does not call here: it has its own channel (`channel.rs`).
 //!
 //! Loopback alone does not keep a web page out: a page the owner opens can
 //! send a request here from his own browser. So every request must name a
@@ -34,6 +32,7 @@ use serde::Serialize;
 
 use mitzo_client_events::Name;
 
+use crate::channel::{self, Channel};
 use crate::feed::Status;
 use crate::service::{Registry, ServiceError};
 use crate::store::Store;
@@ -44,6 +43,7 @@ use crate::store::Store;
 pub struct AppState {
     registry: Arc<Registry>,
     store: Store,
+    gateway: Channel,
 }
 
 impl std::fmt::Debug for AppState {
@@ -53,13 +53,17 @@ impl std::fmt::Debug for AppState {
 }
 
 /// The process's router.
-pub fn router(registry: Arc<Registry>, store: Store) -> Router {
+pub fn router(registry: Arc<Registry>, store: Store, gateway: Channel) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/services/{name}/start", post(start))
         .route("/services/{name}/stop", post(stop))
         .layer(from_fn(local_callers_only))
-        .with_state(AppState { registry, store })
+        .with_state(AppState {
+            registry,
+            store,
+            gateway,
+        })
 }
 
 /// Refuses a request that a web page may have made (see the module docs).
@@ -114,6 +118,7 @@ async fn health(State(state): State<AppState>) -> (StatusCode, Json<HealthReport
         Json(HealthReport {
             ok: store,
             store,
+            gateway: state.gateway.status().into(),
             services,
         }),
     )
@@ -170,8 +175,29 @@ pub struct HealthReport {
     pub ok: bool,
     /// Whether its store answers.
     pub store: bool,
+    /// The gateway's channel. While its exchange is not complete the session
+    /// inbox delivers nothing; that does not make the process unhealthy.
+    pub gateway: ChannelReport,
     /// Each named service's state.
     pub services: Vec<ServiceReport>,
+}
+
+/// The gateway's channel, for health.
+#[derive(Debug, Serialize)]
+pub struct ChannelReport {
+    pub connected: bool,
+    pub exchanged: bool,
+    pub last_error: Option<String>,
+}
+
+impl From<channel::Status> for ChannelReport {
+    fn from(s: channel::Status) -> Self {
+        ChannelReport {
+            connected: s.connected,
+            exchanged: s.exchanged,
+            last_error: s.last_error,
+        }
+    }
 }
 
 /// One named service, for health and for a start or stop answer.

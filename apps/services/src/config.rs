@@ -11,6 +11,10 @@
 //!   "provider": {
 //!     "kernel_socket": "/path/to/kerneld/kernel.sock",
 //!     "credential_file": "/path/provider-credential"
+//!   },
+//!   "gateway": {
+//!     "socket": "/path/to/services/channel.sock",
+//!     "credential_file": "/path/gateway-credential"
 //!   }
 //! }
 //! ```
@@ -36,6 +40,12 @@
 //!   provider:mitzo` made; `kerneld.json` must name `mitzo` in `providers`.
 //!   It is the named service `mitzo`, so no entry of `services` may have that
 //!   name.
+//! - `gateway`, which may be left out, is the gateway's channel
+//!   (`src/channel.rs`). This process listens on `socket`, whose directory
+//!   must be its owner's alone, and accepts the one caller that shows the
+//!   credential in `credential_file`: `gateway.json`'s `services` names the
+//!   same socket and the same credential. Without it the session inbox
+//!   delivers nothing.
 //! - Each `credential_file` of a service holds the credential the gateway's
 //!   `service_feed` configuration names for that service. Every one must be a
 //!   regular file of at most 4 KiB whose mode gives nobody but its owner any
@@ -74,6 +84,24 @@ pub struct Config {
     pub services: BTreeMap<Name, String>,
     /// The tool provider, if this process runs it.
     pub provider: Option<Provider>,
+    /// The gateway's channel, if this process serves it.
+    pub gateway: Option<Gateway>,
+}
+
+/// Where the gateway connects, and how it shows who it is.
+pub struct Gateway {
+    /// The channel's socket.
+    pub socket: PathBuf,
+    /// The gateway's credential there.
+    pub credential: String,
+}
+
+impl std::fmt::Debug for Gateway {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Gateway")
+            .field("socket", &self.socket)
+            .finish_non_exhaustive()
+    }
 }
 
 /// How the tool provider reaches the kernel.
@@ -101,6 +129,15 @@ struct FileConfig {
     services: Vec<FileService>,
     #[serde(default)]
     provider: Option<FileProvider>,
+    #[serde(default)]
+    gateway: Option<FileGateway>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileGateway {
+    socket: PathBuf,
+    credential_file: PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
@@ -125,6 +162,7 @@ impl std::fmt::Debug for Config {
             .field("feed_socket", &self.feed_socket)
             .field("services", &self.services.keys().collect::<Vec<_>>())
             .field("provider", &self.provider)
+            .field("gateway", &self.gateway)
             .finish()
     }
 }
@@ -174,12 +212,23 @@ fn check(f: &FileConfig) -> Result<Config, String> {
             })
         }
     };
+    let gateway = match &f.gateway {
+        None => None,
+        Some(g) if !g.socket.is_absolute() => {
+            return Err("gateway: socket must be an absolute path".into());
+        }
+        Some(g) => Some(Gateway {
+            socket: g.socket.clone(),
+            credential: read_secret(&g.credential_file)?,
+        }),
+    };
     Ok(Config {
         listen: f.listen,
         database: store::local_database(&f.database)?,
         feed_socket: f.feed_socket.clone(),
         services,
         provider,
+        gateway,
     })
 }
 

@@ -20,6 +20,10 @@ struct Creator {
 
 impl Creator {
     async fn new(store: &Store, name: &str) -> Self {
+        // Those the rules hand over to.
+        let sessions: Vec<_> = (0..10).chain([u64::MAX]).map(channel::open).collect();
+        let known = store.set_sessions(&sessions, Cursor::Start).await;
+        known.expect("the store answers");
         let c = Creator {
             store: store.clone(),
             name: Name::new(name).expect("a name"),
@@ -50,7 +54,10 @@ impl Creator {
     }
 
     async fn hands_over(&self, given: &HandOver) -> Result<Row, Refusal> {
-        let answer = self.store.hand_over(&self.name, given).await;
+        let answer = self
+            .store
+            .hand_over(&Channel::new(), &self.name, given)
+            .await;
         answer.expect("the store answers")
     }
 

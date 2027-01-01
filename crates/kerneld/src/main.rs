@@ -167,6 +167,9 @@ fn kernel_config(
         },
         // Admitted with the launcher, in `serve` (step I4).
         manifests: Default::default(),
+        // Section 4.7: off. This file has no key for it, and the installed
+        // manifest names no network profile.
+        network: None,
         // R6: the start refreshes the kernel's view of every enrolled label.
         accounts,
         services,
@@ -550,6 +553,18 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// Nothing in this file may turn the network on (section 4.7).
+    #[test]
+    fn a_network_in_the_file_stops_the_start_and_the_kernel_is_given_none() {
+        for value in ["true", "null", "{}"] {
+            let json = format!(r#"{{"owner":"o","capacity":1,"network":{value}}}"#);
+            assert!(serde_json::from_str::<FileConfig>(&json).is_err(), "{json}");
+        }
+        let f = file(r#"{"owner":"o","capacity":1}"#);
+        let c = kernel_config(&f, BTreeSet::new(), BTreeMap::new(), BTreeSet::new());
+        assert_eq!(c.network, None);
     }
 
     #[test]
