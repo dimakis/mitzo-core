@@ -781,6 +781,8 @@ fn upstream(base_url: &str, ca_pem: Option<&Path>) -> Result<Upstream, String> {
 }
 
 /// The upstream of each account that has an address of its own, by label.
+/// Two labels that differ only in case are refused: they may be one stored
+/// account (see `upstream_of`), which would then have two addresses.
 pub fn account_upstreams(
     accounts: &BTreeMap<String, AccountAddress>,
 ) -> Result<BTreeMap<String, Upstream>, String> {
@@ -788,11 +790,20 @@ pub fn account_upstreams(
     for (label, at) in accounts {
         let made = check_label(label)
             .map_err(|e| e.to_string())
+            .and_then(|()| match same_but_for_case(&own, label) {
+                None => Ok(()),
+                Some(other) => Err(format!("{other:?} differs from it only in case")),
+            })
             .and_then(|()| upstream(&at.base_url, at.ca_pem.as_deref()))
             .map_err(|e| format!("launcher.accounts {label:?}: {e}"))?;
         own.insert(label.clone(), made);
     }
     Ok(own)
+}
+
+/// The label in `own` that is `label` in any case.
+fn same_but_for_case<'a>(own: &'a BTreeMap<String, Upstream>, label: &str) -> Option<&'a String> {
+    own.keys().find(|l| l.eq_ignore_ascii_case(label))
 }
 
 /// Where the credential in `block` goes: its account's own address in `own`,
@@ -812,7 +823,7 @@ fn upstream_of<'a>(
     if let Some(at) = own.get(label) {
         return Ok(at);
     }
-    match own.keys().find(|l| l.eq_ignore_ascii_case(label)) {
+    match same_but_for_case(own, label) {
         None => Ok(default),
         Some(other) => Err(format!(
             "account {label:?} has no address, and launcher.accounts has one for {other:?}"
@@ -1653,6 +1664,19 @@ mod tests {
             let start = prepare(&section, data.path(), &none, PROVIDER_DEADLINE_MS);
             assert_eq!(start.unwrap_err(), got);
         }
+    }
+
+    /// Two spellings of one label may be one stored credential, which has to
+    /// have one address.
+    #[test]
+    fn two_labels_that_differ_only_in_case_are_refused() {
+        let accounts = BTreeMap::from([
+            ("Work".to_owned(), address("https://gateway.example")),
+            ("work".to_owned(), address("https://other.example")),
+        ]);
+        let why = account_upstreams(&accounts).err().unwrap_or_default();
+        let expected = "launcher.accounts \"work\": \"Work\" differs from it only in case";
+        assert_eq!(why, expected);
     }
 
     const VALUE: &str = "sk-ant-api03-kerneld-session-test-value";
