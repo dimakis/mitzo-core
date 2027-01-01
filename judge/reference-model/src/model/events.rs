@@ -1127,6 +1127,7 @@ const LISTS: &[(&str, &str, &[&str])] = &[
             "limit_reached",
         ],
     ),
+    ("relay.credential_issued", "profile", &["model", "github"]),
     ("session.opening", "mode", MODES),
     ("session.mode_changed", "mode", MODES),
     ("session.opening", "start", STARTS),

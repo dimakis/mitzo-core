@@ -1,0 +1,30 @@
+format = 1
+id = "key-late-add-is-seen"
+row = "ENROL-key"
+title = "An add that arrives again after the account was removed adds it, and the account shows when that was"
+
+[[step]]
+action = "account.add_key"
+input = { makes = "k1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "account.remove_key"
+input = { credential = "k1" }
+expect = { reply = "removed" }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 60000 }
+expect = {}
+
+[[step]]
+action = "account.add_key"
+input = { makes = "k1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=anthropic-api-key state=usable credential=k1 at=60000 by=client",
+], refreshed = true }

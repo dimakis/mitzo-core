@@ -711,6 +711,8 @@ impl Mapper {
                 profile: credential_profile(*profile),
                 expiry: *expiry,
                 reenrolment: *reenrolment,
+                // The record does not hold it yet (revision 26).
+                credential: None,
             }),
             // Section 3.10: the first record of a new generation.
             R::StoreRotated {

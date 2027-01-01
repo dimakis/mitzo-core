@@ -1,0 +1,35 @@
+format = 1
+id = "key-late-removal-after-removal-and-add"
+row = "ENROL-change"
+title = "After a removal and a new add under the same label, the removal sent again is stale"
+
+[[step]]
+action = "account.add_key"
+input = { makes = "k1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "account.remove_key"
+input = { credential = "k1" }
+expect = { reply = "removed" }
+
+[[step]]
+action = "account.remove_key"
+input = { credential = "k1" }
+expect = { reply = "account_missing" }
+
+[[step]]
+action = "account.add_key"
+input = { makes = "k2" }
+expect = { reply = "added" }
+
+[[step]]
+action = "account.remove_key"
+input = { credential = "k1" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=anthropic-api-key state=usable credential=k2 at=0 by=client",
+], refreshed = true }

@@ -1384,7 +1384,7 @@ above.
 
 | Need | Answer |
 |---|---|
-| A list of accounts | A read of the custodian's records: label, kind, the kind's family for display (Anthropic or OpenAI), state, expiry if any, and whether it renews itself (never, in version 1). Never the secret. State is one of `usable`, `expired`, `refused`, `not_enrolled`, with a reason from a closed list: `credential_expired`, `credential_refused`, `permission_refused`, `limit_reached`. `refused` and `limit_reached` are the last thing a relay reported for that credential, and are cleared by a new enrolment or a later success. |
+| A list of accounts | A read of the custodian's records: label, kind, the kind's family for display (Anthropic or OpenAI), state, expiry if any, and whether it renews itself (never, in version 1); from revision 24, when and by which way (at the Mac or from a client) it was added; and from revision 26 the credential's ID, which a replacement or a removal names (section 5.8; not built). Never the secret. State is one of `usable`, `expired`, `refused`, `not_enrolled`, with a reason from a closed list: `credential_expired`, `credential_refused`, `permission_refused`, `limit_reached`. `refused` and `limit_reached` are the last thing a relay reported for that credential, and are cleared by a new enrolment, a replacement or a later success. |
 | The kinds to show | The four of section 5.3. A Claude credential through a cloud provider is a fifth kind, `google-oauth`, and is not offered in version 1 (section 5.4). |
 | Which choices are valid, before an open | A read of the admitted manifests: for each, its harness kind, its capabilities, and the credential kinds it may be opened with, each with its model list. Joined with the account list, that is every valid choice of harness, account and model. The application hard-codes none of it. The model list is the manifest's, not a live call to a provider. |
 | What an open names | The session's configuration at open names the **harness kind**, the **account** by its label, and the **model**. The harness kind selects the admitted manifest. All three are recorded in `session.opening`. A choice that is not valid is refused before anything is launched, with a typed reason. |
@@ -1395,7 +1395,7 @@ above.
 | Continuing on another account | A restart of a session's instance may name another account of a kind its manifest allows. The new instance gets a new relay, and `session.opening` records the account. **Afresh, always.** With native resume, only if the manifest claims it: saved state may hold content that only the first account's provider will accept back [NV], so it is the capability `resume_across_accounts` of section 3.3, off until a suite shows it. So an application can offer "continue on another account" in the same chat, as a fresh instance. |
 | The same accounts for pipelines | Yes: one custodian, one list (section 5.5). |
 
-### 5.8 Adding an API key from the application
+### 5.8 Adding, replacing and removing an API key from the application
 
 **Decided by the owner:** an API key can be added, replaced and removed
 from any device the owner is signed in on, the phone included (section 9,
@@ -1405,9 +1405,12 @@ item 7), in two steps:
    2026-12-30: `account.add_key`, section 4.3, rule `ENROL-key`. That text
    is the contract. This section says what it asks of the application and
    the gateway.
-2. **Replacing and removing** follow in a revision of their own, whose text
-   the owner accepts separately. Until then both are done at the Mac, and
-   the application does not offer them.
+2. **Replacing and removing** are in revision 26, accepted on 2026-12-31:
+   `account.replace_key` and `account.remove_key`, section 4.3, rules
+   `ENROL-change`, `ENROL-in-use` and `ENROL-notice`. None of it is built.
+   Until it is, both are done at the Mac, and the application does not
+   offer them. "Replacing and removing", at the end of this section, says
+   what they ask of the application.
 
 Of the first step, the daemon's and the custodian's side is built (pull
 request 224): `mitzo-kerneld` serves `account.add_key` on its client
@@ -1419,6 +1422,7 @@ application's accounts page are built too [src]. The local
 An earlier version of this section, written before the contract, proposed
 a method that could also replace a key, a method that removed one, and a
 lookup of a lost answer by request ID. Revision 24 has none of the three.
+Revision 26 has the first two in a shape of its own, and no lookup.
 
 The rule: a key is **write-only**. It goes from the field it is typed in
 straight to the custodian, and the application, the gateway and the
@@ -1431,7 +1435,7 @@ kernel never store it, log it, journal it or show it back.
 | The gateway | It passes the request to the kernel on a route of its own, whose body is never logged, stored, buffered to disk by a proxy or put in an error. It does not retry. |
 | The kernel | Its log never receives the value. The value passes through the kernel's process, from the connection to the custodian's code and through nothing else. The kernel refreshes its view of the accounts before it answers. |
 | The custodian | The only place the value is stored, once. It checks the label, the kind and the form, and refuses a value whose known prefix contradicts the declared kind. A refusal names the reason and never quotes the value. |
-| Reading back | No read returns the value or any part of it, the last characters included. The accounts read shows the label, kind, state and expiry, and when and by which way (at the Mac or from a client) the account was added. A lost key is not recovered: a new one is made at the provider and added under a new name, or put under the old name at the Mac. |
+| Reading back | No read returns the value or any part of it, the last characters included. The accounts read shows the label, kind, state and expiry, and when and by which way (at the Mac or from a client) the account was added. A lost key is not recovered: a new one is made at the provider and added under a new name, or put under the old name (replacing, below). |
 
 **What is sent and what comes back.** The label, the kind
 (`anthropic-api-key` or `openai-api-key`), optionally the models, and the
@@ -1486,9 +1490,29 @@ value for the length of the request, so a gateway that has been taken over
 could read a key as it is added. Encrypting it on the device to a key only
 the custodian holds would keep it out of any log made by mistake. It would
 not stop such a gateway, because the gateway also serves the application's
-code. It is not part of revision 24. A backup of the Mac copies the
+code. It is not part of the contract. A backup of the Mac copies the
 custodian's store, as it does for an account enrolled there. Removing an
 account never cancels its key at the provider; the owner does that there.
+
+**Replacing and removing** (revision 26; not built). Everything above about
+the value and about who may act holds for these two calls too. The contract
+is kernel 4.3. What it leaves to the application and the gateway:
+
+| Where | What the application does |
+|---|---|
+| Naming the key | Each call names the credential by the ID that the accounts read gave, so it acts on the key the owner was shown. `stale` means that another change came first: the application reads the accounts again and shows what is there now. It never sends the call again by itself with a newer ID. |
+| Before a replacement | A confirm button. The field says that a replacement is for a new key of the same provider account, and that to use another account the owner adds it under a new name. |
+| Before a removal | It says which chats use the account, asks the owner to confirm, and says that the key still works at the provider, with a link to the provider's page. |
+| After a change | It lists the running chats that still hold the earlier key, with a button to restart or stop each. No chat is stopped by the change itself. |
+| In a chat | Where the credential of a launch differs from that of the launch before it, a line: "This chat now uses a changed key". |
+| The notice | Every other signed-in device is told which account, whether its key was added, replaced or removed, when, and from which device, by push where that is on. It cannot be switched off. A try that ended `store_unknown` is told too, and so is a device that another one signed out. |
+| The way back | The notice opens the replace screen with the account's name filled in. Only the application's own notice does that; for any other link, and for an agent's text, rule 5 above stands. There is no undo: the owner enters a key again. |
+| A lost answer | The accounts read settles it: the same ID, nothing changed; another ID, replaced; no account, removed. |
+
+A confirm button does not stop someone who holds an unlocked, signed-in
+device. The owner accepted that, with the notice as the sign of it (kernel
+note, decision V26). A device unlock before a change can be added when the
+native application has one.
 
 ## 6. Admission for each harness
 
@@ -1661,6 +1685,7 @@ listed; live runs are L1 and L2 only. The State column is as of
 | K3 | The `chatgpt-oauth` kind, by the route section 5.3 settles on | At the stub: the bearer and the account-ID header from metadata, nothing from the agent; expiry enforced; then L2 only after the owner approves it | R2, K1 | Relay builder; the owner for L2 |
 | K4 | The enrolment run for a personal account (section 5.7): the vendor's sign-in driven by the custodian, reported as steps | With a scripted stand-in for the vendor's sign-in: the four steps are reported in order; a failed or abandoned sign-in stores nothing; the stored record has the declared kind and expiry; the secret is in no event | K2; for `chatgpt-oauth`, K3 | The backend's builder; the application's designer |
 | K5 | Adding an API key from the application (section 5.8): `account.add_key` on the client wire, the gateway's own route, and the custodian's side. The contract is accepted (kernel note, revision 24), and the client schema with its types in the client transport has landed (pull request 221). The daemon's and the custodian's side is built (pull request 224). The gateway's route and the application's screen are built: a new account only. | The marked-value test of section 5.8: found in the custodian's store and nowhere else, whether the request was answered, refused or lost its answer; a label in use is refused and its key stays; a caller without the owner's role, and a request that names a provider address, are refused | K2 | The backend's builder; the application's designer |
+| K6 | Replacing and removing an API key from the application (section 5.8): `account.replace_key` and `account.remove_key`, an ID for each credential, one lock for every change, the Mac's own commands included, the notice, and the line in the chat. The contract is accepted (kernel note, revision 26). Not built | Through the real daemon with a stub harness and a stub provider: a key replaced, and one removed, while a chat runs, then its next launch; a delayed or repeated change is `stale`, also after a removal and a new add; of two devices at once one is `stale`; a crash before and after the write; a marked value found nowhere but in the custodian's store | K5 | The backend's builder; the application's designer |
 
 Order. S1, S2, S3, S6, R1, R2, C1 and C3 are merged, and S4 and S5 are
 done or superseded. C2, the first decision point, is passed: Codex needs
@@ -1686,9 +1711,10 @@ and revision 21 (merged as pull request 126) has been accepted since.**
 The second table is kept as the record of what this design asked for.
 Revision 21 absorbed none of the four asks still open, so all four are
 asked of the next revision, with a fifth that revision 21's approval
-expiry raises and a sixth from the owner's answer on API keys. **Revision
-24 has taken the sixth**, for adding a key. The other five were not checked
-against revisions 22 to 24. Line numbers are those of `docs/kernel.md` at revision 21.
+expiry raises and a sixth from the owner's answer on API keys. **The sixth
+has been taken**: by revision 24 for adding a key, and by revision 26 for
+replacing and removing one. The other five were not checked
+against revisions 22 to 26. Line numbers are those of `docs/kernel.md` at revision 21.
 
 | Section of the note | Asked of the next revision | State at revision 21 |
 |---|---|---|
@@ -1697,7 +1723,7 @@ against revisions 22 to 24. Line numbers are those of `docs/kernel.md` at revisi
 | 4.6, environment | The note says a launch never tells the harness which account kind is behind the relay. With the login mode of section 3.3, one route for one kind lets the harness learn that a provider's login is in use. The note needs the same narrowing that section 5.5 states. | No rule. Lines 3442 and 3443 are unchanged; the narrowing is named only as an open item in section 9 (lines 4398 to 4406). |
 | 3.5, steering | For a harness that answers every steer, a written steer with no report at its turn's end is pending its answer until the steer deadline, and no turn is admitted meanwhile; the captures show that is the order Codex produces (this design's section 3.3, "pending its answer"; section 4.5). | Still open: section 13.12 (lines 4684 to 4700) and 14.8 (line 4829). |
 | 3.8 and 4.6, approval expiry | How a second manifest's per-tool expiry keys are introduced. `kerneld` refuses at start a key that no admitted manifest has (`kernel.rs`, lines 305 to 310), so a Codex tool's key cannot be configured before the Codex manifest is admitted, and the note does not say what applies meanwhile (section 3.6). | New with revision 21 |
-| 4.3, the enrolment interface; 13.1, D9 | D9 records that API keys are enrolled at the Mac and not typed into the application on a phone. The owner has since decided otherwise (section 9, item 7). The note needs that part of D9 replaced; the interface's calls for adding and removing an account; and the rule that a key's value is never in a command, receipt, event or journal record (section 5.8). The rest of D9, that Vertex is deferred and that an expired personal account is signed in again, stands. | Conflicted. **Taken by revision 24** for adding (`ENROL-key`; decisions V22 and V23). Replacing and removing are decided and follow in a revision of their own |
+| 4.3, the enrolment interface; 13.1, D9 | D9 records that API keys are enrolled at the Mac and not typed into the application on a phone. The owner has since decided otherwise (section 9, item 7). The note needs that part of D9 replaced; the interface's calls for adding and removing an account; and the rule that a key's value is never in a command, receipt, event or journal record (section 5.8). The rest of D9, that Vertex is deferred and that an expired personal account is signed in again, stands. | Conflicted. **Taken by revision 24** for adding (`ENROL-key`; decisions V22 and V23) and **by revision 26** for replacing and removing (`ENROL-change`; decision V26) |
 
 What revision 20 took:
 
@@ -1760,7 +1786,8 @@ The recommendations in items 7 and 10 were not taken; the others were. Item
    phone application included.** Personal accounts can be signed in from
    the phone as well. On 2026-12-30 the owner accepted how a key is added
    (kernel note, revision 24), and decided that replacing and removing one
-   will also work from any device, by a later revision (section 5.8).
+   will also work from any device. On 2026-12-31 the owner accepted how
+   (revision 26; section 5.8).
 8. **Where the admission suites sit** (section 6). Decided (kernel-v1
    r20, D11): protect their directory now, which is done by code-owner
    review (pull request 52), and then have the gate run them at the
