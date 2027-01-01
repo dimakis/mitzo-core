@@ -248,7 +248,7 @@ fn each_account_goes_to_its_own_address_and_never_to_the_others() {
     const PERSONAL: &str = "sk-ant-api03-mitzo-model-path-test-personal-key";
     const WORK: &str = "mitzo-model-path-test-gateway-key";
     let r = rig();
-    let gateway = StubUpstream::start(Arc::new(|_| StubResponse::json(200, "{}".into()))).unwrap();
+    let gateway = StubUpstream::start(Arc::new(|_| StubResponse::json(200, "{}"))).unwrap();
     let ca = r.data.join("gateway-ca.pem");
     std::fs::write(&ca, gateway.ca_pem()).unwrap();
     let own = AccountAddress {
