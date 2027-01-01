@@ -526,7 +526,7 @@ expect. Send the seat the outputs listed at the end.
 4. **The macOS smoke** (#96): `scripts/smoke.sh` from the same Terminal.
    Expect a real contained session opened, a daemon restart survived, the
    session closed and no process left.
-5. **The daily install** (`docs/install.md` steps 1 to 7), where `S` is
+5. **The daily install** (`docs/install.md` steps 1 to 8, without 7), where `S` is
    now `scripts/app-install/app-install.sh`: `S install`, `S postgres`,
    `S kerneld`, `S tls`, `S gateway`, `S plists`, `S start`, then
    `S status`. Expect the gateway to answer at
