@@ -241,6 +241,8 @@ fn account(v: kread::AccountView) -> AccountView {
             kports::AddedBy::Mac => AddedBy::Mac,
             kports::AddedBy::Client => AddedBy::Client,
         }),
+        // The custodian gives none yet (revision 26).
+        credential: None,
     }
 }
 
