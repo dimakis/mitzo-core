@@ -47,6 +47,14 @@ pub fn report(config: &Config) -> Result<String, String> {
                 "web: the owner's setting can be read".into()
             }
         });
+        // Without a key file `web_search` is not offered.
+        if web.search.any() {
+            let searches = web::check_search(web.setting.as_deref(), &web.search);
+            lines.push(format!(
+                "search: {}",
+                searches.map_err(|e| format!("search: {e}"))?
+            ));
+        }
     }
     Ok(lines.join("\n"))
 }
