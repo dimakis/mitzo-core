@@ -76,11 +76,24 @@
 //! executes the gate, so the profile itself must let the session read and
 //! execute it. The gate holds no secret.
 //!
+//! Paths inside a write root that the session may read and never change
+//! ([`AgentProfile::write_denied`]) are denied right after the write roots,
+//! because a later rule wins. Each is denied with everything below it, whether
+//! or not it exists, so it cannot be written, made, renamed, replaced, linked
+//! or removed. Every directory from it up to its write root is denied by name
+//! only: files can still be made inside one, and it cannot be renamed, which
+//! would take the path away, to be changed elsewhere and moved back. Seatbelt
+//! ignores letter case as the default macOS file system does. It does let a
+//! path be renamed to itself in another case; the denials hold for the new
+//! spelling too. `tests/protected_paths.rs` shows each of these on a real file
+//! system. A profile without such paths has no such rule.
+//!
 //! [`render`](AgentProfile::render) only checks paths lexically, so its inputs
 //! must already be canonical (resolved, absolute): Seatbelt matches resolved
 //! paths. [`MarkerStore`](crate::markers::MarkerStore) returns canonical marker
 //! paths.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -206,6 +219,10 @@ pub struct AgentProfile {
     pub read_files: Vec<PathBuf>,
     /// Directories the session may write. Each must also be within a read root.
     pub write_roots: Vec<PathBuf>,
+    /// Paths strictly inside a write root (or `session_tmp`) that the session
+    /// may not write, with everything below them. They need not exist. See
+    /// the module documentation.
+    pub write_denied: Vec<PathBuf>,
     /// The session's private temporary directory: read and written, and named by
     /// `TMPDIR` and `CLAUDE_CODE_TMPDIR`.
     pub session_tmp: PathBuf,
@@ -239,6 +256,8 @@ pub enum Role {
     ReadFile,
     /// A write root.
     WriteRoot,
+    /// A path inside a write root that may not be written.
+    WriteDenied,
     /// The session's temporary directory.
     SessionTmp,
     /// A protected path.
@@ -271,6 +290,9 @@ pub enum ProfileError {
     SharedTmp(Role, PathBuf),
     /// A write root is not inside any read root.
     WriteNotReadable(PathBuf),
+    /// A path to keep from being written is not strictly inside a write root,
+    /// so the caller is mistaken about the session's directories.
+    DenialOutsideWriteRoots(PathBuf),
     /// A marker, protected path or the gate would be readable or writable by the
     /// session through the given root.
     Exposed {
@@ -301,6 +323,11 @@ impl fmt::Display for ProfileError {
             Self::WriteNotReadable(p) => {
                 write!(f, "write root {} is not inside a read root", p.display())
             }
+            Self::DenialOutsideWriteRoots(p) => write!(
+                f,
+                "{} is to be kept from writing but is not inside a write root",
+                p.display()
+            ),
             Self::Exposed {
                 role,
                 path,
@@ -426,6 +453,7 @@ impl AgentProfile {
         let read_roots = list(Role::ReadRoot, &self.read_roots)?;
         let read_files = list(Role::ReadFile, &self.read_files)?;
         let write_roots = list(Role::WriteRoot, &self.write_roots)?;
+        let write_denied = list(Role::WriteDenied, &self.write_denied)?;
         let setid = list(Role::SetidDenied, &self.setid_denied)?;
         list(Role::Protected, &self.protected)?;
         let tmp = text(Role::SessionTmp, &self.session_tmp)?;
@@ -464,6 +492,17 @@ impl AgentProfile {
             if !self.read_roots.iter().any(|r| within(w, r)) {
                 return Err(ProfileError::WriteNotReadable(w.clone()));
             }
+        }
+        // The directories from each denied path up to its outermost write
+        // root, which may not be renamed.
+        let mut denied_parents: BTreeSet<&Path> = BTreeSet::new();
+        for d in &self.write_denied {
+            let in_a_root = |p: &&Path| writable.iter().any(|(_, w)| within(p, w));
+            let mut parents = d.ancestors().skip(1).take_while(in_a_root).peekable();
+            if parents.peek().is_none() {
+                return Err(ProfileError::DenialOutsideWriteRoots(d.clone()));
+            }
+            denied_parents.extend(parents);
         }
         // Markers, kernel records and the gate stay out of every root a session
         // can write; markers and kernel records also out of every root it can
@@ -568,6 +607,14 @@ impl AgentProfile {
         writes.extend(write_roots.iter().map(|w| sub(w)));
         writes.push(sub(&tmp));
         p.push(format!("(allow file-write* {})", writes.join(" ")));
+        if !write_denied.is_empty() {
+            let mut d = Vec::new();
+            for parent in denied_parents {
+                d.push(lit(&text(Role::WriteDenied, parent)?));
+            }
+            d.extend(write_denied.iter().map(|w| sub(w)));
+            p.push(format!("(deny file-write* {})", d.join(" ")));
+        }
 
         if let Some(port) = self.relay_port {
             p.push(format!(
@@ -648,6 +695,7 @@ mod tests {
             read_roots: vec!["/work/s1".into()],
             read_files: vec![],
             write_roots: vec!["/work/s1/repo".into()],
+            write_denied: vec![],
             session_tmp: "/work/tmp-s1".into(),
             relay_port: Some(40123),
             protected: vec!["/kernel/records".into()],
@@ -733,6 +781,63 @@ mod tests {
                 ("GIT_ATTR_NOSYSTEM".into(), "1".into())
             ]
         );
+    }
+
+    #[test]
+    fn paths_kept_from_writing_are_denied_after_the_write_roots() {
+        // Without any, there is no such rule.
+        assert!(
+            !lines(&base())
+                .iter()
+                .any(|x| x.contains("(deny file-write"))
+        );
+
+        let mut p = base();
+        p.read_roots.push("/work/h".into());
+        // Two write roots, one inside the other.
+        p.write_roots.push("/work/h".into());
+        p.write_roots.push("/work/h/a".into());
+        p.write_denied = vec![
+            "/work/h/a/.codex/config.toml".into(),
+            "/work/h/a/.codex/rules".into(),
+            "/work/tmp-s1/x".into(),
+        ];
+        let l = lines(&p);
+        let allow = pos(&l, "(allow file-write* ");
+        assert_eq!(
+            l[allow + 1],
+            "(deny file-write* (literal \"/work/h\") (literal \"/work/h/a\") \
+             (literal \"/work/h/a/.codex\") (literal \"/work/tmp-s1\") \
+             (subpath \"/work/h/a/.codex/config.toml\") \
+             (subpath \"/work/h/a/.codex/rules\") (subpath \"/work/tmp-s1/x\"))"
+        );
+        let writes = l.iter().filter(|x| x.contains("file-write"));
+        assert_eq!(writes.count(), 2, "nothing allows writing again");
+    }
+
+    #[test]
+    fn a_path_kept_from_writing_must_be_inside_a_write_root() {
+        // Outside, beside, above, and the root itself.
+        for bad in [
+            "/elsewhere/x",
+            "/work/s1/repo2",
+            "/work/s1",
+            "/work/s1/repo",
+        ] {
+            let mut p = base();
+            p.write_denied = vec!["/work/s1/repo/ok".into(), bad.into()];
+            assert_eq!(
+                render(&p),
+                Err(ProfileError::DenialOutsideWriteRoots(bad.into())),
+                "{bad}"
+            );
+        }
+        let mut p = base();
+        p.write_denied = vec!["/work/s1/repo/../x".into()];
+        assert!(matches!(
+            render(&p),
+            Err(ProfileError::NotNormal(Role::WriteDenied, _))
+        ));
     }
 
     #[test]
