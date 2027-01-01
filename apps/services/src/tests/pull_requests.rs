@@ -946,7 +946,7 @@ async fn exchanged(request: Request, reply: Vec<u8>) -> (String, Result<Answer, 
     let (ours, mut theirs) = tokio::io::duplex(1 << 16);
     // What a request ends with: a query has a body.
     let end: &[u8] = match &request {
-        Request::Get { .. } => b"\r\n\r\n",
+        Request::Get { .. } | Request::Diff { .. } => b"\r\n\r\n",
         Request::Query(_) => b"}}\"}",
     };
     let server = tokio::spawn(async move {
