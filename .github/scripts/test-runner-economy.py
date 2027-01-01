@@ -51,10 +51,10 @@ def mutated(edit) -> list[str]:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         shutil.copytree(REPO / ".github", root / ".github")
-        for manifest in [*REPO.glob("apps/*/Cargo.toml"), *REPO.glob("crates/*/Cargo.toml")]:
-            copy = root / manifest.relative_to(REPO)
-            copy.parent.mkdir(parents=True)
-            shutil.copy(manifest, copy)
+        for manifest in ["Cargo.toml", *REPO.glob("apps/*/Cargo.toml"), *REPO.glob("crates/*/Cargo.toml")]:
+            copy = root / (REPO / manifest).relative_to(REPO)
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(REPO / manifest, copy)
         edit(root / ".github")
         return economy.check(root)
 
@@ -173,6 +173,46 @@ for crate in ("apps/services", "crates/client-events", "crates/client-transport"
     MUTATIONS[f"a change to {crate} skips the services' macOS tests"] = edit_yaml("services-macos.yml", without)
 for label, edit in MUTATIONS.items():
     report(bool(mutated(edit)), f"refused: {label}")
+
+
+# A crate that the services process comes to be built from, in each way a
+# manifest can say so, is missed in the filter. Nothing it is built from today
+# depends on this one.
+NEW = "crates/journal"
+
+
+def depends(*edits: tuple[str, str, str]):
+    """Adds `line` under `table` in the manifest in `directory`, for each edit."""
+
+    def edit(github: Path) -> None:
+        for directory, table, line in edits:
+            path = github.parent / directory / "Cargo.toml"
+            before, header, after = path.read_text().partition(f"[{table}]\n")
+            path.write_text(f"{before}[{table}]\n{line}\n{after}")
+
+    return edit
+
+
+DEPENDENCIES = {
+    "a new dependency": depends(("apps/services", "dependencies", f'new = {{ path = "../../{NEW}" }}')),
+    "a new build dependency": depends(
+        ("apps/services", "build-dependencies", f'new = {{ path = "../../{NEW}" }}')
+    ),
+    "a new dependency on macOS only": depends(
+        ("apps/services", "target.'cfg(target_os = \"macos\")'.dependencies", f'new = {{ path = "../../{NEW}" }}')
+    ),
+    "a new dependency of a dependency": depends(
+        ("crates/client-transport", "dependencies", f'new = {{ path = "../../{NEW}" }}')
+    ),
+    "a new dependency inherited from the workspace": depends(
+        (".", "workspace.dependencies", f'new = {{ path = "{NEW}" }}'),
+        ("apps/services", "dependencies", "new = { workspace = true }"),
+    ),
+}
+for label, edit in DEPENDENCIES.items():
+    found = mutated(edit)
+    missed = f"services-macos.yml: the paths filter must name {NEW}/**"
+    report(missed in found, f"refused: {label} that the services' macOS tests miss", "\n".join(found))
 
 
 def orphan_requirement(github: Path) -> None:

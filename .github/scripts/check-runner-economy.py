@@ -228,8 +228,13 @@ def check_filtered(name: str, doc: dict) -> list[str]:
     return problems
 
 
+def manifest_of(directory: Path) -> dict:
+    return tomllib.loads((directory / "Cargo.toml").read_text(encoding="utf-8"))
+
+
 def built_from(root: Path, crate: str) -> set[str]:
     """`crate` and the workspace's crates it is built from, as directories."""
+    shared = manifest_of(root).get("workspace", {}).get("dependencies", {})
     found: set[str] = set()
     left = [crate]
     while left:
@@ -237,12 +242,16 @@ def built_from(root: Path, crate: str) -> set[str]:
         if at in found:
             continue
         found.add(at)
-        manifest = tomllib.loads((root / at / "Cargo.toml").read_text(encoding="utf-8"))
+        manifest = manifest_of(root / at)
         for part in [manifest, *manifest.get("target", {}).values()]:
             for kind in ("dependencies", "build-dependencies"):
-                for dependency in part.get(kind, {}).values():
+                for name, dependency in part.get(kind, {}).items():
+                    base = at
+                    if isinstance(dependency, dict) and dependency.get("workspace"):
+                        # Its path is in the root manifest, and relative to that.
+                        base, dependency = ".", shared[name]
                     if isinstance(dependency, dict) and "path" in dependency:
-                        left.append(os.path.normpath(f"{at}/{dependency['path']}"))
+                        left.append(os.path.normpath(f"{base}/{dependency['path']}"))
     return found
 
 
