@@ -1,9 +1,11 @@
 // An operation waiting for the owner, as today's PermissionBanner shows it:
-// a sheet over the composer. The kernel keeps the approval, so the card has
+// a sheet over the composer and a phone's tab bar, outside the chat's own
+// layer, which is under that bar. The kernel keeps the approval, so the card has
 // no timer of its own: it shows when the kernel will deny it, and goes away on
 // the event that answers it, from this device or another (docs/app.md 4.3).
 
 import { useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
 import { useChat, actionKey, modeChanging } from '../../data/chat/store';
 import {
@@ -87,7 +89,7 @@ export function ApprovalCard({
   useEffect(() => {
     if (opened) ref.current?.focus();
   }, [opened]);
-  return (
+  return createPortal(
     <section
       ref={ref}
       tabIndex={-1}
@@ -149,7 +151,8 @@ export function ApprovalCard({
           </>
         )}
       </div>
-    </section>
+    </section>,
+    document.body,
   );
 }
 

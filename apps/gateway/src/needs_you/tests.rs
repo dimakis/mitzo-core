@@ -19,7 +19,7 @@ use mitzo_client_events::{
 use mitzo_client_transport::wire::Command;
 use serde_json::{Value, json};
 
-use super::fold::{Fold, Item, ItemGroup, ItemKind, Resolve};
+use super::fold::{Earlier, Fold, Item, ItemGroup, ItemKind, Resolve};
 
 fn digest(b: u8) -> Digest {
     Digest::new(format!("sha256:{}", format!("{b:02x}").repeat(32))).unwrap()
@@ -469,6 +469,67 @@ fn an_acknowledged_effectful_outcome_becomes_a_hold_until_released() {
         })],
     );
     assert!(l.items().is_empty());
+}
+
+/// Approving releases every earlier operation at risk, and the kernel's
+/// record names only as many as fit: the gateway finds the rest in the log,
+/// so that none is released unseen. One already released, or one that came
+/// to be at risk after the approval was raised, is not among them.
+#[test]
+fn an_approval_is_about_every_operation_it_releases() {
+    let l = Log::new();
+    l.open(1, 1);
+    l.propose(1, 1, 1, EffectClass::Effectful);
+    l.dispatching(1, 1);
+    l.turn_ended(1, 1, TurnEndReason::Cancelled);
+    let released = l.src.all().last().unwrap().position;
+    l.session(
+        1,
+        vec![Event::SessionRecoveryReleased(SessionRecoveryReleased {
+            op: op(9),
+            up_to: released,
+        })],
+    );
+    for o in [2, 3] {
+        l.propose(1, o, o, EffectClass::Effectful);
+        l.dispatching(1, o);
+        l.turn_ended(1, o, TurnEndReason::Cancelled);
+    }
+    l.propose(1, 4, 4, EffectClass::Effectful);
+    l.session(
+        1,
+        vec![Event::OpAwaitingApproval(OpAwaitingApproval {
+            op: op(4),
+            approval: ApprovalId::new("5").unwrap(),
+            expires_at: 9_000_000,
+            shown: vec![op(3)],
+        })],
+    );
+    let asked = |l: &Log| {
+        l.items()
+            .into_iter()
+            .find(|i| i.kind == ItemKind::ApprovalWaiting)
+            .and_then(|i| i.asked)
+            .expect("an approval waits")
+    };
+    let of = |l: &Log, n: u32| {
+        l.src
+            .all()
+            .iter()
+            .find(|e| matches!(&e.event, Event::OpProposed(p) if p.op == op(n)))
+            .map(|e| e.position)
+    };
+    let a = asked(&l);
+    assert_eq!((a.op, Some(a.proposed)), (op(4), of(&l, 4)));
+    assert_eq!(a.expires_at, 9_000_000);
+    let earlier = |n| Earlier {
+        op: op(n),
+        proposed: of(&l, n),
+        state: "still running",
+    };
+    assert_eq!(a.earlier, [earlier(2), earlier(3)]);
+    // An ordinary approval is about its own operation only.
+    assert!(asked(&approval_waiting()).earlier.is_empty());
 }
 
 #[test]

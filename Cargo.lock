@@ -1253,6 +1253,7 @@ dependencies = [
  "mitzo-journal",
  "mitzo-kernel",
  "mitzo-kerneld",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",
