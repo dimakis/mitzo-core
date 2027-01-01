@@ -66,8 +66,9 @@ final class NotificationAnswers: NSObject, UNUserNotificationCenterDelegate {
     ) {
         let request = response.notification.request
         let carried = Carried(userInfo: request.content.userInfo)
+        let now = Date()
         switch Press(response.actionIdentifier, on: carried) {
-        case .answer(let choice), .answerToAnother(let choice):
+        case .answer(let choice), .answerToAnother(let choice), .late(let choice):
             Task { @MainActor in
                 // From the Watch, for a notification that came without its
                 // request: what the Watch showed is what this app gave it.
@@ -75,8 +76,8 @@ final class NotificationAnswers: NSObject, UNUserNotificationCenterDelegate {
                 if shown == nil, let item = request.content.userInfo["key"] as? String {
                     shown = await relay.given(for: item)
                 }
-                let same = Press(response.actionIdentifier, on: shown) == .answer(choice)
-                await answer(choice, to: request, same ? shown : nil, done: done)
+                let press = Press(response.actionIdentifier, on: shown, now: now)
+                await answer(choice, press, to: request, shown, done: done)
             }
         case .other:
             let router = lock.withLock { () -> NotificationRouter? in
@@ -96,17 +97,18 @@ final class NotificationAnswers: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /// Sends the answer and says what became of it. `carried` is nil when the
-    /// view had shown another request than this notification's: then nothing
-    /// is sent, and this one is shown again.
+    /// Sends the answer and says what became of it. Nothing is sent for a late
+    /// one, or when the view had shown another request than this
+    /// notification's: then this one is shown again.
     @MainActor private func answer(
-        _ choice: Choice, to request: UNNotificationRequest, _ carried: Carried?, done: @escaping () -> Void
+        _ choice: Choice, _ press: Press, to request: UNNotificationRequest, _ carried: Carried?,
+        done: @escaping () -> Void
     ) async {
         let work = Task { () -> Void in
             let store = KeychainStore()
             let transport = URLSessionTransport()
-            var result = AnswerResult.changed
-            if let carried {
+            var result = press == .late(choice) ? AnswerResult.late : .changed
+            if press == .answer(choice), let carried {
                 // iOS gives about 30 seconds. An answer may take the gateway
                 // more than ten, and after this it is not known.
                 result = await bounded(seconds: 24, late: .unknown) {

@@ -55,7 +55,7 @@ final class RelayTests: XCTestCase {
                 XCTAssertTrue(reading.look(at: TextBox(top: 0, visible: 90, end: 90)))
                 XCTAssertEqual(reading.answers, [.approve, .reject], kind)
                 for choice in reading.answers {
-                    XCTAssertEqual(Press(answerButton(choice, for: carried), on: onPhone), .answer(choice), kind)
+                    XCTAssertEqual(Press(answerButton(choice, for: carried, at: Date()), on: onPhone), .answer(choice), kind)
                 }
             }
         }

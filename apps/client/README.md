@@ -284,12 +284,16 @@ module.
   notification: iOS gives the answer to the app on the iPhone, which sends it
   as it does its own. The Watch has the request from the notification, or asks
   the iPhone for it, and checks the SHA-256 itself.
+- **An answer from the Watch counts for 30 seconds.** The Watch could hold one
+  while the iPhone is out of reach. iOS does not say when a button was tapped,
+  so the Watch's buttons carry the time they were made, and are made again
+  every 10 seconds. The iPhone sends nothing for an older one, and says so.
 - Only Review is registered with iOS, so it is all there is where the view did
   not load, and on a Watch without the Watch app.
 - **Not tried on a device yet:** that the Watch uses this view for a
   notification the iPhone sends on, that the text arrives there, what the
-  unlock rule does for an answer from the Watch, and what the Watch does with
-  an answer while the iPhone is out of reach.
+  unlock rule does for an answer from the Watch, and that its buttons can be
+  made again while they are on the screen.
 
 ### Installing it (the owner's steps)
 

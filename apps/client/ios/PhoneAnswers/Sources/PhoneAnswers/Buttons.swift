@@ -7,12 +7,23 @@ public let approvalCategory = "approval"
 
 public let reviewButton = "review"
 
+/// How long after its button was last made an answer from the Watch counts,
+/// in seconds. The Watch could hold an answer while the iPhone is out of
+/// reach, and no answer is to count that arrives long after the tap.
+public let answerLimit: TimeInterval = 30
+
+/// How often the Watch makes its buttons again. iOS does not say when one was
+/// tapped, so each carries the time it was made: the tap came at most this
+/// much later.
+public let buttonAge: TimeInterval = 10
+
 /// The identifier of an answer's button: the answer, and which request the
 /// view showed when it offered it. One view can be handed a second
 /// notification while it is open, and iOS does not say which of the two a
-/// button is then for.
-public func answerButton(_ choice: Choice, for request: Carried) -> String {
+/// button is then for. The Watch adds the time, `at`.
+public func answerButton(_ choice: Choice, for request: Carried, at: Date? = nil) -> String {
     choice.rawValue + ":" + sha256Hex(request.request)
+        + (at.map { ":" + String(Int64($0.timeIntervalSince1970 * 1000)) } ?? "")
 }
 
 /// What a pressed button asks of the notification it came with.
@@ -20,16 +31,27 @@ public enum Press: Equatable, Sendable {
     case answer(Choice)
     /// An answer to another request than this notification's: not to be sent.
     case answerToAnother(Choice)
+    /// An answer from the Watch that took too long to arrive: not to be sent.
+    case late(Choice)
     /// Review, a tap or a dismissal.
     case other
 
-    public init(_ identifier: String, on request: Carried?) {
-        let parts = identifier.split(separator: ":", maxSplits: 1).map { String($0) }
-        guard parts.count == 2, let choice = Choice(rawValue: parts[0]) else {
+    public init(_ identifier: String, on request: Carried?, now: Date = Date()) {
+        let parts = identifier.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false).map { String($0) }
+        guard parts.count >= 2, !parts[1].isEmpty, let choice = Choice(rawValue: parts[0]) else {
             self = .other
             return
         }
-        self = request.map { answerButton(choice, for: $0) } == identifier
-            ? .answer(choice) : .answerToAnother(choice)
+        guard let request, answerButton(choice, for: request) == parts[0] + ":" + parts[1] else {
+            self = .answerToAnother(choice)
+            return
+        }
+        guard parts.count == 3 else {
+            self = .answer(choice)
+            return
+        }
+        let age = Int64(parts[2]).map { now.timeIntervalSince1970 - Double($0) / 1000 }
+        // The two clocks can differ a little; a time that is not one is late.
+        self = age.map { $0 <= answerLimit && $0 >= -5 } == true ? .answer(choice) : .late(choice)
     }
 }

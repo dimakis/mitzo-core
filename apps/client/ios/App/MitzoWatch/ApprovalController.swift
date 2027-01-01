@@ -24,6 +24,12 @@ final class ApprovalController: WKUserNotificationHostingController<ApprovalView
         model.offer = { [weak self] in self?.notificationActions = $0 }
         model.show(notification.request)
     }
+
+    override func willActivate() {
+        super.willActivate()
+        // The clock below may have stood still while the wrist was down.
+        model.renew()
+    }
 }
 
 @MainActor
@@ -41,6 +47,7 @@ final class ApprovalModel: ObservableObject {
     private var carried: Carried?
     private var identifier: String?
     private var work: Task<Void, Never>?
+    private var clock: Task<Void, Never>?
 
     func show(_ request: UNNotificationRequest) {
         // Another one that arrives while this view is open: whose button is
@@ -69,6 +76,11 @@ final class ApprovalModel: ObservableObject {
         if reading.look(at: box) { offerAnswers() }
     }
 
+    /// Makes the buttons again, with the time as it is now.
+    func renew() {
+        if carried != nil { offerAnswers() }
+    }
+
     private func say(_ words: String) {
         work?.cancel()
         set(.words(words))
@@ -80,13 +92,18 @@ final class ApprovalModel: ObservableObject {
         reading = Reading()
         if carried != nil { reading.hold() }
         offerAnswers()
+        clock?.cancel()
+        clock = carried == nil ? nil : Task { [weak self] in
+            while (try? await Task.sleep(for: .seconds(buttonAge))) != nil, let self { self.renew() }
+        }
     }
 
     private func offerAnswers() {
+        let now = Date()
         offer(carried.map { c in
             reading.answers.map { choice in
                 UNNotificationAction(
-                    identifier: answerButton(choice, for: c),
+                    identifier: answerButton(choice, for: c, at: now),
                     title: choice == .approve ? "Approve" : "Reject",
                     options: choice == .approve ? [.authenticationRequired] : [.authenticationRequired, .destructive])
             }

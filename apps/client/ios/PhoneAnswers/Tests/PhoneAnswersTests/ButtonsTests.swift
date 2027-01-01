@@ -21,6 +21,29 @@ final class ButtonsTests: XCTestCase {
         XCTAssertNotEqual(answerButton(.approve, for: shown), answerButton(.reject, for: shown))
     }
 
+    /// So an answer that the Watch kept while the iPhone was away does not
+    /// count, even if the request still waits.
+    func testAnAnswerFromTheWatchCountsOnlyForAShortTime() throws {
+        let (shown, other) = (try carried("npm test"), try carried("rm -r build"))
+        let made = Date(timeIntervalSince1970: 1_798_800_000.25)
+        for choice in Choice.allCases {
+            let id = answerButton(choice, for: shown, at: made)
+            func after(_ seconds: TimeInterval) -> Press { Press(id, on: shown, now: made + seconds) }
+            XCTAssertEqual(after(0), .answer(choice))
+            XCTAssertEqual(after(buttonAge), .answer(choice))
+            XCTAssertEqual(after(answerLimit), .answer(choice))
+            XCTAssertEqual(after(answerLimit + 0.1), .late(choice))
+            XCTAssertEqual(after(3600), .late(choice))
+            XCTAssertEqual(after(-4), .answer(choice), "the clocks differ a little")
+            XCTAssertEqual(after(-6), .late(choice))
+            XCTAssertEqual(Press(id, on: other, now: made), .answerToAnother(choice))
+            for broken in ["", "x", "1:2"] {
+                XCTAssertEqual(Press(answerButton(choice, for: shown) + ":" + broken, on: shown), .late(choice))
+            }
+        }
+        XCTAssertGreaterThanOrEqual(answerLimit, 2 * buttonAge, "a tap just before the next button has time")
+    }
+
     func testAnyOtherButtonIsNoAnswer() throws {
         let c = try carried("npm test")
         for id in [reviewButton, "com.apple.UNNotificationDefaultActionIdentifier", "approve", ""] {
