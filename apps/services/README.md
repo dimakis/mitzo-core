@@ -49,7 +49,8 @@ crate: nothing under `crates/` may depend on it.
   come from the owner. A creator hands a row over under a key of its own and
   in a group, and can read it, list what is undelivered, cancel the key and
   remove the group. A row for a session that is closed, or that is not
-  known, is refused. **Only the queue is built.** Nothing hands a row over
+  known, is refused; the second is not final, because a session that was just
+  opened may not have been forwarded yet. **Only the queue is built.** Nothing hands a row over
   yet, and nothing delivers one.
 - **It takes from the gateway what only the gateway knows** (slice 18,
   `src/channel.rs`; `docs/app.md` section 3.4), over one local socket on

@@ -359,6 +359,43 @@ async fn the_feed_goes_on_from_the_stored_cursor_without_content() {
     assert_eq!(rig.codes(), ["protocol", "feed_gap"]);
 }
 
+/// A session opened after the exchange is unknown until the gateway forwards
+/// it. That refusal is not final: the same hand-over is accepted afterwards.
+#[tokio::test]
+async fn a_session_that_is_not_forwarded_yet_is_not_refused_for_good() {
+    let rig = Rig::new();
+    let mut gateway = rig.exchanged(vec![], &[]).await;
+    let rooms = Name::new("rooms").expect("a name");
+    let id = |s: &str| -> GeneralId { s.parse().expect("an ID") };
+    let made = rig.store.inbox_group(&rooms, &id("group")).await;
+    let given = HandOver {
+        key: id("key"),
+        group: id("group"),
+        generation: made.expect("made"),
+        session: SessionId(7),
+        text: "hello".into(),
+        operation: None,
+        may_steer: false,
+        not_before: None,
+        limit: None,
+    };
+    let hand_over = || rig.store.hand_over(&rig.channel, &rooms, &given);
+    let refused = hand_over().await.expect("answers").expect_err("refused");
+    assert_eq!(refused, Refusal::UnknownSession);
+    assert!(!refused.is_final());
+
+    let next = cursor(2);
+    let opened = ToServices::Events {
+        after: cursor(1),
+        events: Log::new().step(vec![opening(1)]),
+        next,
+    };
+    let applied = gateway.ask(&opened).await;
+    assert_eq!(applied, Some(ToGateway::Applied { cursor: next }));
+    let row = hand_over().await.expect("answers").expect("accepted");
+    assert_eq!(row.given, given);
+}
+
 /// The socket is this account's alone, and is taken over only from a process
 /// that has gone.
 #[tokio::test]
@@ -772,8 +809,9 @@ pub(super) async fn a_change_is_applied_once(store: Store) {
 }
 
 /// A session that is closed refuses a hand-over whether or not the gateway is
-/// connected: that is final. One there is not refuses only while services know
-/// every session. Until then the hand-over has no answer, and no row.
+/// connected: that is final. One that services do not know refuses only once
+/// the exchange is complete. Until then the hand-over has no answer, and no
+/// row.
 pub(super) async fn a_hand_over_needs_a_session_that_can_take_it(store: Store) {
     let rooms = Name::new("rooms").expect("a name");
     let id = |s: &str| -> GeneralId { s.parse().expect("an ID") };
@@ -820,6 +858,7 @@ pub(super) async fn a_hand_over_needs_a_session_that_can_take_it(store: Store) {
             let refused = store.hand_over(channel, &rooms, &to(session, "no")).await;
             let refused = refused.expect("answers").expect_err("refused");
             assert_eq!(refused, Refusal::SessionClosed);
+            assert!(refused.is_final());
             assert_eq!(refused.code(), "session_closed");
         }
     }

@@ -14,12 +14,16 @@
 //! - **Once for each key.** The same hand-over made again gives the same row.
 //!   The same key with anything else in it is refused, and never answered
 //!   with a row that says something different.
-//! - **A refusal stores nothing.** Its reason is one of [`Refusal`].
-//! - **A session that cannot take it is refused**: one that is closed, and
-//!   one there is not. Which sessions there are is what the gateway has
-//!   forwarded ([`crate::channel`]), so a session that is not among them is
-//!   refused only while the gateway is connected and services have caught up
-//!   with it. Until then the hand-over has no answer.
+//! - **A refusal stores nothing.** Its reason is one of [`Refusal`], which
+//!   also says whether it is final ([`Refusal::is_final`]). After one that is
+//!   not, the same hand-over may be made again and is judged anew.
+//! - **A session that cannot take it is refused**: one that is closed, which
+//!   is final, and one that services do not know, which is not. Services know
+//!   the sessions that the gateway has forwarded ([`crate::channel`]), and
+//!   that is always a little behind the kernel: a session that was opened a
+//!   moment ago is refused as unknown until its first event arrives. Before
+//!   the exchange with the gateway is complete nothing can be said of such a
+//!   session, and the hand-over has no answer.
 //! - **A group has a generation**, which every hand-over names. Removing the
 //!   group ends it, so what is handed over late for a removed group is
 //!   refused.
@@ -164,8 +168,9 @@ pub enum Refusal {
     KeyCancelled,
     /// The session is closed or abandoned, which is final.
     SessionClosed,
-    /// There is no such session, as far as the gateway has forwarded the
-    /// kernel's log.
+    /// There is no such session as far as the gateway has forwarded the
+    /// kernel's log. Not final: a session that was just opened may not have
+    /// been forwarded yet.
     UnknownSession,
     /// The key has a row that was handed over with something else in it.
     KeyReused,
@@ -188,6 +193,20 @@ impl Refusal {
             Refusal::KeyReused => "key_reused",
             Refusal::OverLimit => "over_limit",
             Refusal::Invalid(_) => "invalid",
+        }
+    }
+
+    /// Whether the same hand-over will be refused for ever. If not, a creator
+    /// may make it again, under the same key, and must not take the refusal
+    /// to mean that it can never be accepted.
+    pub fn is_final(self) -> bool {
+        match self {
+            Refusal::UnknownGroup | Refusal::UnknownSession | Refusal::OverLimit => false,
+            Refusal::GroupRemoved
+            | Refusal::KeyCancelled
+            | Refusal::SessionClosed
+            | Refusal::KeyReused
+            | Refusal::Invalid(_) => true,
         }
     }
 }
@@ -232,7 +251,7 @@ impl Store {
 
     /// Stores a row, or gives the one that the same hand-over made before.
     /// The row is stored once this returns it. `channel` is the gateway's,
-    /// which says whether every session is known.
+    /// which says whether the exchange that tells the sessions is complete.
     pub async fn hand_over(
         &self,
         channel: &Channel,
@@ -242,11 +261,11 @@ impl Store {
         if let Err(refusal) = given.check() {
             return Ok(Err(refusal));
         }
-        // Asked before the sessions are read. They only grow while the
-        // channel stays up, so one that is not there now was not there then.
-        let all_known = channel.exchanged();
+        // Asked before the sessions are read, so that the exchange was
+        // complete when they were.
+        let exchanged = channel.exchanged();
         let mut t = Tables::begin(self).await?;
-        let accepted = accept(&mut t, creator, given, all_known).await?;
+        let accepted = accept(&mut t, creator, given, exchanged).await?;
         // After a refusal there is nothing to commit.
         t.commit().await?;
         Ok(accepted)
@@ -326,7 +345,7 @@ async fn accept(
     t: &mut Tables,
     creator: &Name,
     given: &HandOver,
-    all_known: bool,
+    exchanged: bool,
 ) -> Result<Result<Row, Refusal>, String> {
     if t.cancelled(creator, &given.key).await?.is_some() {
         return Ok(Err(Refusal::KeyCancelled));
@@ -351,7 +370,7 @@ async fn accept(
             return Ok(Err(Refusal::SessionClosed));
         }
         Some(_) => {}
-        None if all_known => return Ok(Err(Refusal::UnknownSession)),
+        None if exchanged => return Ok(Err(Refusal::UnknownSession)),
         None => {
             return Err(format!(
                 "whether there is a session {} is not known: the gateway is not connected, or \
