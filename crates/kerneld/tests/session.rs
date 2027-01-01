@@ -14,7 +14,9 @@
 //!    standard input) and a caller credential with `credential add`.
 //! 2. `serve` starts with a `launcher` section; its self-test is the real
 //!    one and passes.
-//! 3. The owner opens a `claude-code` session and runs one turn.
+//! 3. The owner opens a `claude-code` session and runs one turn. The
+//!    manifest's digest that `serve` logged and `session.opening` recorded is
+//!    the one built from `kerneld.json` by `mitzo_kerneld::installation`.
 //! 4. The daemon is killed with SIGKILL and started again. The record is
 //!    intact, a reader's cursor sees no gap and no duplicate, and the launch
 //!    the kill left is recovered.
@@ -56,7 +58,8 @@ mod mac {
     };
     use mitzo_containment::macos::self_is_sandboxed;
     use mitzo_crypto_provider::digest::sha256 as digest;
-    use mitzo_kerneld::session::WORKING_COPY_INSTRUCTIONS;
+    use mitzo_kerneld::installation::FileConfig;
+    use mitzo_kerneld::session::{WORKING_COPY_INSTRUCTIONS, manifest_line};
     use mitzo_session_harness::{STUB_CREDENTIAL, StubUpstream, messages_responder};
 
     const BIN: &str = env!("CARGO_BIN_EXE_mitzo-kerneld");
@@ -415,6 +418,32 @@ mod mac {
             .unwrap_or(false)
     }
 
+    /// `serve` logged `manifest` (`manifest <harness> <digest>`), and every
+    /// `session.opening` in `events`, of which there is one at least, has its
+    /// digest.
+    fn same_manifest(manifest: &str, events: &[LoggedEvent], stderr: &Path) -> Result<(), String> {
+        let log = fs::read_to_string(stderr).map_err(|e| e.to_string())?;
+        if !log
+            .lines()
+            .any(|l| l.strip_prefix("mitzo-kerneld: ") == Some(manifest))
+        {
+            return Err(format!("serve did not log {manifest:?}: {log}"));
+        }
+        let digest = manifest.rsplit(' ').next().unwrap_or_default();
+        let recorded = events
+            .iter()
+            .filter(|e| kind(e) == "session.opening")
+            .map(|e| serde_json::to_value(e).map(|v| v["data"]["manifest_digest"].clone()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        if recorded.is_empty() || recorded.iter().any(|d| d != digest) {
+            return Err(format!(
+                "session.opening recorded {recorded:?}, not {digest}"
+            ));
+        }
+        Ok(())
+    }
+
     fn session(gate: &Path, harness: &Path) -> Outcome {
         let data = private_dir("kd")?;
         let logs = private_dir("kl")?;
@@ -462,6 +491,12 @@ mod mac {
         let added = cli(dir, &["credential", "add", "owner"], "")?;
         let secret = added.lines().nth(1).ok_or("no secret")?.trim().to_owned();
 
+        // What anyone else who reads this `kerneld.json` says it runs.
+        let installed = FileConfig::read(dir)?
+            .installed()?
+            .ok_or("no launcher section")?;
+        let manifest = manifest_line(&installed.manifest);
+
         // 2. The real self-test passes.
         let served = Served::start(dir, &stderr)?;
         let mut owner = Owner::connect(dir, &secret)?;
@@ -488,6 +523,7 @@ mod mac {
         if !t.contains(&"relay.credential_issued".to_owned()) {
             return Err(format!("no relay.credential_issued: {t:?}"));
         }
+        same_manifest(&manifest, &before, &stderr)?;
         let cursor: Cursor = before.last().ok_or("no events")?.position.into();
 
         // 4. SIGKILL and restart.

@@ -948,6 +948,7 @@ dependencies = [
  "mitzo-kernel",
  "mitzo-kerneld",
  "mitzo-relay-control",
+ "mitzo-services",
  "rustix",
  "rustls",
  "serde",
@@ -982,6 +983,16 @@ dependencies = [
  "mitzo-harness",
  "mitzo-journal",
  "mitzo-relay-control",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mitzo-kernel-seam"
+version = "0.0.0"
+dependencies = [
+ "mitzo-journal",
+ "mitzo-kernel",
  "serde",
  "serde_json",
 ]

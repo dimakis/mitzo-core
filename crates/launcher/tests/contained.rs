@@ -70,6 +70,7 @@ mod mac {
     /// stub upstream's.
     fn issued() -> Vec<CredentialBlock> {
         vec![CredentialBlock {
+            credential: mitzo_kernel::ids::CredentialRef::None,
             profile: CredentialProfile::Model,
             kind: "anthropic-api-key".into(),
             expiry: None,

@@ -47,6 +47,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../migrations/0002_tool_operations.sql"),
     ),
     ("0003_inbox", include_str!("../migrations/0003_inbox.sql")),
+    (
+        "0004_gateway_channel",
+        include_str!("../migrations/0004_gateway_channel.sql"),
+    ),
 ];
 
 /// The longest a connection attempt may take.

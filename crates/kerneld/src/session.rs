@@ -69,6 +69,7 @@ use mitzo_relay::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::installation::{self, Installed};
 use crate::instructions::Texts;
 use crate::relay_host::RelayBuild;
 
@@ -652,18 +653,19 @@ fn resolve_existing(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
-/// Builds everything the section names, checking the harness's digest and
-/// the Mitzo tools against the configured `providers`.
+/// Builds everything the section names: what the harness runs
+/// ([`installation::installed`], with its checks), and each launch's relay.
 pub fn prepare(
     s: &LauncherSection,
     data_dir: &Path,
     providers: &BTreeSet<ProviderName>,
     provider_deadline_ms: u64,
 ) -> Result<Prepared, String> {
-    check_mitzo_tools(&s.harness.mitzo_tools, providers)?;
-    if !s.harness.program.is_absolute() {
-        return Err("launcher.harness.program must be absolute".into());
-    }
+    let Installed {
+        plan,
+        program,
+        manifest,
+    } = installation::installed(&s.harness, providers, provider_deadline_ms)?;
     let data = std::fs::canonicalize(data_dir)
         .map_err(|e| format!("data directory {}: {e}", data_dir.display()))?;
     let root = resolve_existing(&s.root)?;
@@ -684,13 +686,11 @@ pub fn prepare(
             root.display()
         ));
     }
-    check_digest(&s.harness.program, &s.harness.digest)?;
-    let plan = plan(&s.harness, provider_deadline_ms)?;
     Ok(Prepared {
-        program: program(&plan, &s.harness, provider_deadline_ms)?,
-        manifest: manifest(&plan, &s.harness)?,
-        relay: relay_setup(&s.relay, &s.harness)?,
         plan,
+        program,
+        manifest,
+        relay: relay_setup(&s.relay, &s.harness)?,
     })
 }
 
@@ -830,11 +830,10 @@ mod mac {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::installation::PROVIDER_DEADLINE_MS;
     use mitzo_kernel::ports::Secret;
     use mitzo_relay::HostLink;
     use mitzo_relay::control::LocalBudget;
-
-    const PROVIDER_DEADLINE_MS: u64 = 60_000;
 
     /// A `kerneld.json` written for an earlier build named a budget for the
     /// relay. It still loads, and `serve` says the number is not used.
@@ -1010,6 +1009,8 @@ mod tests {
         let plan = plan(&h, PROVIDER_DEADLINE_MS).unwrap();
         let m = manifest(&plan, &h).unwrap();
         assert!(m.is_prototype());
+        // Section 4.7: the installed sessions have no network.
+        assert!(m.network().is_empty());
         assert_eq!(m.approval_hold_ms(), 150_000);
         assert_eq!(
             Duration::from_millis(m.approval_hold_ms()),
@@ -1299,6 +1300,7 @@ mod tests {
 
     fn block(profile: CredentialProfile, kind: &str, value: &str) -> CredentialBlock {
         CredentialBlock {
+            credential: mitzo_kernel::ids::CredentialRef::None,
             profile,
             kind: kind.into(),
             expiry: None,
