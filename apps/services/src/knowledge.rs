@@ -37,6 +37,10 @@
 //! **Every session may read all of it.** Sessions have no audience yet
 //! (section 3.10, slice 32), so the configuration must name a publication that
 //! holds nothing some session may not see.
+//!
+//! **What a new chat is told of it** without asking is made in [`part`].
+
+pub mod part;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::Metadata;
@@ -71,6 +75,8 @@ pub struct Source {
     pub publications: PathBuf,
     /// The name of the directory, in each version, that holds its files.
     pub tree: String,
+    /// The documents a new chat is told, in order ([`part`]).
+    pub start_with: Vec<String>,
 }
 
 /// Why there is no verified publication.
@@ -230,7 +236,7 @@ fn files_under(tree: &Path, owner: u32) -> Result<BTreeSet<String>, Unverified> 
 
 /// Whether the file at `path` is one an agent may read: Markdown, and in no
 /// hidden directory. A publication carries its own Git directory, for one.
-fn is_document(path: &str) -> bool {
+pub(crate) fn is_document(path: &str) -> bool {
     path.ends_with(".md") && !path.split('/').any(|part| part.starts_with('.'))
 }
 

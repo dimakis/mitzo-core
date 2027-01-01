@@ -48,8 +48,10 @@ crate: nothing under `crates/` may depend on it.
   `src/knowledge.rs`; `docs/app.md` section 3.7), if its configuration has
   `knowledge`. Agents read it with `knowledge_read`: a list of the documents,
   those that contain a text, or one document, always from the latest
-  publication, whose source revision every answer names. See "The owner's
-  knowledge" below.
+  publication, whose source revision every answer names. It also makes the
+  text a new chat is to start with from the documents `knowledge.start_with`
+  names, and keeps it for the gateway to read; the gateway does not read it
+  yet. See "The owner's knowledge" below.
 - **It reads public web pages for agents** (slice P3, `src/web.rs`), if its
   configuration has `provider.web`. Agents read one with `web_read`, which
   asks nobody in any mode. It is a provider of its own, `provider:web`, so a
@@ -138,6 +140,10 @@ Its PostgreSQL tables (`migrations/`):
 - `services.owner_changes` (the same file), **owned**: each change of the
   owner's that the gateway passed on, with what was answered, so that one
   sent again has no second effect. Nothing prunes them yet.
+- `services.knowledge_part` (`0008_knowledge_part.sql`), **cache**: one row
+  with the text a new chat is to start with and the revision it is from, or
+  the code of why there is none, and when the publication was last looked
+  at.
 
 `provision.sql` creates the role and the schema, and grants the gateway's
 role read access to the tables this role later creates. Run it once, as a
@@ -202,6 +208,12 @@ to it. Nothing in this repository writes one.
   publications, the version, and every directory and file in it must belong to
   one user, and one that its group or others can write, by its mode, is
   refused. Publish with umask 022 or stricter.
+- **What a new chat is told** is the documents that `knowledge.start_with`
+  names, in that order, after a line with the publication's revision
+  (`src/knowledge/part.rs`). The publication is looked at every 15 seconds. If
+  there is none that passes the checks, if it lacks one of the documents, or
+  if the text is over 100,000 bytes, there is no text at all, and the store
+  has the code of why.
 
 ## The web
 

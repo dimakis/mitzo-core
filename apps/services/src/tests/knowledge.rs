@@ -4,6 +4,7 @@
 use serde_json::json;
 
 use super::*;
+use crate::knowledge::part::{self, MAX_BYTES, NoPart, Part};
 use crate::knowledge::{Ask, Library, READ, Source, Unverified};
 use crate::{Diagnostic, sha256_hex};
 
@@ -43,6 +44,7 @@ impl Publisher {
         Source {
             publications: self.0.path().to_owned(),
             tree: TREE.into(),
+            start_with: Vec::new(),
         }
     }
 
@@ -102,10 +104,25 @@ pub(super) fn no_knowledge() -> Arc<Library> {
 
 /// The library of `publisher`, and what it reports.
 fn library(publisher: &Publisher) -> (Library, Arc<Mutex<Vec<Diagnostic>>>) {
+    library_of(publisher.source())
+}
+
+/// The library of `publisher` for chats that start with `documents`.
+fn starting_with(
+    publisher: &Publisher,
+    documents: &[&str],
+) -> (Library, Arc<Mutex<Vec<Diagnostic>>>) {
+    library_of(Source {
+        start_with: documents.iter().map(|d| (*d).to_owned()).collect(),
+        ..publisher.source()
+    })
+}
+
+fn library_of(source: Source) -> (Library, Arc<Mutex<Vec<Diagnostic>>>) {
     let reported = Arc::new(Mutex::new(Vec::new()));
     let to = Arc::clone(&reported);
     let diag = Arc::new(move |d| to.lock().expect("unpoisoned").push(d));
-    let library = Library::new(Some(publisher.source()), diag, PATIENCE);
+    let library = Library::new(Some(source), diag, PATIENCE);
     (library, reported)
 }
 
@@ -387,6 +404,21 @@ fn knowledge_is_configured_by_an_absolute_path_and_one_directorys_name() {
     let source = cfg.knowledge.expect("configured");
     assert_eq!(source.publications, Path::new("/srv/published"));
     assert_eq!(source.tree, TREE);
+    assert!(source.start_with.is_empty());
+
+    let starting =
+        |paths: &[&str]| load(json!({"publications": "/srv", "tree": TREE, "start_with": paths}));
+    let cfg = starting(&["b.md", "a/a.md"]).expect("loads");
+    let named = cfg.knowledge.expect("configured").start_with;
+    assert_eq!(named, ["b.md", "a/a.md"], "in the order given");
+    for (paths, why) in [
+        (&["a.txt"][..], "cannot be a document"),
+        (&[".store/a.md"], "cannot be a document"),
+        (&["a.md", "b.md", "a.md"], "twice"),
+    ] {
+        let err = starting(paths).expect_err(why);
+        assert!(err.contains(why), "{err}");
+    }
 
     let err = load(json!({"publications": "published", "tree": TREE})).expect_err("relative");
     assert!(err.contains("absolute"), "{err}");
@@ -394,4 +426,103 @@ fn knowledge_is_configured_by_an_absolute_path_and_one_directorys_name() {
         let err = load(json!({"publications": "/srv", "tree": tree})).expect_err("no name");
         assert!(err.contains("the name of one directory"), "{err}");
     }
+}
+
+#[test]
+fn a_new_chat_is_told_the_named_documents_in_order_after_their_revision() {
+    let publisher = Publisher::new();
+    publisher.publish('a', DOCUMENTS);
+    let (library, _) = starting_with(&publisher, &["notes.md", "guides/lamp.md"]);
+    let text = format!(
+        "From revision {} of the owner's published knowledge.\n\n\
+         [notes.md]\nNo title here.\n\n\
+         [guides/lamp.md]\n{}",
+        revision('a'),
+        LAMP.trim_end()
+    );
+    let part = library.part().expect("made");
+    assert_eq!((part.revision, part.text), (revision('a'), text));
+
+    // The same documents of a later revision are another text.
+    publisher.publish('b', DOCUMENTS);
+    let part = library.part().expect("made");
+    assert_eq!(part.revision, revision('b'));
+    assert!(part.text.contains(&revision('b')), "{}", part.text);
+}
+
+#[test]
+fn a_chat_is_told_all_that_is_named_or_why_it_is_told_none() {
+    let publisher = Publisher::new();
+    let (library, _) = starting_with(&publisher, &["notes.md", "gone.md"]);
+    let why = library.part().expect_err("not published");
+    assert_eq!(why.code(), "publication_unreadable");
+
+    publisher.publish('a', DOCUMENTS);
+    assert_eq!(library.part(), Err(NoPart::Missing("gone.md".into())));
+    let (library, _) = starting_with(&publisher, &[]);
+    assert_eq!(library.part(), Err(NoPart::NoneNamed));
+    let why = no_knowledge().part().expect_err("not configured");
+    assert_eq!(why.code(), "knowledge_not_configured");
+
+    // The limit is on the whole text, its first lines included. It is never
+    // cut.
+    let (library, _) = starting_with(&publisher, &["long.md"]);
+    publisher.publish('b', &[("long.md", "x")]);
+    let around = library.part().expect("made").text.len() - 1;
+    let most = "x".repeat(MAX_BYTES - around);
+    publisher.publish('c', &[("long.md", &most)]);
+    assert_eq!(library.part().expect("fits").text.len(), MAX_BYTES);
+    publisher.publish('d', &[("long.md", &format!("{most}x"))]);
+    assert_eq!(library.part(), Err(NoPart::TooLong(MAX_BYTES + 1)));
+}
+
+/// Waits until `store` keeps what `is` accepts, and returns it.
+async fn kept(
+    store: &Store,
+    is: impl Fn(&Result<Part, &'static str>) -> bool,
+) -> Result<Part, &'static str> {
+    let Store::Memory(m) = store else {
+        panic!("a store in memory");
+    };
+    let look = async {
+        loop {
+            let now = m.part.lock().expect("unpoisoned").clone();
+            if let Some(found) = now.filter(&is) {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    let within = Duration::from_secs(5);
+    tokio::time::timeout(within, look).await.expect("kept")
+}
+
+/// What is kept follows the publication, and a failure takes the place of the
+/// text before it.
+#[tokio::test]
+async fn what_a_new_chat_is_told_follows_the_publication() {
+    let publisher = Publisher::new();
+    publisher.publish('a', DOCUMENTS);
+    let (library, reported) = starting_with(&publisher, &["notes.md"]);
+    let to = Arc::clone(&reported);
+    let diag = Arc::new(move |d| to.lock().expect("unpoisoned").push(d));
+    let store = Store::memory();
+    let mut keeping = tokio::task::JoinSet::new();
+    let often = Duration::from_millis(2);
+    keeping.spawn(part::keep(Arc::new(library), store.clone(), diag, often));
+
+    let first = kept(&store, Result::is_ok).await.expect("a text");
+    assert_eq!(first.revision, revision('a'));
+
+    publisher.publish('b', &[("other.md", "Something else.\n")]);
+    let none = kept(&store, Result::is_err).await;
+    assert_eq!(none, Err("knowledge_document_missing"));
+    tokio::time::sleep(often * 10).await;
+
+    publisher.publish('c', DOCUMENTS);
+    let third = kept(&store, Result::is_ok).await.expect("a text");
+    assert_eq!(third.revision, revision('c'));
+    let reported = reported.lock().expect("unpoisoned");
+    let codes: Vec<&str> = reported.iter().map(|d| d.code).collect();
+    assert_eq!(codes, ["knowledge_document_missing"], "once");
 }

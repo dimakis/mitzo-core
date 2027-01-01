@@ -195,6 +195,7 @@ impl Entry {
 /// The named services, by name.
 pub struct Registry {
     entries: BTreeMap<Name, Entry>,
+    knowledge: Arc<Library>,
     store: Store,
     handle: tokio::runtime::Handle,
     diag: DiagnosticSink,
@@ -257,6 +258,12 @@ impl Registry {
                 (name.clone(), Entry::new(Work::Feed(follower)))
             })
             .collect();
+        let knowledge = Arc::new(Library::new(
+            config.knowledge.clone(),
+            Arc::clone(&diag),
+            // Half of a call, so that its answer can still be recorded.
+            timing.call_timeout / 2,
+        ));
         if let Some(p) = &config.provider {
             let name = tools::provider_name();
             let provider = ToolProvider {
@@ -264,12 +271,7 @@ impl Registry {
                 credential: p.credential.clone(),
                 timing,
                 connect: Arc::clone(&kernel),
-                // Half of a call, so that its answer can still be recorded.
-                knowledge: Arc::new(Library::new(
-                    config.knowledge.clone(),
-                    Arc::clone(&diag),
-                    timing.call_timeout / 2,
-                )),
+                knowledge: Arc::clone(&knowledge),
                 work_items: p.work_items.clone(),
                 diag: Arc::clone(&diag),
             };
@@ -289,10 +291,16 @@ impl Registry {
         }
         Registry {
             entries,
+            knowledge,
             store,
             handle,
             diag,
         }
+    }
+
+    /// The owner's published knowledge, which the tool provider reads.
+    pub fn knowledge(&self) -> Arc<Library> {
+        Arc::clone(&self.knowledge)
     }
 
     fn entry(&self, name: &Name) -> Result<&Entry, ServiceError> {
