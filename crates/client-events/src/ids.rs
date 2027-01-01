@@ -297,6 +297,11 @@ impl CredentialId {
     pub fn from_bits(bits: u128) -> Self {
         Self(bits)
     }
+
+    /// Its 128 bits, big-endian.
+    pub fn bits(self) -> u128 {
+        self.0
+    }
 }
 
 impl TryFrom<String> for CredentialId {

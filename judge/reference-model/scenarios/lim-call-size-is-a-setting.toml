@@ -1,0 +1,32 @@
+format = 1
+id = "lim-call-size-is-a-setting"
+row = "LIM-call-size"
+title = "The call limit is a setting: a raised one is the limit in the guard and in the answer"
+
+[[step]]
+action = "config"
+input = { call_limit = 1048576 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit", size = 1048576 }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "observe.call"
+input = { call = "c1" }
+expect = { recorded = "whole", copies = 1, results = 0 }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Edit", size = 1048577 }
+expect = { sent = ["harness deny c2 hook too_large size=1048577 limit=1048576"] }
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "running" }

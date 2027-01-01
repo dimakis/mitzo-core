@@ -12,8 +12,9 @@
 //!   constant time; otherwise 407. The stand-in is defence in depth on top
 //!   of the sandbox rule that only this session reaches this port.
 //! - **One door, by host.** `CONNECT` is the only method. Its target must be
-//!   a profile host on port 443 ([`PROFILE_HOSTS`]); any other host gets 403
-//!   `host_not_allowed`. The relay is not a general proxy.
+//!   on port 443 of a host one of the session's profiles serves
+//!   ([`NetworkConfig::serves`]); any other gets 403 `host_not_allowed`, and
+//!   no connection is made. The relay is not a general proxy.
 //! - **TLS ends in the relay**, with a leaf made by the session authority
 //!   for that host. Only HTTP/1.1 is offered. The name the client sent in
 //!   the TLS handshake (SNI) and the request's `host` header must both
@@ -33,14 +34,19 @@
 //!   but the one of GitHub's own schema names a repository the grant holds,
 //!   by name or by number; one that names a pull request by node ID is sent
 //!   only after the relay has asked GitHub which repository it is in.
+//! - **The npm registry is the reads `npm` 11.21 makes** ([`npm`]): package
+//!   documents, tarballs and the audit, on `registry.npmjs.org` only. It is
+//!   public, so the profile holds no credential; one the session sends is
+//!   dropped, and the access log says so.
 //! - **Redirects are followed by the relay** ([`redirect`]), for run
 //!   and job logs only: as a `GET` without the credential, at most three
 //!   hops, to listed hosts. Every other upstream 3xx is replaced with 502.
 //! - **Headers are an allowlist** ([`github::GIT_HEADERS`]); for git the relay
 //!   consumes the framing, authentication, cookie, forwarding and
 //!   hop-by-hop headers and refuses every other header with 403. The API
-//!   gets [`github_api::API_HEADERS`]; `gh` sends others, which are dropped.
-//! - **The credential stays in the relay.** The profile's credential
+//!   gets [`github_api::API_HEADERS`] and the registry
+//!   [`npm::NPM_HEADERS`]; `gh` and `npm` send others, which are dropped.
+//! - **The credential stays in the relay.** The GitHub profile's credential
 //!   ([`crate::CredentialKind::GithubAppToken`]) is sent upstream as git
 //!   expects it, `authorization: Basic` with user `x-access-token`, or to
 //!   the API as `authorization: Bearer`, and is never shown to the session.
@@ -52,15 +58,17 @@
 //! - **Reads do not ask the host** and spend no model budget (r20 gap N5).
 //!   Each is written to the access log, without query or body.
 //!
-//! Not built yet: the npm profile, re-enrolling the credential, and held
-//! effects (r20 gaps N1 to N10).
+//! Not built yet: re-enrolling the credential, and held effects (r20 gaps N1
+//! to N10).
 
 pub mod ca;
 pub mod github;
 pub mod github_api;
+pub mod npm;
 pub mod redirect;
 
 pub use ca::{CaError, SessionCa};
+pub use npm::NpmProfile;
 
 use crate::credential::{Clock, Credential, CredentialKind, SystemClock};
 use crate::http::{self, DeadlineReader, ReadError};
@@ -76,22 +84,14 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use zeroize::Zeroizing;
-
-/// The hosts the network relay accepts a `CONNECT` for.
-///
-/// The hosts a redirect leads to are not here: the relay follows it itself.
-pub const PROFILE_HOSTS: &[&str] = &[GIT_HOST, API_HOST];
 
 /// Where git's requests go.
 const GIT_HOST: &str = "github.com";
 
 /// What the relay calls itself to GitHub's API, which requires a name.
 const USER_AGENT: &str = "mitzo-relay";
-
-/// The names the session authority may vouch for.
-pub const AUTHORITY_DOMAINS: &[&str] = &["github.com"];
 
 /// How long a session authority is valid by default.
 pub const DEFAULT_CA_LIFETIME: Duration = Duration::from_secs(30 * 24 * 3600);
@@ -173,7 +173,10 @@ pub struct NetworkConfig {
     /// Session label for the access log: `[A-Za-z0-9._-]{1,64}`.
     pub name: String,
     pub stand_in: StandIn,
-    pub github: GithubProfile,
+    /// Git and GitHub's API, if the session has them.
+    pub github: Option<GithubProfile>,
+    /// The npm registry, if the session has it.
+    pub npm: Option<NpmProfile>,
     pub limits: Limits,
     pub clock: Arc<dyn Clock>,
     pub ca_lifetime: Duration,
@@ -185,6 +188,7 @@ impl std::fmt::Debug for NetworkConfig {
             .field("name", &self.name)
             .field("stand_in", &self.stand_in)
             .field("github", &self.github)
+            .field("npm", &self.npm)
             .field("limits", &self.limits)
             .field("ca_lifetime", &self.ca_lifetime)
             .finish_non_exhaustive()
@@ -193,12 +197,18 @@ impl std::fmt::Debug for NetworkConfig {
 
 impl NetworkConfig {
     /// A configuration with the network defaults: a response may be as
-    /// large as a clone, 2 GiB.
-    pub fn new(name: &str, stand_in: StandIn, github: GithubProfile) -> Self {
+    /// large as a clone, 2 GiB. It needs at least one profile.
+    pub fn new(
+        name: &str,
+        stand_in: StandIn,
+        github: Option<GithubProfile>,
+        npm: Option<NpmProfile>,
+    ) -> Self {
         NetworkConfig {
             name: name.to_string(),
             stand_in,
             github,
+            npm,
             limits: Limits {
                 max_response_bytes: 2 * 1024 * 1024 * 1024,
                 ..Limits::default()
@@ -207,10 +217,71 @@ impl NetworkConfig {
             ca_lifetime: DEFAULT_CA_LIFETIME,
         }
     }
+
+    /// Whether a `CONNECT` to `host` is accepted: whether one of the
+    /// session's profiles serves it. The hosts a redirect leads to are not
+    /// among them: the relay follows it itself.
+    pub fn serves(&self, host: &str) -> bool {
+        match host {
+            GIT_HOST | API_HOST => self.github.is_some(),
+            npm::REGISTRY_HOST => self.npm.is_some(),
+            _ => false,
+        }
+    }
+
+    /// The domains the session authority may vouch for.
+    fn authority_domains(&self) -> Vec<&'static str> {
+        let github = self.github.as_ref().map(|_| GIT_HOST);
+        let npm = self.npm.as_ref().map(|_| npm::REGISTRY_HOST);
+        github.into_iter().chain(npm).collect()
+    }
 }
 
 fn invalid(code: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, code)
+}
+
+/// Whether `u` stands for `host` itself.
+fn is_host(u: &Upstream, host: &str) -> bool {
+    u.host() == host && u.port() == 443 && u.prefix().is_empty()
+}
+
+/// Refuse a GitHub profile the relay cannot serve.
+fn check_github(g: &GithubProfile, now: SystemTime) -> io::Result<()> {
+    if g.credential.kind() != CredentialKind::GithubAppToken {
+        return Err(invalid("credential_kind_not_supported"));
+    }
+    if g.credential.is_expired(now) {
+        return Err(invalid("credential_expired"));
+    }
+    let repo_ok = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 100
+            && s != "."
+            && s != ".."
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    if g.repositories.is_empty()
+        || !g
+            .repositories
+            .iter()
+            .all(|r| repo_ok(&r.owner) && repo_ok(&r.name) && r.id != 0)
+    {
+        return Err(invalid("repositories_invalid"));
+    }
+    if !is_host(&g.git, GIT_HOST) || !is_host(&g.api, API_HOST) {
+        return Err(invalid("upstream_not_github"));
+    }
+    let listed: Vec<String> = redirect::redirect_hosts().collect();
+    if !g
+        .redirects
+        .iter()
+        .all(|u| listed.iter().any(|h| is_host(u, h)))
+    {
+        return Err(invalid("redirect_host_not_listed"));
+    }
+    Ok(())
 }
 
 fn name_ok(s: &str) -> bool {
@@ -245,50 +316,29 @@ impl std::fmt::Debug for NetworkRelay {
 
 impl NetworkRelay {
     /// Bind on `127.0.0.1` and an ephemeral port, and make the session
-    /// authority. Refuses an invalid name, a credential that is not a
-    /// GitHub App token or has expired, an empty or malformed repository
-    /// list, an upstream that is not the GitHub host it stands for, and a
-    /// redirect host that is not listed.
+    /// authority. Refuses an invalid name, a configuration with no profile, a
+    /// credential that is not a GitHub App token or has expired, an empty or
+    /// malformed repository list, an upstream that is not the host it stands
+    /// for, and a redirect host that is not listed.
     pub fn bind(config: NetworkConfig, log: Arc<dyn AccessLog>) -> io::Result<NetworkRelay> {
         if !name_ok(&config.name) {
             return Err(invalid("relay_name_invalid"));
         }
-        let g = &config.github;
-        if g.credential.kind() != CredentialKind::GithubAppToken {
-            return Err(invalid("credential_kind_not_supported"));
+        if config.github.is_none() && config.npm.is_none() {
+            return Err(invalid("no_network_profile"));
         }
-        if g.credential.is_expired(config.clock.now()) {
-            return Err(invalid("credential_expired"));
+        if let Some(github) = &config.github {
+            check_github(github, config.clock.now())?;
         }
-        let repo_ok = |s: &str| {
-            !s.is_empty()
-                && s.len() <= 100
-                && s != "."
-                && s != ".."
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        };
-        if g.repositories.is_empty()
-            || !g
-                .repositories
-                .iter()
-                .all(|r| repo_ok(&r.owner) && repo_ok(&r.name) && r.id != 0)
+        if let Some(npm) = &config.npm
+            && !is_host(&npm.registry, npm::REGISTRY_HOST)
         {
-            return Err(invalid("repositories_invalid"));
-        }
-        let is =
-            |u: &Upstream, host: &str| u.host() == host && u.port() == 443 && u.prefix().is_empty();
-        if !is(&g.git, GIT_HOST) || !is(&g.api, API_HOST) {
-            return Err(invalid("upstream_not_github"));
-        }
-        let listed: Vec<String> = redirect::redirect_hosts().collect();
-        if !g.redirects.iter().all(|u| listed.iter().any(|h| is(u, h))) {
-            return Err(invalid("redirect_host_not_listed"));
+            return Err(invalid("upstream_not_npm"));
         }
         if config.limits.max_connections == 0 {
             return Err(invalid("max_connections_zero"));
         }
-        let ca = SessionCa::generate(AUTHORITY_DOMAINS, config.ca_lifetime)
+        let ca = SessionCa::generate(&config.authority_domains(), config.ca_lifetime)
             .map_err(|e| invalid(e.code()))?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         Ok(NetworkRelay {
@@ -610,7 +660,7 @@ fn handle(sock: &mut TcpStream, shared: &Shared) -> AccessRecord {
             return rec;
         }
     };
-    if !PROFILE_HOSTS.contains(&host.as_str()) {
+    if !cfg.serves(&host) {
         plain(sock, &mut rec, 403, Outcome::HostNotAllowed, &[]);
         return rec;
     }
@@ -706,17 +756,26 @@ fn serve_tunnel(
         plain(tls, rec, 403, Outcome::NotOriginForm, &[]);
         return;
     }
+    let github = match (host, &cfg.github, &cfg.npm) {
+        (npm::REGISTRY_HOST, _, Some(npm)) => {
+            npm::serve(reader, cfg, npm, &head, rec, started);
+            return;
+        }
+        (GIT_HOST | API_HOST, Some(github), _) => github,
+        // `CONNECT` has refused every host no profile serves.
+        _ => {
+            drop(reader);
+            plain(tls, rec, 403, Outcome::HostNotAllowed, &[]);
+            return;
+        }
+    };
     if host == API_HOST {
-        let answer = serve_api(&mut reader, shared, &head, rec, started);
+        let answer = serve_api(&mut reader, shared, github, &head, rec, started);
         drop(reader);
         match answer {
             Ok((opened, redirects)) => {
                 // With no host to follow it to, a redirect is refused.
-                let hosts: &[Upstream] = if redirects {
-                    &cfg.github.redirects
-                } else {
-                    &[]
-                };
+                let hosts: &[Upstream] = if redirects { &github.redirects } else { &[] };
                 let deadline = started + limits.request_deadline;
                 let fwd = redirect::follow(tls, opened, hosts, limits, deadline);
                 api_forwarded(tls, rec, fwd);
@@ -736,7 +795,7 @@ fn serve_tunnel(
         return;
     };
     rec.path = req.route.label();
-    let mut repositories = cfg.github.repositories.iter();
+    let mut repositories = github.repositories.iter();
     if !repositories.any(|r| r.is_named(&req.owner, &req.repo)) {
         drop(reader);
         plain(tls, rec, 403, Outcome::RepositoryNotGranted, &[]);
@@ -777,21 +836,29 @@ fn serve_tunnel(
             return;
         }
     };
-    let cred = &cfg.github.credential;
+    let cred = &github.credential;
     if cred.is_expired(cfg.clock.now()) {
         plain(tls, rec, 503, Outcome::CredentialExpired, &[]);
         return;
     }
-    let request_head = git_request_head(&head, &cfg.github.git, cred, body.len());
-    let fwd = upstream::forward_head(tls, request_head, &body, &cfg.github.git, limits, started);
+    let request_head = git_request_head(&head, &github.git, cred, body.len());
+    let fwd = upstream::forward_head(tls, request_head, &body, &github.git, limits, started);
+    if let Some((status, outcome)) = record_forward(rec, fwd) {
+        plain(tls, rec, status, outcome, &[]);
+    }
+}
+
+/// Record what was forwarded. If the client was sent nothing, gives the
+/// refusal to send it.
+fn record_forward(rec: &mut AccessRecord, fwd: upstream::Forwarded) -> Option<(u16, Outcome)> {
     rec.upstream_status = fwd.upstream_status;
     if fwd.response_bytes == 0 && fwd.outcome != Outcome::Forwarded {
-        plain(tls, rec, fwd.status_to_agent, fwd.outcome, &[]);
-    } else {
-        rec.status = fwd.status_to_agent;
-        rec.outcome = fwd.outcome;
-        rec.response_bytes = fwd.response_bytes;
+        return Some((fwd.status_to_agent, fwd.outcome));
     }
+    rec.status = fwd.status_to_agent;
+    rec.outcome = fwd.outcome;
+    rec.response_bytes = fwd.response_bytes;
+    None
 }
 
 /// The log's name for a GraphQL request whose document is not listed.
@@ -854,11 +921,11 @@ fn receive_body(
 fn serve_api(
     reader: &mut BufReader<&mut Tls>,
     shared: &Shared,
+    github: &GithubProfile,
     head: &http::RequestHead,
     rec: &mut AccessRecord,
     started: Instant,
 ) -> Result<(upstream::Opened, bool), Refused> {
-    let github = &shared.config.github;
     let refused = |outcome| match outcome {
         Outcome::BadRequest => Refused::With(400, outcome),
         _ => Refused::With(403, outcome),
@@ -896,7 +963,7 @@ fn serve_api(
         Target::Name(owner, name) => repositories.any(|r| r.is_named(&owner, &name)),
         Target::Number(id) => repositories.any(|r| r.id == id),
         Target::Node(node) => {
-            let id = repository_of_node(shared, &node, started)?;
+            let id = repository_of_node(shared, github, &node, started)?;
             repositories.any(|r| Some(r.id) == id)
         }
     };
@@ -909,26 +976,31 @@ fn serve_api(
         .filter(|(n, _)| github_api::API_HEADERS.contains(&n.as_str()))
         .map(|(n, v)| (n.as_str(), v.as_str()));
     let request = api_request_head(&head.method, &head.target, listed, github, body.len());
-    let opened = send_to_api(shared, request, &body, started)?;
+    let opened = send_to_api(shared, github, request, &body, started)?;
     Ok((opened, read.redirects))
 }
 
 fn send_to_api(
     shared: &Shared,
+    github: &GithubProfile,
     request: Zeroizing<Vec<u8>>,
     body: &[u8],
     started: Instant,
 ) -> Result<upstream::Opened, Refused> {
     let limits = &shared.config.limits;
     let deadline = started + limits.request_deadline;
-    upstream::open_response(request, body, &shared.config.github.api, limits, deadline)
-        .map_err(Refused::Upstream)
+    upstream::open_response(request, body, &github.api, limits, deadline).map_err(Refused::Upstream)
 }
 
 /// Ask GitHub which repository a pull request's node ID is in. `None` if it
 /// is not a pull request the credential can see. A read like any other, so
 /// it has a record of its own in the access log.
-fn repository_of_node(shared: &Shared, id: &str, started: Instant) -> Result<Option<u64>, Refused> {
+fn repository_of_node(
+    shared: &Shared,
+    github: &GithubProfile,
+    id: &str,
+    started: Instant,
+) -> Result<Option<u64>, Refused> {
     const MAX_ANSWER: usize = 64 * 1024;
     let limits = &shared.config.limits;
     let query = serde_json::json!({
@@ -943,9 +1015,8 @@ fn repository_of_node(shared: &Shared, id: &str, started: Instant) -> Result<Opt
         ("accept", "application/json"),
         ("content-type", "application/json"),
     ];
-    let github = &shared.config.github;
     let request = api_request_head("POST", "/graphql", headers.into_iter(), github, body.len());
-    let answer = send_to_api(shared, request, &body, started).and_then(|opened| {
+    let answer = send_to_api(shared, github, request, &body, started).and_then(|opened| {
         let status = opened.status;
         rec.upstream_status = Some(status);
         let deadline = started + limits.request_deadline;
@@ -968,13 +1039,8 @@ fn repository_of_node(shared: &Shared, id: &str, started: Instant) -> Result<Opt
 
 /// Record a forwarded API request, or refuse it if nothing has been sent.
 fn api_forwarded(w: &mut dyn Write, rec: &mut AccessRecord, fwd: upstream::Forwarded) {
-    rec.upstream_status = fwd.upstream_status;
-    if fwd.response_bytes == 0 && fwd.outcome != Outcome::Forwarded {
-        api_refusal(w, rec, fwd.status_to_agent, fwd.outcome, "");
-    } else {
-        rec.status = fwd.status_to_agent;
-        rec.outcome = fwd.outcome;
-        rec.response_bytes = fwd.response_bytes;
+    if let Some((status, outcome)) = record_forward(rec, fwd) {
+        api_refusal(w, rec, status, outcome, "");
     }
 }
 

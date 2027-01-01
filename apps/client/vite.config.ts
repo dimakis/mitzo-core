@@ -1,12 +1,13 @@
 /// <reference types="vitest/config" />
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { noMadeUpData } from './preview/guard';
 
 // The gateway serves the built client from `dist/` on its own origin, so the
 // login cookie and the event stream are same-origin. In development, Vite
 // proxies the gateway's API to a gateway listening on loopback.
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), noMadeUpData()],
   server: {
     port: 5173,
     proxy: {
