@@ -109,7 +109,7 @@ public actor PhoneRelay {
     /// The request the Watch was last given for `item`: for an answer to a
     /// notification that came without one.
     public func given(for item: String) -> Carried? {
-        kept.flatMap { $0.item == item ? Carried($0.request, changed: false) : nil }
+        kept.flatMap { $0.item == item ? Carried($0.request) : nil }
     }
 }
 
@@ -156,7 +156,7 @@ public func watchRequest(
     if let carried, let whole = carried.whole { return .success((carried, whole)) }
     guard carried?.text == nil, let item = userInfo["key"] as? String else { return .failure(.unexpected) }
     return await fetchFromPhone(item: item, ask: ask).flatMap { fetched in
-        guard let carried else { return .success((Carried(fetched, changed: false), fetched)) }
+        guard let carried else { return .success((Carried(fetched), fetched)) }
         return carried.matches(fetched) ? .success((carried, fetched)) : .failure(.changed)
     }
 }

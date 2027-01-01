@@ -17,17 +17,17 @@ public struct Carried: Codable, Equatable, Sendable {
     public let request: String
     /// Nil if it is longer than ``inlineText``.
     public let text: String?
-    /// The request changed before an answer arrived, and this is the new one.
-    public let changed: Bool
+    /// Set if it is shown again after an answer.
+    public let again: Again?
 
-    init(_ r: ApprovalRequest, changed: Bool) {
+    init(_ r: ApprovalRequest, again: Again? = nil) {
         title = r.title
         chat = r.chat
         expiresAt = r.expiresAt
         digest = r.digest
         request = r.request
         text = r.text.utf8.count <= inlineText ? r.text : nil
-        self.changed = changed
+        self.again = again
     }
 
     public init?(userInfo: [AnyHashable: Any]) {
@@ -59,12 +59,12 @@ public struct Shown: Equatable, Sendable {
     /// Added to the notification's `userInfo`.
     public let added: [String: String]
 
-    public init(_ r: ApprovalRequest, changed: Bool = false, now: Date = Date()) throws {
+    public init(_ r: ApprovalRequest, again: Again? = nil, now: Date = Date()) throws {
         title = r.title
         chat = r.chat
-        let first = changed ? "The request has changed. Nothing was decided.\n\n" : ""
+        let first = again.map { $0.words + "\n\n" } ?? ""
         body = first + opening(of: r.text) + "\n\n" + expiry(r.expiresAt, now: now, counting: false)
-        let data = try JSONEncoder().encode(Carried(r, changed: changed))
+        let data = try JSONEncoder().encode(Carried(r, again: again))
         added = [Carried.key: String(decoding: data, as: UTF8.self)]
     }
 

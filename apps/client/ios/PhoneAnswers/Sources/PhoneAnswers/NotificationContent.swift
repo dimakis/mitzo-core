@@ -3,9 +3,9 @@ import UserNotifications
 
 extension UNMutableNotificationContent {
     /// Puts what was fetched in the notification, or why it could not be.
-    public func show(_ fetched: Result<ApprovalRequest, NoRequest>, changed: Bool = false) {
+    public func show(_ fetched: Result<ApprovalRequest, NoRequest>, again: Again? = nil) {
         do {
-            let shown = try Shown(try fetched.get(), changed: changed)
+            let shown = try Shown(try fetched.get(), again: again)
             title = shown.title
             subtitle = shown.chat
             body = shown.body

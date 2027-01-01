@@ -9,9 +9,9 @@ struct ApprovalView: View {
         switch model.state {
         case .getting: Text("Getting the whole request…")
         case .words(let words): Text(words)
-        case .request(let request, let changed):
+        case .request(let request, let again):
             VStack(spacing: 4) {
-                RequestText(request: request, changed: changed) { model.look(at: $0) }
+                RequestText(request: request, again: again) { model.look(at: $0) }
                     .id(request.digest)
                 // Its place stays, so that nothing moves as Approve appears.
                 Text("Go to the end to approve")
@@ -29,7 +29,7 @@ struct ApprovalView: View {
 /// scrolling for itself.
 private struct RequestText: View {
     let request: ApprovalRequest
-    let changed: Bool
+    let again: Again?
     let moved: (TextBox) -> Void
 
     private let all: [TextRow]
@@ -43,9 +43,9 @@ private struct RequestText: View {
     /// is a guess: only with the last one made is the end where it seems.
     @State private var lastMade = false
 
-    init(request: ApprovalRequest, changed: Bool, moved: @escaping (TextBox) -> Void) {
+    init(request: ApprovalRequest, again: Again?, moved: @escaping (TextBox) -> Void) {
         self.request = request
-        self.changed = changed
+        self.again = again
         self.moved = moved
         all = rows(of: request.text)
     }
@@ -55,8 +55,8 @@ private struct RequestText: View {
         let short = lastMade && box.end <= tallest
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if changed {
-                    Text("The request has changed. Nothing was decided. This is the new one.").padding(.bottom, 4)
+                if let again {
+                    Text(again.words).padding(.bottom, 4)
                 }
                 Text(verbatim: request.title).font(.headline)
                 Text(verbatim: request.chat).font(.footnote).foregroundStyle(.secondary).padding(.bottom, 4)

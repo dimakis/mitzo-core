@@ -37,7 +37,7 @@ final class ApprovalModel: ObservableObject {
     enum State {
         case getting
         case words(String)
-        case request(ApprovalRequest, changed: Bool)
+        case request(ApprovalRequest, again: Again?)
     }
 
     @Published private(set) var state = State.getting
@@ -66,7 +66,7 @@ final class ApprovalModel: ObservableObject {
             guard !Task.isCancelled, let self else { return }
             switch found {
             case .success(let (carried, whole)):
-                self.set(.request(whole, changed: carried.changed), carried)
+                self.set(.request(whole, again: carried.again), carried)
             case .failure(let why):
                 log.error("no request: \(why.rawValue, privacy: .public)")
                 self.say(why.watchWords, why == .notWaiting ? nil : named)

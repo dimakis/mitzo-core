@@ -25,14 +25,26 @@ public enum AnswerResult: String, CaseIterable, Sendable {
     case notTaken = "not_taken"
     /// It came from the Watch too long after the tap, and was not sent.
     case late
+    /// The button named another request than its notification, or none: not
+    /// sent.
+    case unmatched
     /// This app holds no answering secret that it can use now.
     case notSetUp = "not_set_up"
 
     /// The gateway's name for an outcome; nil for one this app does not know.
     init?(outcome: String) {
         switch AnswerResult(rawValue: outcome) {
-        case nil, .signIn, .offline, .notTaken, .late, .notSetUp: return nil
+        case nil, .signIn, .offline, .notTaken, .late, .unmatched, .notSetUp: return nil
         case .some(let r): self = r
+        }
+    }
+
+    /// Set if the request is to be shown again, for another answer.
+    public var again: Again? {
+        switch self {
+        case .changed: return .changed
+        case .unmatched: return .unmatched
+        default: return nil
         }
     }
 
@@ -68,9 +80,25 @@ public enum AnswerResult: String, CaseIterable, Sendable {
         case .late:
             return Notice("\(not): your answer came too late",
                           "It took too long from your Watch, so it was not sent. Nothing was decided.")
+        case .unmatched:
+            return Notice("Nothing was decided",
+                          "Your answer could not be matched to this request. Open Mitzo to answer there.")
         case .notSetUp:
             return Notice("Nothing was decided",
                           "This phone could not send your answer. Open Mitzo to answer there.")
+        }
+    }
+}
+
+/// Why a request is shown again after an answer.
+public enum Again: String, Codable, CaseIterable, Sendable {
+    case changed
+    case unmatched
+
+    public var words: String {
+        switch self {
+        case .changed: return "The request has changed. Nothing was decided. This is the new one."
+        case .unmatched: return "Your answer could not be matched to this request. Nothing was decided. It still waits."
         }
     }
 }

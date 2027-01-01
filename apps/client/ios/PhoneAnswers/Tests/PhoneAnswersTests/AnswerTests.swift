@@ -33,7 +33,7 @@ final class AnswerTests: XCTestCase {
             XCTAssertEqual(t.sent.count, 1, name)
         }
         // The phone's own words are not the gateway's to say, nor is a new one.
-        for name in ["offline", "sign_in", "something_new"] {
+        for name in ["offline", "sign_in", "unmatched", "something_new"] {
             let (r, _) = try await send([outcome(name)])
             XCTAssertEqual(r, .unknown, name)
         }
