@@ -21,7 +21,7 @@ prefixes = ["op"]
 [[family]]
 title = "Writes to a repository over the network (rows W1 to W8, and their grammar, binding and ruleset check)"
 prefixes = ["w1", "w1a", "w2", "w2a", "w2b", "w3", "w4", "w5", "w6", "w6a", "w6b", "w7", "w8", "gram", "bind", "grant"]
-not_run = { state = "not_built", why = "the kernel has no network write: no grant to write to a repository, no held write and no release" }
+not_run = { state = "not_built", why = "the kernel records a session's network grant and does no more with it yet: no write is asked about, held or released" }
 
 [[family]]
 title = "Accounts and keys"
