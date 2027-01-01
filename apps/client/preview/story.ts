@@ -2,6 +2,7 @@
 // would have written it, in the shapes the client's own tests use.
 
 import type { Mode } from '../src/data/chat/model';
+import type { Reaction } from '../src/data/chat/reactions';
 import { assistant, opening, prompt, proposed } from '../src/data/chat/test-fixtures';
 import type { KnownEventType } from '../src/data/events';
 
@@ -15,6 +16,8 @@ export interface Step {
   data: Record<string, unknown>;
   /** The command that made it: `gw.<message>.<n>` for a message the gateway sent. */
   command?: string;
+  /** The owner's reaction to the message it is. */
+  reaction?: Reaction;
 }
 
 export const MINUTE = 60_000;
@@ -66,6 +69,14 @@ export class Story {
 
   say(text: string): this {
     return this.add('turn.content', assistant(this.turn, text));
+  }
+
+  /** The owner reacted to what the agent said. */
+  reactedTo(text: string, reaction: Reaction): this {
+    const said = this.steps.find((s) => (s.data.content as { body?: string } | undefined)?.body === text);
+    if (!said) throw new Error('nothing says that');
+    said.reaction = reaction;
+    return this;
   }
 
   private propose(tool: string, args: unknown): string {

@@ -13,7 +13,11 @@ chat (src/components/chat/NewChat.tsx, NewChatSettings.tsx, SettingsHeader.tsx,
 ChatWelcome.tsx and waterfall.ts, src/styles/chat-settings.css, and the marks
 public/claude-mark.svg and public/openai-mark.svg) ports its empty chat,
 waterfall and quick settings at commit
-2cbf0bdd6fc8cf2a362b836a3e71bdc14ad409ba. The Work screens
+2cbf0bdd6fc8cf2a362b836a3e71bdc14ad409ba. A message's menu, its reactions
+and its reply quote (src/components/chat/MessageActions.tsx,
+ReactionPicker.tsx and ReplyQuote.tsx, src/data/chat/reactions.ts and
+src/styles/message-actions.css) port its own at commit
+0f21992ec29f3e6ca5f3233e1d5c957f9eeeb8af. The Work screens
 (src/pages/Work.tsx, src/pages/WorkItem.tsx and the first part of
 src/styles/work.css) are ported from its outcomes tree, item workspace and
 their stylesheet at commit 1556bea15fbd3524f68eebcf7c10d72de9807ebb, and

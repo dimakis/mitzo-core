@@ -9,6 +9,7 @@
 import type { ComponentProps } from 'react';
 import { chatStateText, streamText } from '../../data/chat/describe';
 import { wouldSteer } from '../../data/chat/model';
+import { withQuote } from '../../data/chat/quote';
 import { actionKey, selectChat, useChat } from '../../data/chat/store';
 import { MISSING_CAPABILITY } from '../../data/open/picker';
 import { lacks, ownerOf, useOpen } from '../../data/open/store';
@@ -23,6 +24,8 @@ export function useComposer(session: string): ComposerProps {
   const text = useChat((s) => s.drafts[session] ?? '');
   const setDraft = useChat((s) => s.setDraft);
   const setText = (t: string) => setDraft(session, t);
+  const reply = useChat((s) => s.replies[session]);
+  const setReply = useChat((s) => s.setReply);
   const summary = useChat((s) => {
     const c = selectChat(s, session);
     if (!c) return 'Starting the chat…';
@@ -60,7 +63,8 @@ export function useComposer(session: string): ComposerProps {
     // In the outbox now, shown below the transcript until it is sent; it is
     // posted again when the connection returns.
     setText('');
-    void send(session, text);
+    setReply(session, null);
+    void send(session, reply ? withQuote(reply, text) : text);
   };
 
   return {
@@ -88,6 +92,8 @@ export function useComposer(session: string): ComposerProps {
       : steers
         ? 'Steer the running turn…'
         : 'Message Mitzo...',
+    reply,
+    onCancelReply: () => setReply(session, null),
     text,
     onText: setText,
     onSubmit: submit,

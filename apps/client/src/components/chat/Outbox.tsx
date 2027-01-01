@@ -9,7 +9,9 @@ import { memo, useEffect, useMemo, useState } from 'react';
 import { inFlightText, messageSentence, pendingSentence } from '../../data/chat/describe';
 import { canTakeBack, unsentFor, type Unsent } from '../../data/chat/outbox';
 import { actionKey, selectChat, useChat } from '../../data/chat/store';
+import { splitQuote } from '../../data/chat/quote';
 import { ActionOutcome } from './ActionOutcome';
+import { ReplyQuote } from './ReplyQuote';
 
 /** The time now, once a minute, for "running for 12 min". */
 function useMinute(): number {
@@ -50,7 +52,9 @@ const UnsentRow = memo(function UnsentRow({ session, entry }: { session: string;
   const chat = useChat((s) => selectChat(s, session));
   const now = useMinute();
   const id = entry.kind === 'message' ? entry.message.id : entry.pending.id;
-  const text = entry.kind === 'message' ? entry.message.text : entry.pending.text;
+  const { quote, text } = splitQuote(
+    entry.kind === 'message' ? entry.message.text : entry.pending.text,
+  );
   const busy = useChat((s) => s.actions[actionKey.message(id)]?.state === 'sending');
   let sentence: string;
   let mayTakeBack: boolean;
@@ -72,6 +76,7 @@ const UnsentRow = memo(function UnsentRow({ session, entry }: { session: string;
   const turnLive = waits && turn !== undefined && turn.state !== 'ended' && turn.state !== 'cancelling';
   return (
     <div className="chat-user-request">
+      {quote && <ReplyQuote quote={quote} />}
       <div className="msg-bubble-group msg-bubble-group--user">
         <div className="msg-bubble msg-bubble--user msg-bubble--unsent" aria-label="Your message, not sent yet">
           <div className="msg-bubble-content">{text}</div>

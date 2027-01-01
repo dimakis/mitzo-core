@@ -56,6 +56,7 @@ type Answer = FakeAnswer | Response;
 interface Request {
   /** The parts of the path that the route's pattern captured. */
   ids: string[];
+  query: URLSearchParams;
   body: Json;
 }
 
@@ -87,8 +88,10 @@ export function createPreviewGateway({ state, tell, pace = 1 }: PreviewGatewayOp
   const harnesses = new Map<string, string>();
   const revisions = new Map<string, number>();
   const streams = new Set<FakeSource>();
+  /** The reactions, by the cursor of the message each is to. */
+  const reactions = new Map<string, Json>();
 
-  function append({ at, session, type, data, command }: Step) {
+  function append({ at, session, type, data, command, reaction }: Step) {
     const revision = (revisions.get(session ?? '') ?? 0) + 1;
     if (session) revisions.set(session, revision);
     const wire: Wire = {
@@ -101,6 +104,9 @@ export function createPreviewGateway({ state, tell, pace = 1 }: PreviewGatewayOp
       data,
     };
     log.push(wire);
+    if (reaction) {
+      reactions.set(wire.cursor, { session, turn: data.turn, at: wire.cursor, why: null, ...reaction });
+    }
     chats = applyEvents(chats, [asEvent(wire)]);
     for (const s of streams) if (follows(s, wire)) s.send(wire);
   }
@@ -487,6 +493,19 @@ export function createPreviewGateway({ state, tell, pace = 1 }: PreviewGatewayOp
       world.needs = world.needs.filter((i) => i.id !== body.id);
       return ok();
     }],
+    ['GET', /^reactions$/, ({ query }) =>
+      ok({
+        reactions: [...reactions.values()].flatMap(({ session, ...r }) =>
+          session === query.get('session') ? [r] : [],
+        ),
+      })],
+    ['POST', /^reactions$/, ({ body }) => {
+      if (world.databaseDown) return gatewayRefuses(503, 'database_unavailable');
+      const { session, turn, at, level, tags = [], why = null } = body;
+      if (level === null) reactions.delete(text(at));
+      else reactions.set(text(at), { session, turn, at, level, tags, why });
+      return ok({ reaction: level === null ? null : { turn, at, level, tags, why } });
+    }],
     ['GET', /^devices$/, () =>
       ok({
         devices: world.devices.map(({ expiresAt, self, ...d }) => ({ ...d, expires_at: expiresAt, this: self })),
@@ -547,7 +566,7 @@ export function createPreviewGateway({ state, tell, pace = 1 }: PreviewGatewayOp
 
   async function answer(url: string, init: RequestInit = {}): Promise<Answer> {
     const method = init.method ?? 'GET';
-    const [path] = url.split('?');
+    const [path, query] = url.split('?');
     const route = path.startsWith(PREFIX) ? path.slice(PREFIX.length) : undefined;
     if (route === undefined) return unanswered(`${method} ${path}`);
     if (method === 'POST' && route === 'sign-in') {
@@ -569,6 +588,7 @@ export function createPreviewGateway({ state, tell, pace = 1 }: PreviewGatewayOp
       if (!match) continue;
       return run({
         ids: match.slice(1).map(decodeURIComponent),
+        query: new URLSearchParams(query),
         body: init.body ? (JSON.parse(String(init.body)) as Json) : {},
       });
     }

@@ -19,6 +19,7 @@ const PATHS = {
   running: 'M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20M12 10a2 2 0 1 0 0 4a2 2 0 1 0 0-4',
   retry: 'M20 7v5h-5m5-5a9 9 0 1 0 1 9',
   loading: 'M20 12a8 8 0 1 1-8-8',
+  undo: 'M9 5 4 10l5 5M4 10h10a6 6 0 0 1 0 12',
   more: 'M5 11h1v2H5Zm6 0h1v2h-1Zm6 0h1v2h-1Z',
   compact: 'M4 3h16M4 21h16m-8-17v6m-4-4 4 4 4-4m-4 14v-6m-4 4 4-4 4 4',
   clock: 'M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20m0 5v5l3 2',

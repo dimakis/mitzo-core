@@ -12,6 +12,7 @@ import { ChatNeedsYou } from '../components/chat/ChatNeedsYou';
 import { ChatWelcome } from '../components/chat/ChatWelcome';
 import { FirstBubble, NewChat, type FirstMessage } from '../components/chat/NewChat';
 import type { SettingsPage } from '../components/chat/NewChatSettings';
+import { QuoteJumps } from '../components/chat/ReplyQuote';
 import { StopStatus } from '../components/chat/StopStatus';
 import { Transcript } from '../components/chat/Transcript';
 import { streamText } from '../data/chat/describe';
@@ -59,7 +60,12 @@ function OpenChat({ session, first }: { session: string; first: FirstMessage | n
       )}
       {transcript ? (
         // A chat's scroll position and folds are its own.
-        <Transcript key={session} session={session} items={transcript.items} />
+        <Transcript
+          key={session}
+          session={session}
+          items={transcript.items}
+          canReply={transcript.view.state !== 'closed' && transcript.view.state !== 'abandoned'}
+        />
       ) : justOpened ? (
         <div className="chat-messages">{first && <FirstBubble first={first} />}</div>
       ) : (
@@ -93,19 +99,21 @@ export function Chat() {
 
   return (
     <div className="chat-page workspace-chat">
-      {session ? (
-        <OpenChat session={session} first={first} />
-      ) : (
-        <NewChat
-          first={first}
-          onFirst={setFirst}
-          onOpened={onOpened}
-          page={settings}
-          onPage={setSettings}
-        />
-      )}
-      {/* Here, not in either of them: the field stays as the new chat opens. */}
-      <ChatComposer session={session} onFirst={setFirst} onPage={setSettings} />
+      <QuoteJumps session={session}>
+        {session ? (
+          <OpenChat session={session} first={first} />
+        ) : (
+          <NewChat
+            first={first}
+            onFirst={setFirst}
+            onOpened={onOpened}
+            page={settings}
+            onPage={setSettings}
+          />
+        )}
+        {/* Here, not in either of them: the field stays as the new chat opens. */}
+        <ChatComposer session={session} onFirst={setFirst} onPage={setSettings} />
+      </QuoteJumps>
       <ChatWelcome active={!session && !first} />
     </div>
   );

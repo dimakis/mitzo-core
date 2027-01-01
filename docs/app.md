@@ -1014,6 +1014,10 @@ a reply, because prose cannot be listed.
   say so.
 - **The header** has the state, the mode (Ask, Agent, Auto, changeable at
   any time), the context in use, and Stop.
+- **Each message has a menu**: Reply, Copy text and, on an agent's message,
+  the owner's reaction. A reply's quote is part of the text that is sent, in
+  a form the screens can tell from his own words. A reaction stays in the
+  gateway's store: no kernel, session or service is told of it.
 - **One rule for the owner's messages.** The gateway sends his next waiting
   message as soon as the session can take one: as a new turn if the session
   is idle, and as a steer if a turn is running, its harness can be steered

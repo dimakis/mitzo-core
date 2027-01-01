@@ -8,6 +8,21 @@ import { Icon } from './Icon';
 
 const FEEDBACK_MS = 1500;
 
+/** Copies `text`, and says for a moment what came of it. */
+export function useCopy(text: string) {
+  const [copied, setCopied] = useState<'copied' | 'failed' | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  const copy = async () => {
+    const ok = await copyToClipboard(text);
+    setCopied(ok ? 'copied' : 'failed');
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setCopied(null), FEEDBACK_MS);
+  };
+  return { copied, copy };
+}
+
 export function CopyButton({
   text,
   className,
@@ -17,17 +32,7 @@ export function CopyButton({
   className?: string;
   label?: string;
 }) {
-  const [result, setResult] = useState<'copied' | 'failed' | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-
-  const copy = async () => {
-    const ok = await copyToClipboard(text);
-    setResult(ok ? 'copied' : 'failed');
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => setResult(null), FEEDBACK_MS);
-  };
-
+  const { copied: result, copy } = useCopy(text);
   const classes = ['copy-btn', className, result && `copy-btn--${result}`];
   return (
     <button

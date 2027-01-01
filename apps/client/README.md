@@ -19,13 +19,13 @@ signing out.
 | Path | What |
 |---|---|
 | `src/data/` | The data layer. No components. `gateway.ts` (plain requests), `events.ts` (the kernel's events by cursor), `follower.ts` (following a stream: duplicates, reopening, the login's end), `refusals.ts` (display text), `store.ts` (sign-in state) |
-| `src/data/chat/` | The chat controller. `model.ts` folds the kernel's events into each session's view and transcript, `store.ts` follows the event stream and sends the owner's messages and stops, `outbox.ts` holds the gateway's outbox and its changes, `lists.ts` groups the sessions into the chat list and the runs, `describe.ts` gives the words for states and reasons |
+| `src/data/chat/` | The chat controller. `model.ts` folds the kernel's events into each session's view and transcript, `store.ts` follows the event stream and sends the owner's messages and stops, `outbox.ts` holds the gateway's outbox and its changes, `lists.ts` groups the sessions into the chat list and the runs, `describe.ts` gives the words for states and reasons, `quote.ts` puts a reply's quote in the sent text and finds it there, `reactions.ts` holds the owner's reactions |
 | `src/data/open/` | Opening a chat. `picker.ts` turns the kernel's admitted manifests and enrolled accounts into the picker's choices, each unusable account with its reason; `store.ts` reads them, asks the gateway for a working copy, makes the `session.open`, and says which capabilities a chat's harness lacks |
 | `src/data/accounts/` | Accounts and usage. `store.ts` reads them; `add-key.ts` sends an API key the owner adds, once and outside the command path, and keeps it nowhere; `tries.ts` reads the gateway's record of keys added from a device; `signal.ts` says that there may be a new account |
 | `src/data/work/` | The Work tab's data layer: `types.ts` (the work-item service's interface), `service.ts` (its requests through the gateway), `store.ts` (the one Work controller), `stub.ts` (the service's stub, for tests and by-hand runs) |
 | `src/data/rooms/` | The rooms' data layer (below): `entries.ts` (a room's log entries, checked), `room.ts` (the fold: members, objects, verdicts, holds and the budget), `store.ts` (follows an open room and sends the owner's acts), `describe.ts` (the words) |
 | `src/components/`, `src/pages/` | Screens. They read the stores and call their actions; they never call the gateway or open a stream themselves |
-| `src/components/chat/` | The parts of an open chat, ported from today's chat screen: its header and settings, a new chat's settings (`newChatChoices.ts` holds what the owner picked and the defaults for the rest) and first message, the messages with their markdown and code blocks, the tool activity (`activity.ts` gathers neighbouring calls, `toolText.ts` words them), the approval card and the composer |
+| `src/components/chat/` | The parts of an open chat, ported from today's chat screen: its header and settings, a new chat's settings (`newChatChoices.ts` holds what the owner picked and the defaults for the rest) and first message, the messages with their markdown, code blocks and menu (below), the tool activity (`activity.ts` gathers neighbouring calls, `toolText.ts` words them), the approval card and the composer |
 | `src/components/accounts/` | The form that adds an API key, and the notice, over every screen, of a key added on another device |
 | `src/components/Page.tsx`, `src/components/MainNav.tsx` | What the screens share: the frame of every page but a chat (a phone's masthead and the heading), and the one navigation, a phone's tab bar and a wide window's rail |
 | `src/appearance.ts`, `src/pages/Settings.tsx` | Today's Appearance settings: theme, accent and font, kept on this device and set before the first render |
@@ -143,6 +143,25 @@ stream connection, an event newer than the listing winning.
   outcome with Acknowledge, a recovery hold, a chat that could not be shown
   stopped with Retry and Abandon, and the rest), drawn by the same component
   from the same store. A waiting approval stays the approval card's.
+
+## A message's menu
+
+⋯ in a message's footer, a right-click on it, or a swipe to the right for
+Reply. `src/components/chat/MessageActions.tsx` is the menu, and knows no
+store: a room can use it too, with its own items first (`first`).
+`ChatMessage.tsx` is a chat's use of it. An item that could do nothing is left
+out: a closed chat has no Reply.
+
+- **Reply** puts the message in the composer as a quote. It is sent as part of
+  the text, in the form `quote.ts` describes (`> You wrote:`, the quoted
+  lines, a blank line, the owner's own words), and the screens tell it from
+  the owner's words by that form. No identifier goes with it, so a quote is
+  found again by its words: pressing one goes to the message, if it is loaded.
+- **A reaction** is one of four on an agent's message, with tags, and a why on
+  a negative one. It goes to the gateway's `/api/reactions` and nowhere else,
+  and `src/pages/message-menu.test.tsx` checks that. It shows at once; one
+  that could not be saved says so, and the earlier one comes back. They are
+  not in the events, so a chat reads them again each time its stream connects.
 
 Devices (from More, `/devices`) lists every device's
 login, live or expired, with this device marked. Another device is removed

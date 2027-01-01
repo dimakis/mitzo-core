@@ -1,44 +1,18 @@
 // A message's bubble, the owner's or the agent's, from today's
-// components/MessageBubble.tsx: its date, its copy button, and a long reply
-// folded behind "Show more". Read aloud, reactions, replies and links to files
-// are not here: nothing in the kernel or the gateway answers them yet.
+// components/MessageBubble.tsx: its date, its copy and menu buttons, what it
+// replies to, and a long answer folded behind "Show more". Read aloud and links
+// to files are not here: nothing in the kernel or the gateway answers them yet.
 
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { originText } from '../../data/chat/describe';
+import { splitQuote } from '../../data/chat/quote';
 import { CopyButton } from './CopyButton';
 import { Markdown } from './Markdown';
+import { useMenuButton } from './MessageActions';
+import { MessageTime } from './MessageTime';
+import { ReplyQuote } from './ReplyQuote';
 
 const COLLAPSE_HEIGHT = 300;
-
-/** The short date is always shown; the exact one is its title. */
-function MessageTime({ at, user }: { at: number; user?: boolean }) {
-  if (!at) return null;
-  const date = new Date(at);
-  return (
-    <time
-      className={`msg-timestamp${user ? ' msg-timestamp--user' : ''}`}
-      dateTime={date.toISOString()}
-      title={date.toLocaleString(undefined, {
-        weekday: 'long',
-        day: 'numeric',
-        month: 'long',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        timeZoneName: 'short',
-      })}
-    >
-      {date.toLocaleString(undefined, {
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      })}
-    </time>
-  );
-}
 
 export function UserBubble({
   text,
@@ -54,8 +28,12 @@ export function UserBubble({
   children?: ReactNode;
 }) {
   const from = originText(origin);
+  const menu = useMenuButton();
+  const { quote, text: words } =
+    text === undefined || from ? { quote: undefined, text } : splitQuote(text);
   return (
     <div className="chat-user-request">
+      {quote && <ReplyQuote quote={quote} />}
       <div className="msg-bubble-group msg-bubble-group--user">
         <div
           className={`msg-bubble msg-bubble--user${from ? ' msg-bubble--from' : ''}`}
@@ -63,12 +41,13 @@ export function UserBubble({
           aria-label={from ?? 'Message from you'}
         >
           {from && <span className="msg-bubble-origin">{from}</span>}
-          <div className="msg-bubble-content">{text ?? '(content not shown to this reader)'}</div>
+          <div className="msg-bubble-content">{words ?? '(content not shown to this reader)'}</div>
           <div className="msg-bubble-footer msg-bubble-footer--user">
             <MessageTime at={at} user />
-            {text !== undefined && (
+            {words !== undefined && (
               <div className="msg-bubble-footer-actions">
-                <CopyButton text={text} className="msg-bubble-copy msg-bubble-copy--user" />
+                <CopyButton text={words} className="msg-bubble-copy msg-bubble-copy--user" />
+                {menu}
               </div>
             )}
           </div>
@@ -86,6 +65,7 @@ export const AssistantBubble = memo(function AssistantBubble({
   text?: string;
   at: number;
 }) {
+  const menu = useMenuButton();
   const content = useRef<HTMLDivElement>(null);
   const [long, setLong] = useState(false);
   const [folded, setFolded] = useState(true);
@@ -125,6 +105,7 @@ export const AssistantBubble = memo(function AssistantBubble({
         {text !== undefined && (
           <div className="msg-bubble-footer-actions">
             <CopyButton text={text} className="msg-bubble-copy" />
+            {menu}
           </div>
         )}
       </div>
