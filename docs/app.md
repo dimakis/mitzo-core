@@ -2487,8 +2487,11 @@ says where this document follows it.
   revision 24, only the passages on approval cards (section 4.3) and on
   adding an API key (section 4.9) were. For revisions 26 and 27,
   only the passage on replacing and removing one (section 4.9) was. For
-  revisions 25 and 31, none was; slice 35 and the passage on notifications
-  (section 4.3) follow in their own changes.
+  revisions 25, 31 and 32, none was. Slice 35 and the passage on notifications
+  (section 4.3) follow in their own changes. The passage on approval cards
+  (section 4.3) does not say yet that the card for a file edit lists every path
+  the edit names, and where each moved file goes, as revision 32 requires
+  (kernel section 3.12, `EV-edit-paths`).
 - **That a seat's decisions and incidents become updates on its work item**
   is this document's reading of "the ledgers must work". The owner asked
   that they work, not how they are stored.
