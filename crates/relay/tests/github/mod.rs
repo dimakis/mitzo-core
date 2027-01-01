@@ -183,6 +183,11 @@ impl Stub {
         let ca_key = rcgen::KeyPair::generate().unwrap();
         let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        // Another name than the leaf's: Node takes a certificate whose subject
+        // is its issuer for a self-signed one.
+        ca_params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "stub authority");
         let ca = ca_params.self_signed(&ca_key).unwrap();
         let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
         let leaf_key = rcgen::KeyPair::generate().unwrap();

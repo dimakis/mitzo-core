@@ -117,6 +117,12 @@ pub struct SessionSpec {
     pub exec_roots: Vec<PathBuf>,
     /// Extra read-only directories. Resolved like `argv[0]`; each must exist.
     pub read_roots: Vec<PathBuf>,
+    /// Paths in the session's directories that the program may not write
+    /// (`AgentProfile::write_denied`): a harness's
+    /// [`mitzo_harness::HarnessLauncher::write_denied`]. The directories are
+    /// `<work root>/<name>/session/{home,work,tmp}`, with the work root
+    /// resolved.
+    pub write_denied: Vec<PathBuf>,
     /// What the relay lets through.
     pub policy: RequestPolicy,
     /// Requests the relay forwards at most.
@@ -213,6 +219,7 @@ impl std::fmt::Debug for SessionSpec {
             .field("gate", &self.gate)
             .field("exec_roots", &self.exec_roots)
             .field("read_roots", &self.read_roots)
+            .field("write_denied", &self.write_denied)
             .field("policy", &self.policy)
             .field("budget", &self.budget)
             .field("run_timeout", &self.run_timeout)
@@ -248,6 +255,7 @@ impl SessionSpec {
             gate: gate.to_path_buf(),
             exec_roots: vec!["/bin".into(), "/usr/bin".into()],
             read_roots: Vec::new(),
+            write_denied: Vec::new(),
             policy,
             budget: 16,
             responder,
@@ -594,6 +602,7 @@ fn profile_for(spec: &SessionSpec, dirs: &Dirs, relay_port: u16) -> AgentProfile
         exec_roots: spec.exec_roots.clone(),
         read_roots,
         write_roots: vec![dirs.home.clone(), dirs.work.clone()],
+        write_denied: spec.write_denied.clone(),
         session_tmp: dirs.tmp.clone(),
         relay_port: Some(relay_port),
         protected: vec![dirs.journal.clone()],
@@ -1409,8 +1418,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut s = spec(root.path());
         s.env.push(("FOO".into(), "bar".into()));
-        let dirs = prepare(&s).unwrap();
         let canon = std::fs::canonicalize(root.path()).unwrap();
+        s.write_denied = vec![canon.join("t1/session/home/.codex/rules")];
+        let dirs = prepare(&s).unwrap();
         assert_eq!(dirs.run, canon.join("t1"));
         for d in [&dirs.home, &dirs.work, &dirs.tmp] {
             assert!(d.is_dir());
@@ -1425,6 +1435,7 @@ mod tests {
         assert_eq!(p.relay_port, Some(4242));
         assert_eq!(p.executables, vec![PathBuf::from("/usr/bin/true")]);
         assert_eq!(p.write_roots, vec![dirs.home.clone(), dirs.work.clone()]);
+        assert_eq!(p.write_denied, vec![dirs.home.join(".codex/rules")]);
         assert_eq!(p.read_roots, vec![dirs.session.clone()]);
         assert_eq!(p.protected, vec![dirs.journal.clone()]);
         // Journal and markers sit outside every root the session can touch, so

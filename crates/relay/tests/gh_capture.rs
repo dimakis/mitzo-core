@@ -331,7 +331,7 @@ fn capture_and_prove_the_github_api_profile() {
         redirects: vec![at(RUN_LOG_HOST), at(JOB_LOG_HOST)],
     };
     let relay = NetworkRelay::bind(
-        NetworkConfig::new("gh-capture", stand_in.clone(), profile),
+        NetworkConfig::new("gh-capture", stand_in.clone(), Some(profile), None),
         log.clone() as Arc<dyn AccessLog>,
     )
     .unwrap()
