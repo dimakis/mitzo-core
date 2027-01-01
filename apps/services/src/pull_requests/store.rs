@@ -188,8 +188,9 @@ impl Store {
         }
     }
 
-    /// Makes `repositories` the ones that are watched. What was read of any
-    /// other is dropped; what its sessions were told stays.
+    /// Makes `repositories` the ones that are watched, and drops everything
+    /// about any other. Every session that had a copy of such a one is closed,
+    /// which is final, so nobody is left who could be told twice.
     pub(super) async fn watch_repositories(
         &self,
         repositories: &BTreeSet<Repository>,
@@ -200,7 +201,7 @@ impl Store {
                 let c = pg.client().await?;
                 let done = async {
                     c.batch_execute(BEGIN).await?;
-                    for table in ["pull_requests", "pr_repositories"] {
+                    for table in ["pull_request_owners", "pull_requests", "pr_repositories"] {
                         let sql =
                             format!("DELETE FROM services.{table} WHERE repository <> ALL($1)");
                         c.execute(sql.as_str(), &[&names]).await?;
@@ -220,6 +221,7 @@ impl Store {
                 let mut m = m.pulls();
                 m.repositories.retain(|r, _| repositories.contains(r));
                 m.readings.retain(|(r, _), _| repositories.contains(r));
+                m.tracked.retain(|(r, _), _| repositories.contains(r));
                 for r in repositories {
                     m.repositories.entry(r.clone()).or_default();
                 }

@@ -4,8 +4,8 @@
 //! There are two parts. The reader asks GitHub. The watch ([`Watch`]) keeps
 //! each pull request's last reading, and wakes the session it is of when
 //! something about it changed. **Nothing starts the watch yet**: the gateway
-//! does not say which working copies the sessions have, and nothing delivers
-//! a wake.
+//! does not say which working copies the sessions have, the kernel's events do
+//! not show pushes, and nothing delivers a wake.
 //!
 //! Of the reader:
 //!
@@ -26,7 +26,6 @@ mod content;
 mod github;
 mod https;
 mod news;
-mod pushes;
 mod query;
 mod reading;
 mod store;
@@ -36,7 +35,7 @@ pub use github::{Credential, Failure, Github, Listed, OpenPull, Read};
 pub use https::Https;
 pub use reading::{Check, Mergeable, Outcome, PullState, Reading, Review, Thread, Verdict};
 pub use store::{Pull, Tracked, Trouble, Wake, Watched};
-pub use watch::{Copies, Handed, Later, Parts, Problem, Wakes, Watch, WorkingCopy};
+pub use watch::{Copies, Handed, Later, Parts, Problem, Push, Pushes, Wakes, Watch, WorkingCopy};
 
 pub(crate) use store::MemoryPulls;
 
@@ -44,8 +43,6 @@ pub(crate) use store::MemoryPulls;
 pub(crate) use github::{AT_ONCE, limited_until};
 #[cfg(test)]
 pub(crate) use https::{ANSWER_MAX, exchange};
-#[cfg(test)]
-pub(crate) use pushes::{LOG_MAX, last_pushes};
 
 use std::fmt;
 use std::future::Future;

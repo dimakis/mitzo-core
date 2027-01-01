@@ -14,8 +14,10 @@
 //!    whose checks may have ended. When GitHub cannot be read, the last
 //!    reading stays, with its time and the reason. A limit that GitHub sets
 //!    pauses every read until it ends, and is stored, so a restart keeps to it.
-//! 3. **Whose a pull request is**: the session whose working copy pushed its
-//!    branch (`pushes.rs`).
+//! 3. **Whose a pull request is**: the session that pushed the commit at its
+//!    head, by the application's own record of pushes ([`Pushes`]). The working
+//!    copy is never asked: nothing outside a sandbox may read it (kernel spec,
+//!    section 4.6), and the agent can write all of it.
 //! 4. **Waking it**: what the session was not told yet (`news.rs`) is one
 //!    wake. It is stored before it is handed over ([`Wakes`]), and from then on
 //!    it is handed over again, unchanged, until there is an answer. So a
@@ -26,7 +28,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -36,7 +37,7 @@ use mitzo_client_transport::ids::{GeneralId, SessionId};
 
 use super::github::{Failure, Github, Listed, OpenPull, Read};
 use super::store::{Pull, Tracked, Trouble, Wake, Watched};
-use super::{Mergeable, Outcome, PullState, Reading, Repository, news, pushes};
+use super::{Mergeable, Outcome, PullState, Reading, Repository, news};
 use crate::feed::Status;
 use crate::store::Store;
 use crate::{Diagnostic, DiagnosticSink};
@@ -67,8 +68,17 @@ pub struct WorkingCopy {
     /// What it is a copy of. Never taken from the copy itself, which the
     /// agent can write.
     pub repository: Repository,
-    /// Where it is.
-    pub path: PathBuf,
+}
+
+/// A push that GitHub accepted from a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Push {
+    /// The session.
+    pub session: SessionId,
+    /// The branch, without `refs/heads/`.
+    pub branch: String,
+    /// The commit it put there.
+    pub commit: String,
 }
 
 /// An answer on its way.
@@ -79,6 +89,15 @@ pub trait Copies: Send + Sync {
     /// The working copy of every session that is not closed. An error says
     /// that they are not known now, and not that there are none.
     fn open(&self) -> Later<'_, Vec<WorkingCopy>>;
+}
+
+/// Where the watch learns which session pushed what. Every push passes
+/// through the kernel's relay, which records it: the answer comes from that
+/// record, and never from a session or its working copy.
+pub trait Pushes: Send + Sync {
+    /// The pushes of sessions to `repository`, the oldest first. An error
+    /// says that they are not known now, and not that there are none.
+    fn to<'a>(&'a self, repository: &'a Repository) -> Later<'a, Vec<Push>>;
 }
 
 /// Where a wake is handed over.
@@ -130,6 +149,8 @@ pub struct Parts {
     pub github: Github,
     /// The sessions' working copies.
     pub copies: Arc<dyn Copies>,
+    /// What the sessions pushed.
+    pub pushes: Arc<dyn Pushes>,
     /// Where wakes go.
     pub wakes: Arc<dyn Wakes>,
 }
@@ -347,19 +368,34 @@ impl Watch {
             repository, pulls, ..
         } in all
         {
-            let copies: Vec<&WorkingCopy> = copies
+            let sessions: BTreeSet<SessionId> = copies
                 .iter()
                 .filter(|c| c.repository == *repository)
+                .map(|c| c.session)
                 .collect();
+            let (pushes, known) = match self.parts.pushes.to(repository).await {
+                Ok(pushes) => (pushes, true),
+                Err(detail) => {
+                    // Each pull request stays with the session it was of.
+                    problems.push(Problem {
+                        code: "pushes_unknown".into(),
+                        detail: format!("{repository}: {detail}"),
+                    });
+                    (Vec::new(), false)
+                }
+            };
             for (&number, pull) in pulls {
                 let Some((reading, _)) = &pull.reading else {
                     continue;
                 };
                 let mut tracked = pull.tracked.clone();
                 if !tracked.wake.as_ref().is_some_and(|w| w.attempted) {
-                    tracked.owner = owner(&copies, reading, tracked.owner, problems);
+                    tracked.owner = owner(&sessions, &pushes, reading, tracked.owner);
                     tracked.wake = wake(repository, reading, &mut tracked)?;
-                    if reading.state != PullState::Open && tracked.wake.is_none() {
+                    // One that is nobody's because the pushes are not known may
+                    // still be somebody's, who is then told that it ended.
+                    let settled = known || tracked.owner.is_some();
+                    if reading.state != PullState::Open && tracked.wake.is_none() && settled {
                         self.store.forget_pull(repository, number).await?;
                         continue;
                     }
@@ -510,42 +546,28 @@ fn pace(reading: &Reading, tracked: &Tracked) -> Duration {
     }
 }
 
-/// The session a pull request is of: the one that pushed the commit at its
-/// head. If none of these did, it stays with the one it was of (`before`),
-/// and a new one goes to a session that pushed its branch.
+/// Which of the open `sessions` a pull request is of: the one that pushed the
+/// commit at its head, and the last of them if several did. If none did, it
+/// stays with the one it was of (`before`), and a new one goes to the session
+/// that pushed its branch last.
 fn owner(
-    copies: &[&WorkingCopy],
+    sessions: &BTreeSet<SessionId>,
+    pushes: &[Push],
     reading: &Reading,
     before: Option<SessionId>,
-    problems: &mut Vec<Problem>,
 ) -> Option<SessionId> {
     if reading.fork {
         // A branch of that name here is another branch.
         return None;
     }
-    let (mut head, mut branch) = (BTreeSet::new(), BTreeSet::new());
-    for copy in copies {
-        match pushes::last_pushes(&copy.path, &reading.branch) {
-            Ok(pushed) => {
-                if pushed.contains(&reading.head) {
-                    head.insert(copy.session);
-                }
-                if !pushed.is_empty() {
-                    branch.insert(copy.session);
-                }
-            }
-            Err(detail) => problems.push(Problem {
-                code: "working_copy_unreadable".into(),
-                detail,
-            }),
-        }
-    }
-    let before = before.filter(|b| copies.iter().any(|c| c.session == *b));
-    before
-        .filter(|b| head.contains(b))
-        .or(head.first().copied())
-        .or(before)
-        .or(branch.first().copied())
+    let mut latest = pushes
+        .iter()
+        .rev()
+        .filter(|p| p.branch == reading.branch && sessions.contains(&p.session));
+    let head = latest.clone().find(|p| p.commit == reading.head);
+    head.map(|p| p.session)
+        .or(before.filter(|b| sessions.contains(b)))
+        .or_else(|| latest.next().map(|p| p.session))
 }
 
 /// The wake that waits for the session in `tracked`, if there is news for it.
