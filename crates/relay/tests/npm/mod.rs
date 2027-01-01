@@ -6,6 +6,7 @@
 
 use crate::git_server::{GitHub, repositories};
 use crate::github::{Answer, Seen, Stub};
+use base64::Engine;
 use mitzo_relay::network::{
     GithubProfile, GrantedRepository, NetworkConfig, NetworkHandle, NetworkRelay, NpmProfile,
 };
@@ -14,6 +15,7 @@ use mitzo_relay::{
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -71,13 +73,17 @@ impl Registry {
         }
         let base = name.rsplit('/').next().unwrap();
         let address = format!("/{name}/-/{base}-{version}.tgz");
-        self.tarballs
-            .insert(address.clone(), tarball(&package, files));
+        let tarball = tarball(&package, files);
+        let integrity = integrity(&tarball);
+        self.tarballs.insert(address.clone(), tarball);
         let scripts = package["scripts"].as_object();
         let installs =
             scripts.is_some_and(|s| s.keys().any(|k| k.ends_with("install") || k == "prepare"));
         package["hasInstallScript"] = installs.into();
-        package["dist"] = json!({ "tarball": format!("https://{REGISTRY}{address}") });
+        package["dist"] = json!({
+            "tarball": format!("https://{REGISTRY}{address}"),
+            "integrity": integrity,
+        });
         let document = self
             .documents
             .entry(format!("/{}", name.replace('/', "%2f")))
@@ -157,6 +163,20 @@ fn tarball(package: &Value, files: &[(&str, &str)]) -> Vec<u8> {
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     out.stdout
+}
+
+/// The hash the registry gives for a tarball, which npm checks.
+fn integrity(tarball: &[u8]) -> String {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.write_all(tarball).unwrap();
+    let out = Command::new("openssl")
+        .args(["dgst", "-sha512", "-binary"])
+        .arg(file.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let hash = base64::engine::general_purpose::STANDARD.encode(out.stdout);
+    format!("sha512-{hash}")
 }
 
 /// A project that depends on `dependencies`.

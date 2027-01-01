@@ -128,10 +128,11 @@ fn capture_and_prove_the_npm_profile() {
     if !npm_is_here() {
         return;
     }
-    let s = Session::start(registry());
+    // One registry for both phases: a tarball made again has another hash.
+    let answers = registry();
+    let s = Session::start(answers.clone());
 
     // Phase 1: no relay.
-    let answers = registry();
     let stub = Stub::proxy(&[REGISTRY], move |r| answers.answer(r));
     let ca = s.root.join("stub-ca.pem");
     std::fs::write(&ca, &stub.ca_pem).unwrap();
