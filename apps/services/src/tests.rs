@@ -92,7 +92,11 @@ fn whole_config(dir: &Path, knowledge: &crate::knowledge::Source) -> serde_json:
             "kernel_socket": dir.join("kernel.sock"),
             "credential_file": secret,
             "work_items": {"url": "http://127.0.0.1:1/work-items", "credential_file": secret},
-            "web": {"credential_file": secret, "setting_file": setting},
+            "web": {
+                "credential_file": secret,
+                "setting_file": setting,
+                "search": {"brave_key_file": secret, "tavily_key_file": secret},
+            },
         },
         "knowledge": {"publications": knowledge.publications, "tree": knowledge.tree},
     })
@@ -303,6 +307,35 @@ fn the_web_is_configured_with_its_own_credential_and_setting() {
     assert!(shown.contains("/tmp/web.json"), "{shown}");
     assert!(!shown.contains("web-secret"), "{shown}");
     load(serde_json::json!({"credential_file": own}), &[]).expect("no setting is needed");
+
+    // A key for searches need not be there yet. Only its place is shown.
+    let searching = |search: serde_json::Value| {
+        load(
+            serde_json::json!({"credential_file": own, "search": search}),
+            &[],
+        )
+    };
+    let key = secret_file(dir.path(), "brave", "brave-secret");
+    let cfg = searching(serde_json::json!({
+        "brave_key_file": key, "tavily_key_file": "/nonexistent/tavily",
+    }));
+    let shown = format!("{:?}", cfg.expect("loads"));
+    assert!(shown.contains("/nonexistent/tavily"), "{shown}");
+    assert!(!shown.contains("brave-secret"), "{shown}");
+    for (bad, why) in [
+        (
+            serde_json::json!({"tavily_key_file": "tavily"}),
+            "an absolute path",
+        ),
+        (
+            serde_json::json!({"google_key_file": "/a"}),
+            "unknown field",
+        ),
+        (serde_json::json!({"brave_key": "x"}), "unknown field"),
+    ] {
+        let err = searching(bad).expect_err("refused");
+        assert!(err.contains(why), "{err}");
+    }
 
     let err = load(web("web.json"), &[]).expect_err("a relative path");
     assert!(
