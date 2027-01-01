@@ -30,7 +30,6 @@ beforeAll(async () => {
     import('./Chat'),
     import('./Chats'),
     import('./Work'),
-    import('./NewChat'),
     import('../components/desktop/DesktopSide'),
   ]);
 });
