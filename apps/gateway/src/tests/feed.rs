@@ -183,7 +183,7 @@ async fn a_service_reads_the_current_state_of_its_sessions_alone<R: TestRig>() {
         let all = SessionsListParams::default();
         let now: SessionsListResult = c.state(method::SESSIONS_LIST, &all).unwrap();
         let named: Vec<String> = now.sessions.iter().map(|s| s.session.to_string()).collect();
-        assert_eq!(named, [one.clone()]);
+        assert_eq!(named, std::slice::from_ref(&one));
         assert!(now.sessions.iter().all(|s| s.pending.seed.is_none()));
         // It can go on from there.
         c.read(&ReadParams {
