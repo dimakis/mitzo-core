@@ -52,6 +52,13 @@ crate: nothing under `crates/` may depend on it.
   known, is refused; the second is not final, because a session that was just
   opened may not have been forwarded yet. **Only the queue is built.** Nothing hands a row over
   yet, and nothing delivers one.
+- **It can read pull requests from GitHub** (slice 25,
+  `src/pull_requests.rs`; `docs/app.md` section 5.2): a repository's open
+  ones with a conditional read, and what each is like, several in one query.
+  It can send only a `GET` or a query, and it refuses a credential that
+  GitHub says can write. What could not be read whole is an error and never an
+  empty answer. **Only the reader is built.** Nothing calls it yet, and the
+  configuration has no field for its credential.
 - **It takes from the gateway what only the gateway knows** (slice 18,
   `src/channel.rs`; `docs/app.md` section 3.4), over one local socket on
   which it accepts no other caller: the owner's holds, his changes to what
@@ -78,14 +85,11 @@ crate: nothing under `crates/` may depend on it.
   read and change any item; whether a change needs the owner's approval
   follows the session's mode.
 
-**Not built yet: a named service's recovery from a rotated log.** When the
-kernel's log is rotated past the cursor it is needed from, `docs/app.md`
-section 3.4 has the gateway send each session's current state as of a new
-one. The gateway's channel does that; the feed that each named service reads
-does not yet, so a service in that place stops handing events over,
-keeps its cursor, and shows `feed_history_rotated` in health until it does.
-The same goes for a service that has no cursor yet, if the log has already
-been rotated when it first starts.
+**After the kernel's log is rotated** past the cursor a named service needs,
+the service asks the gateway's feed for the current state of each session it
+is served, and reads on from the cursor those are as of (`docs/app.md`,
+section 3.4). The same goes for a service that has no cursor yet, if the log
+has already been rotated when it first starts.
 
 Nothing here sends a command to the kernel, in any name: that begins when
 the inbox delivers (slice 18). Stopping this process, or any named service

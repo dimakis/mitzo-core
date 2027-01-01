@@ -138,6 +138,60 @@ impl<'de> Deserialize<'de> for TurnId {
             .map_err(serde::de::Error::custom)
     }
 }
+
+/// Which credential an account holds, or a launch was given (revision 26,
+/// section 4.3, `ENROL-change`): the custodian's identifier, or `none` for
+/// one saved before that revision. The custodian makes a new identifier
+/// whenever a credential is enrolled, added or replaced; it says nothing
+/// about the value. Written as `none` or 32 lower-case hex digits.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(try_from = "String", into = "String")]
+pub enum CredentialRef {
+    /// It has no identifier.
+    #[default]
+    None,
+    /// Its identifier: 128 random bits, big-endian.
+    Id(u128),
+}
+
+impl fmt::Display for CredentialRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::None => f.write_str("none"),
+            Self::Id(bits) => write!(f, "{bits:032x}"),
+        }
+    }
+}
+
+impl From<CredentialRef> for String {
+    fn from(v: CredentialRef) -> String {
+        v.to_string()
+    }
+}
+
+impl std::str::FromStr for CredentialRef {
+    type Err = &'static str;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        const FORM: &str = "a credential is 'none' or 32 lower-case hex digits";
+        if s == "none" {
+            return Ok(Self::None);
+        }
+        if s.len() != 32 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(FORM);
+        }
+        u128::from_str_radix(s, 16).map(Self::Id).map_err(|_| FORM)
+    }
+}
+
+impl TryFrom<String> for CredentialRef {
+    type Error = &'static str;
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
 number_id!(
     /// The journal sequence number of a durable step. Continues across
     /// generations, so it orders the whole history.

@@ -13,11 +13,13 @@ use std::time::Duration;
 use mitzo_client_events::event::{Event, Mode, SessionOpen, SessionOpening, StartKind};
 use mitzo_client_events::fake::FakeSource;
 use mitzo_client_events::{
-    After, Cursor, Digest, Hub, HubConfig, Principal, ReadRules, SessionId as EvSessionId,
+    After, CredentialId, CredentialRef, Cursor, Digest, Hub, HubConfig, Principal, ReadRules,
+    SessionId as EvSessionId,
 };
 use mitzo_client_transport::account::{
-    ADD_KEY, AddKeyParams, AddKeyRefusal, AddKeyRefusalCode, AddKeyResult, ApiKeyKind, KeyValue,
-    Member,
+    ADD_KEY, AddKeyParams, AddKeyRefusal, AddKeyRefusalCode, AddKeyResult, ApiKeyKind,
+    ChangeKeyRefusal, ChangeKeyRefusalCode, ChangeMember, KeyValue, Member, REMOVE_KEY,
+    REPLACE_KEY, RemoveKeyParams, RemoveKeyResult, ReplaceKeyParams, ReplaceKeyResult,
 };
 use mitzo_client_transport::ids::{GeneralId, SessionId};
 use mitzo_client_transport::state::{
@@ -49,6 +51,8 @@ struct FakeService {
     revoked: Mutex<Vec<CredentialKey>>,
     /// Each key added: its label and its value.
     keys: Mutex<Vec<(String, String)>>,
+    /// Each key changed: its label, the credential named, and the new value.
+    changed: Mutex<Vec<(String, CredentialRef, Option<String>)>>,
     /// If set, the next command signals the first sender when it starts,
     /// then waits on the receiver before it answers.
     hold: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
@@ -65,6 +69,22 @@ impl Service for FakeService {
             ready: true,
             credential: None,
         })
+    }
+
+    fn replace_key(&self, p: ReplaceKeyParams) -> Result<ReplaceKeyResult, ChangeKeyRefusal> {
+        let value = Some(p.value.expose().to_owned());
+        let mut changed = self.changed.lock().unwrap();
+        changed.push((p.label, p.credential, value));
+        Ok(ReplaceKeyResult {
+            credential: CredentialId::from_bits(changed.len() as u128),
+        })
+    }
+
+    /// Always one of the refusals, so that both answers are carried.
+    fn remove_key(&self, p: RemoveKeyParams) -> Result<RemoveKeyResult, ChangeKeyRefusal> {
+        let mut changed = self.changed.lock().unwrap();
+        changed.push((p.label, p.credential, None));
+        Err(ChangeKeyRefusal::bare(ChangeKeyRefusalCode::Stale))
     }
 
     fn state(
@@ -842,6 +862,150 @@ fn a_key_from_anyone_else_or_malformed_goes_nowhere() {
     match c.add_key(&params) {
         Err(ClientError::AddKey(r)) => {
             assert_eq!(r, AddKeyRefusal::invalid(Some(Member::Label)));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Kernel note revision 26, `ENROL-change`: a replacement and a removal
+/// name the credential, which reaches the service with the value as sent.
+#[test]
+fn the_owner_changes_a_key_by_the_credential_it_names() {
+    let rig = Rig::new();
+    let c = rig.owner();
+    let value = format!("k\"\\{}", "x".repeat(4_000));
+    let named = CredentialRef::Id(CredentialId::from_bits(9));
+    let replaced = c.replace_key(&ReplaceKeyParams {
+        label: "work".into(),
+        credential: named,
+        models: None,
+        value: KeyValue::new(value.clone()),
+    });
+    assert_eq!(replaced.unwrap().credential, CredentialId::from_bits(1));
+    match c.remove_key(&RemoveKeyParams {
+        label: "work".into(),
+        credential: CredentialRef::None,
+    }) {
+        Err(ClientError::ChangeKey(r)) => {
+            assert_eq!(r, ChangeKeyRefusal::bare(ChangeKeyRefusalCode::Stale));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        *rig.service.changed.lock().unwrap(),
+        vec![
+            ("work".to_owned(), named, Some(value)),
+            ("work".to_owned(), CredentialRef::None, None)
+        ]
+    );
+    // The connection goes on.
+    assert!(matches!(
+        c.command(&close_cmd("after", 1)).unwrap(),
+        CommandResult::Admitted { .. }
+    ));
+}
+
+/// Only the owner changes a key. Anyone else is refused before the params
+/// are looked at, and none of what was sent reaches a diagnostic or an
+/// answer.
+#[test]
+fn a_change_from_anyone_else_or_malformed_goes_nowhere() {
+    const MARK: &str = "MARK-7f3a-not-a-real-key";
+    let rig = Rig::new();
+    let mut said = Vec::new();
+    let replace = json!({"label": "work", "credential": "none", "value": MARK});
+    let remove = json!({"label": "work", "credential": "none"});
+    let calls = [(REPLACE_KEY, &replace), (REMOVE_KEY, &remove)];
+
+    let mut raw = Raw::connect(&rig);
+    for (method, params) in calls {
+        let v = raw.call(1, method, params.clone());
+        assert_eq!(refusal_code(&v), "unauthenticated");
+        said.push(v);
+    }
+    for caller in ["service:gate", "provider:gate"] {
+        let mut raw = Raw::connect(&rig);
+        raw.call(
+            1,
+            "caller.authenticate",
+            json!({"caller": caller, "credential": SERVICE_SECRET}),
+        );
+        for (method, params) in calls {
+            for params in [params.clone(), json!({"value": [MARK]})] {
+                let v = raw.call(2, method, params);
+                assert_eq!(refusal_code(&v), "forbidden", "{caller}");
+                said.push(v);
+            }
+        }
+    }
+
+    let mut raw = Raw::connect(&rig);
+    raw.call(
+        1,
+        "caller.authenticate",
+        json!({"caller": "owner", "credential": OWNER_SECRET}),
+    );
+    let with = |params: &Value, name: &str, v: Value| {
+        let mut params = params.clone();
+        params[name] = v;
+        params
+    };
+    for (method, params, member) in [
+        (
+            REPLACE_KEY,
+            with(&replace, "label", json!("a b")),
+            json!("label"),
+        ),
+        (
+            REPLACE_KEY,
+            with(&replace, "credential", json!(MARK)),
+            json!("credential"),
+        ),
+        (
+            REPLACE_KEY,
+            with(&replace, "models", json!(MARK)),
+            json!("models"),
+        ),
+        (
+            REPLACE_KEY,
+            with(&replace, "value", json!(format!("{MARK} "))),
+            json!("value"),
+        ),
+        (
+            REPLACE_KEY,
+            with(&replace, "kind", json!(MARK)),
+            Value::Null,
+        ),
+        (REPLACE_KEY, json!([MARK]), Value::Null),
+        (
+            REMOVE_KEY,
+            with(&remove, "label", json!("a b")),
+            json!("label"),
+        ),
+        (
+            REMOVE_KEY,
+            with(&remove, "credential", json!(MARK)),
+            json!("credential"),
+        ),
+        (REMOVE_KEY, with(&remove, "value", json!(MARK)), Value::Null),
+    ] {
+        let v = raw.call(2, method, params);
+        assert_eq!(refusal_code(&v), "invalid", "{v}");
+        assert_eq!(v["error"]["data"]["member"], member, "{v}");
+        said.push(v);
+    }
+    let said = format!("{said:?} {:?}", rig.diags.lock().unwrap());
+    assert!(!said.contains(MARK), "{said}");
+    assert!(rig.service.changed.lock().unwrap().is_empty());
+
+    // The client library reads the member too.
+    let c = rig.owner();
+    match c.remove_key(&RemoveKeyParams {
+        label: "a b".into(),
+        credential: CredentialRef::None,
+    }) {
+        Err(ClientError::ChangeKey(r)) => {
+            assert_eq!(r, ChangeKeyRefusal::invalid(Some(ChangeMember::Label)));
         }
         other => panic!("{other:?}"),
     }

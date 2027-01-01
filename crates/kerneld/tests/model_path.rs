@@ -141,6 +141,7 @@ fn rig() -> Rig {
         tools: Vec::new(),
         mitzo_tools: Vec::new(),
         instructions: None,
+        instructions_dir: None,
     };
     let relay = RelaySection {
         base_url: format!("https://localhost:{}", stub.addr().port()),

@@ -988,6 +988,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mitzo-kernel-seam"
+version = "0.0.0"
+dependencies = [
+ "mitzo-journal",
+ "mitzo-kernel",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mitzo-kerneld"
 version = "0.0.0"
 dependencies = [
@@ -1087,12 +1097,15 @@ dependencies = [
  "mitzo-journal",
  "mitzo-kernel",
  "mitzo-kerneld",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls",
  "tower",
+ "webpki-roots",
 ]
 
 [[package]]

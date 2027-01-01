@@ -28,11 +28,11 @@
 //!   saved a key, or may have. The device's going away meanwhile stops none
 //!   of this.
 //!
-//! Answers: `200 {"result": {"ready": …}}`; `{"refused": {code, member}}`,
-//! the kernel's own refusal, with 400 (`invalid`), 403 (`forbidden`), 409
-//! (`label_in_use`) or 503 (`store_failed`, `store_unknown`); or a gateway
-//! refusal. Of those only `outcome_unknown` leaves it open whether the key
-//! was saved.
+//! Answers: `200 {"result": {"ready": …, "credential": ID}}`; `{"refused":
+//! {code, member}}`, the kernel's own refusal, with 400 (`invalid`), 403
+//! (`forbidden`), 409 (`label_in_use`) or 503 (`store_failed`,
+//! `store_unknown`); or a gateway refusal. Of those only `outcome_unknown`
+//! leaves it open whether the key was saved.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
