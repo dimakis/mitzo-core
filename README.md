@@ -23,9 +23,19 @@ are here. The kernel that uses them is not yet.
 | Ask, Agent and Auto permission modes | Further modes |
 | Bounded storage: at capacity, new work is refused | Retention and redaction |
 
-None of the security properties above is deferred: every caller is
-authenticated, and each of those guarantees is checked by a judge that kernel
-changes cannot edit.
+None of the security properties above is deferred, and every caller is
+authenticated. What checks them today:
+
+- the kernel's own tests, on every pull request;
+- the admission suites, which run the real Claude Code against a scripted model
+  when a change touches what they test;
+- the judge's scenarios for operations, against the real kernel, on every pull
+  request.
+
+A separate judge, which kernel changes cannot edit, is meant to check every
+guarantee. It does not yet: the other scenarios still run only against a model
+of the kernel (`judge/kernel-adapter/states.toml` lists them), and the required
+Judge check only proves that a change builds.
 
 ## Layout
 
