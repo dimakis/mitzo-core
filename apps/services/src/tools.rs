@@ -4,7 +4,8 @@
 //! [`TABLE`] is the one place a tool is defined. `kerneld.json` names the
 //! same tools, because the kernel decides on each call before the provider
 //! hears of it; [`configured`] writes that list from the table, so nobody
-//! copies it by hand.
+//! copies it by hand, and [`set_up`] writes the part of it that one
+//! installation offers.
 //!
 //! **Adding a tool.** Say in the pull request which task it is for and why no
 //! tool here covers it. Its name is `<area>_<action>`, each on its list below;
@@ -28,6 +29,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::config::Config;
 use crate::knowledge;
 use crate::web;
 use crate::work;
@@ -89,16 +91,48 @@ pub enum Load {
     OnDemand,
 }
 
+/// What a tool cannot do its work without, beside a `provider` in
+/// `services.json`. An installation that does not set it up does not offer
+/// the tool ([`set_up`]). A tool that needs something new, such as another
+/// provider or an outside service, gets a line here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Needs {
+    /// Nothing else.
+    Nothing,
+    /// `knowledge`: the owner's publications.
+    Knowledge,
+    /// `provider.web`: the web provider.
+    Web,
+    /// `provider.work_items`: the work-item service.
+    WorkItems,
+}
+
+impl Needs {
+    /// Whether `config` sets it up.
+    fn met(self, config: &Config) -> bool {
+        let Some(provider) = &config.provider else {
+            return false;
+        };
+        match self {
+            Needs::Nothing => true,
+            Needs::Knowledge => config.knowledge.is_some(),
+            Needs::Web => provider.web.is_some(),
+            Needs::WorkItems => provider.work_items.is_some(),
+        }
+    }
+}
+
 /// One tool.
 ///
 /// An entry that does not say when it is loaded, or has no result limit, does
 /// not compile. This one is whole:
 ///
 /// ```
-/// use mitzo_services::tools::{Action, Class, Load, Tool};
+/// use mitzo_services::tools::{Action, Class, Load, Needs, Tool};
 /// let _ = Tool {
 ///     name: "handover_read",
 ///     provider: "mitzo",
+///     needs: Needs::Nothing,
 ///     class: Class::ReadOnly,
 ///     load: Load::OnDemand,
 ///     description: "Reads it.",
@@ -112,10 +146,11 @@ pub enum Load {
 /// Without `load`:
 ///
 /// ```compile_fail,E0063
-/// use mitzo_services::tools::{Action, Class, Load, Tool};
+/// use mitzo_services::tools::{Action, Class, Load, Needs, Tool};
 /// let _ = Tool {
 ///     name: "handover_read",
 ///     provider: "mitzo",
+///     needs: Needs::Nothing,
 ///     class: Class::ReadOnly,
 ///     description: "Reads it.",
 ///     input_schema: || serde_json::json!({"type": "object"}),
@@ -128,10 +163,11 @@ pub enum Load {
 /// Without `result_limit`:
 ///
 /// ```compile_fail,E0063
-/// use mitzo_services::tools::{Action, Class, Load, Tool};
+/// use mitzo_services::tools::{Action, Class, Load, Needs, Tool};
 /// let _ = Tool {
 ///     name: "handover_read",
 ///     provider: "mitzo",
+///     needs: Needs::Nothing,
 ///     class: Class::ReadOnly,
 ///     load: Load::OnDemand,
 ///     description: "Reads it.",
@@ -146,6 +182,8 @@ pub struct Tool {
     pub name: &'static str,
     /// The provider that runs it: [`PROVIDER`], or [`web::PROVIDER`].
     pub provider: &'static str,
+    /// What it cannot do its work without.
+    pub needs: Needs,
     /// What it may do.
     pub class: Class,
     /// When it is loaded.
@@ -234,6 +272,7 @@ pub const TABLE: &[Tool] = &[
     Tool {
         name: "handover_read",
         provider: PROVIDER,
+        needs: Needs::Nothing,
         class: Class::ReadOnly,
         load: Load::OnDemand,
         description: "Reads the handover this session last saved. Use it when you start with \
@@ -261,6 +300,7 @@ pub const TABLE: &[Tool] = &[
     Tool {
         name: "handover_write",
         provider: PROVIDER,
+        needs: Needs::Nothing,
         class: Class::Effectful(Asks::ByMode),
         load: Load::OnDemand,
         description: "Saves this session's handover: the goal, what is done, what is next and \
@@ -382,6 +422,18 @@ impl Tool {
 /// The table as `kerneld.json` takes it, in `launcher.harness.mitzo_tools`.
 pub fn configured() -> Value {
     TABLE.iter().map(Tool::configured).collect()
+}
+
+/// The tools that `config` sets up, in the table's order.
+pub(crate) fn offered(config: &Config) -> impl Iterator<Item = &'static Tool> {
+    TABLE.iter().filter(|t| t.needs.met(config))
+}
+
+/// [`configured`], with only the tools that `config` sets up. So an agent is
+/// not told of a tool that could only answer that it is not set up, and the
+/// kernel is not given one whose provider never connects.
+pub fn set_up(config: &Config) -> Value {
+    offered(config).map(Tool::configured).collect()
 }
 
 #[cfg(test)]
