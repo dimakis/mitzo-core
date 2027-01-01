@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use mitzo_client_events::CredentialRef;
 use mitzo_client_events::Cursor;
 use mitzo_client_events::Name;
-use mitzo_client_events::event::{UnavailableReason, UpstreamRefusal};
+use mitzo_client_events::event::{EffectClass, UnavailableReason, UpstreamRefusal};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -345,6 +345,15 @@ pub struct SessionView {
     pub policy_revision: u64,
     /// The mode.
     pub mode: Mode,
+    /// Revision 33: the grant's named-tool overrides, as of
+    /// `policy_revision`. Absent from a kernel before that revision, which is
+    /// not an empty list.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub overrides: Option<BTreeSet<String>>,
     /// The session's budget, in requests.
     pub budget: u64,
     /// What it has spent, in requests.
@@ -469,6 +478,32 @@ pub struct CapabilitiesView {
     pub resume_across_accounts: bool,
 }
 
+/// The mark on a Mitzo tool (section 3.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolMark {
+    /// Unmarked: the mode decides.
+    None,
+    /// It asks in every mode, and no override can name it.
+    AlwaysAsks,
+    /// It asks in every mode until an override names it (revision 33).
+    AsksUntilAllowed,
+}
+
+/// One Mitzo tool of a manifest's table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolView {
+    /// Its exact name, which an override gives.
+    pub name: String,
+    /// Whether it changes anything.
+    pub class: EffectClass,
+    /// Its mark. A read-only tool has none.
+    pub mark: ToolMark,
+    /// Its provider may open a session for it. Such a tool always asks.
+    pub opens_session: bool,
+}
+
 /// One item of `manifests.list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -479,4 +514,12 @@ pub struct ManifestView {
     pub capabilities: CapabilitiesView,
     /// The credential kinds it may be opened with, each with its models.
     pub accounts: BTreeMap<String, BTreeSet<String>>,
+    /// Revision 33: the Mitzo tools of its table, in name order. Absent from a
+    /// kernel before that revision.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tools: Option<Vec<ToolView>>,
 }

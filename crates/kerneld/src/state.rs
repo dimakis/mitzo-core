@@ -186,6 +186,8 @@ fn session(v: kread::SessionView) -> Result<SessionView, ReadRefusal> {
         steer_pending: v.steer_pending,
         policy_revision: v.policy.0,
         mode: mode(v.mode),
+        // Sent from a later change, once every reader takes it.
+        overrides: None,
         budget: v.budget,
         spent: v.spent,
         powers,
@@ -270,5 +272,7 @@ fn manifest(v: kread::ManifestView) -> ManifestView {
             resume_across_accounts: v.capabilities.resume_across_accounts,
         },
         accounts: v.accounts,
+        // The same.
+        tools: None,
     }
 }
