@@ -262,7 +262,7 @@ module.
 | The package | `ios/PhoneAnswers` | The secrets, fetching and checking a request, sending an answer, and every word the phone says about them. No interface and no Capacitor, so `swift test` runs there |
 | The service extension | `ios/App/NotificationService` | iOS runs it before the notification is shown. It fetches the request and puts it in the notification |
 | The view | `ios/App/NotificationView` | The opened notification. Reject is there once it holds the whole request; Approve once the end has been on the screen. `RequestText.swift` is the one place that knows whether a long text is scrolled or paged |
-| The answer | `ios/App/App/NotificationAnswers.swift` | The app's notification delegate. It sends the answer in the background, within about 12 seconds, and replaces the notification if it did not work |
+| The answer | `ios/App/App/NotificationAnswers.swift` | The app's notification delegate. It sends the answer in the background, within about 25 seconds, and replaces the notification if it did not work |
 | The digests | `ios/App/App/PhoneAnswersPlugin.swift` | Gives the client the digests of both secrets, which it registers with the push token |
 
 - **Two secrets, and neither is the login.** The phone makes them, and only

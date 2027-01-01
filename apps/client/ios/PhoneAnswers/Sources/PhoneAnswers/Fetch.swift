@@ -70,18 +70,23 @@ public enum NoRequest: String, Error, CaseIterable, Sendable {
 let longestText = 4 * 1024 * 1024
 
 /// Fetches the waiting approval of Needs-you item `item`, in as many parts as
-/// it has, and checks that the parts are one whole text.
+/// it has, and checks that the parts are one whole text. While the gateway's
+/// list is behind its log, as after a restart, it asks again every `wait`
+/// seconds, so the caller sets a deadline.
 public func fetchRequest(
-    item: String, store: any SecretStore, transport: any Transport
+    item: String, store: any SecretStore, transport: any Transport, wait: TimeInterval = 1
 ) async -> Result<ApprovalRequest, NoRequest> {
     guard let secret = try? store.read(.reads),
           let url = URL(string: secret.origin + "/api/phone/request") else { return .failure(.notSetUp) }
     // A text that changes between two parts is fetched again from the start.
-    for _ in 0..<3 {
+    var changes = 0
+    while changes < 3 {
         switch await fetchOnce(item: item, url: url, secret: secret.secret, transport: transport) {
         case .whole(let r): return .success(r)
         case .none(let why): return .failure(why)
-        case .again: continue
+        case .again: changes += 1
+        case .behind:
+            guard await pause(wait) else { return .failure(.unreachable) }
         }
     }
     return .failure(.changed)
@@ -91,6 +96,8 @@ private enum Fetched {
     case whole(ApprovalRequest)
     case none(NoRequest)
     case again
+    /// The gateway cannot tell yet.
+    case behind
 }
 
 private func fetchOnce(
@@ -110,6 +117,7 @@ private func fetchOnce(
         case 401: return .none(.signIn)
         // Our place in it is no longer one: the text became shorter.
         case 400 where !bytes.isEmpty: return .again
+        case 503 where refusalCode(data) == "index_behind": return .behind
         case 500...: return .none(.unreachable)
         default: return .none(.unexpected)
         }

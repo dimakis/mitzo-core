@@ -90,7 +90,7 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
         }
         if let whole = carried.whole { return .success((carried, whole)) }
         guard carried.text == nil, let item = content.userInfo["key"] as? String else { return .failure(.unexpected) }
-        let fetched = await bounded(seconds: 15, late: .failure(.unreachable)) {
+        let fetched = await bounded(seconds: 25, late: .failure(.unreachable)) {
             await fetchRequest(item: item, store: KeychainStore(), transport: URLSessionTransport())
         }
         return fetched.flatMap { carried.matches($0) ? .success((carried, $0)) : .failure(.changed) }

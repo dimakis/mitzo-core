@@ -97,7 +97,9 @@ final class NotificationAnswers: NSObject, UNUserNotificationCenterDelegate {
             let transport = URLSessionTransport()
             var result = AnswerResult.changed
             if let carried {
-                result = await bounded(seconds: 12, late: .unknown) {
+                // iOS gives about 30 seconds. An answer may take the gateway
+                // more than ten, and after this it is not known.
+                result = await bounded(seconds: 24, late: .unknown) {
                     await sendAnswer(choice, to: carried.request, store: store, transport: transport)
                 }
             }
@@ -118,7 +120,7 @@ final class NotificationAnswers: NSObject, UNUserNotificationCenterDelegate {
         _ old: UNNotificationRequest, store: KeychainStore, transport: URLSessionTransport
     ) async -> Bool {
         guard let item = old.content.userInfo["key"] as? String else { return false }
-        let fetched = await bounded(seconds: 8, late: .failure(.unreachable)) {
+        let fetched = await bounded(seconds: 12, late: .failure(.unreachable)) {
             await fetchRequest(item: item, store: store, transport: transport)
         }
         guard case .success = fetched else { return false }
