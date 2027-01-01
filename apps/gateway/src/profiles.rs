@@ -8,6 +8,8 @@
 //!   names the revision it was edited from. If another device saved meanwhile
 //!   it is refused, and nothing is written. The same request again gives the
 //!   same revision.
+//! - **A list has only each profile's newest revision**, and the earlier ones
+//!   are read a page at a time, so no answer grows with every save.
 //! - **A profile is never removed.** Retiring hides it from a new chat's
 //!   choices, and it can be brought back. The chats that used it can still
 //!   read what they were opened with.
@@ -26,7 +28,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use mitzo_client_transport::state::{
@@ -36,6 +39,7 @@ use mitzo_client_transport::wire::{LABEL_MAX, Mode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_postgres::error::SqlState;
+use tokio_postgres::types::ToSql;
 
 use crate::http::{
     App, json_body, json_response, refusal, same_origin, signed_in, state_answer, status_for,
@@ -57,6 +61,8 @@ const ROLE_MAX: usize = 64;
 const TEXTS_MAX: usize = 20_000;
 /// The largest budget: the largest whole number a browser reads exactly.
 const BUDGET_MAX: u64 = (1 << 53) - 1;
+/// The most revisions one answer has.
+const PAGE: usize = 20;
 
 /// What a new chat with the profile starts with. Each one left out is the
 /// default.
@@ -218,8 +224,8 @@ pub struct Profile {
     pub id: String,
     /// Whether it is left out of a new chat's choices.
     pub retired: bool,
-    /// Every revision, the newest first. Never empty.
-    pub revisions: Vec<Revision>,
+    /// Its newest revision. The earlier ones are read on their own.
+    pub latest: Revision,
 }
 
 /// What a device asks to save.
@@ -260,7 +266,15 @@ impl Save {
     }
 }
 
-/// How a save stands against the profile as it is now.
+/// What a save is judged against, as of one moment.
+struct Now {
+    /// The profile it names.
+    profile: Option<Profile>,
+    /// What its request has saved already, with that revision as the latest.
+    made: Option<Profile>,
+}
+
+/// How a save stands against the store as it is now.
 enum Standing<'a> {
     /// It was made before: this is its answer again.
     Made,
@@ -270,24 +284,27 @@ enum Standing<'a> {
     Refused(GatewayCode),
 }
 
-fn standing<'a>(now: Option<&'a Profile>, save: &Save) -> Standing<'a> {
-    let revisions = now.map(|p| p.revisions.as_slice()).unwrap_or_default();
-    if let Some(made) = revisions.iter().find(|r| r.request == save.request) {
-        let same = made.revision == save.from + 1
-            && made.imported == save.imported
-            && made.definition == json!(save.definition);
-        return if same {
-            Standing::Made
-        } else {
-            Standing::Refused(GatewayCode::IdReused)
-        };
-    }
-    match (revisions.first(), save.from) {
-        (None, 0) => Standing::Open(None),
-        (None, _) => Standing::Refused(GatewayCode::UnknownProfile),
-        (Some(_), 0) => Standing::Refused(GatewayCode::ProfileExists),
-        (Some(newest), from) if newest.revision == from => Standing::Open(Some(&newest.definition)),
-        (Some(_), _) => Standing::Refused(GatewayCode::ProfileChanged),
+impl Now {
+    fn standing(&self, save: &Save) -> Standing<'_> {
+        if let Some(made) = &self.made {
+            let same = made.id == save.id
+                && made.latest.revision == save.from + 1
+                && made.latest.imported == save.imported
+                && made.latest.definition == json!(save.definition);
+            return if same {
+                Standing::Made
+            } else {
+                Standing::Refused(GatewayCode::IdReused)
+            };
+        }
+        let newest = self.profile.as_ref().map(|p| &p.latest);
+        match (newest, save.from) {
+            (None, 0) => Standing::Open(None),
+            (None, _) => Standing::Refused(GatewayCode::UnknownProfile),
+            (Some(_), 0) => Standing::Refused(GatewayCode::ProfileExists),
+            (Some(r), from) if r.revision == from => Standing::Open(Some(&r.definition)),
+            (Some(_), _) => Standing::Refused(GatewayCode::ProfileChanged),
+        }
     }
 }
 
@@ -296,8 +313,58 @@ fn standing<'a>(now: Option<&'a Profile>, save: &Save) -> Standing<'a> {
 pub enum Profiles {
     /// `gateway.agent_profiles` and `gateway.agent_profile_revisions`.
     Postgres(Arc<Lazy>),
-    /// In memory, for tests; every call fails while the flag is set.
+    /// In memory, for tests: every revision as its profile's latest, in the
+    /// order they were added. Every call fails while the flag is set.
     Memory(Mutex<Vec<Profile>>, AtomicBool),
+}
+
+/// Revision `r` of profile `p`, as [`select`] reads it.
+const ROWS: &str = "SELECT p.id, p.retired_at IS NOT NULL, r.revision, \
+            (extract(epoch FROM r.saved_at) * 1000)::bigint, \
+            r.device, r.definition, r.imported, r.request \
+     FROM gateway.agent_profiles p \
+     JOIN gateway.agent_profile_revisions r ON r.profile = p.id";
+
+/// That `r` is the newest of `p`.
+const NEWEST: &str = "r.revision = (SELECT max(revision) \
+     FROM gateway.agent_profile_revisions WHERE profile = p.id)";
+
+/// The revisions that [`ROWS`] and `rest` select, each as its profile's latest.
+async fn select(
+    connection: &Lazy,
+    rest: &str,
+    params: &[&(dyn ToSql + Sync)],
+) -> Result<Vec<Profile>, String> {
+    let rows = connection
+        .client()
+        .await?
+        .query(&format!("{ROWS} {rest}"), params)
+        .await
+        .map_err(|e| format!("read the profiles: {e}"))?;
+    rows.iter()
+        .map(|row| {
+            let id: String = row.get(0);
+            let definition = serde_json::from_str(row.get(5))
+                .map_err(|e| format!("read profile {id:?}: {e}"))?;
+            Ok(Profile {
+                id,
+                retired: row.get(1),
+                latest: Revision {
+                    revision: row.get(2),
+                    saved_at: row.get(3),
+                    device: row.get(4),
+                    definition,
+                    imported: row.get(6),
+                    request: row.get(7),
+                },
+            })
+        })
+        .collect()
+}
+
+/// The newest revision of profile `id` in a memory store.
+fn newest<'a>(kept: &'a [Profile], id: &str) -> Option<&'a Profile> {
+    kept.iter().rfind(|p| p.id == id)
 }
 
 impl Profiles {
@@ -325,92 +392,104 @@ impl Profiles {
     }
 
     /// Every profile, the oldest first, or only the one with `id`.
-    async fn read(&self, id: Option<&str>) -> Result<Vec<Profile>, String> {
-        let connection = match self {
-            Self::Postgres(c) => c,
+    async fn list(&self, id: Option<&str>) -> Result<Vec<Profile>, String> {
+        match self {
+            Self::Postgres(connection) => {
+                let rest = format!(
+                    "WHERE {NEWEST} AND ($1::text IS NULL OR p.id = $1) \
+                     ORDER BY p.created_at, p.id"
+                );
+                select(connection, &rest, &[&id]).await
+            }
             Self::Memory(kept, unavailable) => {
                 let kept = Self::kept(kept, unavailable)?;
-                let wanted = |p: &&Profile| id.is_none_or(|id| p.id == id);
-                return Ok(kept.iter().filter(wanted).cloned().collect());
-            }
-        };
-        let rows = connection
-            .client()
-            .await?
-            .query(
-                "SELECT p.id, p.retired_at IS NOT NULL, r.revision, \
-                        (extract(epoch FROM r.saved_at) * 1000)::bigint, \
-                        r.device, r.definition, r.imported, r.request \
-                 FROM gateway.agent_profiles p \
-                 JOIN gateway.agent_profile_revisions r ON r.profile = p.id \
-                 WHERE $1::text IS NULL OR p.id = $1 \
-                 ORDER BY p.created_at, p.id, r.revision DESC",
-                &[&id],
-            )
-            .await
-            .map_err(|e| format!("read the profiles: {e}"))?;
-        let mut all: Vec<Profile> = Vec::new();
-        for row in rows {
-            let id: String = row.get(0);
-            let revision = Revision {
-                revision: row.get(2),
-                saved_at: row.get(3),
-                device: row.get(4),
-                definition: serde_json::from_str(row.get(5))
-                    .map_err(|e| format!("read profile {id:?}: {e}"))?,
-                imported: row.get(6),
-                request: row.get(7),
-            };
-            match all.last_mut() {
-                Some(p) if p.id == id => p.revisions.push(revision),
-                _ => all.push(Profile {
-                    id,
-                    retired: row.get(1),
-                    revisions: vec![revision],
-                }),
+                let first = |p: &&Profile| p.latest.revision == 1;
+                Ok(kept
+                    .iter()
+                    .filter(first)
+                    .filter(|p| id.is_none_or(|id| p.id == id))
+                    .filter_map(|p| newest(&kept, &p.id).cloned())
+                    .collect())
             }
         }
-        Ok(all)
     }
 
-    /// The profile with `id`.
-    async fn one(&self, id: &str) -> Result<Option<Profile>, String> {
-        Ok(self.read(Some(id)).await?.pop())
+    /// The revisions of profile `id`, the newest first and at most [`PAGE`] of
+    /// them, from the newest there is or from the one before `before`.
+    async fn revisions(&self, id: &str, before: Option<i64>) -> Result<Vec<Revision>, String> {
+        let page: Vec<Profile> = match self {
+            Self::Postgres(connection) => {
+                let rest = format!(
+                    "WHERE p.id = $1 AND ($2::bigint IS NULL OR r.revision < $2) \
+                     ORDER BY r.revision DESC LIMIT {PAGE}"
+                );
+                select(connection, &rest, &[&id, &before]).await?
+            }
+            Self::Memory(kept, unavailable) => {
+                let kept = Self::kept(kept, unavailable)?;
+                kept.iter()
+                    .rev()
+                    .filter(|p| p.id == id && before.is_none_or(|n| p.latest.revision < n))
+                    .take(PAGE)
+                    .cloned()
+                    .collect()
+            }
+        };
+        Ok(page.into_iter().map(|p| p.latest).collect())
     }
 
-    /// Adds the revision `save` makes, in one statement. False, with nothing
-    /// written, if the newest revision is not the one it was edited from or
-    /// its request has saved something already.
-    async fn add(&self, save: &Save, device: &str) -> Result<bool, String> {
+    /// What `save` is judged against, read in one statement.
+    async fn now(&self, save: &Save) -> Result<Now, String> {
+        match self {
+            Self::Postgres(connection) => {
+                let rest = format!("WHERE r.request = $2 OR (p.id = $1 AND {NEWEST})");
+                let rows = select(connection, &rest, &[&save.id, &save.request]).await?;
+                let made = rows.iter().find(|p| p.latest.request == save.request);
+                Ok(Now {
+                    made: made.cloned(),
+                    profile: rows
+                        .into_iter()
+                        .filter(|p| p.id == save.id)
+                        .max_by_key(|p| p.latest.revision),
+                })
+            }
+            Self::Memory(kept, unavailable) => {
+                let kept = Self::kept(kept, unavailable)?;
+                let made = kept.iter().find(|p| p.latest.request == save.request);
+                Ok(Now {
+                    made: made.cloned(),
+                    profile: newest(&kept, &save.id).cloned(),
+                })
+            }
+        }
+    }
+
+    /// Adds the revision `save` makes, in one statement. Nothing is written if
+    /// the newest revision is not the one it was edited from, or if its
+    /// request has saved something already: [`Profiles::now`] says which.
+    async fn add(&self, save: &Save, device: &str) -> Result<(), String> {
         let connection = match self {
             Self::Postgres(c) => c,
             Self::Memory(kept, unavailable) => {
                 let mut kept = Self::kept(kept, unavailable)?;
-                let used = |r: &Revision| r.request == save.request;
-                if kept.iter().any(|p| p.revisions.iter().any(used)) {
-                    return Ok(false);
-                }
-                let at = kept.iter().position(|p| p.id == save.id);
-                if at.map_or(0, |at| kept[at].revisions[0].revision) != save.from {
-                    return Ok(false);
-                }
-                let revision = Revision {
-                    revision: save.from + 1,
-                    saved_at: now_ms(),
-                    device: device.to_owned(),
-                    definition: json!(save.definition),
-                    imported: save.imported,
-                    request: save.request.clone(),
-                };
-                match at {
-                    Some(at) => kept[at].revisions.insert(0, revision),
-                    None => kept.push(Profile {
+                let now = newest(&kept, &save.id);
+                let retired = now.is_some_and(|p| p.retired);
+                let used = kept.iter().any(|p| p.latest.request == save.request);
+                if !used && now.map_or(0, |p| p.latest.revision) == save.from {
+                    kept.push(Profile {
                         id: save.id.clone(),
-                        retired: false,
-                        revisions: vec![revision],
-                    }),
+                        retired,
+                        latest: Revision {
+                            revision: save.from + 1,
+                            saved_at: now_ms(),
+                            device: device.to_owned(),
+                            definition: json!(save.definition),
+                            imported: save.imported,
+                            request: save.request.clone(),
+                        },
+                    });
                 }
-                return Ok(true);
+                return Ok(());
             }
         };
         // Of two saves from one revision, the primary key lets one in.
@@ -444,15 +523,15 @@ impl Profiles {
             )
             .await;
         match added {
-            Ok(n) => Ok(n == 1),
-            Err(e) if e.code() == Some(&SqlState::UNIQUE_VIOLATION) => Ok(false),
+            Ok(_) => Ok(()),
+            Err(e) if e.code() == Some(&SqlState::UNIQUE_VIOLATION) => Ok(()),
             Err(e) => Err(format!("save a profile: {e}")),
         }
     }
 
-    /// Retires the profile, or brings it back. Asking again changes nothing,
-    /// and so does an ID that no profile has.
-    async fn retire(&self, id: &str, retired: bool) -> Result<(), String> {
+    /// Retires profile `id`, or brings it back, and returns it if there is
+    /// one. Asking again changes nothing.
+    async fn retire(&self, id: &str, retired: bool) -> Result<Option<Profile>, String> {
         match self {
             Self::Postgres(connection) => {
                 connection
@@ -468,12 +547,11 @@ impl Profiles {
             }
             Self::Memory(kept, unavailable) => {
                 let mut kept = Self::kept(kept, unavailable)?;
-                if let Some(p) = kept.iter_mut().find(|p| p.id == id) {
-                    p.retired = retired;
-                }
+                let of_it = kept.iter_mut().filter(|p| p.id == id);
+                of_it.for_each(|p| p.retired = retired);
             }
         }
-        Ok(())
+        Ok(self.list(Some(id)).await?.pop())
     }
 }
 
@@ -546,14 +624,43 @@ async fn usable(app: &Arc<App>, settings: &Settings, base: Option<&Value>) -> Re
     }
 }
 
-/// `GET /api/profiles`: every profile with its revisions.
+/// `GET /api/profiles`: every profile with its newest revision.
 pub(crate) async fn list(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     if let Err(r) = signed_in(&app, &headers).await {
         return r;
     }
-    match app.profiles.read(None).await {
+    match app.profiles.list(None).await {
         Ok(all) => json_response(StatusCode::OK, json!({ "profiles": all })),
         Err(e) => store_failed(&app, "profiles_list", e),
+    }
+}
+
+/// What a device asks of `GET /api/profiles/ID/revisions`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Before {
+    /// Only the revisions before this one.
+    before: Option<i64>,
+}
+
+/// `GET /api/profiles/ID/revisions?before=N`: a page of a profile's revisions.
+pub(crate) async fn revisions(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    q: Result<Query<Before>, QueryRejection>,
+) -> Response {
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    let Ok(Query(Before { before })) = q else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    match app.profiles.revisions(&id, before).await {
+        // A profile always has one.
+        Ok(page) if page.is_empty() && before.is_none() => refusal(GatewayCode::UnknownProfile),
+        Ok(page) => json_response(StatusCode::OK, json!({ "revisions": page })),
+        Err(e) => store_failed(&app, "profile_revisions", e),
     }
 }
 
@@ -578,12 +685,14 @@ pub(crate) async fn save(
         return invalid(field);
     }
     let failed = |e| store_failed(&app, "profile_save", e);
-    let now = match app.profiles.one(&save.id).await {
-        Ok(p) => p,
+    let now = match app.profiles.now(&save).await {
+        Ok(now) => now,
         Err(e) => return failed(e),
     };
-    match standing(now.as_ref(), &save) {
-        Standing::Made => return json_response(StatusCode::OK, json!({ "profile": now })),
+    match now.standing(&save) {
+        Standing::Made => {
+            return json_response(StatusCode::OK, json!({ "profile": now.profile }));
+        }
         Standing::Refused(code) => return refusal(code),
         Standing::Open(base) => {
             if let Err(r) = usable(&app, &save.definition.settings, base).await {
@@ -591,21 +700,18 @@ pub(crate) async fn save(
             }
         }
     }
-    let added = match app.profiles.add(&save, &login.device).await {
-        Ok(added) => added,
+    if let Err(e) = app.profiles.add(&save, &login.device).await {
+        return failed(e);
+    }
+    let now = match app.profiles.now(&save).await {
+        Ok(now) => now,
         Err(e) => return failed(e),
     };
-    let now = match app.profiles.one(&save.id).await {
-        Ok(p) => p,
-        Err(e) => return failed(e),
-    };
-    match standing(now.as_ref(), &save) {
+    match now.standing(&save) {
         // Added now, or by the same request on its way twice.
-        Standing::Made => json_response(StatusCode::OK, json!({ "profile": now })),
+        Standing::Made => json_response(StatusCode::OK, json!({ "profile": now.profile })),
         // Another device was first.
         Standing::Refused(code) => refusal(code),
-        // Its request has saved another profile.
-        Standing::Open(_) if !added => refusal(GatewayCode::IdReused),
         Standing::Open(_) => failed(format!("{:?} was saved and is not there", save.id)),
     }
 }
@@ -634,11 +740,7 @@ pub(crate) async fn retire(
     let Some(ask) = json_body::<Retire>(&headers, &body) else {
         return refusal(GatewayCode::BadRequest);
     };
-    let now = match app.profiles.retire(&ask.id, ask.retired).await {
-        Ok(()) => app.profiles.one(&ask.id).await,
-        Err(e) => Err(e),
-    };
-    match now {
+    match app.profiles.retire(&ask.id, ask.retired).await {
         Ok(Some(p)) => json_response(StatusCode::OK, json!({ "profile": p })),
         Ok(None) => refusal(GatewayCode::UnknownProfile),
         Err(e) => store_failed(&app, "profile_retire", e),
@@ -670,8 +772,12 @@ mod tests {
 
     /// Shared by the memory store's test and the PostgreSQL one.
     async fn a_revision_is_added_once_and_stays(store: Profiles) {
+        let numbers = async |id: &str, before: Option<i64>| -> Vec<i64> {
+            let page = store.revisions(id, before).await.unwrap();
+            page.iter().map(|r| r.revision).collect()
+        };
         let first = a_save("planner", 0, "r-1", "Planner");
-        assert!(store.add(&first, "phone").await.unwrap());
+        store.add(&first, "phone").await.unwrap();
         // Neither the same request, nor another for the same new profile,
         // nor the first one's request for another profile adds anything.
         for again in [
@@ -679,60 +785,82 @@ mod tests {
             a_save("planner", 0, "r-2", "Planner"),
             a_save("other", 0, "r-1", "Other"),
         ] {
-            assert!(!store.add(&again, "laptop").await.unwrap(), "{again:?}");
+            store.add(&again, "laptop").await.unwrap();
         }
-        let all = store.read(None).await.unwrap();
-        assert_eq!(all.len(), 1, "{all:?}");
-        let r1 = all[0].revisions[0].clone();
+        let all = store.list(None).await.unwrap();
+        let r1 = all[0].latest.clone();
         assert!((now_ms() - r1.saved_at).abs() < 60_000);
         let expected = Profile {
             id: "planner".into(),
             retired: false,
-            revisions: vec![Revision {
+            latest: Revision {
                 revision: 1,
                 saved_at: r1.saved_at,
                 device: "phone".into(),
                 definition: json!(first.definition),
                 imported: false,
                 request: "r-1".into(),
-            }],
+            },
         };
-        assert_eq!(all[0], expected);
+        assert_eq!(all, [expected]);
         // The refused one left no profile behind without a revision.
         let other = a_save("other", 0, "r-7", "Other");
-        assert!(store.add(&other, "phone").await.unwrap());
+        store.add(&other, "phone").await.unwrap();
+        assert_eq!(numbers("other", None).await, [1]);
 
         // Two devices save from revision 1: one of them wins.
         let a = a_save("planner", 1, "r-3", "From the phone");
         let b = a_save("planner", 1, "r-4", "From the laptop");
-        let (a, b) = tokio::join!(store.add(&a, "phone"), store.add(&b, "laptop"));
-        assert_ne!(a.unwrap(), b.unwrap());
+        let (one, two) = tokio::join!(store.add(&a, "phone"), store.add(&b, "laptop"));
+        one.and(two).unwrap();
+        let mut made = 0;
+        for save in [&a, &b] {
+            match store.now(save).await.unwrap().standing(save) {
+                Standing::Made => made += 1,
+                Standing::Refused(code) => assert_eq!(code, GatewayCode::ProfileChanged),
+                Standing::Open(_) => panic!("neither made nor refused"),
+            }
+        }
+        assert_eq!(made, 1);
         // Nor from a revision there is not, nor of a profile there is not.
         for (id, from) in [("planner", 1), ("planner", 7), ("nobody", 1)] {
             let save = a_save(id, from, "r-5", "Late");
-            assert!(!store.add(&save, "phone").await.unwrap(), "{id} {from}");
+            store.add(&save, "phone").await.unwrap();
         }
-        let now = store.one("planner").await.unwrap().unwrap();
-        let numbers: Vec<i64> = now.revisions.iter().map(|r| r.revision).collect();
-        assert_eq!(numbers, [2, 1], "the newest first");
-        assert_eq!(now.revisions[1], r1, "the first is as it was");
+        assert_eq!(numbers("planner", None).await, [2, 1], "the newest first");
+        let page = store.revisions("planner", Some(2)).await.unwrap();
+        assert_eq!(page, [r1], "the first is as it was");
+        // The first save's request still has its answer, beside the newest.
+        let now = store.now(&first).await.unwrap();
+        assert!(matches!(now.standing(&first), Standing::Made));
+        assert_eq!(now.profile.unwrap().latest.revision, 2);
 
         // Retired, and back, and each of them twice.
+        let latest = store.list(Some("planner")).await.unwrap()[0].latest.clone();
         for retired in [true, true, false, false] {
-            store.retire("planner", retired).await.unwrap();
-            let p = store.one("planner").await.unwrap().unwrap();
-            assert_eq!((p.retired, &p.revisions), (retired, &now.revisions));
+            let p = store.retire("planner", retired).await.unwrap().unwrap();
+            assert_eq!((p.retired, &p.latest), (retired, &latest));
         }
-        store.retire("nobody", true).await.unwrap();
-        assert!(store.one("nobody").await.unwrap().is_none());
+        assert_eq!(store.retire("nobody", true).await, Ok(None));
+        assert!(numbers("nobody", None).await.is_empty());
 
-        // The oldest profile first, each with its own revisions.
-        let all = store.read(None).await.unwrap();
-        let ids: Vec<(&str, usize)> = all
+        // However many revisions there are, an answer has a page of them, and
+        // the list has each profile once, the oldest first.
+        let last = PAGE as i64 + 2;
+        for from in 1..last {
+            let save = a_save("other", from, &format!("s-{from}"), "Other");
+            store.add(&save, "phone").await.unwrap();
+        }
+        let page = numbers("other", None).await;
+        assert_eq!(page, (3..=last).rev().collect::<Vec<_>>());
+        assert_eq!(numbers("other", Some(3)).await, [2, 1]);
+        assert!(numbers("other", Some(1)).await.is_empty());
+        let all = store.list(None).await.unwrap();
+        let ids: Vec<(&str, i64)> = all
             .iter()
-            .map(|p| (p.id.as_str(), p.revisions.len()))
+            .map(|p| (p.id.as_str(), p.latest.revision))
             .collect();
-        assert_eq!(ids, [("planner", 2), ("other", 1)]);
+        assert_eq!(ids, [("planner", 2), ("other", last)]);
     }
 
     #[tokio::test]

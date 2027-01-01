@@ -25,7 +25,8 @@
 //! | `POST /api/holds/ID/lift` | Lifts session `ID`'s hold |
 //! | `GET /api/repositories` | `{repositories: [{name}]}`: the repositories a chat can have a working copy of |
 //! | `POST /api/working-copies` `{repository, request}` | A new working copy of `repository` for one open, `{repository, path}`; the same `request` again gets the same copy ([`crate::working_copies`]) |
-//! | `GET /api/profiles` | The owner's agent profiles ([`crate::profiles`]), the oldest first: `{profiles: [{id, retired, revisions: [{revision, saved_at, device, definition, imported}]}]}`, each one's newest revision first. `imported` is there only when true |
+//! | `GET /api/profiles` | The owner's agent profiles ([`crate::profiles`]), the oldest first, each with its newest revision: `{profiles: [{id, retired, latest: {revision, saved_at, device, definition, imported}}]}`. `imported` is there only when true |
+//! | `GET /api/profiles/ID/revisions?before=N` | `{revisions: […]}`: profile `ID`'s revisions, the newest first, 20 at most. `before` reads on from there; revision 1 is the last |
 //! | `POST /api/profiles/save` `{id, from, request, definition, imported}` | The profile's next revision, edited from revision `from`, or a new profile if that is 0: `{profile}`. The same `request` again makes no second one |
 //! | `POST /api/profiles/retire` `{id, retired}` | Takes a profile out of a new chat's choices, or brings it back: `{profile}` |
 //! | `POST /api/push/device` `{token}` | This device's APNs token: notifications go to it until it signs out |
@@ -243,6 +244,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/repositories", get(repositories))
         .route("/api/working-copies", post(working_copy))
         .route("/api/profiles", get(profiles::list))
+        .route("/api/profiles/{id}/revisions", get(profiles::revisions))
         .route("/api/profiles/save", post(profiles::save))
         .route("/api/profiles/retire", post(profiles::retire))
         .route(

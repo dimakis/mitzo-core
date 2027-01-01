@@ -91,7 +91,8 @@ written in it, `last_input_at`, from the gateway's index (the `chats`
 module). A service's background run, which the Pipelines tab lists and the
 chat list leaves out, also carries `run: {"service": NAME}`; that module has
 the rule.
-`GET /api/profiles` lists the owner's agent profiles with every revision,
+`GET /api/profiles` lists the owner's agent profiles, each with its newest
+revision, `GET /api/profiles/ID/revisions` reads the earlier ones by page,
 `POST /api/profiles/save` adds a revision, and `POST /api/profiles/retire`
 takes a profile out of a new chat's choices or brings it back (the
 `profiles` module). A save names the revision it was edited from, and is

@@ -45,9 +45,14 @@ impl Rig {
         (s.as_u16(), gateway_code(&b).to_owned(), why)
     }
 
-    async fn profiles(&self, cookie: &str) -> Value {
-        let request = Request::get("/api/profiles").header(header::COOKIE, cookie);
+    async fn gets(&self, cookie: &str, path: &str) -> (StatusCode, Value) {
+        let request = Request::get(path).header(header::COOKIE, cookie);
         let (s, _, b) = self.call(request.body(Body::empty()).unwrap()).await;
+        (s, b)
+    }
+
+    async fn profiles(&self, cookie: &str) -> Value {
+        let (s, b) = self.gets(cookie, "/api/profiles").await;
         assert_eq!(s, StatusCode::OK, "{b}");
         b["profiles"].clone()
     }
@@ -66,25 +71,44 @@ async fn a_profile_is_made_read_edited_and_retired() {
     let first = definition(json!({"budget": 300, "mode": "auto"}));
     let made = a_save("planner", 0, "r-1", &first);
     let profile = rig.saves(&cookie, &made).await;
-    let r1 = profile["revisions"][0].clone();
+    let r1 = profile["latest"].clone();
     assert!(r1["saved_at"].is_i64());
     assert_eq!(
         profile,
-        json!({"id": "planner", "retired": false, "revisions": [{
+        json!({"id": "planner", "retired": false, "latest": {
             "revision": 1,
             "saved_at": r1["saved_at"],
             "device": "phone",
             "definition": first,
-        }]})
+        }})
     );
 
     let mut second = first.clone();
     second["instructions"] = json!("Give two plans.");
     let edit = a_save("planner", 1, "r-2", &second);
     let profile = rig.saves(&cookie, &edit).await;
-    assert_eq!(profile["revisions"][0]["revision"], 2);
-    assert_eq!(profile["revisions"][0]["definition"], second);
-    assert_eq!(profile["revisions"][1], r1, "the first is as it was");
+    let r2 = &profile["latest"];
+    assert_eq!((&r2["revision"], &r2["definition"]), (&json!(2), &second));
+    for (query, page) in [
+        ("", json!([r2, r1])),
+        ("?before=2", json!([r1])),
+        ("?before=1", json!([])),
+    ] {
+        let path = format!("/api/profiles/planner/revisions{query}");
+        let answer = (StatusCode::OK, json!({ "revisions": page }));
+        assert_eq!(rig.gets(&cookie, &path).await, answer, "{query}");
+    }
+    for (path, status, why) in [
+        ("nobody/revisions", StatusCode::NOT_FOUND, "unknown_profile"),
+        (
+            "planner/revisions?after=1",
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+        ),
+    ] {
+        let (s, b) = rig.gets(&cookie, &format!("/api/profiles/{path}")).await;
+        assert_eq!((s, gateway_code(&b)), (status, why));
+    }
     // Its answer was lost: the same again makes no third revision.
     assert_eq!(rig.saves(&cookie, &edit).await, profile);
 
@@ -118,7 +142,7 @@ async fn a_profile_is_made_read_edited_and_retired() {
             (s, &b["profile"]["retired"]),
             (StatusCode::OK, &json!(retired))
         );
-        assert_eq!(b["profile"]["revisions"], profile["revisions"]);
+        assert_eq!(b["profile"]["latest"], profile["latest"]);
         assert_eq!(rig.profiles(&cookie).await, json!([b["profile"]]));
     }
     let ask = json!({"id": "nobody", "retired": true});
@@ -141,7 +165,7 @@ async fn an_exported_profile_is_imported_without_its_permission() {
     }));
     here.saves(&cookie, &a_save("planner", 0, "r-1", &whole))
         .await;
-    let mut exported = here.profiles(&cookie).await[0]["revisions"][0]["definition"].clone();
+    let mut exported = here.profiles(&cookie).await[0]["latest"]["definition"].clone();
     assert_eq!(exported, whole);
 
     let cookie = there.sign_in().await;
@@ -157,8 +181,8 @@ async fn an_exported_profile_is_imported_without_its_permission() {
         exported["settings"].as_object_mut().unwrap().remove(field);
     }
     let profile = there.saves(&cookie, &import(&exported)).await;
-    assert_eq!(profile["revisions"][0]["imported"], true);
-    assert_eq!(profile["revisions"][0]["definition"], exported);
+    assert_eq!(profile["latest"]["imported"], true);
+    assert_eq!(profile["latest"]["definition"], exported);
 
     // Once. What the owner then sets here himself is not from the text.
     let mut again = import(&exported);
@@ -167,8 +191,8 @@ async fn an_exported_profile_is_imported_without_its_permission() {
     assert_eq!(refused, code(409, "profile_exists"));
     let edit = a_save("planner", 1, "r-3", &whole);
     let profile = there.saves(&cookie, &edit).await;
-    assert_eq!(profile["revisions"][0]["definition"], whole);
-    assert!(profile["revisions"][0].get("imported").is_none());
+    assert_eq!(profile["latest"]["definition"], whole);
+    assert!(profile["latest"].get("imported").is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -253,12 +277,14 @@ async fn a_profile_needs_a_login_and_the_same_origin() {
         ("/api/profiles/retire", retire),
     ];
 
-    let read = Request::get("/api/profiles").body(Body::empty()).unwrap();
-    let (s, _, b) = rig.call(read).await;
-    assert_eq!(
-        (s, gateway_code(&b)),
-        (StatusCode::UNAUTHORIZED, "not_signed_in")
-    );
+    for path in ["/api/profiles", "/api/profiles/planner/revisions"] {
+        let read = Request::get(path).body(Body::empty()).unwrap();
+        let (s, _, b) = rig.call(read).await;
+        assert_eq!(
+            (s, gateway_code(&b)),
+            (StatusCode::UNAUTHORIZED, "not_signed_in")
+        );
+    }
     for (path, body) in &writes {
         let (s, _, b) = rig.call(post(path, None, body.clone())).await;
         assert_eq!(
