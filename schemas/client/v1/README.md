@@ -236,7 +236,8 @@ it, and a service sees only who set it.
 (revision 33). `session.set_overrides` replaces the whole list, so a client
 changes the list it read and names the `policy_revision` of the same answer: if
 the list has changed since, the command is `stale` and nothing is lost. Without
-the member the list is not known, and a client does not change it.
+the member the list is not known, and a client does not change it. Only the
+owner's read carries it: a service does not see it.
 
 A manifest's `tools` are its Mitzo tools, each with its name, `class`, `mark` and
 whether it opens a session (revision 33). An override may name one whose mark is

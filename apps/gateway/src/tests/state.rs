@@ -118,7 +118,7 @@ fn view(n: u64, state: SessionStateName) -> SessionView {
         steer_pending: false,
         policy_revision: 1,
         mode: WireMode::Agent,
-        overrides: None,
+        overrides: Some(BTreeSet::from(["work_update".into()])),
         budget: 100,
         spent: 0,
         powers: vec![],
