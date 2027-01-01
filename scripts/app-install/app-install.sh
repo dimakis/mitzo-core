@@ -859,7 +859,9 @@ def group(config, name, wanted, **values):
 
 
 kerneld = read(o["kerneld"])
-# The kernel reads two forms: one harness, or a list of them, each with its kind.
+# The kernel in this tree reads `harness`, and refuses `harnesses`. #283 brings
+# that form: a list, each entry with its kind. It is taken here ahead of it, so
+# that the two can land in either order. Nothing here writes a list.
 launcher = kerneld["launcher"]
 if "harnesses" in launcher:
     harness = next((h for h in launcher["harnesses"] if h["kind"] == "claude-code"), None)

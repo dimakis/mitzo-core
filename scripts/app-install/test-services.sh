@@ -225,11 +225,11 @@ before="$(r="$hf/.mitzo-app"; sums)"
 LOADED="$all" expect_ok "a new installation: services again" run "$hf" services
 [ "$(r="$hf/.mitzo-app"; sums)" = "$before" ] && pass "changes nothing" || fail "a second run on a new installation: $LAST"
 
-# The kernel's other form: a list of harnesses, each with its kind. Only Claude
-# Code's has Mitzo's tools.
+# The form that #283 brings to the kernel, which this tree's refuses: a list of
+# harnesses, each with its kind and relay. Only Claude Code's has Mitzo's tools.
 kf="$hf/.mitzo-app/kerneld/kerneld.json"
 gf="$hf/.mitzo-app/gateway/gateway.json"
-edit "$kf" 'd["launcher"]["harnesses"] = [{"kind": "other"}, {"kind": "claude-code", **d["launcher"].pop("harness")}]'
+edit "$kf" 'd["launcher"]["harnesses"] = [{"kind": "other"}, {"kind": "claude-code", "relay": d["launcher"].pop("relay"), **d["launcher"].pop("harness")}]'
 before="$(r="$hf/.mitzo-app"; sums)"
 expect_ok "a list of harnesses: services" run "$hf" services
 [ "$(r="$hf/.mitzo-app"; sums)" = "$before" ] && pass "changes nothing either" || fail "a list of harnesses: $LAST"
