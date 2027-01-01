@@ -28,6 +28,7 @@ use crate::operations::{Answer, Outcome};
 use crate::tools;
 use crate::work_service::WorkService;
 
+mod search;
 mod web;
 pub(super) mod work;
 

@@ -28,6 +28,10 @@
 //! - **An API key passes through, once.** The owner adds one from a signed-in
 //!   device; the gateway hands it to the kernel, keeps none of it, and
 //!   records the try ([`add_key`], [`key_tries`]).
+//! - **What a chat is told is put together before an open.** One text, from
+//!   the owner's published knowledge and the working-copy line, kept under its
+//!   digest and written where the kernel's daemon finds it
+//!   ([`instructions`]). The device names the digest in the open it makes.
 //! - **Working copies are made before an open.** For a chat on one of the
 //!   repositories the owner configured, a new clone the session will own
 //!   ([`working_copies`]). The device names it in the open it makes; the
@@ -51,6 +55,7 @@ pub mod client_files;
 pub mod config;
 pub mod deliver;
 pub mod http;
+pub mod instructions;
 pub mod kernel;
 pub mod key_tries;
 pub mod logins;

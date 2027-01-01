@@ -1094,6 +1094,10 @@ mod outbox;
 
 mod working_copies;
 
+// ----- What a chat is told when it opens (slice 17) -----
+
+mod instructions;
+
 // ----- The owner's agent profiles (slice 49) -----
 
 mod profiles;
