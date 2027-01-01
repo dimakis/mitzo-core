@@ -706,6 +706,7 @@ impl Mapper {
                 profile,
                 expiry,
                 reenrolment,
+                credential,
                 ..
             } => Event::RelayCredentialIssued(ce::RelayCredentialIssued {
                 label: label.clone(),
@@ -713,8 +714,7 @@ impl Mapper {
                 profile: credential_profile(*profile),
                 expiry: *expiry,
                 reenrolment: *reenrolment,
-                // The record does not hold it yet (revision 26).
-                credential: None,
+                credential: Some(crate::state::credential_ref(*credential)),
             }),
             // Section 3.10: the first record of a new generation.
             R::StoreRotated {

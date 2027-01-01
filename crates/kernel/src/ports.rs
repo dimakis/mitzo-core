@@ -21,7 +21,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{InstanceNo, Position, ProviderName, SessionId, ToolName, TurnId};
+use crate::ids::{CredentialRef, InstanceNo, Position, ProviderName, SessionId, ToolName, TurnId};
 use crate::network::{NetworkGrant, NetworkProfile};
 use crate::op::{ApprovalId, OpId, QueryAnswer, ReportKind};
 use crate::record::{Digest, LaunchParams, Step};
@@ -713,9 +713,12 @@ pub struct Account {
     /// When and by which way it was added (revision 24, `ENROL-key`). None
     /// for one enrolled before that was kept.
     pub added: Option<Added>,
+    /// Which credential it holds (revision 26, `ENROL-change`).
+    pub credential: CredentialRef,
 }
 
-/// When a credential was added, and by which way.
+/// When a credential was added, or put in place of an earlier one, and by
+/// which way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Added {
@@ -732,7 +735,8 @@ pub struct Added {
 pub enum AddedBy {
     /// The owner's command at the Mac.
     Mac,
-    /// `account.add_key`, over the owner's client connection.
+    /// `account.add_key` or `account.replace_key`, over the owner's client
+    /// connection.
     Client,
 }
 
@@ -745,6 +749,7 @@ impl Account {
             expiry: None,
             models: BTreeSet::new(),
             added: None,
+            credential: CredentialRef::None,
         }
     }
 
@@ -756,6 +761,7 @@ impl Account {
             expiry: None,
             models: BTreeSet::new(),
             added: None,
+            credential: CredentialRef::None,
         }
     }
 
@@ -832,6 +838,9 @@ pub struct CredentialBlock {
     pub expiry: Option<u64>,
     /// Declared metadata.
     pub metadata: std::collections::BTreeMap<String, String>,
+    /// Which credential it is (revision 26): for the kernel's record, and
+    /// never for the relay.
+    pub credential: CredentialRef,
     /// The value.
     pub value: Secret,
 }
@@ -919,6 +928,7 @@ mod tests {
             kind: "anthropic-api".into(),
             expiry: None,
             metadata: Default::default(),
+            credential: CredentialRef::None,
             value: Secret::new("not-to-be-shown"),
         };
         let shown = format!("{block:?} {block:#?}");

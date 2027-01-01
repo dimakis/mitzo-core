@@ -35,6 +35,11 @@ Its PostgreSQL tables (application spec, section 3.5):
   (`migrations/0005_account_keys.sql`), **owned**: every try to add an API
   key from a device (its label, kind, time, device and answer; never the
   key), and which of them each device has told the owner of.
+- `gateway.service_changes` (`migrations/0006_service_changes.sql`),
+  **owned**: each change the owner makes to what the services process owns,
+  under the ID of the device's request, and what services answered. One
+  without an answer is pending and is sent until it has one. An answered one
+  is kept for a week. Nothing makes one yet.
 
 And one small file, `holds.json` in `state_dir`: a stop's hold that the
 database could not take, until it can. If that file exists and cannot be
@@ -134,7 +139,16 @@ gateway's closed list of codes (`{"gateway": {"code": …}}`).
    sent as `X-Internal-Token`. Without it the Work tab says the service
    cannot be reached. How to run it against the stub, and what the real
    service still lacks, is in `apps/client/README.md` ("The Work tab").
-6. `mitzo-gateway serve --config gateway.json`, supervised like the kernel
+6. **Services** (optional). `"services": {"socket": "/abs/channel.sock",
+   "credential_file": "FILE"}` names the socket the services process listens
+   on and the credential this gateway shows there, both of which
+   `services.json` names under `gateway` (`apps/services/README.md`). Over it
+   the gateway passes on the owner's holds and changes, and every session's
+   state without content (the `services` module). A stop waits up to
+   `confirm_ms` (2000 if it is left out) for services to confirm its hold,
+   then goes ahead and says "stop incomplete" until they do. It does not
+   wait for services that are not connected.
+7. `mitzo-gateway serve --config gateway.json`, supervised like the kernel
    daemon. Restarting it stops no turn; devices reconnect from their cursors.
 
 ## Reaching it from the phone

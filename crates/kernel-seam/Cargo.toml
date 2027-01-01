@@ -1,0 +1,19 @@
+[package]
+name = "mitzo-kernel-seam"
+description = "Runs the real kernel with every port on a pipe, so that the judge can hold the storage, the clock and every scripted party"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# The kernel and its journal, and nothing of the daemon: this program is for
+# the judge and is never installed.
+[dependencies]
+mitzo-journal = { path = "../journal" }
+mitzo-kernel = { path = "../kernel" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
