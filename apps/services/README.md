@@ -69,11 +69,11 @@ crate: nothing under `crates/` may depend on it.
   several in one query. It can send only a `GET` or a query, and it refuses a
   credential that GitHub says can write. What could not be read whole is an
   error and never an empty answer. The watch keeps the last reading of each,
-  with its time, and makes one wake for each change, for the session whose
-  working copy pushed the branch. See "The pull-request watch" below.
+  with its time, and makes one wake for each change, for the session that
+  pushed the branch. See "The pull-request watch" below.
   **Nothing starts it yet**: the gateway does not say which working copies the
-  sessions have, the configuration has no field for the credential, and
-  nothing delivers a wake.
+  sessions have, the kernel's events do not show pushes, the configuration has
+  no field for the credential, and nothing delivers a wake.
 - **It takes from the gateway what only the gateway knows** (slice 18,
   `src/channel.rs`; `docs/app.md` section 3.4), over one local socket on
   which it accepts no other caller: the owner's holds, his changes to what
@@ -149,7 +149,8 @@ Its PostgreSQL tables (`migrations/`):
   read now. Dropping them loses nothing: they are read again.
 - `services.pull_request_owners` (the same file), **owned**: which session
   each pull request is, what that session was told of it, and the wake that
-  waits. A pull request's row goes once its session was told that it ended.
+  waits. A pull request's row goes once its session was told that it ended,
+  or when its repository is no longer watched.
 
 `provision.sql` creates the role and the schema, and grants the gateway's
 role read access to the tables this role later creates. Run it once, as a
@@ -260,13 +261,15 @@ list of sites under `only` is what narrows this.
 - **A repository is watched exactly while the working copy of a session that is
   not closed is of it.** If the watch cannot learn which copies there are, the
   last answer stands.
-- **A pull request is of the session that pushed the commit at its head.** The
-  watch reads that from git's own log of the remote branch in the session's
-  working copy. It never runs git there, follows no link there, and reads only
-  so much. After a push to an address that is not a configured remote, git
-  writes no such log, and the pull request is nobody's. A session that closes
-  leaves its pull request to another that pushed the same branch, if there is
-  one. One whose branch is in a fork is nobody's.
+- **A pull request is of the session that pushed the commit at its head.** That
+  comes from the application's own record of pushes, which the kernel's relay
+  makes as they pass through it (`docs/kernel.md`, section 4.7.1), and never
+  from the session or its working copy, which nothing outside a sandbox reads.
+  **There is no such record yet**: no session can push, and the kernel's events
+  do not show one. Until they do, every pull request is nobody's and wakes
+  nobody. A session that closes leaves its pull request to the open one that
+  pushed the same branch last, if there is one. One whose branch is in a fork
+  is nobody's.
 - **What a session is told**: checks that failed or were cancelled, that all
   checks passed, a conflict with the base, an approval or a request for
   changes, a review thread somebody else began, and that it was merged or

@@ -2,14 +2,12 @@
 //! requests, and one for the inbox. Nothing here connects to GitHub. What the
 //! store does runs on a store of either kind.
 
-use std::io::Write as _;
-
 use mitzo_client_transport::ids::SessionId;
 
 use super::*;
 use crate::pull_requests::{
-    Copies, Handed, LOG_MAX, Later, Parts, Problem, Tracked, Wake, Wakes, Watch, Watched,
-    WorkingCopy, last_pushes,
+    Copies, Handed, Later, Parts, Problem, Push, Pushes, Tracked, Wake, Wakes, Watch, Watched,
+    WorkingCopy,
 };
 
 const BRANCH: &str = "feat/a-branch";
@@ -168,11 +166,23 @@ impl Copies for Told {
     }
 }
 
+/// The application's record of what the sessions pushed, all of it to
+/// whichever repository is asked about.
+struct Pushed(Mutex<Result<Vec<Push>, String>>);
+
+impl Pushes for Pushed {
+    fn to<'a>(&'a self, _: &'a Repository) -> Later<'a, Vec<Push>> {
+        let pushed = self.0.lock().expect("pushes").clone();
+        Box::pin(async move { pushed })
+    }
+}
+
 /// A watch and everything around it, at a time of its own.
 struct World {
     hub: Arc<Hub>,
     desk: Arc<Desk>,
     told: Arc<Told>,
+    pushed: Arc<Pushed>,
     store: Store,
     watch: Watch,
     now: SystemTime,
@@ -184,10 +194,12 @@ impl World {
         let dir = tempfile::tempdir().expect("tempdir");
         let (hub, desk) = (Arc::new(Hub::default()), Arc::new(Desk::default()));
         let told = Arc::new(Told(Mutex::new(Ok(Vec::new()))));
+        let pushed = Arc::new(Pushed(Mutex::new(Ok(Vec::new()))));
         let credential = secret_file(dir.path(), "github", CREDENTIAL);
         let parts = Parts {
             github: Github::new(hub.clone(), Credential::at(credential)),
             copies: told.clone(),
+            pushes: pushed.clone(),
             wakes: desk.clone(),
         };
         // Whole seconds: a store keeps no finer time than it has.
@@ -200,6 +212,7 @@ impl World {
             hub,
             desk,
             told,
+            pushed,
             store,
             dir,
         }
@@ -211,24 +224,18 @@ impl World {
         let parts = Parts {
             github: Github::new(self.hub.clone(), credential),
             copies: self.told.clone(),
+            pushes: self.pushed.clone(),
             wakes: self.desk.clone(),
         };
         self.watch = Watch::new(parts, self.store.clone());
     }
 
-    fn path(&self, session: u64) -> PathBuf {
-        self.dir.path().join(session.to_string())
-    }
-
     /// Session `session` opens with a copy of `repository`.
     fn opens(&self, session: u64, repository: &Repository) {
-        let logs = self.path(session).join(".git/logs/refs/remotes/origin");
-        std::fs::create_dir_all(logs).expect("a working copy");
         let mut told = self.told.0.lock().expect("copies");
         told.as_mut().expect("known").push(WorkingCopy {
             session: SessionId(session),
             repository: repository.clone(),
-            path: self.path(session),
         });
     }
 
@@ -238,28 +245,14 @@ impl World {
         copies.retain(|c| c.session != SessionId(session));
     }
 
-    /// Writes what git does when the session's `branch` at the remote moves.
-    fn moves(&self, session: u64, branch: &str, to: &str, how: &str) {
-        let log = self
-            .path(session)
-            .join(".git/logs/refs/remotes/origin")
-            .join(branch);
-        std::fs::create_dir_all(log.parent().expect("a parent")).expect("mkdir");
-        let mut log = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log)
-            .expect("a log");
-        let from = commit('0');
-        writeln!(
-            log,
-            "{from} {to} An Agent <agent@here> 1767225600 +0000\t{how}"
-        )
-        .expect("write");
-    }
-
+    /// The session pushes `head` to [`BRANCH`].
     fn pushes(&self, session: u64, head: &str) {
-        self.moves(session, BRANCH, head, "update by push");
+        let mut pushed = self.pushed.0.lock().expect("pushes");
+        pushed.as_mut().expect("known").push(Push {
+            session: SessionId(session),
+            branch: BRANCH.into(),
+            commit: head.into(),
+        });
     }
 
     /// A round `after` the last one.
@@ -337,8 +330,6 @@ pub(in crate::tests) async fn one_change_makes_one_wake(store: Store) {
     w.opens(7, &repo);
     w.opens(8, &repo);
     w.pushes(7, &head);
-    // The other session has the branch too, and did not push it.
-    w.moves(8, BRANCH, &head, "fetch origin: storing head");
     w.hub.put(&repo, 3, with_checks(&head, &[running("build")]));
     assert_eq!(w.round().await, []);
     assert_eq!(w.tracked(3).await.owner, Some(SessionId(7)));
@@ -599,6 +590,7 @@ pub(in crate::tests) async fn an_ended_pull_request_is_told_and_dropped(store: S
 }
 
 /// Which session a pull request is of, as pushes and sessions come and go.
+/// Which session has the lower ID never matters.
 pub(in crate::tests) async fn a_pull_request_is_of_the_session_that_pushed_it(store: Store) {
     let (mut w, repo) = (World::new(store), repository());
     let (first, second) = (commit('a'), commit('c'));
@@ -609,32 +601,63 @@ pub(in crate::tests) async fn a_pull_request_is_of_the_session_that_pushed_it(st
     let mut fork = with_checks(&first, &[]);
     fork["isCrossRepository"] = json!(true);
     w.hub.put(&repo, 4, fork);
-    w.round().await;
-    assert_eq!(w.tracked(3).await.owner, None);
-
+    // One that has no copy here, one that pushed something else, and one that
+    // pushed the same commit before.
+    w.pushes(7, &first);
     w.pushes(8, &first);
+    w.pushes(5, &second);
+    w.pushes(9, &first);
     w.round().await;
     assert_eq!(w.tracked(3).await.owner, Some(SessionId(8)));
     assert_eq!(w.tracked(4).await.owner, None, "a fork's branch is another");
-    // One that says it pushed the same commit takes nothing away.
-    w.pushes(7, &first);
-    w.round().await;
-    assert_eq!(w.tracked(3).await.owner, Some(SessionId(8)));
     // One that pushes a new head has it from then on.
     w.pushes(7, &second);
     w.hub.put(&repo, 3, with_checks(&second, &[]));
     w.round().await;
     assert_eq!(w.tracked(3).await.owner, Some(SessionId(7)));
-    // A head that no session pushed changes nothing.
+    // A head that no session pushed changes nothing, and neither does not
+    // knowing who pushed.
+    w.pushes(8, &first);
     w.hub.put(&repo, 3, with_checks(&commit('d'), &[]));
     w.round().await;
     assert_eq!(w.tracked(3).await.owner, Some(SessionId(7)));
+    let known = std::mem::replace(
+        &mut *w.pushed.0.lock().expect("pushes"),
+        Err("the record cannot be read".into()),
+    );
+    w.hub.change(&repo, 4, |p| p["state"] = json!("MERGED"));
+    let problems = w.round().await;
+    assert_eq!(problems[0].code, "pushes_unknown");
+    assert_eq!(w.tracked(3).await.owner, Some(SessionId(7)));
+    // It ended, and is kept until it is known whether it is somebody's.
+    assert_eq!(w.tracked(4).await.owner, None);
+    *w.pushed.0.lock().expect("pushes") = known;
+    // One that closes leaves it to the one that pushed the branch last.
     w.closes(7);
     w.round().await;
+    assert!(w.watched().await[0].pulls.keys().eq(&[3]));
     assert_eq!(w.tracked(3).await.owner, Some(SessionId(8)));
     w.closes(8);
+    w.closes(5);
+    w.opens(6, &repo);
     w.round().await;
     assert_eq!(w.tracked(3).await.owner, None);
+}
+
+/// Nothing stays of a repository that is no longer watched, in any table.
+pub(in crate::tests) async fn nothing_is_kept_of_a_repository_that_is_not_watched(store: Store) {
+    let (mut w, repo, head) = (World::new(store), repository(), commit('a'));
+    w.opens(7, &repo);
+    w.pushes(7, &head);
+    w.hub
+        .put(&repo, 3, with_checks(&head, &[run("build", "FAILURE")]));
+    w.round().await;
+    assert_eq!(w.wakes().len(), 1);
+    w.closes(7);
+    w.round().await;
+    w.opens(8, &repo);
+    w.round().await;
+    assert_eq!(w.tracked(3).await, Tracked::default());
 }
 
 /// Changes that come in a row, and things that only look like a change.
@@ -748,84 +771,6 @@ async fn one_that_cannot_be_read_whole_says_so() {
     assert!(watched.pulls[&4].failure.is_none());
 }
 
-/// What an agent may put in its working copy in place of git's files.
-#[test]
-fn a_hostile_working_copy_is_read_safely() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (pushed, line) = (
-        commit('a'),
-        format!(
-            "{} {} A <a@b> 1 +0000\tupdate by push\n",
-            commit('0'),
-            commit('a')
-        ),
-    );
-    let logs = |name: &str| dir.path().join(name).join(".git/logs/refs/remotes/origin");
-    let real = logs("real");
-    std::fs::create_dir_all(real.join("feat")).expect("mkdir");
-    std::fs::write(real.join("main"), &line).expect("write");
-    std::fs::write(real.join("feat/x"), &line).expect("write");
-    let of = |name: &str, branch: &str| last_pushes(&dir.path().join(name), branch);
-    assert_eq!(of("real", "main"), Ok(vec![pushed.clone()]));
-    assert_eq!(of("real", "feat/x"), Ok(vec![pushed.clone()]));
-    for none in [
-        "feat",
-        "main/x",
-        "",
-        "feat/../main",
-        "./main",
-        "/main",
-        "a\0b",
-        "gone",
-    ] {
-        assert_eq!(of("real", none), Ok(vec![]), "{none:?}");
-    }
-    assert_eq!(of("no-copy", "main"), Ok(vec![]));
-
-    // A link in place of the log, of a directory and of the copy.
-    let link = |to: &Path, at: &Path| {
-        std::fs::create_dir_all(at.parent().expect("a parent")).expect("mkdir");
-        std::os::unix::fs::symlink(to, at).expect("a link");
-    };
-    link(&real.join("main"), &logs("log").join("main"));
-    link(&real, &logs("remote"));
-    link(&dir.path().join("real/.git"), &dir.path().join("git/.git"));
-    link(&dir.path().join("real"), &dir.path().join("copy"));
-    for linked in ["log", "remote", "git", "copy"] {
-        assert_eq!(of(linked, "main"), Ok(vec![]), "{linked}");
-    }
-
-    // A pipe, which nobody writes to, and a directory.
-    let odd = logs("odd");
-    std::fs::create_dir_all(odd.join("directory")).expect("mkdir");
-    let made = std::process::Command::new("mkfifo")
-        .arg(odd.join("pipe"))
-        .status()
-        .expect("mkfifo runs");
-    assert!(made.success());
-    for name in ["directory", "pipe"] {
-        assert_eq!(of("odd", name), Ok(vec![]), "{name}");
-    }
-
-    // Only the end of a long log is read, and only lines that git writes.
-    let long = logs("long");
-    std::fs::create_dir_all(&long).expect("mkdir");
-    let filler = "x".repeat(usize::try_from(LOG_MAX).expect("fits"));
-    std::fs::write(long.join("old"), format!("{line}{filler}\n")).expect("write");
-    std::fs::write(long.join("new"), format!("{filler}\n{line}")).expect("write");
-    let bad = [
-        "no tab update by push".to_owned(),
-        format!("{pushed}\tupdate by push"),
-        line.replace(&pushed, "main"),
-        line.replace("update by push", "update by push, or so it says"),
-        line.replace("update by push", "fetch: fast-forward"),
-    ];
-    std::fs::write(long.join("bad"), bad.join("\n")).expect("write");
-    assert_eq!(of("long", "old"), Ok(vec![]));
-    assert_eq!(of("long", "new"), Ok(vec![pushed]));
-    assert_eq!(of("long", "bad"), Ok(vec![]));
-}
-
 /// The loop reports what is in its way once, and stops while GitHub does not
 /// answer.
 #[test]
@@ -887,4 +832,5 @@ in_memory! {
     a_wake_that_waits_takes_in_what_is_new
     an_ended_pull_request_is_told_and_dropped
     a_pull_request_is_of_the_session_that_pushed_it
+    nothing_is_kept_of_a_repository_that_is_not_watched
 }
