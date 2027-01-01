@@ -356,8 +356,8 @@ mitzo-services check --config FILE
 mitzo-services tools [--config FILE]
 ```
 
-`tools` prints the tool table as `kerneld.json` takes it, for
-`launcher.harness.mitzo_tools`. With `--config` it has only the tools that
+`tools` prints the tool table as `kerneld.json` takes it, for `mitzo_tools` in
+each entry of `launcher.harnesses`. With `--config` it has only the tools that
 `FILE` sets up: no `knowledge_read` without `knowledge`, no `web_read` without
 `provider.web`, no `web_search` without a key file under `provider.web.search`,
 neither `gws_run` nor `gws_read` without `provider.gws`, and none of those for
