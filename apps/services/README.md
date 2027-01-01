@@ -250,8 +250,8 @@ mitzo-services serve --config FILE
 mitzo-services tools
 ```
 
-`tools` prints the tool table as `kerneld.json` takes it, for
-`launcher.harness.mitzo_tools`; `providers` there must name `mitzo`, and `web`
+`tools` prints the tool table as `kerneld.json` takes it, for `mitzo_tools` in
+each entry of `launcher.harnesses`; `providers` there must name `mitzo`, and `web`
 if agents are to read the web. The kernel refuses a table with a provider that
 is not named there, so to do without the web, leave out the entries whose
 provider is `web`. Print it again after an update that changes a tool, and

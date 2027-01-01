@@ -359,7 +359,7 @@ impl Tool {
         format!("{head}{}\n{}", &text[..shown], (self.more)(from + shown))
     }
 
-    /// Its entry of `launcher.harness.mitzo_tools` in `kerneld.json`.
+    /// Its entry of `mitzo_tools` in `kerneld.json`.
     fn configured(&self) -> Value {
         let (class, always_asks, opens_session) = match self.class {
             Class::ReadOnly => ("read_only", false, false),
@@ -379,7 +379,8 @@ impl Tool {
     }
 }
 
-/// The table as `kerneld.json` takes it, in `launcher.harness.mitzo_tools`.
+/// The table as `kerneld.json` takes it, in `mitzo_tools` of a
+/// `launcher.harnesses` entry.
 pub fn configured() -> Value {
     TABLE.iter().map(Tool::configured).collect()
 }
