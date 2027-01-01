@@ -1,0 +1,165 @@
+# What the kernel does with the judge's scenarios. README.md says how this
+# list is used. In short: every scenario of a family that runs must pass,
+# unless it is named below, and then it must stop at that step with that
+# answer.
+#
+# state is one of:
+#   not_built    the kernel does not have it yet
+#   disagrees    the kernel and the scenario differ; section says where the
+#                contract (docs/kernel.md) decides, or that it does not
+#   not_driven   the adapter cannot take the step yet; that says nothing
+#                about the kernel
+
+# ---- Families that run ----
+
+[[family]]
+title = "Operations (rows 1 to 30)"
+prefixes = ["op"]
+
+# ---- Families the kernel does not have yet ----
+
+[[family]]
+title = "Writes to a repository over the network (rows W1 to W8, and their grammar, binding and ruleset check)"
+prefixes = ["w1", "w1a", "w2", "w2a", "w2b", "w3", "w4", "w5", "w6", "w6a", "w6b", "w7", "w8", "gram", "bind", "grant"]
+not_run = { state = "not_built", why = "the kernel has no network write: no grant to write to a repository, no held write and no release" }
+
+[[family]]
+title = "Accounts and keys"
+prefixes = ["key", "enrol", "in", "notice"]
+not_run = { state = "not_built", why = "the kernel cannot yet replace or remove a key from any device; adding one is built, and the adapter does not drive it yet" }
+
+# ---- Families the adapter does not drive yet ----
+
+[[family]]
+title = "Turns"
+prefixes = ["turn", "result", "start"]
+not_run = { state = "not_driven", why = "needs restarting a session, the harness's announcement of a turn, and the scenarios' own input names; next to be driven" }
+
+[[family]]
+title = "Steers"
+prefixes = ["steer"]
+not_run = { state = "not_driven", why = "needs turn.steer and the harness's reports about a steer" }
+
+[[family]]
+title = "Sessions: open, stop, containment, close, abandon"
+prefixes = ["session", "launch", "instance", "containment", "quiesced", "relaunch", "retry", "close", "abandon", "gate"]
+not_run = { state = "not_driven", why = "needs restart, retry and abandon, a launch that fails, and a clean-up that fails" }
+
+[[family]]
+title = "Commands: admission, roles, receipts"
+prefixes = ["adm", "cmd", "role"]
+not_run = { state = "not_driven", why = "needs several clients, commands with an ID and a revision the scenario names, and reading the stored receipts" }
+
+[[family]]
+title = "Opening a session for an approved call"
+prefixes = ["open", "one", "origin", "provider"]
+not_run = { state = "not_driven", why = "needs an open that carries a provider's arguments" }
+
+[[family]]
+title = "Policy, modes and overrides"
+prefixes = ["pol", "mode"]
+not_run = { state = "not_driven", why = "needs changing the mode and the overrides; the scenarios about writes over the network also wait for the kernel" }
+
+[[family]]
+title = "Time"
+prefixes = ["clock"]
+not_run = { state = "not_driven", why = "needs a grant that expires and timers that fire late" }
+
+[[family]]
+title = "Limits"
+prefixes = ["lim"]
+not_run = { state = "not_driven", why = "needs the limits as settings the adapter passes on" }
+
+[[family]]
+title = "Messages nobody knows"
+prefixes = ["unk"]
+not_run = { state = "not_driven", why = "needs sending the kernel's drivers a message of an unknown kind" }
+
+[[family]]
+title = "Storage: what is reserved, released and bounded"
+prefixes = ["sto"]
+not_run = { state = "not_driven", why = "needs filling the store to an exact amount, and the limits as settings" }
+
+[[family]]
+title = "Failed writes and crashes"
+prefixes = ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "failed", "torn"]
+not_run = { state = "not_driven", why = "needs a storage write that fails or is torn, and a kernel that starts again on what was kept" }
+
+[[family]]
+title = "Restart"
+prefixes = ["restart"]
+not_run = { state = "not_driven", why = "needs a kernel that starts again on the same store" }
+
+[[family]]
+title = "Rotation"
+prefixes = ["rot"]
+not_run = { state = "not_driven", why = "needs store.rotate, and a kernel that starts again on the new store" }
+
+[[family]]
+title = "Events and reads"
+prefixes = ["ev"]
+not_run = { state = "not_driven", why = "needs reading events and subscribing, as the daemon serves them" }
+
+# ---- Scenarios of the families that run ----
+
+[[scenario]]
+id = "op-refused-stale-instance"
+state = "disagrees"
+step = 3
+observed = "{}"
+section = "3.2, row 1a: 'Answer deny with a stable reason', the first of which is stale_instance (not the current instance)"
+why = "the kernel counts a report from another instance and answers nothing; the row says to answer it. Nothing runs either way"
+
+[[scenario]]
+id = "op-old-allow-not-replayed"
+state = "disagrees"
+step = 4
+observed = '{ sent = ["harness deny c1 permission repeat"] }'
+section = "3.2, row 1b: it says deny and names no reason, so the contract does not decide the word"
+why = "the kernel denies as it should; its word is repeat, and the scenario's is not_current"
+
+[[scenario]]
+id = "op-repeat-report-same-kind-denied"
+state = "disagrees"
+step = 4
+observed = '{ sent = ["harness deny c1 hook repeat"] }'
+section = "3.2, row 1b: it says deny and names no reason, so the contract does not decide the word"
+why = "the kernel denies as it should; its word is repeat, and the scenario's is duplicate"
+
+[[scenario]]
+id = "op-report-after-end-denied"
+state = "disagrees"
+step = 4
+observed = '{ sent = ["harness deny c1 permission repeat"] }'
+section = "3.2, row 1b: it says deny and names no reason, so the contract does not decide the word"
+why = "the kernel denies as it should; its word is repeat, and the scenario's is final"
+
+[[scenario]]
+id = "op-hold-turns-a-write-into-an-ask"
+state = "not_built"
+step = 1
+why = "it is about a write over the network"
+
+[[scenario]]
+id = "op-write-outlives-its-turn"
+state = "not_built"
+step = 1
+why = "it is about a write over the network"
+
+[[scenario]]
+id = "op-write-approval-expires"
+state = "not_built"
+step = 1
+why = "it is about a write over the network"
+
+[[scenario]]
+id = "op-approval-releases-hold"
+state = "not_driven"
+step = 13
+why = "the adapter cannot ask the kernel which operations hold a session; the kernel shows them only in an approval it raises"
+
+[[scenario]]
+id = "op-limit-before-capacity"
+state = "not_driven"
+step = 4
+why = "the adapter cannot fill the store to an exact amount yet"
