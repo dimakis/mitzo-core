@@ -40,10 +40,18 @@ Its PostgreSQL tables (application spec, section 3.5):
   under the ID of the device's request, and what services answered. One
   without an answer is pending and is sent until it has one. An answered one
   is kept for a week. Nothing makes one yet.
+- `gateway.instructions` (`migrations/0008_instructions.sql`), **owned**:
+  what chats were told when they opened, under the digest the kernel
+  records, and what each part of it is from. Rows are only added.
 
 And one small file, `holds.json` in `state_dir`: a stop's hold that the
 database could not take, until it can. If that file exists and cannot be
 read, the gateway does not start; repair or remove it.
+
+And in `instructions_dir`, a file for each row of `gateway.instructions`,
+where the kernel's daemon finds it. None is ever removed: a chat cannot be
+opened again without its text. One that is missing is written again from the
+table when the gateway starts.
 
 The gateway's commands for a message have IDs `gw.<message id>.<n>`. A
 device's own command may not start with `gw.`. Sessions, turns, operations,
@@ -77,7 +85,8 @@ See the `http` module's documentation: `POST /api/sign-in`, `POST /api/sign-out`
 `GET /api/devices`, `POST /api/devices/remove`, `POST /api/devices/renew`,
 `GET /api/me`, `POST /api/command`, `GET /api/events?after=start|head|CURSOR`
 (with `&session=ID` for one session's events), `GET /api/repositories`,
-`POST /api/working-copies`, and the kernel's current-state reads:
+`POST /api/working-copies`, `GET /api/knowledge`, `POST /api/instructions`,
+`GET /api/instructions/DIGEST`, and the kernel's current-state reads:
 `GET /api/sessions` (`?live_only=true`), `GET /api/sessions/ID`,
 `GET /api/installation`, `GET /api/accounts` and `GET /api/manifests`. A read's
 `cursor` is where to start the event stream to miss nothing since it. Each
@@ -87,6 +96,11 @@ written in it, `last_input_at`, from the gateway's index (the `chats`
 module). A service's background run, which the Pipelines tab lists and the
 chat list leaves out, also carries `run: {"service": NAME}`; that module has
 the rule.
+`POST /api/instructions` puts together what a chat about to open is told (the
+`instructions` module): the owner's published knowledge, which the services
+process makes, and the working-copy line. The device names its digest in the
+open. With no verified publication it is refused with the reason, and the
+owner can choose to open the chat without it.
 And `POST /api/work/{operation}`, the owner's reads and edits of work items
 passed through to the work-item service (the `work_items` module: a closed
 list of operations, the body and the service's answer unchanged, nothing
@@ -133,6 +147,9 @@ gateway's closed list of codes (`{"gateway": {"code": …}}`).
    stop's hold is kept while the database is down. `working_copies`
    names the repositories a chat can have a working copy of, and the
    directory copies are made in; leave it out for chats without one.
+   `instructions_dir` names the directory (`chmod 700`) that
+   `launcher.harness.instructions_dir` in `kerneld.json` names too; without
+   it no chat can be told the owner's knowledge.
 5. **Work items** (optional). `"work_items": {"url":
    "http://127.0.0.1:PORT/PATH", "credential_file": "FILE"}` names the
    work-item service on this machine and the gateway's credential at it,
