@@ -29,7 +29,6 @@ use std::process::ExitCode;
 
 use mitzo_journal::FailStop;
 use mitzo_kernel::log::DataDirLock;
-use mitzo_kernel::record::Admitted;
 use mitzo_kernel::{Answer, Kernel, Refusal, StartError};
 use serde_json::{Value, json};
 
@@ -38,27 +37,23 @@ use ports::PipeStorage;
 use wire::Call;
 
 fn main() -> ExitCode {
-    let pipe = Pipe::stdio();
-    let mut kernel = None;
-    loop {
-        let call = match pipe.call() {
-            Ok(Some(call)) => call,
-            Ok(None) => return ExitCode::SUCCESS,
-            Err(why) => return stop(&why),
-        };
-        let returned = match perform(&pipe, &mut kernel, call) {
-            Ok(value) => value,
-            Err(why) => return stop(&why),
-        };
-        if let Err(why) = pipe.write(&json!({ "return": returned })) {
-            return stop(&why);
+    match serve(&Pipe::stdio()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("mitzo-kernel-seam: {why}");
+            ExitCode::from(2)
         }
     }
 }
 
-fn stop(why: &str) -> ExitCode {
-    eprintln!("mitzo-kernel-seam: {why}");
-    ExitCode::from(2)
+/// Every call of the judge's, until its end is closed.
+fn serve(pipe: &Pipe) -> Result<(), String> {
+    let mut kernel = None;
+    while let Some(call) = pipe.call()? {
+        let returned = perform(pipe, &mut kernel, call)?;
+        pipe.write(&json!({ "return": returned }))?;
+    }
+    Ok(())
 }
 
 /// One method of the kernel, and what it returned.
@@ -85,7 +80,10 @@ fn perform(
                 json!({ "ok": {
                     "epoch": report.epoch,
                     "torn_tail": report.torn_tail,
-                    "self_test": report.self_test.passed,
+                    "self_test": {
+                        "passed": report.self_test.passed,
+                        "unbound": report.self_test.unbound,
+                    },
                 } })
             }
             Err(why) => json!({ "not_started": {
@@ -100,7 +98,7 @@ fn perform(
     let result = match call {
         Call::Start { .. } => unreachable!("handled above"),
         Call::Command { caller, raw, now } => kernel
-            .command(&caller.into_caller(), raw.as_bytes(), now)
+            .command(&caller.into_caller(), &raw.into_vec()?, now)
             .map(answer),
         Call::Harness {
             session,
@@ -138,12 +136,15 @@ fn perform(
             .map(|((stage, code), n)| json!({ "stage": stage, "code": code, "count": n }))
             .collect()),
     };
-    let mut returned = match result {
-        Ok(value) => json!({ "ok": value }),
-        Err(refusal) => json!({ "refused": refusal }),
-    };
-    returned["failed"] = Value::Bool(kernel.failed().is_some());
-    Ok(returned)
+    Ok(returned(result, kernel.failed().is_some()))
+}
+
+/// What a method returned, and whether the kernel has failed by now.
+fn returned(result: Result<Value, Refusal>, failed: bool) -> Value {
+    match result {
+        Ok(value) => json!({ "ok": value, "failed": failed }),
+        Err(refusal) => json!({ "refused": refusal, "failed": failed }),
+    }
 }
 
 fn done(result: Result<(), Refusal>) -> Result<Value, Refusal> {
@@ -156,11 +157,7 @@ fn answer(answer: Answer) -> Value {
         Answer::Duplicate(receipt) => ("duplicate", receipt),
         Answer::NoEffect => return json!({ "answer": "no_effect" }),
     };
-    let session = match receipt.admitted {
-        Admitted::Opened { session } => Some(session),
-        Admitted::Applied => None,
-    };
-    json!({ "answer": kind, "session": session })
+    json!({ "answer": kind, "receipt": receipt })
 }
 
 fn start_code(why: &StartError) -> &'static str {
@@ -170,5 +167,51 @@ fn start_code(why: &StartError) -> &'static str {
         StartError::Recovery(_) => "recovery",
         StartError::Config(_) => "config",
         StartError::NoRoom { .. } => "no_room",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mitzo_kernel::record::Receipt;
+
+    use super::*;
+    use crate::pipe::tests::scripted;
+
+    #[test]
+    fn what_cannot_be_done_ends_the_program_and_returns_nothing() {
+        for line in [
+            "nonsense",
+            r#"{"call": "no_such_method"}"#,
+            // Nothing has started.
+            r#"{"call": "counts"}"#,
+        ] {
+            let (pipe, written) = scripted(line);
+            assert!(serve(&pipe).is_err(), "{line}");
+            assert!(written.lines().is_empty(), "{line}");
+        }
+        // The judge closed its end: no fault.
+        assert_eq!(serve(&scripted("").0), Ok(()));
+    }
+
+    #[test]
+    fn a_return_says_whether_the_kernel_failed() {
+        let ok = returned(Ok(Value::Null), true);
+        assert_eq!(ok, json!({ "ok": null, "failed": true }));
+        let refused = returned(Err(Refusal::Stale), false);
+        assert_eq!(refused, json!({ "refused": "stale", "failed": false }));
+    }
+
+    #[test]
+    fn a_receipt_is_passed_on_whole() {
+        let whole = json!({ "command": "command-1", "at": 7,
+            "admitted": { "result": "opened", "session": 1 } });
+        let receipt: Receipt = serde_json::from_value(whole.clone()).unwrap();
+        for (from, kind) in [
+            (Answer::Admitted(receipt.clone()), "admitted"),
+            (Answer::Duplicate(receipt.clone()), "duplicate"),
+        ] {
+            assert_eq!(answer(from), json!({ "answer": kind, "receipt": whole }));
+        }
+        assert_eq!(answer(Answer::NoEffect), json!({ "answer": "no_effect" }));
     }
 }

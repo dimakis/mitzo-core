@@ -1,6 +1,6 @@
 //! The kernel's ports and its storage, each use of them asked of the judge.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io;
 
 use mitzo_journal::{FlushStamp, Storage, StorageDevice};
@@ -17,6 +17,7 @@ use mitzo_kernel::record::{Digest, LaunchParams, Step};
 use crate::pipe::Pipe;
 use crate::wire::{
     Answered, Ask, Bytes, Deliver, IssueAnswer, Outcome, SelfTest, Stamp, StatusAnswer, action,
+    credential,
 };
 
 /// Every port of the kernel, on `pipe`.
@@ -82,7 +83,7 @@ impl Storage for PipeStorage {
     }
 
     fn open_read_only(&mut self, name: &str) -> io::Result<PipeDevice> {
-        let device = self.io(&Ask::StorageOpen { name })?;
+        let device = self.io(&Ask::StorageOpenReadOnly { name })?;
         Ok(self.device(device, true))
     }
 
@@ -108,11 +109,23 @@ pub struct PipeDevice {
     read_only: bool,
 }
 
+impl PipeDevice {
+    /// As the journal's own devices do: what was opened to be read is never
+    /// written or flushed.
+    fn refuse_if_read_only(&self) -> io::Result<()> {
+        if self.read_only {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "device opened read-only",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl StorageDevice for PipeDevice {
     fn write(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
-        if self.read_only {
-            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
-        }
+        self.refuse_if_read_only()?;
         io_answer(
             &self.pipe,
             &Ask::DeviceWrite {
@@ -124,6 +137,7 @@ impl StorageDevice for PipeDevice {
     }
 
     fn flush(&mut self) -> io::Result<FlushStamp> {
+        self.refuse_if_read_only()?;
         let stamp: Stamp = io_answer(
             &self.pipe,
             &Ask::DeviceFlush {
@@ -222,7 +236,7 @@ impl Backend for PipeBackend {
             session,
             instance,
             params,
-            credentials: credentials.iter().map(|c| c.value.expose()).collect(),
+            credentials: credentials.iter().map(credential).collect(),
             write_roots,
             instructions,
         })
@@ -341,18 +355,77 @@ impl Custodian for PipeCustodian {
         });
         match answer {
             IssueAnswer::Block {
+                profile,
                 kind,
                 expiry,
+                metadata,
                 value,
             } => Ok(CredentialBlock {
-                profile: request.profile,
+                profile,
                 kind,
                 expiry,
-                metadata: BTreeMap::new(),
+                metadata,
                 value: Secret::new(value),
             }),
             IssueAnswer::Refused { reason } => Err(IssueError::Refused(reason)),
             IssueAnswer::Unavailable { detail } => Err(IssueError::Unavailable(detail)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mitzo_kernel::ports::CredentialProfile;
+
+    use super::*;
+    use crate::pipe::tests::scripted;
+
+    #[test]
+    fn a_device_opened_to_be_read_is_never_written_or_flushed() {
+        let (pipe, written) = scripted(r#"{"answer": {"ok": 4}}"#);
+        let mut device = PipeStorage::new(pipe).open_read_only("log").unwrap();
+        assert!(device.is_read_only());
+        for refused in [device.write(0, b"x"), device.flush().map(|_| ())] {
+            assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        }
+        // The judge is told that it is opened to be read, and asked no more.
+        let ask = r#"{"ask":{"name":"log","port":"storage_open_read_only"}}"#;
+        assert_eq!(written.lines(), [ask]);
+    }
+
+    #[test]
+    fn a_read_takes_what_was_asked_for_and_no_more() {
+        let (pipe, _) = scripted(
+            r#"{"answer": {"ok": 4}}
+            {"answer": {"ok": {"len": 2, "hex": "ab"}}}
+            {"answer": {"ok": {"len": 5, "hex": ""}}}
+            {"answer": {"error": "the disk is gone"}}"#,
+        );
+        let mut device = PipeStorage::new(pipe).open("log").unwrap();
+        let mut buf = [7; 4];
+        assert_eq!(device.read(0, &mut buf).unwrap(), 2);
+        assert_eq!(buf, [0xab, 0, 7, 7]);
+        assert!(device.read(0, &mut buf).is_err(), "more than was asked for");
+        let why = device.read(0, &mut buf).unwrap_err();
+        assert_eq!(why.to_string(), "the disk is gone");
+    }
+
+    #[test]
+    fn a_block_is_what_the_judge_made_it() {
+        let (pipe, _) = scripted(
+            r#"{"answer": {"block": {"profile": "github", "kind": "k", "expiry": 9, "metadata": {"a": "b"}, "value": "v"}}}"#,
+        );
+        let request = IssueRequest {
+            label: "account".to_owned(),
+            profile: CredentialProfile::Model,
+            session: SessionId(1),
+            instance: InstanceNo(1),
+            scope: BTreeSet::new(),
+        };
+        // The kernel asked for another profile, and has to notice.
+        let block = PipeCustodian(pipe).issue(&request).unwrap();
+        let expected = serde_json::json!({ "profile": "github", "kind": "k", "expiry": 9,
+            "metadata": { "a": "b" }, "value": "v" });
+        assert_eq!(credential(&block), expected);
     }
 }
