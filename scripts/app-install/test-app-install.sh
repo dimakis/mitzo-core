@@ -442,6 +442,7 @@ called "it is named by none" "account replace old --credential none"
 
 expect_refused "an account keeps its kind" "an account keeps its kind" run_typed "$MARKED" "$h" enrol personal --kind anthropic-api-key
 expect_refused "enrol does not write over an account it cannot read" "unreadable: no such kind" run_typed "$MARKED" "$h" enrol broken
+expect_refused "and says where to read what to do" "An account file that cannot be used" run_typed "$MARKED" "$h" enrol broken
 expect_refused "enrol needs a kernel that lists the IDs" "run install" run_typed "$MARKED" "$h" enrol earlier
 expect_refused "an empty value replaces nothing" "no value" run_typed "" "$h" enrol personal
 touch "$h/accounts-fail"

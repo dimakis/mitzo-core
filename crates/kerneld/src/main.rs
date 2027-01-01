@@ -449,9 +449,23 @@ fn named(args: &[String]) -> Result<(&str, CredentialRef, &[String]), String> {
     Ok((label, credential.parse()?, flags))
 }
 
+/// An error of the store, for the person at the Mac. Nothing here writes
+/// over or removes a file that cannot be used, because its key may be good
+/// (after a rollback, say), so it says where to read what to do.
+fn store_error(e: &AccountError) -> String {
+    match e {
+        AccountError::Corrupt(_) | AccountError::Io("read", _) => format!(
+            "{e}. Nothing was changed. What to do is in docs/install.md, under \"An account file \
+             that cannot be used\""
+        ),
+        _ => e.to_string(),
+    }
+}
+
 /// A change that was not made, for the person at the Mac.
 fn not_changed(label: &str, e: &ChangeError) -> String {
     match e {
+        ChangeError::NotChanged(e) => format!("{label}: {}", store_error(e)),
         ChangeError::Stale(now) => format!(
             "{label} is unchanged: it now holds credential {now}, not the one named. \
              Someone changed it since. Look at `account list` before you try again"
@@ -491,7 +505,7 @@ fn account(args: &[String], dir: &Path) -> Result<(), String> {
                          replace {label} --credential {credential}. To remove it: account remove \
                          {label} --credential {credential}"
                     ),
-                    _ => e.to_string(),
+                    _ => store_error(&e),
                 })?;
             println!("enrolled {label} ({kind})");
             Ok(())
@@ -503,7 +517,7 @@ fn account(args: &[String], dir: &Path) -> Result<(), String> {
             // Told apart here from an account that is not there; the store
             // looks again, under its lock.
             let now = (system_clock())();
-            let there = store.status(label, now).map_err(|e| e.to_string())?;
+            let there = store.status(label, now).map_err(|e| store_error(&e))?;
             if there.state != AccountState::NotEnrolled {
                 check_model_value(&there.kind, value.expose(), expiry_ms)?;
             }

@@ -149,6 +149,33 @@ chat that is already open uses it from its agent's next restart. If a device
 replaced or removed the key while you typed, nothing is changed and it says
 so.
 
+### An account file that cannot be used
+
+Each account is one file, `~/.mitzo-app/kerneld/accounts/NAME.json`. If the
+kernel cannot use it, `S enrol NAME` and the `mitzo-kerneld account` commands
+say that it is `unreadable`, or why it is refused, and leave it as it is: the
+key in it may be good. No chat starts on that account meanwhile. What to do
+depends on the reason:
+
+| It says | What it means | What to do |
+|---|---|---|
+| `readable or writable by others` | Other users of this Mac may have read the key | Cancel the key at the provider and make a new one, then clear the file, below. If you are sure that nobody else uses this Mac, `chmod 600` on the file is enough |
+| `unknown field` or `unknown variant`, or a kind that `is not a model kind` | A newer version saved it, and you went back to an older one. The key is good | Install the newer version again. Do not delete the file |
+| `account store read`, with an error of the system | The Mac could not read the file just now | Try again, then look at the file's permissions and the disk. Do not delete it yet |
+| Anything else, with a line and a column | The file is damaged | Clear the file, below |
+
+To clear it, delete that one file and enrol again:
+
+```
+rm ~/.mitzo-app/kerneld/accounts/NAME.json
+S enrol NAME
+```
+
+Add `--kind` for an API key. Chats that use the account take the new value
+from their agent's next start. Deleting the file does not cancel the key at
+its provider. Revision 27 of the kernel contract puts a command in place of
+deleting the file by hand.
+
 ## 5. The certificate, and trusting it on the phone
 
 ```

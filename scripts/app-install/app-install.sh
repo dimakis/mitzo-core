@@ -429,7 +429,7 @@ cmd_enrol() {
   else
     there_kind="$(printf '%s\n' "$line" | cut -f 2)"
     there_id="$(printf '%s\n' "$line" | cut -f 4)"
-    case "$there_kind" in unreadable:*) die "enrol: $account is there, and is $there_kind" ;; esac
+    case "$there_kind" in unreadable:*) die "enrol: $account is there, and is $there_kind. Nothing was changed. What to do is in docs/install.md, under \"An account file that cannot be used\"" ;; esac
     [ -n "$there_id" ] || die "enrol: the installed kernel does not say which credential $account holds; run: $0 install"
     [ "${kind:-$there_kind}" = "$there_kind" ] ||
       die "enrol: $account is there, of the kind $there_kind, and an account keeps its kind; enrol the $kind value under another label"

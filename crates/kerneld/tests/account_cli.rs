@@ -3,7 +3,9 @@
 //! never enrolled over, and a change names the credential that `list` shows.
 
 use std::collections::BTreeSet;
+use std::fs::Permissions;
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -130,6 +132,45 @@ fn an_account_a_device_added_is_changed_under_any_name() {
         done(&account(dir, &remove, ""));
         assert_eq!(listed(dir, label), None);
     }
+}
+
+/// A file that cannot be used is not written over or removed, and each
+/// command says where to read what to do. Once the file is gone the label is
+/// free again.
+#[test]
+fn a_file_that_cannot_be_used_is_left_and_the_way_out_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let enrol = ["enrol", "work", "--kind", "anthropic-api-key"];
+    done(&account(dir, &enrol, VALUE));
+    let id = listed(dir, "work").unwrap()[3].clone();
+    let file = dir.join("accounts").join("work.json");
+    let whole = std::fs::read(&file).unwrap();
+    let guide = include_str!("../../../docs/install.md");
+    let heading = "An account file that cannot be used";
+    assert!(guide.contains(&format!("### {heading}\n")));
+
+    for (bytes, mode) in [(&whole[..], 0o644), (&whole[..whole.len() / 2], 0o600)] {
+        std::fs::write(&file, bytes).unwrap();
+        std::fs::set_permissions(&file, Permissions::from_mode(mode)).unwrap();
+        for args in [
+            &enrol[..],
+            &["replace", "work", "--credential", &id],
+            &["remove", "work", "--credential", &id],
+        ] {
+            let said = refused(&account(dir, args, NEW_VALUE));
+            assert!(
+                said.contains("work.json") && said.contains(heading),
+                "{said}"
+            );
+        }
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        assert!(listed(dir, "work").unwrap()[1].starts_with("unreadable: "));
+    }
+
+    std::fs::remove_file(&file).unwrap();
+    done(&account(dir, &enrol, NEW_VALUE));
+    assert_eq!(listed(dir, "work").unwrap()[2], "Usable");
 }
 
 /// A subscription is renewed at the Mac, which no device can do.
