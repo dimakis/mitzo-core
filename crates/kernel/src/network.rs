@@ -16,6 +16,7 @@
 //! to another repository; its ID cannot.
 
 use std::collections::BTreeSet;
+use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
@@ -191,7 +192,47 @@ pub struct Renewal {
 
 impl Renewal {
     /// The tested bounds of `lead_ms`.
-    pub const LEAD_BOUNDS_MS: std::ops::RangeInclusive<u64> = 300_000..=1_800_000;
+    pub const LEAD_BOUNDS_MS: RangeInclusive<u64> = 300_000..=1_800_000;
+    /// Those of `retry_ms`. At the longest, the shortest lead still has room
+    /// for one more try.
+    pub const RETRY_BOUNDS_MS: RangeInclusive<u64> = 10_000..=300_000;
+    /// Those of `retry_expired_ms`: a session is without its network for at
+    /// most this long after the custodian answers again.
+    pub const RETRY_EXPIRED_BOUNDS_MS: RangeInclusive<u64> = 60_000..=1_800_000;
+    /// Those of `max_in_launch`. The most covers about a month of tokens
+    /// that live for an hour.
+    pub const MAX_IN_LAUNCH_BOUNDS: RangeInclusive<u64> = 1..=1_000;
+
+    /// Section 3.8: every limit here has tested bounds.
+    fn check(&self) -> Result<(), String> {
+        for (what, value, bounds) in [
+            ("lead, in ms,", self.lead_ms, Self::LEAD_BOUNDS_MS),
+            (
+                "wait after a failure, in ms,",
+                self.retry_ms,
+                Self::RETRY_BOUNDS_MS,
+            ),
+            (
+                "wait after a failure once the tokens have expired, in ms,",
+                self.retry_expired_ms,
+                Self::RETRY_EXPIRED_BOUNDS_MS,
+            ),
+            (
+                "number in a launch",
+                self.max_in_launch,
+                Self::MAX_IN_LAUNCH_BOUNDS,
+            ),
+        ] {
+            if !bounds.contains(&value) {
+                return Err(format!(
+                    "the renewals' {what} is {value}, outside {} to {}",
+                    bounds.start(),
+                    bounds.end()
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Default for Renewal {
@@ -273,18 +314,7 @@ impl NetworkConfig {
         if self.app.0 == 0 || self.installation.0 == 0 {
             return Err("the network configuration's App and installation need their IDs".into());
         }
-        let bounds = Renewal::LEAD_BOUNDS_MS;
-        if !bounds.contains(&self.renewal.lead_ms) {
-            return Err(format!(
-                "the renewal lead of {} ms is outside {} to {} ms",
-                self.renewal.lead_ms,
-                bounds.start(),
-                bounds.end()
-            ));
-        }
-        if self.renewal.retry_ms == 0 || self.renewal.retry_expired_ms == 0 {
-            return Err("a failed renewal cannot be tried again at once".into());
-        }
+        self.renewal.check()?;
         let mut ids = BTreeSet::new();
         let mut names = BTreeSet::new();
         for r in &self.repositories {
@@ -331,6 +361,41 @@ fn is_branch(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Section 3.8: each of a renewal's limits takes both ends of its bounds
+    /// and nothing past either.
+    #[test]
+    fn each_renewal_limit_is_held_to_its_bounds() {
+        type Field = fn(&mut Renewal) -> &mut u64;
+        let fields: [(&str, Field, RangeInclusive<u64>); 4] = [
+            ("lead", |r| &mut r.lead_ms, Renewal::LEAD_BOUNDS_MS),
+            ("retry", |r| &mut r.retry_ms, Renewal::RETRY_BOUNDS_MS),
+            (
+                "retry once expired",
+                |r| &mut r.retry_expired_ms,
+                Renewal::RETRY_EXPIRED_BOUNDS_MS,
+            ),
+            (
+                "number",
+                |r| &mut r.max_in_launch,
+                Renewal::MAX_IN_LAUNCH_BOUNDS,
+            ),
+        ];
+        let check = |field: Field, value: u64| {
+            let mut c = config(Permission::Read, None);
+            *field(&mut c.renewal) = value;
+            c.check(1024)
+        };
+        for (what, field, bounds) in fields {
+            let (low, high) = (*bounds.start(), *bounds.end());
+            assert!(bounds.contains(field(&mut Renewal::default())), "{what}");
+            assert_eq!(check(field, low), Ok(()), "{what}");
+            assert_eq!(check(field, high), Ok(()), "{what}");
+            for past in [0, low - 1, high + 1, u64::MAX] {
+                assert!(check(field, past).is_err(), "{what}: {past}");
+            }
+        }
+    }
 
     const APP: AppId = AppId(11);
     const INSTALLATION: InstallationId = InstallationId(22);
@@ -444,7 +509,7 @@ mod tests {
         type Break = fn(&mut NetworkConfig);
         let good = || config(Permission::Write, Some(passed()));
         assert_eq!(good().check(1024), Ok(()));
-        let broken: [(&str, Break); 15] = [
+        let broken: [(&str, Break); 11] = [
             ("no label", |c| c.label.clear()),
             ("no App", |c| c.app = AppId(0)),
             ("no installation", |c| c.installation = InstallationId(0)),
@@ -473,12 +538,6 @@ mod tests {
                 r.id = RepositoryId(34);
                 r.name = "APP".into();
                 c.repositories.push(r);
-            }),
-            ("a lead under its bound", |c| c.renewal.lead_ms = 299_999),
-            ("a lead over its bound", |c| c.renewal.lead_ms = 1_800_001),
-            ("no wait after a failure", |c| c.renewal.retry_ms = 0),
-            ("no wait after the expiry", |c| {
-                c.renewal.retry_expired_ms = 0;
             }),
             ("a grant over its bound", |c| {
                 c.label = "l".repeat(1024);

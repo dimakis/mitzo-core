@@ -12,7 +12,9 @@
 //! again while the session is open. It is reported as a diagnostic.
 //!
 //! The custodian is asked on the kernel's own thread, as at a launch, so a
-//! slow answer holds every session up.
+//! slow answer holds every session up. It is never asked inside a relay's
+//! own call, which has a deadline: a renewal that falls due there waits for
+//! the next tick ([`Kernel::clock_for_relay`]).
 
 use std::collections::BTreeMap;
 

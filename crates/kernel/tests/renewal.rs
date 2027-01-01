@@ -12,6 +12,7 @@ use mitzo_kernel::ids::{InstanceNo, SessionId};
 use mitzo_kernel::network::Renewal;
 use mitzo_kernel::ports::{Account, ContainOutcome, CredentialProfile, IssueError, IssueRequest};
 use mitzo_kernel::state::SessionState;
+use mitzo_relay_control::{Answer, Ask, LocalReason, LocalRefusal, Outcome, Report, Route};
 use serde_json::json;
 
 const I1: InstanceNo = InstanceNo(1);
@@ -91,6 +92,34 @@ fn renew_at_the_lead_with_the_same_scope_recorded_and_then_passed() {
     rig.at(2 * FIRST_EXPIRY - 15 * MINUTE);
     assert_eq!(renewals(&rig).len(), 2);
     assert_eq!(rig.kernel.state().ledger.overdrawn(), 0);
+}
+
+/// A relay's calls have a deadline, and the relay that waits on one may be
+/// the one the block is for. A renewal that is due waits for the next tick.
+#[test]
+fn a_renewal_never_runs_inside_a_call_the_relay_waits_on() {
+    let (mut rig, s) = open();
+    let untouched = |rig: &Rig, call: &str| {
+        assert_eq!(asked(rig).len(), 1, "{call} asked the custodian");
+        assert!(rig.backend.reenrolled().is_empty(), "{call} passed a block");
+    };
+    let ask = Ask::request(1, Route::Messages);
+    assert_eq!(rig.kernel.relay_ask(s, I1, &ask, DUE), Answer::Yes);
+    untouched(&rig, "an ask");
+    let completed = Outcome::Completed {
+        upstream_status: 200,
+    };
+    let report = Report::request(1, completed);
+    rig.kernel.relay_report(s, I1, &report, DUE);
+    untouched(&rig, "a report");
+    let refusal = LocalRefusal {
+        reason: LocalReason::CredentialExpired,
+    };
+    rig.kernel.relay_refused_locally(s, I1, &refusal, DUE);
+    untouched(&rig, "a local refusal");
+    rig.at(DUE);
+    assert_eq!(asked(&rig).len(), 2);
+    assert_eq!(rig.backend.reenrolled().len(), 1);
 }
 
 #[test]

@@ -2794,10 +2794,24 @@ impl<S: Storage> Kernel<S> {
     /// again when its turn comes, because an earlier one may have changed
     /// the state it applies to.
     pub(super) fn clock(&mut self, now: u64) -> Result<(), Refusal> {
+        self.apply_all_due(now, |_| true)
+    }
+
+    /// As [`clock`](Self::clock), for a call a relay made and waits on. A
+    /// renewal (`RENEW`) asks the custodian and then hands the block to a
+    /// relay, perhaps the one that is waiting, so it is left for the next
+    /// call that no relay waits on: at the latest the next tick.
+    pub(super) fn clock_for_relay(&mut self, now: u64) -> Result<(), Refusal> {
+        self.apply_all_due(now, |d| !matches!(d, Due::Renewal(_)))
+    }
+
+    /// Apply what is due by `now` and `takes` takes, in time order.
+    fn apply_all_due(&mut self, now: u64, takes: impl Fn(&Due) -> bool) -> Result<(), Refusal> {
         // Revision 21: installation-level expiries go first (section 3.9).
         self.expire_grants_all(now)?;
         loop {
             let mut due = self.due(now);
+            due.retain(|(_, d)| takes(d));
             if due.is_empty() {
                 return Ok(());
             }
