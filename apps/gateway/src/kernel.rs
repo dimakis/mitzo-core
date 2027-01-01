@@ -521,9 +521,10 @@ impl Kernel {
                 }
                 ClientError::Io(_) => "the connection could not be written",
                 ClientError::Disconnected => "the connection closed before the answer",
-                ClientError::Protocol(_) | ClientError::Command(_) | ClientError::Read(_) => {
-                    "the answer did not fit the wire"
-                }
+                ClientError::Protocol(_)
+                | ClientError::Command(_)
+                | ClientError::Read(_)
+                | ClientError::ChangeKey(_) => "the answer did not fit the wire",
             };
             self.report("kernel_add_key", "outcome_unknown", how.into());
             if overran {

@@ -1272,6 +1272,7 @@ mod tests {
 
     fn block(profile: CredentialProfile, kind: &str, value: &str) -> CredentialBlock {
         CredentialBlock {
+            credential: mitzo_kernel::ids::CredentialRef::None,
             profile,
             kind: kind.into(),
             expiry: None,
