@@ -981,6 +981,8 @@ mod tests {
         let plan = plan(&h, PROVIDER_DEADLINE_MS).unwrap();
         let m = manifest(&plan, &h).unwrap();
         assert!(m.is_prototype());
+        // Section 4.7: the installed sessions have no network.
+        assert!(m.network().is_empty());
         assert_eq!(m.approval_hold_ms(), 150_000);
         assert_eq!(
             Duration::from_millis(m.approval_hold_ms()),
@@ -1270,6 +1272,7 @@ mod tests {
 
     fn block(profile: CredentialProfile, kind: &str, value: &str) -> CredentialBlock {
         CredentialBlock {
+            credential: mitzo_kernel::ids::CredentialRef::None,
             profile,
             kind: kind.into(),
             expiry: None,

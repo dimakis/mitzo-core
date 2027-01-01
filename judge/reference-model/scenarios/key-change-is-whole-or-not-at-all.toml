@@ -1,0 +1,76 @@
+format = 1
+id = "key-change-is-whole-or-not-at-all"
+row = "ENROL-change"
+title = "Whatever becomes of the write, the account has the old credential or the new one; a caller told store_unknown reads the accounts, and trying again can not do harm"
+
+[[step]]
+action = "account.add_key"
+input = { makes = "k1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "custodian.fail_write"
+input = { says = "failed" }
+expect = {}
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k2" }
+expect = { reply = "store_failed" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=anthropic-api-key state=usable credential=k1 at=0 by=client",
+], refreshed = true }
+
+[[step]]
+action = "custodian.fail_write"
+input = { says = "nothing", wrote = false }
+expect = {}
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k3" }
+expect = { reply = "store_unknown" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=anthropic-api-key state=usable credential=k1 at=0 by=client",
+], refreshed = true }
+
+[[step]]
+action = "custodian.fail_write"
+input = { says = "nothing", wrote = true }
+expect = {}
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k4" }
+expect = { reply = "store_unknown" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=anthropic-api-key state=usable credential=k4 at=0 by=client",
+], refreshed = true }
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k4" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "custodian.fail_write"
+input = { says = "nothing", wrote = true }
+expect = {}
+
+[[step]]
+action = "account.remove_key"
+input = { credential = "k4" }
+expect = { reply = "store_unknown" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [], refreshed = true }

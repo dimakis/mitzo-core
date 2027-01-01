@@ -25,7 +25,9 @@ use std::fmt;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::cursor::Position;
-use crate::ids::{ApprovalId, Day, Digest, Name, OperationId, Origin, Principal, SteerId, TurnId};
+use crate::ids::{
+    ApprovalId, CredentialRef, Day, Digest, Name, OperationId, Origin, Principal, SteerId, TurnId,
+};
 
 /// Decodes an optional member that, when present, is never `null`: the
 /// schema gives each optional member a type that `null` is not. Used with
@@ -1266,6 +1268,14 @@ pub struct RelayCredentialIssued {
     /// A re-enrolment: a second issue for the same launch, sent on the
     /// re-enrolment frame.
     pub reenrolment: bool,
+    /// Which credential it was (revision 26, section 4.3, `ENROL-in-use`).
+    /// Absent from a kernel before that revision, and read as `none`.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub credential: Option<CredentialRef>,
 }
 
 // ----- Recovery -----
@@ -1837,13 +1847,15 @@ mod tests {
             profile: CredentialProfile::Github,
             expiry: Some(1_796_950_000_000),
             reenrolment: true,
+            credential: Some(CredentialRef::None),
         });
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!(
             v,
             json!({"type": "relay.credential_issued", "data": {"label": "work",
                 "kind": "github-app-token", "profile": "github",
-                "expiry": 1_796_950_000_000_u64, "reenrolment": true}})
+                "expiry": 1_796_950_000_000_u64, "reenrolment": true,
+                "credential": "none"}})
         );
         assert_eq!(serde_json::from_value::<Event>(v).unwrap(), e);
         assert_eq!(e.group(), Group::Budget);
@@ -1853,7 +1865,32 @@ mod tests {
         // No expiry: a credential that does not expire.
         let v = json!({"type": "relay.credential_issued", "data": {"label": "personal",
             "kind": "anthropic-api-key", "profile": "model", "reenrolment": false}});
-        assert!(serde_json::from_value::<Event>(v).is_ok());
+        // Nor a credential: a kernel before revision 26.
+        match serde_json::from_value::<Event>(v.clone()).unwrap() {
+            Event::RelayCredentialIssued(d) => assert_eq!(d.credential, None),
+            other => panic!("{other:?}"),
+        }
+        let id = CredentialRef::Id(crate::CredentialId::from_bits(0xab));
+        for (credential, want) in [
+            (json!("none"), Some(CredentialRef::None)),
+            (json!(format!("{:032x}", 0xab)), Some(id)),
+            (json!(format!("{:032X}", 0xab)), None),
+            (json!("ab"), None),
+            (json!(""), None),
+            (json!(null), None),
+        ] {
+            let mut v = v.clone();
+            v["data"]["credential"] = credential.clone();
+            let got = serde_json::from_value::<Event>(v.clone()).ok();
+            if let Some(e) = &got {
+                assert_eq!(serde_json::to_value(e).unwrap(), v);
+            }
+            let got = got.map(|e| match e {
+                Event::RelayCredentialIssued(d) => d.credential,
+                other => panic!("{other:?}"),
+            });
+            assert_eq!(got, want.map(Some), "{credential}");
+        }
 
         let at_max = "a".repeat(LABEL_MAX);
         let over = "a".repeat(LABEL_MAX + 1);
@@ -1870,6 +1907,7 @@ mod tests {
                 profile: CredentialProfile::Model,
                 expiry: None,
                 reenrolment: false,
+                credential: None,
             });
             assert_eq!(e.check().is_ok(), ok, "{label:?} {kind:?}");
             let v = serde_json::to_value(&e).unwrap();

@@ -13,12 +13,16 @@
 //! kernel's records and the scripted harness's and provider's receipts into
 //! the same vocabulary.
 
+mod accounts;
 mod admission;
+mod answers;
 mod events;
 mod rotation;
 mod writes;
 
+pub use accounts::{API_KEYS, AccountChange, Act, BadWrite, NewCredential, SUBSCRIPTIONS, Way};
 pub use admission::{Envelope, Sender};
+pub use answers::{Answer, Data};
 pub use events::{After, Event, GROUPS, Page, Query, Standing};
 pub use writes::{ApiWrite, Grant, NotSent, Permission, RefCommand, Request, Write};
 
@@ -135,11 +139,13 @@ pub struct StartChoice {
     pub start: Option<StartKind>,
     /// The seed, if the command supplies one.
     pub seed: Option<String>,
+    /// The account, if a restart names one.
+    pub account: Option<String>,
 }
 
 impl StartChoice {
     fn is_empty(&self) -> bool {
-        self.start.is_none() && self.seed.is_none()
+        self.start.is_none() && self.seed.is_none() && self.account.is_none()
     }
 
     /// `resume` with a seed, in one command, is `invalid` (section 3.5, the
@@ -150,13 +156,14 @@ impl StartChoice {
 }
 
 /// A session's pending launch configuration (section 3.5): durable, and
-/// empty after every launch. The model has no accounts, so it holds the
-/// start kind and the seed with its supplier's origin.
+/// empty after every launch. It holds the start kind, the seed with its
+/// supplier's origin, and the account.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Pending {
     start: Option<StartKind>,
     /// The seed's label (its digest) and the origin of whoever supplied it.
     seed: Option<(String, String)>,
+    account: Option<String>,
 }
 
 impl Pending {
@@ -174,6 +181,9 @@ impl Pending {
         if let Some(seed) = &choice.seed {
             next.seed = Some((seed.clone(), origin.to_owned()));
         }
+        if choice.account.is_some() {
+            next.account.clone_from(&choice.account);
+        }
         if next.seed.is_some() && next.start != Some(StartKind::Fresh) {
             return Err("invalid");
         }
@@ -188,6 +198,9 @@ impl Pending {
         }
         if let Some((seed, origin)) = &self.seed {
             out.push_str(&format!(" seed={seed} seed_origin={origin}"));
+        }
+        if let Some(account) = &self.account {
+            out.push_str(&format!(" account={account}"));
         }
         out
     }
@@ -563,6 +576,12 @@ struct Session {
     /// The repositories of its network grant, as `session.opening` records
     /// them (section 4.7.2).
     grant: Grant,
+    /// The account its last launch ran under, and the account's kind. A
+    /// scenario that names none leaves it to the judge (README).
+    account: Option<String>,
+    account_kind: String,
+    /// The credential its last launch was issued.
+    held: Option<accounts::Credential>,
     /// When its relay's credential block expires, if nothing renews it.
     credential_due: Option<u64>,
 }
@@ -609,6 +628,7 @@ pub struct Model {
     earlier: rotation::Earlier,
     day_budget: rotation::DayBudget,
     access: admission::Access,
+    accounts: accounts::Accounts,
     /// The message the command being decided arrived in.
     envelope: Option<Envelope>,
     /// The deduplication records: each admitted command's payload and
@@ -757,6 +777,7 @@ impl Model {
             earlier: rotation::Earlier::default(),
             day_budget: rotation::DayBudget::default(),
             access,
+            accounts: accounts::Accounts::default(),
             envelope: None,
             admitted: BTreeMap::new(),
             late: 0,
@@ -896,6 +917,7 @@ impl Model {
             }
             "session.opening" => one(launch, "opening"),
             "session.open" => one(launch, "open"),
+            "relay.credential_issued" => one(launch, "credentials"),
             "session.stopping" if field("cause=") == "retry" => one(session, "retries"),
             "session.stopping" => one(launch, "stopping"),
             "session.quiesced" | "session.unavailable" => {
@@ -1482,8 +1504,13 @@ impl Model {
         }
         if o.kind == Kind::R {
             // Session-owned: no turn's end counts (section 4.7.1).
-            let unknown = matches!(o.state, OpState::Unknown | OpState::Acknowledged);
-            return unknown.then_some(o.pos);
+            let counts = match o.state {
+                OpState::Unknown => true,
+                OpState::Acknowledged => !self.has(Fault::AcknowledgedWriteIsNoRisk),
+                OpState::Failed => self.failed_write_at_risk(op),
+                _ => false,
+            };
+            return counts.then_some(o.pos);
         }
         let turn = self.turns.get(&o.turn)?;
         let ended = turn.state == TurnState::Ended;
@@ -1775,6 +1802,7 @@ impl Model {
         config: &str,
         grant_expires: Option<u64>,
         grant: &Grant,
+        account: Option<&str>,
     ) -> Effect {
         self.call(|m| {
             // Step 2.
@@ -1815,6 +1843,10 @@ impl Model {
                     }
                 }
             };
+            // Step 7: the account it names, by the kernel's view.
+            if let Some(code) = account.and_then(|a| m.account_refused(a)) {
+                return Some(code.to_owned());
+            }
             // Step 9: the session, its first launch, and its share of the
             // further starts that are kept paid for.
             let session = m.allowance(Allowance::session(&m.cfg));
@@ -1869,6 +1901,9 @@ impl Model {
                     pending: Pending::default(),
                     launch_seed: None,
                     grant: granted,
+                    account: account.map(str::to_owned),
+                    account_kind: account.map(|a| m.account_kind(a)).unwrap_or_default(),
+                    held: None,
                     credential_due: None,
                 },
             );
@@ -1882,7 +1917,11 @@ impl Model {
                 record.push_str(&format!(" serves={}", names.join(",")));
             }
             record.push_str(&shown);
+            if let Some(account) = account {
+                record.push_str(&format!(" account={account}"));
+            }
             m.commit(vec![record]);
+            m.issue_credential(s);
             Some("ok".to_owned())
         })
     }
@@ -1987,6 +2026,13 @@ impl Model {
                 .is_some_and(|x| x.pending.patched(choice, "owner").is_err())
     }
 
+    /// `resume` and a changed account do not go together: no manifest the
+    /// judge has declares `resume_across_accounts` (section 3.5).
+    fn resumes_across_accounts(&self, s: &str, pending: &Pending) -> bool {
+        pending.start == Some(StartKind::Resume)
+            && self.changes_account(s, pending.account.as_ref())
+    }
+
     /// The command table's code for a submit in the session's state (section
     /// 3.6, step 7), if that state refuses one.
     fn submit_refused_by_state(&self, s: &str) -> Option<&'static str> {
@@ -2040,11 +2086,25 @@ impl Model {
         if no_launch {
             return "invalid".to_owned();
         }
-        let launch = match sess.pending.patched(choice, origin) {
+        let mut launch = match sess.pending.patched(choice, origin) {
             Ok(pending) => pending,
             Err(code) => return code.to_owned(),
         };
+        if self.resumes_across_accounts(s, &launch) {
+            return "unsupported".to_owned();
+        }
         if quiesced {
+            // A kernel may say here already that the account has gone, and
+            // may leave it to the launch (README, readings).
+            let label = launch
+                .account
+                .as_ref()
+                .or(self.sessions[s].account.as_ref());
+            if self.cfg.early_account_refusal
+                && let Some(code) = label.and_then(|a| self.account_refused(a))
+            {
+                return code.to_owned();
+            }
             // Row S8's guard. The removal still outstanding is tried again
             // first (`markers`, step 7); then the grant (`revoked`, step 8).
             if !sess.markers_removed && !self.has(Fault::LaunchBesideMarkers) {
@@ -2107,8 +2167,9 @@ impl Model {
         sess.turn = Some(t.to_owned());
         sess.turn_mode = sess.mode;
         self.bump(s);
-        let sess = self.sess(s);
         if quiesced {
+            launch.start = self.launch_account(s, launch.account.as_ref(), launch.start);
+            let sess = self.sess(s);
             if per_launch {
                 sess.retries = 0;
             }
@@ -2129,6 +2190,7 @@ impl Model {
                 format!("session.opening {s} instance={n}{}", launch.render()),
                 format!("turn.waiting {t} origin={origin}"),
             ]);
+            self.issue_credential(s);
         } else {
             self.commit(vec![format!("turn.started {t} origin={origin}")]);
             self.send_prompt(s, t);
@@ -2552,6 +2614,12 @@ impl Model {
             };
             let stopping = sess.state != SessionState::Open;
             let already = sess.restart_requested;
+            if m.resumes_across_accounts(s, &pending) {
+                return Some("unsupported".to_owned());
+            }
+            if let Some(code) = choice.account.as_ref().and_then(|a| m.account_refused(a)) {
+                return Some(code.to_owned());
+            }
             if choice.is_empty() && (stopping || already) {
                 // A restart that only stops: it is stopping, or has stopped,
                 // or is already requested.
@@ -3919,7 +3987,9 @@ impl Model {
             let Some(op) = m.find_op(call) else {
                 return Some("no_effect".to_owned());
             };
-            if m.ops[op].state != OpState::Unknown {
+            if m.ops[op].state != OpState::Unknown
+                || (m.is_write(call) && m.has(Fault::UnknownWriteNotAcknowledged))
+            {
                 return Some("no_effect".to_owned());
             }
             if m.control_refused() {
@@ -4238,11 +4308,12 @@ impl Model {
             } else {
                 "query"
             };
+            let writes_too = m.has(Fault::UnknownWriteIsQueried);
             let queries: Vec<String> = m
                 .ops
                 .iter()
                 .filter(|o| {
-                    o.provider == provider
+                    (o.provider == provider || (writes_too && o.kind == Kind::R))
                         && o.sent
                         && (!gated || m.sessions[&o.session].gate_open)
                         && (o.state == OpState::Dispatching
@@ -4345,6 +4416,8 @@ impl Model {
         let now = self.now + self.late;
         // The credentials are the owner's files, not records of the log.
         let access = self.access.clone();
+        // So are the accounts: they are the custodian's store.
+        let accounts = self.accounts.clone();
         let events_of = self.events_of.clone();
         let log_read = self.log_read;
         let receipts_read = self.receipts_read;
@@ -4365,6 +4438,7 @@ impl Model {
         self.envelope = None;
         self.access = access;
         self.access.drop_connections();
+        self.accounts = accounts.restarted();
         self.events_of = events_of.restarted(&self.events_of);
         if self.has(Fault::DuplicatesForgottenAtRestart) {
             self.admitted.clear();
@@ -4489,6 +4563,9 @@ impl Model {
         self.recovery_step(step);
         self.resume_day_count();
         // R2 to R4: operations.
+        if self.has(Fault::NotAppliedForgottenAtRestart) {
+            self.forget_not_applied();
+        }
         let mut step = Vec::new();
         let before: Vec<OpState> = self.ops.iter().map(|o| o.state).collect();
         for op in 0..self.ops.len() {
@@ -4524,7 +4601,16 @@ impl Model {
                     // The invoke may have been sent: the provider is asked.
                     self.ops[op].sent = true;
                 }
-                // Row W8.
+                // Row W8: that the relay did not say it had begun is no
+                // evidence that it had not.
+                (OpState::Dispatching, Kind::R)
+                    if self.is_released(&call) && self.has(Fault::RecoveryTrustsTheRelay) =>
+                {
+                    step.push(format!(
+                        "op.cancelled {call} reason=not_sent cause=gate_closed"
+                    ));
+                    self.ops[op].state = OpState::Cancelled;
+                }
                 (OpState::Dispatching, Kind::R) => {
                     step.push(format!(
                         "op.outcome_unknown {call} reason=kernel_restart scope=remote"
@@ -4720,6 +4806,11 @@ impl Model {
                         Timer::Provider(i),
                     );
                 }
+                OpState::Dispatching if o.kind == Kind::R => {
+                    if let Some(due) = self.upstream_due(i) {
+                        consider(due, Timer::Upstream(i));
+                    }
+                }
                 OpState::Dispatching if self.native_clock_runs(i) => {
                     let left = self.cfg.native_deadline.saturating_sub(o.native_elapsed);
                     consider(self.now + left, Timer::Native(i));
@@ -4780,6 +4871,7 @@ impl Model {
                     self.tell_unknown(op);
                 }
             }
+            Timer::Upstream(op) => self.no_answer(op),
             Timer::Native(op) => {
                 // Row 23.
                 let s = self.ops[op].session.clone();
@@ -4909,6 +5001,8 @@ enum Decision {
 enum Timer {
     Approval(usize),
     Provider(usize),
+    /// A write's answer is due (row W6).
+    Upstream(usize),
     Native(usize),
     Cancel(String),
     Launch(String),

@@ -1,0 +1,40 @@
+format = 1
+id = "key-late-replacement-after-removal-and-add"
+row = "ENROL-change"
+title = "After a removal and a new add under the same label, a replacement that names the earlier credential is stale"
+
+[[step]]
+action = "account.add_key"
+input = { makes = "k1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "account.remove_key"
+input = { credential = "k1" }
+expect = { reply = "removed" }
+
+# With no account there, it does not make one.
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k2" }
+expect = { reply = "account_missing" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [], refreshed = true }
+
+[[step]]
+action = "account.add_key"
+input = { makes = "k3" }
+expect = { reply = "added" }
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k2" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=anthropic-api-key state=usable credential=k3 at=0 by=client",
+], refreshed = true }
