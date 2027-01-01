@@ -249,7 +249,7 @@ export interface StopReport {
   refused: boolean;
   /** "Stop everything" was asked for. */
   everything: boolean;
-  /** Complete: the turn has ended (or the instance is stopped) and the hold is recorded. */
+  /** Complete: the turn has ended (or the instance is stopped) and the hold is recorded and confirmed. */
   complete: boolean;
 }
 
@@ -273,9 +273,13 @@ export function describeStop(
   let canComplete = false;
   let refused = false;
   let forwarded = true;
+  const held = h.recorded && !h.unconfirmed;
   const everything = h.commands.some((c) => stopMethod(c) === 'session.restart');
   if (!h.recorded) {
     lines.push('Stop incomplete: the hold is not recorded in the gateway’s store yet.');
+  }
+  if (h.unconfirmed) {
+    lines.push('Stop incomplete: services have not confirmed the hold.');
   }
   for (const c of h.commands) {
     const o = stopOutcome(c.answer);
@@ -305,7 +309,7 @@ export function describeStop(
   const v = s?.view;
   if (everything) {
     if (v?.state === 'quiesced') {
-      complete = forwarded && !refused && h.recorded;
+      complete = forwarded && !refused && held;
       lines.push('Stopped: the agent and every process it started have ended.');
     } else if (v?.state === 'unavailable') {
       lines.push(
@@ -315,7 +319,7 @@ export function describeStop(
       lines.push('Stopping: waiting for the kernel to show every process stopped.');
     }
   } else if (!v?.turn || v.turn.state === 'ended') {
-    complete = forwarded && !refused && h.recorded;
+    complete = forwarded && !refused && held;
     if (forwarded && !refused) {
       lines.push('Stopped talking. Processes an interrupted tool started may still be running.');
     }
