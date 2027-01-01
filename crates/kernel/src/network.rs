@@ -16,6 +16,7 @@
 //! to another repository; its ID cannot.
 
 use std::collections::BTreeSet;
+use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
@@ -174,6 +175,77 @@ pub struct ConfiguredRepository {
     pub check: Option<CheckRecord>,
 }
 
+/// Section 4.7.4 (`RENEW`): when the kernel renews a launch's GitHub tokens.
+/// Every time is in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Renewal {
+    /// How long before the tokens expire the kernel renews them.
+    pub lead_ms: u64,
+    /// How long after a renewal that failed it tries again, while the old
+    /// tokens live.
+    pub retry_ms: u64,
+    /// The same, once they have expired.
+    pub retry_expired_ms: u64,
+    /// The number of re-enrolments in one launch (section 3.8).
+    pub max_in_launch: u64,
+}
+
+impl Renewal {
+    /// The tested bounds of `lead_ms`.
+    pub const LEAD_BOUNDS_MS: RangeInclusive<u64> = 300_000..=1_800_000;
+    /// Those of `retry_ms`. At the longest, the shortest lead still has room
+    /// for one more try.
+    pub const RETRY_BOUNDS_MS: RangeInclusive<u64> = 10_000..=300_000;
+    /// Those of `retry_expired_ms`: a session is without its network for at
+    /// most this long after the custodian answers again.
+    pub const RETRY_EXPIRED_BOUNDS_MS: RangeInclusive<u64> = 60_000..=1_800_000;
+    /// Those of `max_in_launch`. The most covers about a month of tokens
+    /// that live for an hour.
+    pub const MAX_IN_LAUNCH_BOUNDS: RangeInclusive<u64> = 1..=1_000;
+
+    /// Section 3.8: every limit here has tested bounds.
+    fn check(&self) -> Result<(), String> {
+        for (what, value, bounds) in [
+            ("lead, in ms,", self.lead_ms, Self::LEAD_BOUNDS_MS),
+            (
+                "wait after a failure, in ms,",
+                self.retry_ms,
+                Self::RETRY_BOUNDS_MS,
+            ),
+            (
+                "wait after a failure once the tokens have expired, in ms,",
+                self.retry_expired_ms,
+                Self::RETRY_EXPIRED_BOUNDS_MS,
+            ),
+            (
+                "number in a launch",
+                self.max_in_launch,
+                Self::MAX_IN_LAUNCH_BOUNDS,
+            ),
+        ] {
+            if !bounds.contains(&value) {
+                return Err(format!(
+                    "the renewals' {what} is {value}, outside {} to {}",
+                    bounds.start(),
+                    bounds.end()
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Default for Renewal {
+    fn default() -> Self {
+        Self {
+            lead_ms: 900_000,
+            retry_ms: 60_000,
+            retry_expired_ms: 300_000,
+            max_in_launch: 200,
+        }
+    }
+}
+
 /// The network the installation's configuration allows. Interim: the client
 /// protocol's `session.open` has no field that names repositories, so the
 /// grant is taken from here. The installed daemon's configuration file has no
@@ -188,6 +260,8 @@ pub struct NetworkConfig {
     pub installation: InstallationId,
     /// The repositories.
     pub repositories: Vec<ConfiguredRepository>,
+    /// When a launch's tokens are renewed.
+    pub renewal: Renewal,
 }
 
 impl NetworkConfig {
@@ -240,6 +314,7 @@ impl NetworkConfig {
         if self.app.0 == 0 || self.installation.0 == 0 {
             return Err("the network configuration's App and installation need their IDs".into());
         }
+        self.renewal.check()?;
         let mut ids = BTreeSet::new();
         let mut names = BTreeSet::new();
         for r in &self.repositories {
@@ -287,6 +362,41 @@ fn is_branch(s: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Section 3.8: each of a renewal's limits takes both ends of its bounds
+    /// and nothing past either.
+    #[test]
+    fn each_renewal_limit_is_held_to_its_bounds() {
+        type Field = fn(&mut Renewal) -> &mut u64;
+        let fields: [(&str, Field, RangeInclusive<u64>); 4] = [
+            ("lead", |r| &mut r.lead_ms, Renewal::LEAD_BOUNDS_MS),
+            ("retry", |r| &mut r.retry_ms, Renewal::RETRY_BOUNDS_MS),
+            (
+                "retry once expired",
+                |r| &mut r.retry_expired_ms,
+                Renewal::RETRY_EXPIRED_BOUNDS_MS,
+            ),
+            (
+                "number",
+                |r| &mut r.max_in_launch,
+                Renewal::MAX_IN_LAUNCH_BOUNDS,
+            ),
+        ];
+        let check = |field: Field, value: u64| {
+            let mut c = config(Permission::Read, None);
+            *field(&mut c.renewal) = value;
+            c.check(1024)
+        };
+        for (what, field, bounds) in fields {
+            let (low, high) = (*bounds.start(), *bounds.end());
+            assert!(bounds.contains(field(&mut Renewal::default())), "{what}");
+            assert_eq!(check(field, low), Ok(()), "{what}");
+            assert_eq!(check(field, high), Ok(()), "{what}");
+            for past in [0, low - 1, high + 1, u64::MAX] {
+                assert!(check(field, past).is_err(), "{what}: {past}");
+            }
+        }
+    }
+
     const APP: AppId = AppId(11);
     const INSTALLATION: InstallationId = InstallationId(22);
     const ID: RepositoryId = RepositoryId(33);
@@ -314,6 +424,7 @@ mod tests {
                 protected_refs: [DEFAULT_PROTECTED_REF.to_owned()].into(),
                 check,
             }],
+            renewal: Renewal::default(),
         }
     }
 
