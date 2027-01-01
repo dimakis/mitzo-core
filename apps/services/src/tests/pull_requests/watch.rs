@@ -420,7 +420,7 @@ pub(in crate::tests) async fn a_repository_is_watched_while_a_session_has_a_copy
     w.closes(9);
     w.closes(7);
     w.round().await;
-    assert_eq!(names(w.watched().await), [one.clone()]);
+    assert_eq!(names(w.watched().await), std::slice::from_ref(&one));
     assert!(w.hub.asked().iter().all(|a| !a.contains("second")));
 
     // While the copies are not known, the last answer stands.
@@ -430,7 +430,7 @@ pub(in crate::tests) async fn a_repository_is_watched_while_a_session_has_a_copy
     );
     let problems = w.round().await;
     assert_eq!(problems[0].code, "working_copies_unknown");
-    assert_eq!(names(w.watched().await), [one.clone()]);
+    assert_eq!(names(w.watched().await), std::slice::from_ref(&one));
     assert_eq!(w.hub.asked().len(), 1);
     // Also over a restart, when there is no last answer: nothing is asked,
     // and nothing is dropped.
@@ -681,7 +681,7 @@ async fn what_counts_as_news() {
         .put(&repo, 3, with_checks(&next, &[run("a", "SUCCESS")]));
     w.round().await;
     let all = woken(7, &["All checks that have reported passed."]);
-    assert_eq!(w.wakes(), [all.clone()]);
+    assert_eq!(w.wakes(), std::slice::from_ref(&all));
     let more = [run("a", "SUCCESS"), status("review", "SUCCESS")];
     w.hub.change(&repo, 3, |p| set_checks(p, &more));
     w.round().await;
