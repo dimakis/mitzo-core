@@ -18,6 +18,8 @@
 //! - **It runs Mitzo's own tools** ([`provider`]): the calls the kernel sends
 //!   it as `provider:mitzo`, each once ([`operations`]). [`tools`] is the
 //!   table of them: what an agent is told of each, and the rules each follows.
+//! - **It reads the owner's published knowledge** ([`knowledge`]) for one of
+//!   those tools: the latest publication, if it can be verified.
 //! - **It hosts named services** ([`service`]): the tool provider, the
 //!   pull-request watch and the flow runner (decision F1). All but the tool
 //!   provider follow the gateway's channel: each reads the content-free
@@ -45,6 +47,7 @@ pub mod config;
 pub mod feed;
 pub mod http;
 pub mod inbox;
+pub mod knowledge;
 pub mod operations;
 pub mod provider;
 pub mod service;
@@ -56,6 +59,8 @@ mod tests;
 
 use std::sync::Arc;
 
+use mitzo_crypto_provider::digest::sha256;
+
 /// An unexpected failure, reported for the operator. Carries no credential
 /// and no event content.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +71,11 @@ pub struct Diagnostic {
     pub code: &'static str,
     /// What went wrong.
     pub detail: String,
+}
+
+/// The SHA-256 of `bytes`, in lower-case hex digits.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    sha256(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Where diagnostics go.

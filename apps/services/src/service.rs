@@ -35,6 +35,7 @@ use mitzo_client_events::Name;
 
 use crate::config::Config;
 use crate::feed::{self, Connect, Follower, Status};
+use crate::knowledge::Library;
 use crate::provider::{self, ToolProvider};
 use crate::store::Store;
 use crate::tools;
@@ -249,6 +250,7 @@ impl Registry {
                 credential: p.credential.clone(),
                 timing,
                 connect: kernel,
+                knowledge: Arc::new(Library::new(config.knowledge.clone(), Arc::clone(&diag))),
             };
             entries.insert(name, Entry::new(Work::Tools(provider)));
         }

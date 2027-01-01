@@ -21,7 +21,9 @@ use mitzo_kerneld::daemon::{Daemon, Effects, Options, system_clock};
 use mitzo_kerneld::session::{self, HarnessSection};
 use serde_json::{Value, json};
 
+use super::knowledge::{DOCUMENTS, Publisher, no_knowledge, revision};
 use super::*;
+use crate::knowledge::{Library, Source};
 use crate::operations::Answer;
 use crate::tools;
 
@@ -151,6 +153,15 @@ impl Kerneld {
     }
 
     fn services_as(&self, store: Store, credential: &str) -> Services {
+        self.services_knowing(store, credential, None)
+    }
+
+    fn services_knowing(
+        &self,
+        store: Store,
+        credential: &str,
+        knowledge: Option<Source>,
+    ) -> Services {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -161,6 +172,7 @@ impl Kerneld {
             kernel_socket: PathBuf::new(),
             credential: credential.to_owned(),
         });
+        config.knowledge = knowledge;
         let (connect, opened) = self.connector();
         let registry = Registry::over_connectors(
             &config,
@@ -462,9 +474,13 @@ fn a_handler_killed_after_its_effect_and_called_again_has_one_effect() {
     let invoke = k.taken_by_one_that_dies(
         || k.call(a, "w1", "handover_write", json!({"text": "one"})),
         |i| {
-            let first = directly(store.run(i, 0));
+            let first = directly(store.run(i, 0, &no_knowledge()));
             assert!(first.ok, "{first:?}");
-            assert_eq!(directly(store.run(i, 0)), first, "called again");
+            assert_eq!(
+                directly(store.run(i, 0, &no_knowledge())),
+                first,
+                "called again"
+            );
         },
     );
 
@@ -498,7 +514,7 @@ fn a_call_that_never_ran_is_reported_so_and_cannot_run_later() {
     assert_eq!(kind, "op.failed");
     assert_eq!(data["not_applied"], json!(true), "{data}");
 
-    let late = directly(store.run(&invoke, 0));
+    let late = directly(store.run(&invoke, 0, &no_knowledge()));
     assert_eq!((late.ok, late.content), (false, text));
     assert_eq!(k.runs(a, "r1", "handover_read", json!({})), NONE_SAVED);
 }
@@ -635,7 +651,12 @@ fn write(n: u64, deadline: u64, text: &str) -> Invoke {
 
 /// The rules of `operations`, on either store.
 pub(super) async fn each_operation_has_one_effect(store: Store) {
-    let run = async |i: &Invoke| store.run(i, 1_000).await.expect("the store answers");
+    let run = async |i: &Invoke| {
+        store
+            .run(i, 1_000, &no_knowledge())
+            .await
+            .expect("the store answers")
+    };
     let settle = async |i: &Invoke| store.settle(i.op).await.expect("the store answers");
     let saved = async || {
         let read = invoke(99, 2_000, "handover_read", json!({}));
@@ -668,7 +689,10 @@ pub(super) async fn each_operation_has_one_effect(store: Store) {
     // At its deadline it is too late, and it stays so.
     let late = write(3, 1_000, "late");
     assert!(refused(&run(&late).await, "time ran out"));
-    let earlier = store.run(&late, 0).await.expect("the store answers");
+    let earlier = store
+        .run(&late, 0, &no_knowledge())
+        .await
+        .expect("the store answers");
     assert!(refused(&earlier, "time ran out"));
 
     // A refusal is recorded whatever the agent sent.
@@ -704,7 +728,12 @@ async fn each_operation_has_one_effect_in_memory() {
 /// A handover longer than one result, saved and read on to its end.
 pub(super) async fn a_long_handover_is_read_in_parts(store: Store) {
     let whole = "\u{20ac}uro ".repeat(4_000);
-    let run = async |i: Invoke| store.run(&i, 0).await.expect("the store answers");
+    let run = async |i: Invoke| {
+        store
+            .run(&i, 0, &no_knowledge())
+            .await
+            .expect("the store answers")
+    };
     assert!(run(write(1, 2_000, &whole)).await.ok);
     let limit = tools::find("handover_read").expect("there").result_limit;
     let (mut read, mut n) = (String::new(), 1);
@@ -736,4 +765,65 @@ pub(super) async fn a_long_handover_is_read_in_parts(store: Store) {
 #[tokio::test]
 async fn a_long_handover_is_read_in_parts_in_memory() {
     a_long_handover_is_read_in_parts(Store::memory()).await;
+}
+
+/// Slice 17: the read tool answers from the latest publication and names its
+/// revision, also in the turn in which a new one is published. Without one it
+/// says so, and the turn goes on.
+#[test]
+fn an_agent_reads_the_owners_knowledge_from_the_latest_publication() {
+    let k = Kerneld::new();
+    let publisher = Publisher::new();
+    let knowledge = Some(publisher.source());
+    let services = k.services_knowing(Store::memory(), &k.credential, knowledge);
+    services.start();
+    let a = k.session("a");
+    once_connected(&k, a, "handover_read", json!({}));
+
+    k.call(a, "k1", "knowledge_read", json!({}));
+    let (ok, why) = k.told("k1").expect("run");
+    assert!(!ok && why.contains("no verified publication"), "{why}");
+    assert!(k.turn_runs(a));
+
+    let lamp = json!({"path": "guides/lamp.md"});
+    publisher.publish('a', DOCUMENTS);
+    let read = k.runs(a, "k2", "knowledge_read", lamp.clone());
+    assert!(read.starts_with(&format!("Revision {} of", revision('a'))));
+    assert!(read.contains("Light it at dusk."), "{read}");
+
+    publisher.publish(
+        'b',
+        &[("guides/lamp.md", "# The lamp\n\nIt is electric now.\n")],
+    );
+    let read = k.runs(a, "k3", "knowledge_read", lamp);
+    assert!(read.starts_with(&format!("Revision {} of", revision('b'))));
+    assert!(read.contains("It is electric now."), "{read}");
+}
+
+/// An answer is recorded as any other: called again, it is the first one,
+/// whatever was published since. A refusal is kept too.
+pub(super) async fn a_read_of_knowledge_is_recorded(store: Store) {
+    let publisher = Publisher::new();
+    let library = Library::new(Some(publisher.source()), Arc::new(|_| {}));
+    let run = async |n| {
+        let call = invoke(n, 2_000, "knowledge_read", json!({"find": "dusk"}));
+        store
+            .run(&call, 0, &library)
+            .await
+            .expect("the store answers")
+    };
+    let none = run(1).await;
+    assert!(!none.ok && none.content.contains("no verified publication"));
+    publisher.publish('a', DOCUMENTS);
+    assert_eq!(run(1).await, none);
+    let found = run(2).await;
+    assert!(found.ok && found.content.contains("Light it at dusk."));
+    publisher.publish('b', DOCUMENTS);
+    assert_eq!(run(2).await, found);
+    assert!(run(3).await.content.contains(&revision('b')));
+}
+
+#[tokio::test]
+async fn a_read_of_knowledge_is_recorded_in_memory() {
+    a_read_of_knowledge_is_recorded(Store::memory()).await;
 }

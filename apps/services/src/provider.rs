@@ -22,7 +22,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mitzo_client_events::Name;
@@ -30,6 +30,7 @@ use mitzo_client_transport::provider::{PROVIDER_QUEUE, ProviderRequest, Provider
 use mitzo_client_transport::{ClientError, ProviderInbound};
 
 use crate::feed::{Connect, Link, Status};
+use crate::knowledge::Library;
 use crate::service::Timing;
 use crate::store::Store;
 
@@ -44,6 +45,8 @@ pub struct ToolProvider {
     pub timing: Timing,
     /// How each session reaches the kernel.
     pub connect: Connect,
+    /// The owner's published knowledge.
+    pub knowledge: Arc<Library>,
 }
 
 impl std::fmt::Debug for ToolProvider {
@@ -198,7 +201,9 @@ pub fn run_session(
         let (op, answer) = handle
             .block_on(within(provider.timing.call_timeout, async {
                 Ok(match request {
-                    ProviderRequest::Invoke(i) => (i.op, store.run(&i, now()).await?),
+                    ProviderRequest::Invoke(i) => {
+                        (i.op, store.run(&i, now(), &provider.knowledge).await?)
+                    }
                     ProviderRequest::Query(op) | ProviderRequest::Cancel(op) => {
                         (op, store.settle(op).await?)
                     }

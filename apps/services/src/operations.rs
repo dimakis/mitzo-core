@@ -41,8 +41,9 @@ use std::collections::BTreeMap;
 
 use mitzo_client_transport::ids::{OpId, SessionId};
 use mitzo_client_transport::provider::Invoke;
-use mitzo_crypto_provider::digest::sha256;
 
+use crate::knowledge::Library;
+use crate::sha256_hex;
 use crate::store::Store;
 use crate::tools::{self, Action, Reply, Tool};
 
@@ -64,6 +65,17 @@ impl Answer {
             content: why.into().replace('\0', "\u{fffd}"),
         }
     }
+
+    /// What `tool` said, cut to its limit, or why it refused.
+    fn of(tool: &Tool, said: Result<Reply, String>) -> Self {
+        match said {
+            Ok(reply) => Answer {
+                ok: true,
+                content: tool.result(reply),
+            },
+            Err(why) => Answer::refused(why),
+        }
+    }
 }
 
 /// What the agent is told of a call that did not arrive, or was cancelled
@@ -81,10 +93,7 @@ const ID_TAKEN: &str = "Nothing was changed. Another call is recorded under this
 /// A provider credential as [`Store::claim`] keeps it. The credential is 32
 /// random bytes, so its digest gives nothing away.
 fn digest(credential: &str) -> String {
-    sha256(credential.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    sha256_hex(credential.as_bytes())
 }
 
 /// The identity of a call, as its row has it.
@@ -146,6 +155,7 @@ fn asked(invoke: &Invoke, now: u64) -> Result<(&'static Tool, Action), String> {
 /// The reply to a handover that was saved as `revision`.
 fn saved(revision: i64) -> Reply {
     Reply {
+        head: String::new(),
         text: format!("Saved as revision {revision}. handover_read gives it back."),
         from: 0,
     }
@@ -153,20 +163,9 @@ fn saved(revision: i64) -> Reply {
 
 /// The reply to a read of `handover` from byte `from`.
 fn read_from(handover: Option<&str>, from: usize) -> Reply {
-    let Some(whole) = handover else {
-        let text = "This session has saved no handover.".to_owned();
-        return Reply { text, from: 0 };
-    };
-    if from > 0 && from >= whole.len() {
-        let text = format!("The handover ends at byte {}.", whole.len());
-        return Reply { text, from: 0 };
-    }
-    // A start inside a character moves back to where it begins.
-    let start = whole.floor_char_boundary(from);
-    Reply {
-        text: whole[start..].to_owned(),
-        from: start,
-    }
+    let none = ("This session has saved no handover.", 0);
+    let (whole, from) = handover.map_or(none, |whole| (whole, from));
+    Reply::part(String::new(), "handover", whole, from)
 }
 
 impl Store {
@@ -209,14 +208,20 @@ impl Store {
 
     /// Runs the call `invoke`, or gives the answer recorded for it. An error
     /// says nothing of whether it ran: ask with [`Store::settle`].
-    pub async fn run(&self, invoke: &Invoke, now: u64) -> Result<Answer, String> {
+    /// `knowledge` is what the tool for the owner's knowledge reads.
+    pub async fn run(
+        &self,
+        invoke: &Invoke,
+        now: u64,
+        knowledge: &Library,
+    ) -> Result<Answer, String> {
         let call = Call::of(invoke);
         match self {
             Store::Postgres(pg) => {
                 // A transaction that is not committed is rolled back when
                 // its connection goes, which is when `c` does.
                 let c = pg.client().await?;
-                run_in(&c, invoke, &call, now)
+                run_in(&c, invoke, &call, now, knowledge)
                     .await
                     .map_err(|e| format!("run {}: {e}", invoke.op))
             }
@@ -232,21 +237,19 @@ impl Store {
                     _ if taken => Answer::refused(ID_TAKEN),
                     Err(why) => Answer::refused(why),
                     Ok((tool, action)) => {
-                        let reply = match action {
+                        let said = match action {
                             Action::WriteHandover { text } => {
                                 let kept = t.handovers.entry(invoke.session).or_default();
                                 *kept = (kept.0 + 1, text);
-                                saved(kept.0)
+                                Ok(saved(kept.0))
                             }
                             Action::ReadHandover { from } => {
                                 let kept = t.handovers.get(&invoke.session);
-                                read_from(kept.map(|(_, text)| text.as_str()), from)
+                                Ok(read_from(kept.map(|(_, text)| text.as_str()), from))
                             }
+                            Action::ReadKnowledge(ask) => knowledge.answer(&ask),
                         };
-                        Answer {
-                            ok: true,
-                            content: tool.result(reply),
-                        }
+                        Answer::of(tool, said)
                     }
                 };
                 let row = Row {
@@ -330,6 +333,7 @@ async fn run_in(
     invoke: &Invoke,
     call: &Call,
     now: u64,
+    knowledge: &Library,
 ) -> Result<Answer, tokio_postgres::Error> {
     let op = invoke.op.to_string();
     let Call {
@@ -350,10 +354,7 @@ async fn run_in(
     let answer = if mine {
         match asked(invoke, now) {
             Err(why) => Answer::refused(why),
-            Ok((tool, action)) => Answer {
-                ok: true,
-                content: tool.result(act(c, session, action).await?),
-            },
+            Ok((tool, action)) => Answer::of(tool, act(c, session, action, knowledge).await?),
         }
     } else {
         let row = c
@@ -392,12 +393,14 @@ async fn run_in(
     Ok(answer)
 }
 
-/// Does what was asked, in the transaction open on `c`.
+/// Does what was asked, in the transaction open on `c`, or says why it did
+/// nothing.
 async fn act(
     c: &tokio_postgres::Client,
     session: &String,
     action: Action,
-) -> Result<Reply, tokio_postgres::Error> {
+    knowledge: &Library,
+) -> Result<Result<Reply, String>, tokio_postgres::Error> {
     match action {
         Action::WriteHandover { text } => {
             let row = c
@@ -409,7 +412,7 @@ async fn act(
                     &[session, &text],
                 )
                 .await?;
-            Ok(saved(row.get(0)))
+            Ok(Ok(saved(row.get(0))))
         }
         Action::ReadHandover { from } => {
             let row = c
@@ -418,7 +421,8 @@ async fn act(
                     &[session],
                 )
                 .await?;
-            Ok(read_from(row.as_ref().map(|r| r.get(0)), from))
+            Ok(Ok(read_from(row.as_ref().map(|r| r.get(0)), from)))
         }
+        Action::ReadKnowledge(ask) => Ok(knowledge.answer(&ask)),
     }
 }
