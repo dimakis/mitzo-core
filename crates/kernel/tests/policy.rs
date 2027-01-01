@@ -359,19 +359,37 @@ fn r33_a_tool_that_asks_until_allowed_follows_the_sessions_overrides() {
 /// restart and a change of mode, and a session opened later starts without.
 #[test]
 fn r33_the_permission_is_the_sessions_own_and_lasts_as_long_as_it() {
-    let (mut rig, s, _) = ready(Mode::Ask);
+    let (mut rig, s, t) = ready(Mode::Ask);
     set_overrides(&mut rig, s, &["mail"]);
     rig.set_mode(s, Mode::Auto);
-    assert_eq!(decide(&mut rig, s, "k_until_allowed"), Said::Allow);
+    let op = call(&mut rig, s, "k_until_allowed");
+    assert_eq!(said(&rig, op), Said::Allow);
+    // It ends before the restart: a call whose outcome is not known asks by
+    // the recovery rule, whatever is allowed.
+    rig.provider_msg(ProviderMsg::Result {
+        op,
+        ok: true,
+        content: "sent".into(),
+        not_applied: false,
+    })
+    .expect("result");
+    rig.turn_result(s, t, false);
 
     let other = rig.open_ready();
     rig.turn(other, "go");
     assert!(rig.session(other).overrides.is_empty());
     assert_eq!(decide(&mut rig, other, "k_until_allowed"), Said::Ask);
 
-    let rig = rig.restart().expect("restarts");
+    let mut rig = rig.restart().expect("restarts");
     assert!(rig.session(s).overrides.contains(&ToolName::new("mail")));
     assert!(rig.session(other).overrides.is_empty());
+    rig.connect();
+    for (s, expected) in [(s, Said::Allow), (other, Said::Ask)] {
+        rig.turn(s, "resume");
+        let i = rig.instance(s);
+        rig.ready(s, i);
+        assert_eq!(decide(&mut rig, s, "k_until_allowed_2"), expected);
+    }
 }
 
 // ---- A mode change with an approval pending (section 3.9; rows 6 and 7) ---
