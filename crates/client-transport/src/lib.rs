@@ -23,7 +23,9 @@
 //!   `mitzo-client-events`.
 //! - [`client`]: the client library.
 //! - [`provider`]: what a provider's connection carries besides commands.
-//! - [`account`]: `account.add_key`, which is not a command.
+//! - [`account`]: `account.add_key`, `account.replace_key` and
+//!   `account.remove_key`, which are not commands. The server takes only the
+//!   first yet.
 //!
 //! # Going away changes nothing
 //!

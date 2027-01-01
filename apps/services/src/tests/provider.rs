@@ -64,6 +64,7 @@ impl Kerneld {
             owner: OwnerId::new(OWNER),
             capacity: 32 << 20,
             reserve: Default::default(),
+            network: None,
             manifests: BTreeMap::from([(session::HARNESS.to_owned(), manifest)]),
             accounts: BTreeSet::from([ACCOUNT.to_owned()]),
             services: BTreeMap::new(),

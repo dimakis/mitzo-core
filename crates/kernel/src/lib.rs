@@ -34,6 +34,8 @@
 //!   another (section 3.5, rules `OPEN-*`), the budget rows B1 to B5 over
 //!   the relay's control channel, and log rotation with its closed carried
 //!   list (section 3.10, rules `ROT-*`).
+//! - [`network`]: a session's network grant, and the reduction of write to
+//!   read where no check record counts (section 4.7.2, rule `GRANT-ruleset`).
 //! - [`serve`]: what a configured name may do in a session (revision 21,
 //!   rule `SERVE`): read, deliver and restart, and where each comes from.
 //!
@@ -51,6 +53,7 @@ pub mod gate;
 pub mod ids;
 mod kernel;
 pub mod log;
+pub mod network;
 pub mod op;
 pub mod policy;
 pub mod ports;
@@ -62,7 +65,7 @@ pub mod state;
 
 pub use admission::{Answer, Caller, Command, CommandEnvelope, Refusal};
 pub use kernel::{
-    ANSWERED_BOUND, Clock, Config, DIAGNOSTICS_BOUND, Diagnostic, Kernel, Ports, REASON_BOUND,
-    RelayLink, StartError, StartReport,
+    ANSWERED_BOUND, Clock, Config, DIAGNOSTICS_BOUND, Diagnostic, Kernel, OPEN_CHOICES_ROOM, Ports,
+    REASON_BOUND, RelayLink, StartError, StartReport,
 };
 pub use record::{Record, Scope, Step};

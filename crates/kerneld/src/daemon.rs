@@ -532,7 +532,11 @@ impl Service for KernelService {
         // without the custodian's answer (which the kernel reports), it
         // cannot be used yet, and that is what the answer says.
         let ready = self.kernel.drive(drive).is_ok() && rx.recv().unwrap_or(false);
-        Ok(AddKeyResult { ready })
+        Ok(AddKeyResult {
+            ready,
+            // The custodian makes none yet (revision 26).
+            credential: None,
+        })
     }
 
     fn providers(&self) -> Option<&dyn ProviderService> {
