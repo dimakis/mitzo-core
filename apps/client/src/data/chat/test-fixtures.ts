@@ -72,13 +72,20 @@ export const prompt = (turn: string, text: string, origin = 'owner') => ({
   content: { prompt: text },
 });
 
-export const proposed = (op: string, turn: string, tool: string, args: unknown) => ({
+export const proposed = (
+  op: string,
+  turn: string,
+  tool: string,
+  args: unknown,
+  /** `kernel` for one of Mitzo's own tools. */
+  kind: 'native' | 'kernel' = 'native',
+) => ({
   op,
   turn,
   instance: 1,
   tool_call_id: `call-${op}`,
   tool,
-  kind: 'native',
+  kind,
   class: 'effectful',
   policy_revision: 1,
   arguments_digest: DIGEST,

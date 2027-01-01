@@ -26,6 +26,8 @@ import {
 import type { NeedsYouItem, NeedsYouView } from '../data/gateway';
 import { useNeedsYou } from '../data/needs-you/store';
 import { viewOf } from '../data/needs-you/test-fixtures';
+import { useOpen } from '../data/open/store';
+import { CLAUDE, TOOLS } from '../data/open/test-fixtures';
 import { useSession } from '../data/store';
 
 interface Envelope {
@@ -45,6 +47,8 @@ const admitted = () =>
 let commands: Envelope[];
 let answer: (e: Envelope) => Response;
 let list: NeedsYouView;
+/** What the kernel's manifests say of their tools. */
+let manifests: unknown[];
 let dismissed: string[];
 /** The gateway's outbox routes, as the fake gateway answers them. */
 let outbox: FakeOutbox;
@@ -56,6 +60,7 @@ beforeEach(() => {
   commands = [];
   dismissed = [];
   answer = admitted;
+  manifests = [{ ...CLAUDE, tools: TOOLS }];
   list = viewOf([]);
   outbox = new FakeOutbox();
   views = [wireView('1', { name: 'List the files', name_source: 'first_input' })];
@@ -83,6 +88,9 @@ beforeEach(() => {
         const e = JSON.parse(String(init?.body)) as Envelope;
         commands.push(e);
         return answer(e);
+      }
+      if (url === '/api/manifests') {
+        return json(200, { result: { cursor: listCursor, manifests } });
       }
       if (url === '/api/sessions') {
         return json(200, { result: { cursor: listCursor, sessions: views } });
@@ -122,6 +130,7 @@ afterEach(() => {
   });
   useSession.setState({ auth: { state: 'checking' }, kernel: null });
   useNeedsYou.setState({ view: null, failure: null, dismissing: {} });
+  useOpen.setState({ manifests: { state: 'idle' } });
   window.history.pushState({}, '', '/');
 });
 
@@ -458,5 +467,184 @@ describe('the approval card', () => {
     await userEvent.click(within(card() as HTMLElement).getByRole('button', { name: 'Approve' }));
     await vi.waitFor(() => expect(commands).toHaveLength(1));
     expect(commands[0].command).toMatchObject({ method: 'op.approve', approval: '1' });
+  });
+});
+
+describe('allowing a tool in this chat', () => {
+  /** A chat where one of Mitzo's own tools waits, in Auto. */
+  const waits = (s = script(), tool = 'gws_run') => [
+    s.ev('session.opening', opening('auto')),
+    s.ev('session.open', { instance: 1 }),
+    s.ev('turn.started', prompt(TURN_1, 'What is on today?')),
+    s.ev('op.proposed', proposed('g1.1', TURN_1, tool, { args: ['calendar', '+agenda'] }, 'kernel')),
+    s.ev('op.awaiting_approval', { op: 'g1.1', approval: '1', expires_at: 1_797_000_000_000, shown: [] }),
+  ];
+  beforeEach(() => {
+    views = [wireView('1', { name: 'What is on today?', name_source: 'first_input', overrides: [] })];
+  });
+  const allowed = (tools: string[], policy_revision: number) => ({ tools, policy_revision });
+  const allow = () => within(card() as HTMLElement).queryByRole('button', { name: 'Allow in this chat' });
+  const tapAllow = async () => userEvent.click(await screen.findByRole('button', { name: 'Allow in this chat' }));
+  const sent = () => commands.map((c) => c.command);
+  const LIST = { method: 'session.set_overrides', session: '1', expect_policy: 1, tools: ['gws_run'] };
+  const APPROVE = { method: 'op.approve', session: '1', op: 'g1.1', approval: '1' };
+  const refusing = (method: string, code: string) => (e: Envelope) =>
+    e.command.method === method ? json(409, { refused: { code } }) : admitted();
+  const losing = (method: string) => (e: Envelope) =>
+    e.command.method === method ? json(502, { gateway: { code: 'outcome_unknown' } }) : admitted();
+
+  it('allows the tool first, then approves the request, and says what it does', async () => {
+    await open('/chats/1', waits());
+    await screen.findByRole('button', { name: 'Allow in this chat' });
+    expect(card()).toHaveTextContent(
+      'Allow in this chat also lets gws_run run here without asking, in every mode, until you take it back',
+    );
+    await tapAllow();
+    await vi.waitFor(() => expect(sent()).toEqual([LIST, APPROVE]));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps the tools already allowed, at the revision that list was last changed', async () => {
+    const s = script();
+    await open('/chats/1', waits(s));
+    await stream(s.ev('session.overrides_changed', allowed(['note_add'], 4)));
+    await tapAllow();
+    await vi.waitFor(() =>
+      expect(sent()).toEqual([{ ...LIST, expect_policy: 4, tools: ['note_add', 'gws_run'] }, APPROVE]),
+    );
+  });
+
+  it.each([
+    ['a tool of the harness', () => waitingSession(script())],
+    ['a tool the kernel always asks about', () => waits(script(), 'web_read')],
+    ['a tool that opens a chat', () => waits(script(), 'chat_open')],
+    ['a tool no manifest names', () => waits(script(), 'gws_send')],
+  ])('is not offered for %s', async (_what, events) => {
+    await open('/chats/1', events());
+    await vi.waitFor(() => expect(useOpen.getState().manifests.state).toBe('loaded'));
+    expect(card()).not.toBeNull();
+    expect(allow()).toBeNull();
+  });
+
+  it('is not offered by a kernel that does not say what a tool’s mark is', async () => {
+    manifests = [CLAUDE];
+    await open('/chats/1', waits());
+    await vi.waitFor(() => expect(useOpen.getState().manifests.state).toBe('loaded'));
+    expect(card()).not.toBeNull();
+    expect(allow()).toBeNull();
+  });
+
+  it('a request that waits although its tool is allowed says so, and offers Approve', async () => {
+    const s = script();
+    await open('/chats/1', waits(s));
+    await stream(s.ev('session.overrides_changed', allowed(['gws_run'], 2)));
+    expect(card()).toHaveTextContent('gws_run is allowed in this chat, but this call still needs your answer.');
+    expect(allow()).toBeNull();
+  });
+
+  it('if the tool could not be allowed, the request is not approved and still waits', async () => {
+    answer = refusing('session.set_overrides', 'stale');
+    await open('/chats/1', waits());
+    await tapAllow();
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'gws_run was not allowed in this chat, and this request still waits. The session changed since this screen was drawn.',
+    );
+    expect(sent()).toEqual([LIST]);
+    expect(card()).not.toBeNull();
+  });
+
+  it('a lost answer to the first is sent again unchanged, and only then is the request approved', async () => {
+    answer = losing('session.set_overrides');
+    await open('/chats/1', waits());
+    await tapAllow();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(
+      'gws_run may or may not be allowed in this chat. This request is not approved yet.',
+    );
+    expect(sent()).toEqual([LIST]);
+    answer = admitted;
+    await userEvent.click(within(alert).getByRole('button', { name: 'Send again' }));
+    await vi.waitFor(() => expect(sent()).toEqual([LIST, LIST, APPROVE]));
+    expect(commands[1]).toEqual(commands[0]);
+    await vi.waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
+  it('a lost answer to the second says the tool is allowed, and sends only the second again', async () => {
+    answer = losing('op.approve');
+    await open('/chats/1', waits());
+    await tapAllow();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(
+      'gws_run is allowed in this chat now. This request may or may not be approved.',
+    );
+    answer = admitted;
+    await userEvent.click(within(alert).getByRole('button', { name: 'Send again' }));
+    await vi.waitFor(() => expect(sent()).toEqual([LIST, APPROVE, APPROVE]));
+    expect(commands[2]).toEqual(commands[1]);
+  });
+
+  it('if the request ended first, it says the chat has the permission and the call was not approved', async () => {
+    const s = script();
+    answer = refusing('op.approve', 'stale');
+    await open('/chats/1', waits(s));
+    await tapAllow();
+    await vi.waitFor(() => expect(sent()).toEqual([LIST, APPROVE]));
+    await stream(
+      s.ev('session.overrides_changed', allowed(['gws_run'], 2)),
+      s.ev('op.denied', { op: 'g1.1', reason: 'expired' }),
+    );
+    expect(card()).toBeNull();
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'gws_run is allowed in this chat now, but this tap did not approve the request. It had already been answered or had expired.',
+    );
+  });
+
+  it('one tap is one change, however often it is tapped', async () => {
+    let let_go = () => {};
+    const gate = new Promise<void>((r) => (let_go = r));
+    const fetched = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const r = await fetched(url, init);
+      if (url === '/api/command') await gate;
+      return r;
+    });
+    await open('/chats/1', waits());
+    await tapAllow();
+    for (const name of ['Allow in this chat', 'Approve', 'Reject']) {
+      expect(within(card() as HTMLElement).getByRole('button', { name })).toBeDisabled();
+    }
+    await tapAllow();
+    await act(async () => let_go());
+    await vi.waitFor(() => expect(sent()).toEqual([LIST, APPROVE]));
+  });
+
+  it('the chat’s settings list what is allowed, and take it back when the kernel says so', async () => {
+    const s = script();
+    await open('/chats/1', waits(s));
+    const region = () => screen.getByRole('region', { name: 'Chat settings' });
+    await userEvent.click(screen.getByRole('button', { name: 'Chat settings' }));
+    expect(within(region()).queryByText('Allowed in this chat')).toBeNull();
+    await stream(s.ev('session.overrides_changed', allowed(['note_add', 'gws_run'], 3)));
+    expect(within(region()).getAllByRole('listitem').map((l) => l.firstChild?.textContent)).toEqual([
+      'note_add',
+      'gws_run',
+    ]);
+    await userEvent.click(within(region()).getByRole('button', { name: 'Take back gws_run' }));
+    await vi.waitFor(() => expect(sent()).toEqual([{ ...LIST, expect_policy: 3, tools: ['note_add'] }]));
+    // Admitted is not changed: the row goes on the kernel's event.
+    expect(within(region()).getAllByRole('listitem')).toHaveLength(2);
+    await stream(s.ev('session.overrides_changed', allowed([], 4)));
+    expect(within(region()).queryByText('Allowed in this chat')).toBeNull();
+  });
+
+  it('a take-back the kernel refuses says so in the settings, and the tool stays listed', async () => {
+    const s = script();
+    answer = refusing('session.set_overrides', 'stale');
+    await open('/chats/1', [...waits(s), s.ev('session.overrides_changed', allowed(['gws_run'], 2))]);
+    await userEvent.click(screen.getByRole('button', { name: 'Chat settings' }));
+    const region = screen.getByRole('region', { name: 'Chat settings' });
+    await userEvent.click(within(region).getByRole('button', { name: 'Take back gws_run' }));
+    expect(await within(region).findByRole('alert')).toHaveTextContent('The session changed since');
+    expect(within(region).getByRole('button', { name: 'Take back gws_run' })).toBeEnabled();
   });
 });

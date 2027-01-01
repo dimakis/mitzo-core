@@ -4,6 +4,7 @@
 import type { Mode } from '../src/data/chat/model';
 import { assistant, opening, prompt, proposed } from '../src/data/chat/test-fixtures';
 import type { KnownEventType } from '../src/data/events';
+import { TOOLS } from '../src/data/open/test-fixtures';
 
 /** One event before the gateway gives it a cursor. */
 export interface Step {
@@ -23,6 +24,18 @@ export const DAY = 24 * HOUR;
 
 /** How long an approval waits for the owner before it expires. */
 const APPROVAL_MS = 12 * HOUR;
+
+/** A call the agent makes, as Mitzo's own tool if the manifests have it and the harness's if not. */
+export const call = (op: string, turn: string, tool: string, args: unknown) =>
+  proposed(op, turn, tool, args, TOOLS.some((t) => t.name === tool) ? 'kernel' : 'native');
+
+/** A call that waits for the owner, from `at` on. */
+export const awaiting = (op: string, approval: string, at: number) => ({
+  op,
+  approval,
+  expires_at: at + APPROVAL_MS,
+  shown: [op],
+});
 
 /** A turn's or a steer's ID, in the kernel's form. */
 export const turnId = (session: string, n: number) =>
@@ -70,7 +83,7 @@ export class Story {
 
   private propose(tool: string, args: unknown): string {
     const op = `g1.${++this.ops}`;
-    this.add('op.proposed', proposed(op, this.turn, tool, args));
+    this.add('op.proposed', call(op, this.turn, tool, args));
     return op;
   }
 
@@ -88,12 +101,7 @@ export class Story {
   /** A tool call that waits for the owner. */
   waits(tool: string, args: unknown): this {
     const op = this.propose(tool, args);
-    return this.add('op.awaiting_approval', {
-      op,
-      approval: String(this.ops),
-      expires_at: this.at + APPROVAL_MS,
-      shown: [op],
-    });
+    return this.add('op.awaiting_approval', awaiting(op, String(this.ops), this.at));
   }
 
   /** A tool call that ended another way. */

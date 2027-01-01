@@ -23,7 +23,6 @@ import {
   FakeSource,
   opening,
   prompt,
-  proposed,
   stopAdmitted,
   wireView,
   type FakeAnswer,
@@ -39,8 +38,9 @@ import {
 } from '../src/data/needs-you/test-fixtures';
 import { json, opened } from '../src/data/open/test-fixtures';
 import { stubFetch } from '../src/data/work/stub';
+import type { Outcome, PreviewCall } from './data/chats';
 import type { PreviewState } from './data/states';
-import { DAY, turnId, type Step } from './story';
+import { awaiting, call, DAY, turnId, type Step } from './story';
 
 type Json = Record<string, unknown>;
 type Command = { method: string; session?: string } & Json;
@@ -86,6 +86,8 @@ export function createPreviewGateway({ state, tell, pace = 1 }: PreviewGatewayOp
   const policies = new Map<string, number>();
   const harnesses = new Map<string, string>();
   const revisions = new Map<string, number>();
+  /** What follows each session's waiting call, once it is approved. */
+  const approved = new Map<string, Outcome | undefined>(world.chats.map((c) => [c.id, c.approved]));
   const streams = new Set<FakeSource>();
 
   function append({ at, session, type, data, command }: Step) {
@@ -222,11 +224,39 @@ export function createPreviewGateway({ state, tell, pace = 1 }: PreviewGatewayOp
     deliverNext(session);
   }
 
+  /** What the agent does once the call `op` runs. */
+  function runs(session: string, turn: string, op: string, { result, reply: said, next }: Outcome) {
+    now(session, 'op.dispatching', { op });
+    play(session, turn, [
+      () => now(session, 'op.completed', { op, content: { result } }),
+      () => now(session, 'turn.content', assistant(turn, said)),
+      () => (next ? calls(session, turn, next) : finishTurn(session, turn)),
+    ]);
+  }
+
+  /** The agent calls one of Mitzo's tools, which asks unless it is allowed in the chat. */
+  function calls(session: string, turn: string, { tool, args, ...then }: PreviewCall) {
+    const n = log.length;
+    const op = `p1.${n}`;
+    now(session, 'op.proposed', call(op, turn, tool, args));
+    if (sessionOf(session)?.view.overrides?.includes(tool)) {
+      runs(session, turn, op, then);
+      return;
+    }
+    approved.set(session, then);
+    now(session, 'op.awaiting_approval', awaiting(op, String(n), Date.now()));
+  }
+
   function reply(session: string, turn: string) {
+    const answers = names.get(session)?.answers;
+    if (answers) {
+      play(session, turn, [() => calls(session, turn, answers)]);
+      return;
+    }
     const op = `p1.${log.length}`;
     play(session, turn, [
       () => {
-        now(session, 'op.proposed', proposed(op, turn, 'Read', { file_path: 'README.md' }));
+        now(session, 'op.proposed', call(op, turn, 'Read', { file_path: 'README.md' }));
         now(session, 'op.dispatching', { op });
       },
       () => now(session, 'op.completed', { op, content: { result: '# A made-up project\n\nNothing here is real.' } }),
@@ -369,6 +399,13 @@ export function createPreviewGateway({ state, tell, pace = 1 }: PreviewGatewayOp
       now(session, 'session.mode_changed', { mode: c.mode, policy_revision: policy + 1 });
       return admitted();
     },
+    'session.set_overrides'(c, session) {
+      const policy = policies.get(session) ?? 1;
+      if (c.expect_policy !== policy) return kernelRefuses('stale');
+      policies.set(session, policy + 1);
+      now(session, 'session.overrides_changed', { tools: c.tools, policy_revision: policy + 1 });
+      return admitted();
+    },
     'session.close'(_c, session) {
       cancelTurn(session);
       now(session, 'session.stopping', { cause: 'close' });
@@ -392,13 +429,7 @@ export function createPreviewGateway({ state, tell, pace = 1 }: PreviewGatewayOp
     'op.approve'(c, session) {
       const op = pendingApprovals(chats.sessions[session]).find((o) => o.op === c.op);
       if (!op) return kernelRefuses('stale');
-      const { result, reply: said } = names.get(session)?.approved ?? { result: 'Done.', reply: REPLY };
-      now(session, 'op.dispatching', { op: op.op });
-      play(session, op.turn, [
-        () => now(session, 'op.completed', { op: op.op, content: { result } }),
-        () => now(session, 'turn.content', assistant(op.turn, said)),
-        () => finishTurn(session, op.turn),
-      ]);
+      runs(session, op.turn, op.op, approved.get(session) ?? { result: 'Done.', reply: REPLY });
       return admitted();
     },
     'op.reject'(c, session) {

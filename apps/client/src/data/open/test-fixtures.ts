@@ -1,7 +1,16 @@
 // The kernel's current-state views for the open sheet's tests, in the wire's
 // shape (schemas/client/v1/state-methods.schema.json). Labels are made up.
 
-import type { AccountView, ManifestView } from './picker';
+import type { AccountView, ManifestView, ToolView } from './picker';
+
+/** Mitzo tools of a manifest's table, one of each kind the client tells apart. */
+export const TOOLS: ToolView[] = [
+  { name: 'gws_run', class: 'effectful', mark: 'asks_until_allowed', opens_session: false },
+  { name: 'gws_read', class: 'read_only', mark: 'none', opens_session: false },
+  { name: 'note_add', class: 'effectful', mark: 'none', opens_session: false },
+  { name: 'web_read', class: 'effectful', mark: 'always_asks', opens_session: false },
+  { name: 'chat_open', class: 'effectful', mark: 'always_asks', opens_session: true },
+];
 
 export const CLAUDE: ManifestView = {
   harness: 'claude-code',

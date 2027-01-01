@@ -22,8 +22,8 @@ import {
   parseSessionRead,
   type ChatSession,
   type Chats,
-  type Mode,
   type SessionRead,
+  type SessionView,
 } from './model';
 import {
   applyListing,
@@ -73,11 +73,18 @@ export type OutboxRequest =
  */
 export type ServiceCall = () => Promise<Result<unknown>>;
 
+/** "Allow in this chat" is two commands. This says how far it came. */
+export interface Allowing {
+  tool: string;
+  /** The first was recorded: the chat has the permission, whatever becomes of the request. */
+  allowed: boolean;
+}
+
 /** What became of the owner's last action of one kind, until the next. */
 export type Action =
   | { state: 'sending'; envelope?: CommandEnvelope }
-  /** Refused: nothing was written. */
-  | { state: 'refused'; refusal: Refusal }
+  /** Refused: this command wrote nothing. */
+  | { state: 'refused'; refusal: Refusal; allowing?: Allowing }
   /**
    * The answer was lost: it may have happened. Sending the same envelope, or
    * making the same request, again is safe.
@@ -89,9 +96,15 @@ export type Action =
       request?: OutboxRequest;
       /** A request to another of the gateway's services, as `perform` was given it. */
       call?: ServiceCall;
+      allowing?: Allowing;
+      /** What follows once the command is known to be recorded. */
+      then?: () => Promise<boolean>;
     }
   /** The kernel had nothing to change. */
-  | { state: 'no_effect' };
+  | { state: 'no_effect'; allowing?: Allowing };
+
+/** What goes with a command beyond its own outcome. */
+type After = Pick<Extract<Action, { state: 'uncertain' }>, 'allowing' | 'then'>;
 
 /** Keys of the actions a screen shows. */
 export const actionKey = {
@@ -110,6 +123,8 @@ export const actionKey = {
    * header, never one in the other's place.
    */
   modeCard: (session: string) => `mode:${session}:card`,
+  /** Taking back a tool allowed in the chat. */
+  tools: (session: string) => `tools:${session}`,
   /** Closing the chat from its screen. */
   close: (session: string) => `close:${session}`,
   /** "Ask again" for an approval that expired. */
@@ -235,6 +250,15 @@ export interface ChatState extends Chats {
   liftHold(session: string): Promise<boolean>;
   approve(session: string, op: string): Promise<boolean>;
   reject(session: string, op: string): Promise<boolean>;
+  /**
+   * "Allow in this chat" (docs/app.md section 4.3): allows the waiting
+   * request's tool in this chat, then approves the request. Two commands, the
+   * second only once the first is recorded, so a lost connection leaves the
+   * request waiting, or the tool allowed and the request still waiting.
+   */
+  allowInChat(session: string, op: string): Promise<boolean>;
+  /** Takes back a tool allowed in the chat: its next call asks again. */
+  takeBackTool(session: string, tool: string): Promise<boolean>;
   /**
    * Sends a command body as a Needs-you item gives it, under `key`, with a
    * new envelope; the same outcome, refusal and retry rules as every action.
@@ -505,21 +529,32 @@ export function createChatStore(deps: ChatDeps = {}) {
         return { actions };
       });
 
-    /** Sends one envelope and records its outcome under `key`. */
-    async function dispatch(key: string, envelope: CommandEnvelope): Promise<boolean> {
+    /**
+     * Sends one envelope and records its outcome under `key`. `after.then`
+     * follows once the command is known to be recorded, at once or by a
+     * retry, and then the outcome is its.
+     */
+    async function dispatch(key: string, envelope: CommandEnvelope, after: After = {}): Promise<boolean> {
       // One command at a time per action: a second tap while the first is
       // out sends nothing.
       if (get().actions[key]?.state === 'sending') return false;
+      const allowing = after.allowing ? { allowing: after.allowing } : {};
       setAction(key, { state: 'sending', envelope });
       const r = await gateway.command(envelope);
       if (r.ok) {
         const answer = answerOf(r.value);
-        if (answer === 'admitted' || answer === 'duplicate') {
+        const recorded = answer === 'admitted' || answer === 'duplicate';
+        // Nothing to change is as good: what was asked for is so already.
+        if (after.then && (recorded || answer === 'no_effect')) {
+          setAction(key, null);
+          return after.then();
+        }
+        if (recorded) {
           setAction(key, null);
           return true;
         }
         if (answer === 'no_effect') {
-          setAction(key, { state: 'no_effect' });
+          setAction(key, { state: 'no_effect', ...allowing });
           return false;
         }
         console.warn('[mitzo] unreadable command answer', {
@@ -533,6 +568,7 @@ export function createChatStore(deps: ChatDeps = {}) {
           state: 'uncertain',
           refusal: { source: 'network', code: 'unexpected_answer' },
           envelope,
+          ...after,
         });
         return false;
       }
@@ -550,60 +586,102 @@ export function createChatStore(deps: ChatDeps = {}) {
       });
       setAction(
         key,
-        uncertain(refusal) ? { state: 'uncertain', refusal, envelope } : { state: 'refused', refusal },
+        uncertain(refusal)
+          ? { state: 'uncertain', refusal, envelope, ...after }
+          : { state: 'refused', refusal, ...allowing },
       );
       return false;
     }
 
     /**
-     * The policy revision a change of mode names: that of the mode the owner
-     * was shown. The open chat's own copy has it once a policy change is in
-     * its events, and otherwise the list's copy has it from its read. If
-     * neither does, the session is read first. If that copy or read shows
-     * another mode than the one shown, the owner chose from an old screen,
-     * and the change is refused here as the kernel would refuse it.
+     * The chat's policy as one copy of it has it: what `has` picks, with the
+     * revision it is as of. The open chat's own copy has the revision once a
+     * policy change is in its events, and otherwise the list's copy has it
+     * from its read. If neither does, the session is read first.
      */
-    async function policyShown(session: string, shown: Mode): Promise<number | Refusal> {
-      const known = [chatOf(session)?.view, get().sessions[session]?.view].find(
-        (v) => v?.policy_revision !== undefined,
-      );
-      let view = known;
-      if (!view) {
-        const r = await gateway.session(session);
-        if (!r.ok) {
-          console.warn('[mitzo] session read failed', {
-            stage: 'mode_change_read',
-            source: r.refusal.source,
-            code: r.refusal.code,
-            session,
-          });
-          if (loginGone(r.refusal)) useSession.getState().loginEnded(r.refusal);
-          return r.refusal;
-        }
-        const read = parseSessionRead(r.value.value);
-        if (!read || read.view.session !== session) {
-          console.warn('[mitzo] unreadable session read', {
-            stage: 'mode_change_read',
-            code: 'unexpected_answer',
-            session,
-          });
-          return { source: 'network', code: 'unexpected_answer' };
-        }
-        view = read.view;
+    async function policyOf<T>(
+      session: string,
+      stage: string,
+      has: (v: SessionView) => T | undefined,
+    ): Promise<{ policy: number; value: T } | { refusal: Refusal }> {
+      const pick = (v: SessionView | undefined) => {
+        const value = v && has(v);
+        return v?.policy_revision === undefined || value === undefined
+          ? undefined
+          : { policy: v.policy_revision, value };
+      };
+      const known = pick(chatOf(session)?.view) ?? pick(get().sessions[session]?.view);
+      if (known) return known;
+      const unreadable: Refusal = { source: 'network', code: 'unexpected_answer' };
+      const r = await gateway.session(session);
+      if (!r.ok) {
+        console.warn('[mitzo] session read failed', {
+          stage,
+          source: r.refusal.source,
+          code: r.refusal.code,
+          session,
+        });
+        if (loginGone(r.refusal)) useSession.getState().loginEnded(r.refusal);
+        return { refusal: r.refusal };
       }
-      if (view.policy_revision === undefined || view.mode !== shown) {
-        return { source: 'command', code: 'stale' };
+      const read = parseSessionRead(r.value.value);
+      const picked = read?.view.session === session ? pick(read.view) : undefined;
+      if (!picked) {
+        console.warn('[mitzo] unreadable session read', { stage, code: unreadable.code, session });
+        return { refusal: unreadable };
       }
-      return view.policy_revision;
+      return picked;
     }
 
-    async function run(key: string, command: CommandEnvelope['command']): Promise<boolean> {
+    async function run(
+      key: string,
+      command: CommandEnvelope['command'],
+      after: After = {},
+    ): Promise<boolean> {
       const made = envelopeFor(command, newId());
       if ('refusal' in made) {
-        setAction(key, { state: 'refused', refusal: made.refusal });
+        setAction(key, {
+          state: 'refused',
+          refusal: made.refusal,
+          ...(after.allowing ? { allowing: after.allowing } : {}),
+        });
         return false;
       }
-      return dispatch(key, made.envelope);
+      return dispatch(key, made.envelope, after);
+    }
+
+    /**
+     * Makes `change` of the chat's allowed tools the whole list, naming the
+     * policy revision of the list it changes: if that has moved, the kernel
+     * refuses and no other change is lost. `true` without a command when the
+     * list is so already.
+     */
+    async function changeTools(
+      key: string,
+      session: string,
+      change: (tools: string[]) => string[],
+      after: After = {},
+    ): Promise<boolean> {
+      // From the tap on, so that a second one while the chat is read does nothing.
+      if (get().actions[key]?.state === 'sending') return false;
+      setAction(key, { state: 'sending' });
+      const shown = await policyOf(session, 'tools_change_read', (v) => v.overrides);
+      setAction(key, null);
+      if ('refusal' in shown) {
+        setAction(key, {
+          state: 'refused',
+          refusal: shown.refusal,
+          ...(after.allowing ? { allowing: after.allowing } : {}),
+        });
+        return false;
+      }
+      const tools = change(shown.value);
+      if (tools.length === shown.value.length) return after.then ? after.then() : true;
+      return run(
+        key,
+        { method: 'session.set_overrides', session, expect_policy: shown.policy, tools },
+        after,
+      );
     }
 
     // ---- The owner's messages and stops (docs/app.md section 4.5, slice 10) ----
@@ -1425,7 +1503,9 @@ export function createChatStore(deps: ChatDeps = {}) {
           return ok;
         }
         if (a.call) return get().perform(key, a.call);
-        return a.envelope ? dispatch(key, a.envelope) : false;
+        return a.envelope
+          ? dispatch(key, a.envelope, { allowing: a.allowing, then: a.then })
+          : false;
       },
 
       async perform(key, call) {
@@ -1479,6 +1559,28 @@ export function createChatStore(deps: ChatDeps = {}) {
         return answer(session, op, 'op.reject');
       },
 
+      async allowInChat(session, op) {
+        const key = actionKey.op(session, op);
+        const tool = waiting(session, op)?.tool;
+        // Gone already: nothing is allowed by a card that is out of date.
+        if (tool === undefined) return answer(session, op, 'op.approve');
+        return changeTools(
+          key,
+          session,
+          (tools) => (tools.includes(tool) ? tools : [...tools, tool]),
+          {
+            allowing: { tool, allowed: false },
+            then: () => answer(session, op, 'op.approve', { tool, allowed: true }),
+          },
+        );
+      },
+
+      async takeBackTool(session, tool) {
+        return changeTools(actionKey.tools(session), session, (tools) =>
+          tools.filter((t) => t !== tool),
+        );
+      },
+
       async command(key, command) {
         return run(key, command);
       },
@@ -1489,12 +1591,22 @@ export function createChatStore(deps: ChatDeps = {}) {
           setAction(key, { state: 'refused', refusal: { source: 'read', code: 'unknown_session' } });
           return false;
         }
-        const policy = await policyShown(session, v.mode);
-        if (typeof policy !== 'number') {
-          setAction(key, { state: 'refused', refusal: policy });
+        // The revision of the mode the owner was shown. If the copy that has
+        // it shows another mode, the owner chose from an old screen, and the
+        // change is refused here as the kernel would refuse it.
+        const shown = await policyOf(session, 'mode_change_read', (w) => w.mode);
+        if ('refusal' in shown || shown.value !== v.mode) {
+          const refusal: Refusal =
+            'refusal' in shown ? shown.refusal : { source: 'command', code: 'stale' };
+          setAction(key, { state: 'refused', refusal });
           return false;
         }
-        return run(key, { method: 'session.set_mode', session, expect_policy: policy, mode });
+        return run(key, {
+          method: 'session.set_mode',
+          session,
+          expect_policy: shown.policy,
+          mode,
+        });
       },
 
       async close(session) {
@@ -1539,16 +1651,28 @@ export function createChatStore(deps: ChatDeps = {}) {
       },
     };
 
-    async function answer(session: string, op: string, method: 'op.approve' | 'op.reject') {
-      const key = actionKey.op(session, op);
+    /** The request `op`, if it waits for the owner. */
+    function waiting(session: string, op: string) {
       const s = chatOf(session);
       const i = s?.opRows[op];
       const row = i === undefined ? undefined : s?.items[i];
-      if (row?.kind !== 'op' || !row.approval) {
-        setAction(key, { state: 'refused', refusal: { source: 'command', code: 'stale' } });
+      return row?.kind === 'op' && row.approval ? { tool: row.tool, approval: row.approval.id } : undefined;
+    }
+
+    async function answer(
+      session: string,
+      op: string,
+      method: 'op.approve' | 'op.reject',
+      allowing?: Allowing,
+    ) {
+      const key = actionKey.op(session, op);
+      const after = allowing ? { allowing } : {};
+      const row = waiting(session, op);
+      if (!row) {
+        setAction(key, { state: 'refused', refusal: { source: 'command', code: 'stale' }, ...after });
         return false;
       }
-      return run(key, { method, session, op, approval: row.approval.id });
+      return run(key, { method, session, op, approval: row.approval }, after);
     }
   });
 }

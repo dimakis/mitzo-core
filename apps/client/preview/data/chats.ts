@@ -2,14 +2,29 @@
 
 import { DAY, HOUR, MINUTE, Story, type Step } from '../story';
 
+/** What a call gives, and what the agent does then. */
+export interface Outcome {
+  result: string;
+  reply: string;
+  /** The call it makes after its reply, instead of ending the turn. */
+  next?: PreviewCall;
+}
+
+export interface PreviewCall extends Outcome {
+  tool: string;
+  args: unknown;
+}
+
 export interface PreviewChat {
   id: string;
   name: string;
   /** Set on a service's background run, which Pipelines lists. */
   run?: { service: string };
   steps: Step[];
-  /** What its waiting tool call gives once approved, and what the agent then says. */
-  approved?: { result: string; reply: string };
+  /** What follows once its waiting tool call is approved. */
+  approved?: Outcome;
+  /** The call it makes for each new message, instead of the preview's made-up reply. */
+  answers?: PreviewCall;
 }
 
 const LOOP = `export async function run(folder: Folder) {
@@ -190,9 +205,51 @@ const backup = (now: number): PreviewChat => ({
   },
 });
 
+const AGENDA = ['calendar', '+agenda', '--today'];
+
+/** Uses Google, which asks in every mode until it is allowed in the chat. */
+const seeds = (now: number): PreviewChat => ({
+  id: '12',
+  name: 'Find an hour for the seed order',
+  steps: new Story('12', now)
+    .ago(2 * MINUTE)
+    .open('auto', 100)
+    .ask('Find a free hour in my calendar today, and put the seed order there.')
+    .say('I’ll look at today’s calendar first.')
+    .waits('gws_run', { args: AGENDA })
+    .spent(2).steps,
+  approved: {
+    result: '09:30  Team call\n12:00  Lunch with Sam\n15:00  Dentist',
+    reply: 'You’re free from 10:30 to 12:00. I’ll put the seed order at 10:30.',
+    next: {
+      tool: 'gws_run',
+      args: {
+        args: [
+          'calendar',
+          '+insert',
+          '--summary',
+          'Seed order',
+          '--start',
+          '10:30',
+          '--end',
+          '11:30',
+        ],
+      },
+      result: 'Created: Seed order, 10:30 to 11:30',
+      reply: 'Done: **Seed order** is in today’s calendar, from 10:30 to 11:30.',
+    },
+  },
+  answers: {
+    tool: 'gws_run',
+    args: { args: AGENDA },
+    result: '09:30  Team call\n10:30  Seed order\n12:00  Lunch with Sam\n15:00  Dentist',
+    reply: 'I looked at your calendar again: **Seed order** is there, between the team call and lunch.',
+  },
+});
+
 /** The chats and runs of an ordinary day. */
 export const everydayChats = (now: number): PreviewChat[] =>
-  [importer, garden, library, naming, tidy, backup].map((chat) => chat(now));
+  [importer, garden, library, naming, tidy, backup, seeds].map((chat) => chat(now));
 
 /** One chat for each way a chat can need the owner, beyond a waiting approval. */
 export const troubledChats = (now: number): PreviewChat[] => [

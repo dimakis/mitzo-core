@@ -4,7 +4,7 @@
 // twice.
 
 import { describeRefusal } from '../../data/refusals';
-import { useChat } from '../../data/chat/store';
+import { useChat, type Allowing } from '../../data/chat/store';
 
 const NO_EFFECT: Record<string, string> = {
   op: 'Nothing changed: it was already answered.',
@@ -12,6 +12,18 @@ const NO_EFFECT: Record<string, string> = {
   close: 'Nothing changed: the chat was already closed or closing.',
 };
 const NO_EFFECT_DEFAULT = 'Nothing changed: the kernel had nothing to do.';
+
+/** How far "Allow in this chat" came, before what became of the half that did not go through. */
+function allowingText({ tool, allowed }: Allowing, uncertain: boolean): string {
+  if (allowed) {
+    return uncertain
+      ? `${tool} is allowed in this chat now. This request may or may not be approved.`
+      : `${tool} is allowed in this chat now, but this tap did not approve the request.`;
+  }
+  return uncertain
+    ? `${tool} may or may not be allowed in this chat. This request is not approved yet.`
+    : `${tool} was not allowed in this chat, and this request still waits.`;
+}
 
 export function ActionOutcome({
   actionKey,
@@ -28,6 +40,7 @@ export function ActionOutcome({
     const kind = actionKey.slice(0, actionKey.indexOf(':'));
     return (
       <p className={className} role="status">
+        {action.allowing?.allowed && `${action.allowing.tool} is allowed in this chat now. `}
         {NO_EFFECT[kind] ?? NO_EFFECT_DEFAULT}{' '}
         <button type="button" onClick={() => dismiss(actionKey)}>
           OK
@@ -38,19 +51,24 @@ export function ActionOutcome({
   // An approval answer that arrived after the approval was answered or had
   // expired: the kernel's answer is a `stale` refusal, and nothing was written
   // (kernel note, row 11).
+  const { allowing } = action;
   const late =
     actionKey.startsWith('op:') &&
+    (!allowing || allowing.allowed) &&
     action.state === 'refused' &&
     action.refusal.source === 'command' &&
     action.refusal.code === 'stale';
   const { text, next } = late
     ? {
-        text: 'Too late: the kernel refused the answer as stale, because this approval had already been answered or had expired. Nothing was done.',
+        text: allowing
+          ? 'It had already been answered or had expired.'
+          : 'Too late: the kernel refused the answer as stale, because this approval had already been answered or had expired. Nothing was done.',
         next: '',
       }
     : describeRefusal(action.refusal);
   return (
     <p className={`${className} ${className}--error`} role="alert">
+      {allowing && `${allowingText(allowing, action.state === 'uncertain')} `}
       {text}{' '}
       {action.state === 'uncertain' ? (
         <button type="button" onClick={() => void retry(actionKey)}>

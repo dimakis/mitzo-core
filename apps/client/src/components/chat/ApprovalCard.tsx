@@ -12,6 +12,8 @@ import {
   type Mode,
   type TranscriptItem,
 } from '../../data/chat/model';
+import { mayBeAllowed } from '../../data/open/picker';
+import { useOpen } from '../../data/open/store';
 import { ActionOutcome } from './ActionOutcome';
 import { ApprovalRequestSummary } from './ApprovalRequestSummary';
 
@@ -60,6 +62,7 @@ export function ApprovalCard({
   op,
   count,
   mode,
+  allowed,
   opened = false,
 }: {
   session: string;
@@ -68,6 +71,8 @@ export function ApprovalCard({
   count: number;
   /** The chat's mode. */
   mode: Mode;
+  /** The tools allowed in this chat, if that is known. */
+  allowed?: string[];
   /** Opened from a link that names it: focused. */
   opened?: boolean;
 }) {
@@ -76,11 +81,21 @@ export function ApprovalCard({
   const action = useChat((s) => s.actions[key]);
   const approve = useChat((s) => s.approve);
   const reject = useChat((s) => s.reject);
+  const allowInChat = useChat((s) => s.allowInChat);
   const setMode = useChat((s) => s.setMode);
   // A change from the header or from here: one mode change at a time.
   const switching = useChat((s) => modeChanging(s, session));
   const sending = action?.state === 'sending';
   const tier = tierOf(op);
+  const isAllowed = !op.native && allowed?.includes(op.tool) === true;
+  const offersAllow = useOpen(
+    (s) =>
+      !op.native &&
+      allowed !== undefined &&
+      !isAllowed &&
+      s.manifests.state === 'loaded' &&
+      mayBeAllowed(s.manifests.value, op.tool),
+  );
   const ref = useRef<HTMLElement>(null);
   useEffect(() => {
     if (opened) ref.current?.focus();
@@ -103,9 +118,14 @@ export function ApprovalCard({
         <h2 className="perm-banner-tool">{op.tool}</h2>
         <span className={`perm-banner-tier perm-banner-tier--${tier}`}>{TIERS[tier]}</span>
         <ApprovalRequestSummary key={op.op} tool={op.tool} args={op.arguments} />
-        <p className="perm-banner-scope">Approve covers only the displayed request.</p>
+        <p className="perm-banner-scope">
+          Approve covers only the displayed request.
+          {offersAllow &&
+            ` Allow in this chat also lets ${op.tool} run here without asking, in every mode, until you take it back in the chat’s settings.`}
+          {isAllowed && ` ${op.tool} is allowed in this chat, but this call still needs your answer.`}
+        </p>
       </div>
-      <div className="perm-banner-actions">
+      <div className={`perm-banner-actions${offersAllow ? ' perm-banner-actions--allow' : ''}`}>
         {sending && (
           <p className="perm-banner-response" role="status">
             Sending response…
@@ -120,6 +140,16 @@ export function ApprovalCard({
         >
           Approve
         </button>
+        {offersAllow && (
+          <button
+            type="button"
+            className="perm-banner-btn perm-banner-btn--always"
+            disabled={sending}
+            onClick={() => void allowInChat(session, op.op)}
+          >
+            Allow in this chat
+          </button>
+        )}
         <button
           type="button"
           className="perm-banner-btn perm-banner-btn--deny"
@@ -152,6 +182,8 @@ export function PendingApproval({ session, mode }: { session: string; mode: Mode
   const chat: ChatSession | undefined = useChat(
     (s) => s.transcripts[session]?.chats.sessions[session],
   );
+  // The transcript's own copy lacks the list when its chat was read without one.
+  const listed = useChat((s) => s.sessions[session]?.view.overrides);
   const approvals = useMemo(() => (chat ? pendingApprovals(chat) : []), [chat]);
   const named = useSearchParams()[0].get('approval');
   const op = approvals.find((a) => a.op === named) ?? approvals[0];
@@ -161,6 +193,7 @@ export function PendingApproval({ session, mode }: { session: string; mode: Mode
       op={op}
       count={approvals.length}
       mode={mode}
+      allowed={chat?.view.overrides ?? listed}
       opened={op.op === named}
     />
   ) : null;
