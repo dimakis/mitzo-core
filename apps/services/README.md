@@ -213,7 +213,8 @@ to it. Nothing in this repository writes one.
   (`src/knowledge/part.rs`). The publication is looked at every 15 seconds. If
   there is none that passes the checks, if it lacks one of the documents, or
   if the text is over 100,000 bytes, there is no text at all, and the store
-  has the code of why.
+  has the code of why. Without `start_with` there is none either, and that is
+  not reported as a problem.
 
 ## The web
 

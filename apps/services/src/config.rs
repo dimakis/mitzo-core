@@ -74,7 +74,8 @@
 //!   chat is told without asking, in this order (`src/knowledge/part.rs`).
 //!   Each is named by its path in that directory, as `knowledge_read` lists
 //!   it. Together they may have a little under 100,000 bytes. If one is not in
-//!   the latest publication, none of them is told.
+//!   the latest publication, none of them is told. Without it a new chat is
+//!   told nothing of the knowledge, and no problem is reported.
 //! - `gateway`, which may be left out, is the gateway's channel
 //!   (`src/channel.rs`). This process listens on `socket`, whose directory
 //!   must be its owner's alone, and accepts the one caller that shows the
@@ -340,7 +341,8 @@ fn check(f: &FileConfig) -> Result<Config, String> {
                 if !knowledge::is_document(path) {
                     return Err(format!(
                         "knowledge: start_with names {path:?}, which cannot be a document: name \
-                         a .md file by its path in the tree, in no hidden directory"
+                         a .md file by its path from the tree, such as guides/first.md, in no \
+                         hidden directory"
                     ));
                 }
                 if k.start_with[..n].contains(path) {

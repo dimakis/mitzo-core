@@ -236,8 +236,10 @@ fn files_under(tree: &Path, owner: u32) -> Result<BTreeSet<String>, Unverified> 
 
 /// Whether the file at `path` is one an agent may read: Markdown, and in no
 /// hidden directory. A publication carries its own Git directory, for one.
+/// The path is from the tree, so it has no empty part: none begins with `/`.
 pub(crate) fn is_document(path: &str) -> bool {
-    path.ends_with(".md") && !path.split('/').any(|part| part.starts_with('.'))
+    let hidden_or_empty = |part: &str| part.is_empty() || part.starts_with('.');
+    path.ends_with(".md") && !path.split('/').any(hidden_or_empty)
 }
 
 /// The directory `current` links to, which has to be beside it, and the owner

@@ -414,6 +414,8 @@ fn knowledge_is_configured_by_an_absolute_path_and_one_directorys_name() {
     for (paths, why) in [
         (&["a.txt"][..], "cannot be a document"),
         (&[".store/a.md"], "cannot be a document"),
+        (&["/guides/a.md"], "cannot be a document"),
+        (&["guides//a.md"], "cannot be a document"),
         (&["a.md", "b.md", "a.md"], "twice"),
     ] {
         let err = starting(paths).expect_err(why);
@@ -495,6 +497,26 @@ async fn kept(
     };
     let within = Duration::from_secs(5);
     tokio::time::timeout(within, look).await.expect("kept")
+}
+
+/// A configuration that names no document to start with is no failure: no
+/// publication is read for it, here none that could be, and nothing is
+/// reported.
+#[tokio::test]
+async fn naming_no_document_to_start_with_is_not_a_problem() {
+    let publisher = Publisher::new();
+    let (library, reported) = starting_with(&publisher, &[]);
+    let to = Arc::clone(&reported);
+    let diag = Arc::new(move |d| to.lock().expect("unpoisoned").push(d));
+    let store = Store::memory();
+    let mut keeping = tokio::task::JoinSet::new();
+    let often = Duration::from_millis(2);
+    keeping.spawn(part::keep(Arc::new(library), store.clone(), diag, often));
+
+    let none = kept(&store, Result::is_err).await;
+    assert_eq!(none, Err("knowledge_start_not_configured"));
+    tokio::time::sleep(often * 10).await;
+    assert!(reported.lock().expect("unpoisoned").is_empty());
 }
 
 /// What is kept follows the publication, and a failure takes the place of the

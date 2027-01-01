@@ -82,15 +82,15 @@ impl Library {
     /// The text from the latest publication, or why there is none. This
     /// blocks, as [`Library::latest`] does.
     pub fn part(&self) -> Result<Part, NoPart> {
-        let publication = self.latest().map_err(NoPart::Unverified)?;
         let named = self.source.as_ref().map(|s| s.start_with.as_slice());
-        let named = named.unwrap_or_default();
-        if named.is_empty() {
+        // Then no publication is read for this.
+        if named.is_some_and(<[String]>::is_empty) {
             return Err(NoPart::NoneNamed);
         }
+        let publication = self.latest().map_err(NoPart::Unverified)?;
         let revision = publication.revision.clone();
         let mut text = format!("From revision {revision} of the owner's published knowledge.");
-        for path in named {
+        for path in named.unwrap_or_default() {
             let document = publication
                 .documents
                 .get(path)
@@ -162,8 +162,9 @@ async fn look(library: &Arc<Library>, store: &Store) -> Result<(), Diagnostic> {
         .await
         .map_err(|e| report("store_unavailable", e))?;
     match found {
-        // The library has reported this one itself.
-        Ok(_) | Err(NoPart::Unverified(_)) => Ok(()),
+        // The library has reported the first itself. The second is how the
+        // owner configured it, and no failure.
+        Ok(_) | Err(NoPart::Unverified(_) | NoPart::NoneNamed) => Ok(()),
         Err(why) => Err(report(why.code(), why.to_string())),
     }
 }
