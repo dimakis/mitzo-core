@@ -832,11 +832,10 @@ mod mac {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::installation::PROVIDER_DEADLINE_MS;
     use mitzo_kernel::ports::Secret;
     use mitzo_relay::HostLink;
     use mitzo_relay::control::LocalBudget;
-
-    const PROVIDER_DEADLINE_MS: u64 = 60_000;
 
     /// A `kerneld.json` written for an earlier build named a budget for the
     /// relay. It still loads, and `serve` says the number is not used.
