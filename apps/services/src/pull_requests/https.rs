@@ -1,7 +1,6 @@
 //! GitHub over HTTPS. One connection for each request: there are a few in a
 //! minute at most.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -39,19 +38,8 @@ impl std::fmt::Debug for Https {
 impl Https {
     /// Makes the transport. Nothing is connected until something is sent.
     pub fn new() -> Result<Self, String> {
-        let roots = rustls::RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            mitzo_crypto_provider::tls_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| format!("github tls: {e}"))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-        Ok(Https {
-            tls: tokio_rustls::TlsConnector::from(Arc::new(config)),
-        })
+        let tls = crate::tls::connector().map_err(|e| format!("github {e}"))?;
+        Ok(Https { tls })
     }
 
     async fn connected(&self, request: &Request, credential: &str) -> Result<Answer, String> {

@@ -23,6 +23,8 @@
 //!   store.
 //! - **It reads the owner's published knowledge** ([`knowledge`]) for one of
 //!   those tools: the latest publication, if it can be verified.
+//! - **It reads the public web for agents** ([`web`]), as a provider of its own,
+//!   `provider:web`, because a page can be slow.
 //! - **It hosts named services** ([`service`]): the tool provider, the
 //!   pull-request watch and the flow runner (decision F1). All but the tool
 //!   provider follow the gateway's channel: each reads the content-free
@@ -63,7 +65,9 @@ pub mod provider;
 pub mod pull_requests;
 pub mod service;
 pub mod store;
+mod tls;
 pub mod tools;
+pub mod web;
 pub mod work;
 pub mod work_service;
 

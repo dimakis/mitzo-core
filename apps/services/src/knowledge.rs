@@ -344,6 +344,7 @@ pub struct Ask {
 /// The table's entry for reading the publication.
 pub const READ: Tool = Tool {
     name: "knowledge_read",
+    provider: tools::PROVIDER,
     class: Class::ReadOnly,
     load: Load::OnDemand,
     description: "Reads the owner's published knowledge: decisions, guidance and background. Use \

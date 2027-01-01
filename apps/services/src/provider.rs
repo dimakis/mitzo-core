@@ -40,7 +40,7 @@ use mitzo_client_transport::ids::OpId;
 use mitzo_client_transport::provider::{
     PROVIDER_QUEUE, ProviderQueryAnswer, ProviderRequest, ProviderResult, QueryAnswer,
 };
-use mitzo_client_transport::{ClientError, ProviderInbound};
+use mitzo_client_transport::{ClientError, ProviderInbound, ProviderRequests};
 
 use crate::feed::{Connect, Link, Status};
 use crate::knowledge::Library;
@@ -124,7 +124,7 @@ impl std::fmt::Display for ProviderFailure {
 
 /// Milliseconds since the Unix epoch, as a call's deadline is given. The
 /// kernel is on this machine and reads the same clock.
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
@@ -282,8 +282,53 @@ impl Calls<'_> {
     }
 }
 
-fn unavailable(what: &str, e: &dyn std::fmt::Display) -> ProviderFailure {
+pub(crate) fn unavailable(what: &str, e: &dyn std::fmt::Display) -> ProviderFailure {
     ProviderFailure::Unavailable(format!("{what}: {e}"))
+}
+
+/// Connects to the kernel as the provider `name`.
+pub(crate) fn attach<'a>(
+    name: &Name,
+    credential: &str,
+    connect: &Connect,
+    timing: Timing,
+    stop: &'a AtomicBool,
+) -> Result<(Link<'a>, ProviderRequests), ProviderFailure> {
+    let link = Link::connect(connect, timing, stop).map_err(|e| unavailable("connect", &e))?;
+    let (_, requests) = link
+        .call(|c| c.authenticate_provider(name.clone(), credential))
+        .map_err(|e| match e {
+            ClientError::Caller(r) => {
+                ProviderFailure::Refused(format!("authenticate: refused {:?}", r.code))
+            }
+            e => unavailable("authenticate", &e),
+        })?;
+    Ok((link, requests))
+}
+
+/// Takes the last failure off health.
+pub(crate) fn recovered(status: &Mutex<Status>) {
+    status
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .last_error = None;
+}
+
+/// The kernel's next request, if one comes within `patience`.
+pub(crate) fn next(
+    requests: &ProviderRequests,
+    patience: Duration,
+) -> Result<Option<ProviderRequest>, ProviderFailure> {
+    let why = match requests.recv_timeout(patience) {
+        None => return Ok(None),
+        Some(ProviderInbound::Request(r)) => return Ok(Some(r)),
+        Some(ProviderInbound::KernelFailing) => "it is stopping",
+        Some(ProviderInbound::Disconnected) if requests.fell_behind() => {
+            "too many requests were waiting here"
+        }
+        Some(ProviderInbound::Disconnected) => "the connection ended",
+    };
+    Err(ProviderFailure::Unavailable(why.into()))
 }
 
 /// One session: connected, authenticated, and then answering calls until it
@@ -304,22 +349,16 @@ pub fn run_session(
     let limit = provider.timing.call_timeout;
     ours(handle.block_on(within(limit, store.is_for(&provider.credential))))?;
 
-    let link = Link::connect(&provider.connect, provider.timing, stop)
-        .map_err(|e| unavailable("connect", &e))?;
-    let (_, requests) = link
-        .call(|c| c.authenticate_provider(provider.name.clone(), provider.credential.clone()))
-        .map_err(|e| match e {
-            ClientError::Caller(r) => {
-                ProviderFailure::Refused(format!("authenticate: refused {:?}", r.code))
-            }
-            e => unavailable("authenticate", &e),
-        })?;
+    let (link, requests) = attach(
+        &provider.name,
+        &provider.credential,
+        &provider.connect,
+        provider.timing,
+        stop,
+    )?;
     // Only a credential the kernel took says anything about its directory.
     ours(handle.block_on(within(limit, store.claim(&provider.credential))))?;
-    status
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .last_error = None;
+    recovered(status);
 
     let mut calls = Calls {
         provider,
@@ -347,23 +386,9 @@ pub fn run_session(
             } else {
                 Duration::ZERO
             };
-            match requests.recv_timeout(patience) {
-                Some(ProviderInbound::Request(r)) => {
-                    queue(&mut waiting, r);
-                    continue;
-                }
-                Some(ProviderInbound::KernelFailing) => {
-                    return Err(ProviderFailure::Unavailable("it is stopping".into()));
-                }
-                Some(ProviderInbound::Disconnected) => {
-                    let why = if requests.fell_behind() {
-                        "too many requests were waiting here"
-                    } else {
-                        "the connection ended"
-                    };
-                    return Err(ProviderFailure::Unavailable(why.into()));
-                }
-                None => {}
+            if let Some(r) = next(&requests, patience)? {
+                queue(&mut waiting, r);
+                continue;
             }
         }
         match waiting.pop_front() {

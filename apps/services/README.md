@@ -20,8 +20,8 @@ crate: nothing under `crates/` may depend on it.
   recorded versions it does not know. Every connection is checked: a role
   that is not `mitzo_services`, or that has gained an administrator's right
   or a membership in another role, is refused.
-- **It hosts named services**: the tool provider, the pull-request watch
-  and the flow runner (decision F1). All but the tool provider follow the
+- **It hosts named services**: the two tool providers, the pull-request watch
+  and the flow runner (decision F1). All but the tool providers follow the
   gateway's channel — the feed of content-free session state
   (`apps/gateway/src/service_feed.rs`) — reading and subscribing as
   `service:<name>` from their own stored cursors. Each has
@@ -50,6 +50,11 @@ crate: nothing under `crates/` may depend on it.
   those that contain a text, or one document, always from the latest
   publication, whose source revision every answer names. See "The owner's
   knowledge" below.
+- **It reads public web pages for agents** (slice P3, `src/web.rs`), if its
+  configuration has `provider.web`. Agents read one with `web_read`, which
+  asks nobody in any mode. It is a provider of its own, `provider:web`, so a
+  slow page holds up no other tool, and it needs no store. See "The web"
+  below. Searching the web is not built yet.
 - **It keeps the session inbox** (slice 18, `src/inbox.rs`; `docs/app.md`
   section 5.1): the one queue of input for existing sessions that did not
   come from the owner. A creator hands a row over under a key of its own and
@@ -198,6 +203,46 @@ to it. Nothing in this repository writes one.
   one user, and one that its group or others can write, by its mode, is
   refused. Publish with umask 022 or stricter.
 
+## The web
+
+`web_read` takes a page's address and answers with its text, which begins with
+the address it came from and says that it is from the web. A page over 2 MiB,
+one that is not text, one with no text, and one that cannot be reached are
+errors that say so, never an empty answer. A long page is read in parts.
+
+**What it refuses, whatever the setting says**: anything but HTTPS, a port in
+the address, a user name or password in it, an address written as a number, a
+name that only means something on a local network (`printer`, `nas.local`),
+and every address that is not public: this machine, the home network, link-local
+and the other special ranges, and the public IPv6 network this machine is
+itself on. A name is looked up once, each address it has is checked, and the
+connection goes to the address that was checked. Each redirect is checked the
+same way, five at most.
+
+**What it sends**: one `GET` with no credential and no cookie. It cannot sign
+in, send a form or change anything.
+
+**How free it is** is the owner's choice, in the file that
+`provider.web.setting_file` names:
+
+| The file says | Agents may read |
+|---|---|
+| nothing: no `setting_file` is configured | Any public page (the default) |
+| `{"pages": "any"}` | Any public page |
+| `{"pages": "any", "never": ["example.com"]}` | Any public page but those on the sites named, and on names under them |
+| `{"pages": {"only": ["docs.rs", "rust-lang.org"]}}` | Only pages on the sites named, and on names under them |
+| `{"pages": "none"}` | No page |
+
+It is read at every call, so a change holds from the next one on, without a
+restart. A file that is configured and is missing, or does not fit, allows
+nothing, and a diagnostic (`web_setting_unreadable`) says what is wrong. There
+is no "ask me each time": a tool's class is fixed in the launch manifest, and
+the kernel allows a read-only one in every mode.
+
+**The risk that remains**: a site learns the address it is asked for, so an
+agent that a page has misled could put something it knows into an address. The
+list of sites under `only` is what narrows this.
+
 ## Running
 
 ```text
@@ -206,9 +251,12 @@ mitzo-services tools
 ```
 
 `tools` prints the tool table as `kerneld.json` takes it, for
-`launcher.harness.mitzo_tools`; `providers` there must name `mitzo`. Print it
-again after an update that changes a tool, and do not edit it by hand. Any
-change to it, a description included, changes the launch manifest's digest.
+`launcher.harness.mitzo_tools`; `providers` there must name `mitzo`, and `web`
+if agents are to read the web. The kernel refuses a table with a provider that
+is not named there, so to do without the web, leave out the entries whose
+provider is `web`. Print it again after an update that changes a tool, and
+make no other edit by hand. Any change to it, a description included, changes
+the launch manifest's digest.
 
 `FILE` (see the `config` module's docs for the full shape) names the
 loopback listener, the PostgreSQL connection (as `mitzo_services`, over a
@@ -219,7 +267,9 @@ the kernel's client socket and the file with the credential that
 `mitzo-kerneld credential add provider:mitzo` made. For the work-item tools,
 `provider.work_items` names that service's loopback URL and the file with
 this process's own credential there; without it those tools answer
-`unavailable`. For the gateway's channel
+`unavailable`. To read the web, `provider.web` names the file with the
+credential that `mitzo-kerneld credential add provider:web` made and, if the
+owner wants one, the setting's file. For the gateway's channel
 it names, under `gateway`, the socket to listen on (in a directory only its
 owner can open) and the file with the credential the gateway shows there;
 `gateway.json`'s `services` names the same two. SIGTERM, which launchd sends,
@@ -239,7 +289,8 @@ runs as the owner's operating-system account, and what that account can open
 `cargo test -p mitzo-services` runs the configuration, migration-shape,
 feed-session and control-surface tests against an in-process transport
 server, runs the tools for the real daemon in this process, against a stub of
-the work-item service, and starts the built program to check what it inherits; no model is called. The PostgreSQL
+the work-item service and a stub of the internet, and starts the built
+program to check what it inherits; no model is called and no page is read. The PostgreSQL
 store and the role rights run
 with `MITZO_SERVICES_TEST_DATABASE` set to a connection string whose role
 may create roles and schemas:
