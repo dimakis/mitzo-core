@@ -29,6 +29,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use mitzo_client_transport::provider::Invoke;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -267,7 +268,9 @@ fn said(name: &str, text: &str, most: usize) -> Result<(), String> {
 
 fn update(a: UpdateArgs) -> Result<Ask, String> {
     let revision = a.revision;
-    if revision.len() != 64 || !revision.bytes().all(|b| b.is_ascii_hexdigit()) {
+    // The service takes small letters only.
+    let digit = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    if revision.len() != 64 || !revision.bytes().all(digit) {
         return Err("revision is not one. Take it whole from what work_read shows.".into());
     }
     said("note", &a.note, 4_000)?;
@@ -439,7 +442,9 @@ impl Ask {
         match status {
             200..300 if body["ok"] == json!(true) => match self.done(body) {
                 Ok(heard) => heard,
-                Err(why) => Heard::Unclear(format!("HTTP {status}, not in the agreed form: {why}")),
+                Err(name) => {
+                    Heard::Unclear(format!("HTTP {status}, {name} not in the agreed form"))
+                }
             },
             400..500 => Heard::Refused(Refused::new(
                 status,
@@ -450,19 +455,19 @@ impl Ask {
         }
     }
 
-    /// Reads the answer of a request that was done.
-    fn done(&self, mut body: Value) -> Result<Heard, serde_json::Error> {
-        let mut take = |field: &str| body[field].take();
+    /// Reads the answer of a request that was done. An error is the name of
+    /// the field that is not in the agreed form.
+    fn done(&self, mut body: Value) -> Result<Heard, &'static str> {
         Ok(match self.operation {
             Operation::List => {
-                let rows: Vec<Listed> = serde_json::from_value(take("items"))?;
-                let next: Option<String> = serde_json::from_value(take("nextCursor"))?;
+                let rows: Vec<Listed> = field(&mut body, "items")?;
+                let next: Option<String> = field(&mut body, "nextCursor")?;
                 Heard::Done(listed(&rows, next.as_deref()))
             }
-            Operation::Get => self.item(&serde_json::from_value(take("item"))?),
+            Operation::Get => self.item(&field(&mut body, "item")?),
             Operation::Edit | Operation::Update => {
                 // It was made. An item that cannot be read does not undo it.
-                let saved = serde_json::from_value::<Item>(take("item"));
+                let saved = field::<Item>(&mut body, "item");
                 Heard::Done(Reply::whole(match saved {
                     Ok(i) => format!(
                         "Saved. Item {} is {}, at revision {}.",
@@ -472,10 +477,10 @@ impl Ask {
                 }))
             }
             Operation::Find => {
-                let found: Vec<Document> = serde_json::from_value(take("artifacts"))?;
+                let found: Vec<Document> = field(&mut body, "artifacts")?;
                 self.documents(&found)
             }
-            Operation::Read => self.range(&serde_json::from_value(take("artifact"))?),
+            Operation::Read => self.range(&field(&mut body, "artifact")?),
         })
     }
 
@@ -558,6 +563,12 @@ impl Ask {
             from: self.from + skipped,
         })
     }
+}
+
+/// The field `name` of an answer, or its name if it is in another form. What
+/// serde says of that can quote an item, and it goes to the operator's log.
+fn field<T: DeserializeOwned>(body: &mut Value, name: &'static str) -> Result<T, &'static str> {
+    serde_json::from_value(body[name].take()).map_err(|_| name)
 }
 
 fn invalid(says: String) -> Heard {
@@ -899,6 +910,7 @@ mod tests {
             (json!({"status": "completed", "title": "t"}), "in another"),
             (json!({"status": "snoozed"}), "status can be set to active"),
             (json!({"revision": "a1"}), "revision is not one"),
+            (json!({"revision": "A".repeat(64)}), "revision is not one"),
             (json!({"item": "a b"}), "item is not an ID"),
             (json!({"note": " "}), "note is empty"),
             (json!({"note": "x".repeat(4_001)}), "4001 characters"),
@@ -972,6 +984,11 @@ mod tests {
             let heard = change().read(status, body.as_bytes());
             assert!(matches!(heard, Heard::Unclear(_)), "{status} {body}");
         }
+        // The operator is told which field it is, and nothing of an item.
+        let read = ask(READ, json!({"item": "a1"})).expect("fits");
+        let heard = answer(&read, 200, json!({"ok": true, "item": "A private title"}));
+        let why = "HTTP 200, item not in the agreed form".to_owned();
+        assert_eq!(heard, Heard::Unclear(why));
         // The change was made, whatever the rest says.
         let Heard::Done(reply) = answer(&change(), 200, json!({"ok": true})) else {
             panic!("it was made");

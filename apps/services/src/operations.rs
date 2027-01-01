@@ -169,7 +169,11 @@ impl Row {
     fn decode(row: &tokio_postgres::Row) -> Result<Self, String> {
         let request: Option<String> = row.get(2);
         let ask = request
-            .map(|r| serde_json::from_str(&r).map_err(|e| format!("a stored request: {e}")))
+            .map(|r| {
+                // What serde says can quote the request, and this is logged.
+                serde_json::from_str(&r)
+                    .map_err(|e| format!("a stored request, at column {}", e.column()))
+            })
             .transpose()?;
         Ok(Row {
             call: row.get::<_, Option<String>>(3).map(|session| Call {
