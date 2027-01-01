@@ -24,7 +24,9 @@ use crate::ids::{
     Epoch, Generation, InstanceNo, OwnerId, Position, ProviderName, SessionId, ToolName, TurnId,
 };
 use crate::log::{CommitError, DataDirLock, KernelLog, OpenError};
-use crate::network::{GITHUB_APP_TOKEN, NetworkConfig, NetworkGrant, NetworkProfile};
+use crate::network::{
+    AppId, GITHUB_APP_TOKEN, InstallationId, NetworkConfig, NetworkGrant, NetworkProfile,
+};
 use crate::op::{
     ConnectionId, OpId, OpKind, OpState, ReportKind, TurnEndReason, TurnState, UnknownReason,
 };
@@ -33,10 +35,11 @@ use crate::ports::{
     IssueRequest, Manifest, RandomSource, SelfTestReport, StepObserver, Transport,
 };
 use crate::record::{
-    Admitted, Digest, LaunchParams, Opener, Receipt, Record, Step, StopCause, UnavailableReason,
-    Unit,
+    Admitted, Digest, LaunchParams, Mode, Opener, Receipt, Record, SessionConfig, Step, StopCause,
+    UnavailableReason, Unit,
 };
 use crate::reserve::{Ledger, Payer, ReserveConfig};
+use crate::serve::ServeEntry;
 use crate::state::{Session, SessionState, State};
 
 /// The kernel's configuration.
@@ -352,19 +355,11 @@ impl<S: Storage + Clone> Kernel<S> {
             )));
         }
         // Section 4.7: a network configuration that cannot be used stops the
-        // start, rather than every open. Half of a control record is left
-        // for the rest of `session.opening`.
+        // start, rather than every open.
         if let Some(network) = &cfg.network {
             network
-                .check(cfg.reserve.record_bound / 2)
+                .check(grant_room(&cfg, backend.as_ref()))
                 .map_err(StartError::Config)?;
-        }
-        // Section 3.10: a launch's allowance pays for one
-        // `relay.credential_issued` for each profile its relay serves: the
-        // model, and the network profiles its manifest names.
-        for m in cfg.manifests.values() {
-            let profiles = 1 + m.network().len() as u64;
-            cfg.reserve.relay_profiles = cfg.reserve.relay_profiles.max(profiles);
         }
         // Section 3.10: every charge includes a step's framing for this owner.
         cfg.reserve.step_framing = Step::framing(&cfg.owner);
@@ -1361,8 +1356,10 @@ impl<S: Storage> Kernel<S> {
         ];
         // A record over its bound (a long command ID, a large overrides
         // list) does not fit the schema, and is refused before anything is
-        // reserved.
-        if probe
+        // reserved: the opening is measured with the backend's launch
+        // parameters at their largest, as row 1 measures a child's.
+        let largest = opening(self.backend.largest_launch());
+        if [&probe[0], &largest]
             .iter()
             .any(|r| r.encoded_len() > self.cfg.reserve.record_bound)
         {
@@ -2222,6 +2219,75 @@ fn untrusted_exit(backend: &mut dyn Backend) {
     if backend.self_test(&[]).passed {
         backend.kill_all();
     }
+}
+
+/// What [`grant_room`] leaves in `session.opening` for what each open
+/// chooses freely, in bytes: its account's label, its overrides and its
+/// write roots. None of them has a limit of its own, so an open that names
+/// more than this may pass the record's bound, and is refused `invalid`.
+pub const OPEN_CHOICES_ROOM: u64 = 512;
+
+/// The largest encoded network grant, in bytes, that leaves room in
+/// `session.opening` for the rest of an owner's open: the launch parameters
+/// at their largest, the longest names the configuration has for a harness,
+/// a model and as many `serves` entries as an open may have, and
+/// [`OPEN_CHOICES_ROOM`]. `session.opening` stays a control record (section
+/// 3.10).
+fn grant_room(cfg: &Config, backend: &dyn Backend) -> u64 {
+    fn longest<'a>(names: impl Iterator<Item = &'a String>) -> String {
+        names.max_by_key(|n| n.len()).cloned().unwrap_or_default()
+    }
+    let manifests = || {
+        cfg.manifests
+            .iter()
+            .filter(|(_, m)| m.network().contains(&NetworkProfile::Github))
+    };
+    let names: BTreeSet<&ProviderName> = cfg.services.keys().chain(&cfg.providers).collect();
+    let mut serves: Vec<ServeEntry> = names
+        .into_iter()
+        .map(|name| ServeEntry {
+            name: name.clone(),
+            deliver: false,
+            restart: false,
+        })
+        .collect();
+    serves.sort_by_key(|e| std::cmp::Reverse(e.name.0.len()));
+    serves.truncate(cfg.max_served_names);
+    let launch = backend.largest_launch();
+    let none = NetworkGrant {
+        label: String::new(),
+        app: AppId(0),
+        installation: InstallationId(0),
+        repositories: Vec::new(),
+    };
+    let without = none.encoded_len();
+    let opening = Record::SessionOpening {
+        session: SessionId(u64::MAX),
+        instance: InstanceNo(1),
+        backend: backend.kind().to_owned(),
+        manifest: Digest::of(b""),
+        launch_digest: launch.digest(),
+        launch,
+        instructions: Digest::of(b""),
+        opener: Some(Opener::Owner),
+        config: Some(Box::new(SessionConfig {
+            harness: longest(manifests().map(|(harness, _)| harness)),
+            account: String::new(),
+            model: longest(manifests().flat_map(|(_, m)| m.accounts().values().flatten())),
+            instructions: Digest::of(b""),
+            mode: Mode::Agent,
+            overrides: BTreeSet::new(),
+            budget: u64::MAX,
+            grant_expiry: Some(u64::MAX),
+            write_roots: BTreeSet::new(),
+        })),
+        launched: None,
+        serves,
+        network: Some(Box::new(none)),
+    };
+    (cfg.reserve.record_bound + without)
+        .saturating_sub(opening.encoded_len())
+        .saturating_sub(OPEN_CHOICES_ROOM)
 }
 
 /// The most diagnostics kept in memory.

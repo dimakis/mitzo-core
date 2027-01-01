@@ -67,7 +67,7 @@ pub mod state;
 
 pub use admission::{Answer, Caller, Command, CommandEnvelope, Refusal};
 pub use kernel::{
-    ANSWERED_BOUND, Clock, Config, DIAGNOSTICS_BOUND, Diagnostic, Kernel, Ports, REASON_BOUND,
-    RelayLink, StartError, StartReport, WriteLimits,
+    ANSWERED_BOUND, Clock, Config, DIAGNOSTICS_BOUND, Diagnostic, Kernel, OPEN_CHOICES_ROOM, Ports,
+    REASON_BOUND, RelayLink, StartError, StartReport, WriteLimits,
 };
 pub use record::{Record, Scope, Step};
