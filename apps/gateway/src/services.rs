@@ -155,7 +155,9 @@ impl HoldLink {
                 set.sessions = sessions;
                 set.n += 1;
             }
-            changed || std::mem::replace(&mut set.complete, complete) != complete
+            // Taken over in any case, also when the sessions changed.
+            let before = std::mem::replace(&mut set.complete, complete);
+            changed || before != complete
         });
     }
 

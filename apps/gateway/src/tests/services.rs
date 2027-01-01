@@ -279,7 +279,11 @@ async fn after_a_rotation_services_are_sent_the_current_states() {
     rig.open_session("8");
     services.knows(8, SessionStateName::Open).await;
 
+    // While they are down the log goes on, and what they missed is rotated
+    // away. At its end they would have missed nothing.
     services.stop();
+    until(&channel, "gone", |s| !s.connected).await;
+    rig.open_session("11");
     let rotated = rig.source.rotate(digest(9));
     at(Cursor::At(rotated.position));
     let channel = services.start();
@@ -505,6 +509,12 @@ async fn a_change_is_sent_until_it_is_answered() {
     let two = |w: &Wire, _: &str| w.changes.contains(&second);
     services.takes(Some(Answer::Delivered), two).await;
     assert_eq!(services.changes.len(), 3);
+    // Once the gateway has recorded the answer, and not before.
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while gateway.changes.make(&second, &change).await != Ok(Ok(Some(Answer::Delivered))) {
+        assert!(tokio::time::Instant::now() < deadline, "never recorded");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     drop(services);
     let mut services = Wire::next(&mut connections, None).await;
     services.takes(None, done).await;

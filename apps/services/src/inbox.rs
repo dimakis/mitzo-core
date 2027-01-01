@@ -41,7 +41,6 @@ pub(crate) use tables::MemoryInbox;
 
 use mitzo_client_events::Name;
 use mitzo_client_transport::ids::{GeneralId, OpId, SessionId, TurnId};
-
 use mitzo_client_transport::state::SessionStateName;
 
 use crate::channel::Channel;
