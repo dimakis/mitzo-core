@@ -48,8 +48,10 @@ crate: nothing under `crates/` may depend on it.
   `src/knowledge.rs`; `docs/app.md` section 3.7), if its configuration has
   `knowledge`. Agents read it with `knowledge_read`: a list of the documents,
   those that contain a text, or one document, always from the latest
-  publication, whose source revision every answer names. See "The owner's
-  knowledge" below.
+  publication, whose source revision every answer names. It also makes the
+  text a new chat is to start with from the documents `knowledge.start_with`
+  names, and keeps it for the gateway to read; the gateway does not read it
+  yet. See "The owner's knowledge" below.
 - **It reads public web pages for agents** (slice P3, `src/web.rs`), if its
   configuration has `provider.web`. Agents read one with `web_read`, which
   asks nobody in any mode. It is a provider of its own, `provider:web`, so a
@@ -147,6 +149,10 @@ Its PostgreSQL tables (`migrations/`):
 - `services.owner_changes` (the same file), **owned**: each change of the
   owner's that the gateway passed on, with what was answered, so that one
   sent again has no second effect. Nothing prunes them yet.
+- `services.knowledge_part` (`0008_knowledge_part.sql`), **cache**: one row
+  with the text a new chat is to start with and the revision it is from, or
+  the code of why there is none, and when the publication was last looked
+  at.
 
 `provision.sql` creates the role and the schema, and grants the gateway's
 role read access to the tables this role later creates. Run it once, as a
@@ -211,6 +217,13 @@ to it. Nothing in this repository writes one.
   publications, the version, and every directory and file in it must belong to
   one user, and one that its group or others can write, by its mode, is
   refused. Publish with umask 022 or stricter.
+- **What a new chat is told** is the documents that `knowledge.start_with`
+  names, in that order, after a line with the publication's revision
+  (`src/knowledge/part.rs`). The publication is looked at every 15 seconds. If
+  there is none that passes the checks, if it lacks one of the documents, or
+  if the text is over 100,000 bytes, there is no text at all, and the store
+  has the code of why. Without `start_with` there is none either, and that is
+  not reported as a problem.
 
 ## The web
 
@@ -355,13 +368,15 @@ Print it again after an update that changes a tool, or a change to what
 `FILE` sets up, and make no other edit by hand. Any change to it, a
 description included, changes the launch manifest's digest.
 
-`check` prints the tools that `FILE` sets up, the knowledge's revision,
-whether a setting says how free the web is, which source searches go to, and
-that the `gws` program is there. It fails if the publication that `knowledge`
-names does not pass its checks, if the web setting cannot be read, if `FILE`
-names a key file for searching and the chosen source's key cannot be read, or if
-there is no such program. It does not run `gws`, so it does not say whether the
-owner is signed in. `serve` starts all the same and says so at each call, so run
+`check` prints the tools that `FILE` sets up, the knowledge's revision, how
+much of it new chats start with, whether a setting says how free the web is,
+which source searches go to, and that the `gws` program is there. It fails if
+the publication that `knowledge` names does not pass its checks, if the
+documents of `knowledge.start_with` make no text (one is missing, or they are
+too long), if the web setting cannot be read, if `FILE` names a key file for
+searching and the chosen source's key cannot be read, or if there is no such
+program. It does not run `gws`, so it does not say whether the owner is signed
+in. `serve` starts all the same and says so when it matters, so run
 `check` before a start with a new configuration. It reads files only: it does
 not say whether the store, the kernel or the work-item service answers.
 

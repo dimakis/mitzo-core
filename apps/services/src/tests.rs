@@ -1695,6 +1695,56 @@ mod pg_tests {
         }
     }
 
+    /// The gateway's role reads what a new chat is told of the owner's
+    /// knowledge: one row, either a text or why there is none, and when that
+    /// was last looked at.
+    #[tokio::test]
+    #[ignore = "needs MITZO_SERVICES_TEST_DATABASE"]
+    async fn the_gateway_reads_what_a_new_chat_is_told() {
+        use crate::knowledge::part::Part;
+        let _one = serial().lock().await;
+        let (store, ours) = fresh().await;
+        let theirs = connect(&as_role("mitzo_gateway")).await;
+        let part = |text: &str| {
+            Ok(Part {
+                revision: "r".into(),
+                text: text.into(),
+            })
+        };
+        for found in [
+            Err("publication_broken"),
+            part("one"),
+            part("two"),
+            Err("knowledge_not_configured"),
+        ] {
+            // The second time it is the same, and only looked at again.
+            for _ in 0..2 {
+                ours.batch_execute(
+                    "UPDATE services.knowledge_part SET checked_at = now() - interval '1 hour'",
+                )
+                .await
+                .expect("ages it");
+                store.keep_part(&found).await.expect("kept");
+                let row = theirs
+                    .query_one(
+                        "SELECT revision, text, failure, \
+                         checked_at > now() - interval '1 minute' FROM services.knowledge_part",
+                        &[],
+                    )
+                    .await
+                    .expect("one row");
+                let (text, code) = match &found {
+                    Ok(p) => (Some((&*p.revision, &*p.text)), None),
+                    Err(code) => (None, Some(*code)),
+                };
+                assert_eq!(row.get::<_, Option<&str>>(0), text.map(|t| t.0));
+                assert_eq!(row.get::<_, Option<&str>>(1), text.map(|t| t.1));
+                assert_eq!(row.get::<_, Option<&str>>(2), code);
+                assert!(row.get::<_, bool>(3), "looked at just now");
+            }
+        }
+    }
+
     /// Waits until a statement of the services' role waits for a lock, while
     /// `runs` holds.
     async fn waits_for_a_lock(watch: &tokio_postgres::Client, runs: impl Fn() -> bool) {
