@@ -1040,6 +1040,13 @@ request from the gateway and puts it in the notification on the device.
   notification showed.** The gateway refuses it if either differs. The
   gateway makes the command, and its ID from the approval and the answer, so
   the same answer delivered again has one effect and gets the first receipt.
+- **A view that gets a second notification while it is open offers no
+  answer.** iOS can hand an open view another notification, and does not say
+  which of the two a button is then for. The view says that another request
+  has arrived, and asks the owner to close it and open the one to answer. On
+  the iPhone only Review is left; on the Watch there is no button. Each answer
+  button also names the request it was offered for, and the phone app sends
+  nothing if that is not the notification's own request.
 - **What became of an answer is said there.** One that worked takes the
   notification away. One that was too late, for a request that had changed,
   or from a device that must sign in again, is replaced by a notification
@@ -1052,9 +1059,11 @@ request from the gateway and puts it in the notification on the device.
   whether the system's view there cut the text, so Approve on the Watch takes **a
   small Watch app, which is a required part of this**, built after the iPhone
   part. Its own view of the notification offers Approve for every kind of
-  approval, by the same rules as on the iPhone. The answer still runs on the
-  iPhone, and the iPhone gives the view any text it lacks, so the Watch holds
-  no login and no secret.
+  approval, by the same rules as on the iPhone. It has no Review button,
+  because Review there could only open the small Watch app, which shows no
+  approvals: Review stays on the iPhone. The answer still runs on the iPhone,
+  and the iPhone gives the view any text it lacks, so the Watch holds no login
+  and no secret.
 - **Reject in the system's view on the Watch is only for the time before that
   app.** The owner chose the app's own view as the one place to answer there.
   So once the small Watch app is installed, the phone app registers Review
@@ -2330,7 +2339,7 @@ the kernel's contract starts with a revision of the kernel design note.
 | 61 | **Agent tasks**: a list of tasks, approval of a breakdown, and a loop with a goal | 71 | To be written once the flow runner's picker (`docs/flows.md`, slice 9a) exists, for what it does not cover. | The flow runner |
 | 62 | **The watch app** | 77 | It shows the same Needs-you list and count as the phone. It answers an approval by the rules of section 4.3 for a notification. | A native application; a login it can hold. The small Watch app of slice 64 only shows a notification, and needs no login |
 | 63 | **An item's chats**: its lead and worker, opening and choosing them, and holding an item's work | 36 | An item names the chats assigned to it, and each chat its item. Choosing another chat is refused on a stale revision. A hold names every chat it reached and every chat it did not. | Slices 16, 21 and 22; the work-item service's interface |
-| 64 | **Answering from a notification** (asked for by the owner, 2027-01-01) | 75 | The push carries no content. The reading secret cannot answer, the answering secret can only approve once or reject, and both end with the login. An answer is refused, and the phone says why, when the request expired, was answered already, or is not the one that was shown. The same answer delivered twice has one effect. With the gateway out of reach the phone says that nothing was decided; with a lost reply, that it is not known. Approve is not there before the end of the request has been on the screen, where the app's own view did not load, or on a Watch without the small Watch app; Reject is. Once the small Watch app is installed, the system's view offers Review alone on both devices. With nothing fetched there is only Review. Each kind of approval the kernel can raise is approved once and rejected once from the iPhone, and approved once and rejected once from the small Watch app, which is part of this slice and is built after the iPhone part. If the owner's Watch fails one of the checks of section 4.3, its Approve moves to slice 62. **The text**, a test for each: a long command, an API body, a message and a new session's instructions come whole; a target or a warning is never cut; file contents at 50 lines and 4 KiB are shown, and one line or one byte more gives every path, the sizes and that the contents are not shown; each earlier operation that approving releases is there with its state; bidi and zero-width characters come as their codes, in a target too; a line break in the session's text cannot pass for a line of the application's; arguments that do not match the recorded digest give no Approve | The gateway; the native shell. For approving a file whose contents are not shown, revision 31 in `docs/kernel.md`. For a push or another write to GitHub, a form of it in the client schema, which has none yet |
+| 64 | **Answering from a notification** (asked for by the owner, 2027-01-01) | 75 | The push carries no content. The reading secret cannot answer, the answering secret can only approve once or reject, and both end with the login. An answer is refused, and the phone says why, when the request expired, was answered already, or is not the one that was shown. The same answer delivered twice has one effect. With the gateway out of reach the phone says that nothing was decided; with a lost reply, that it is not known. Approve is not there before the end of the request has been on the screen, where the app's own view did not load, or on a Watch without the small Watch app; Reject is. Once the small Watch app is installed, the system's view offers Review alone on both devices. With nothing fetched there is only Review. An open view that gets a second notification offers no answer, and an answer button that names another request than its notification's sends nothing. Each kind of approval the kernel can raise is approved once and rejected once from the iPhone, and approved once and rejected once from the small Watch app, which is part of this slice and is built after the iPhone part. If the owner's Watch fails one of the checks of section 4.3, its Approve moves to slice 62. **The text**, a test for each: a long command, an API body, a message and a new session's instructions come whole; a target or a warning is never cut; file contents at 50 lines and 4 KiB are shown, and one line or one byte more gives every path, the sizes and that the contents are not shown; each earlier operation that approving releases is there with its state; bidi and zero-width characters come as their codes, in a target too; a line break in the session's text cannot pass for a line of the application's; arguments that do not match the recorded digest give no Approve | The gateway; the native shell. For approving a file whose contents are not shown, revision 31 in `docs/kernel.md`. For a push or another write to GitHub, a form of it in the client schema, which has none yet |
 
 Rooms are not sliced here.
 
