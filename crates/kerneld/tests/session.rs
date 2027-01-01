@@ -591,11 +591,6 @@ mod mac {
             ));
         }
         close(&mut owner, with_copy, &stderr)?;
-        let log = fs::read_to_string(&stderr).unwrap_or_default();
-        if log.contains("instructions_unknown") {
-            return Err(format!("a digest the client sends was not known: {log}"));
-        }
-
         // 7. Close: it quiesces, and nothing of it is left.
         close(&mut owner, sid, &stderr)?;
         let left = harness_processes(harness);

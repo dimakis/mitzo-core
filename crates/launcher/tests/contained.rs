@@ -26,7 +26,7 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::path::{Path, PathBuf};
@@ -325,7 +325,13 @@ mod mac {
             records: vec![records],
             program: Program {
                 argv,
-                argv_for: BTreeMap::from([(Digest::of(TOLD.as_bytes()), told)]),
+                told: Arc::new(move |named| {
+                    if *named == Digest::of(TOLD.as_bytes()) {
+                        Ok(told.clone())
+                    } else {
+                        Err("no text has that digest".into())
+                    }
+                }),
                 env: Vec::new(),
                 exec_roots: vec!["/bin".into(), "/usr/bin".into()],
                 read_roots: Vec::new(),
@@ -610,7 +616,8 @@ mod mac {
     /// directory stays writable. With no working copy among the roots, or
     /// several, it starts in its own work directory, and several are
     /// reported. It is given the instructions whose digest its open named,
-    /// and none otherwise; a digest with no text is reported.
+    /// and none otherwise; a launch whose digest has no text fails, and
+    /// nothing runs.
     fn working_copy(root: &Path, gate: &Path) -> Outcome {
         let resolve = |p: &Path| {
             std::fs::canonicalize(p)
@@ -669,7 +676,7 @@ mod mac {
         }
         if r.diagnostics()
             .iter()
-            .any(|d| d.code == "workspace_undecided" || d.code == "instructions_unknown")
+            .any(|d| d.code == "workspace_undecided" || d.code == "launch_failed")
         {
             return Err(format!("reported too early: {:?}", r.diagnostics()));
         }
@@ -678,7 +685,7 @@ mod mac {
             &mut r,
             InstanceNo(3),
             &[copy.as_str(), second.as_str()],
-            Digest::of(b"a text this installation does not have"),
+            no_text(),
         )?;
         let expect = format!("cwd={work} file=none wrote=true own=true told=false");
         if line != expect {
@@ -696,16 +703,23 @@ mod mac {
                 r.diagnostics()
             ));
         }
-        if !r
-            .diagnostics()
-            .iter()
-            .any(|d| d.code == "instructions_unknown" && d.session == Some(S))
-        {
-            return Err(format!(
-                "unknown instructions not reported: {:?}",
-                r.diagnostics()
-            ));
+
+        let (i, unknown) = (InstanceNo(4), Digest::of(b"no text has this digest"));
+        let params = r.launcher.reserve(S, i, &[]).map_err(|e| e.0)?;
+        let roots = BTreeSet::from([exchange]);
+        r.launcher.launch(S, i, &params, &issued(), &roots, unknown);
+        match r.next()? {
+            Report::Failed(s, n, why)
+                if (s, n) == (S, i) && why.contains("no text has that digest") => {}
+            other => return Err(format!("expected a failed launch, got {other:?}")),
         }
+        r.launcher.stop(S, i);
+        match r.next()? {
+            Report::Contained(_, _, ContainOutcome::Quiesced) => {}
+            other => return Err(format!("expected quiesced, got {other:?}")),
+        }
+        r.launcher.cleanup(S, i).map_err(|e| e.0)?;
+        r.launcher.release(&params);
         Ok(format!("started in {copy}; in {work} with none or two"))
     }
 

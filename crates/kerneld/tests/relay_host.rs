@@ -262,6 +262,7 @@ fn rig(budget: u64) -> Rig {
             tools: Vec::new(),
             mitzo_tools: Vec::new(),
             instructions: None,
+            instructions_dir: None,
         },
     )
     .unwrap();
