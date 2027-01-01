@@ -171,7 +171,8 @@ family of scenarios against the kernel (`judge/kernel-adapter/`).
 
 1. Branch from `main`; never commit to `main` directly.
 2. Use [Conventional Commits](https://www.conventionalcommits.org/) for commit
-   messages and the pull request title (the squash commit uses the title).
+   messages and the pull request title. Either can become a subject on `main`:
+   a squash merge uses the title, and a rebase merge keeps each commit's own.
 3. Before pushing:
    ```sh
    cargo fmt --all --check

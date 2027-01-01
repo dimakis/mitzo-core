@@ -358,10 +358,24 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
 
+      - name: Public safety tests
+        run: python3 .github/scripts/test-public-safety.py
+
+      # A pull request is also scanned commit by commit: a rebase merge puts
+      # each of its commits on main, not only its final files.
       - name: Scan for private information
-        run: python3 .github/scripts/check-public-safety.py .
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          args=()
+          if [[ "$EVENT" == "pull_request" ]]; then
+            args=(--pull-request "$PR_HEAD_SHA")
+          fi
+          python3 .github/scripts/check-public-safety.py . "${args[@]}"
 
   # The application's client (apps/client): typecheck, tests and a build.
   # Each step is skipped while there is no client on the head being tested.

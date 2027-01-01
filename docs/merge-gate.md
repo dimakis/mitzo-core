@@ -129,7 +129,10 @@ together, as a **batch**:
   check in the table above.
 - It lands with a **rebase merge**, which keeps one commit for each member. A
   squash merge would turn them into one. Rebase is kept for batches by practice,
-  not by GitHub, which would accept it for any pull request that passes.
+  not by GitHub, which would accept it for any pull request that passes. So
+  every commit of a pull request is checked as if it could land: its subject by
+  `Conventional commits`, and what it adds by the secrets scan and the
+  public-safety scan, even when a later commit removes it again.
 - The `main` ruleset requires the batch to be up to date, so the files on `main`
   afterwards are exactly the files that were tested. Only the whole batch is
   tested: a commit in the middle of one was not tested by itself.
