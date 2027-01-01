@@ -3,10 +3,10 @@ import { createRoot } from 'react-dom/client';
 import './styles/tokens.css';
 import './styles/base.css';
 import { App } from './App';
+import { initAppearance } from './appearance';
 import { startPush } from './native/push';
-import { initTheme } from './theme';
 
-initTheme();
+initAppearance();
 // The phone app only; it does nothing in a browser.
 startPush().catch((error: unknown) =>
   console.warn('[mitzo] push did not start', { stage: 'push_start', error: String(error) }),

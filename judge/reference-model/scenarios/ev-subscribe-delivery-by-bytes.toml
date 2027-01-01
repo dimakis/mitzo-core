@@ -1,0 +1,78 @@
+format = 1
+id = "ev-subscribe-delivery-by-bytes"
+row = "EV-subscribe"
+title = "One delivery to a subscriber is bounded in bytes too, when it catches up from the log and when it is handed what waited in its buffer"
+
+[[step]]
+action = "config"
+input = { delivery_bytes = 500000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "event.read"
+input = { after = "head", keep = "before" }
+expect = { events = [] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit", size = 262144 }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Edit", size = 262144 }
+expect = { sent = ["harness allow c2 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Edit", size = 262144 }
+expect = { sent = ["harness allow c3 hook"] }
+
+# A delivery has room for one call at the call limit, and not for two.
+[[step]]
+action = "event.subscribe"
+input = { subscription = "app", after = "before" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.deliveries"
+input = { subscription = "app" }
+expect = { most_calls = 1 }
+
+[[step]]
+action = "observe.delivered"
+input = { subscription = "app", show = ["arguments"] }
+expect = { events = ["op.proposed c1 tool=Edit arguments=whole", "op.dispatching c1", "op.proposed c2 tool=Edit arguments=whole", "op.dispatching c2", "op.proposed c3 tool=Edit arguments=whole", "op.dispatching c3"] }
+
+[[step]]
+action = "subscriber.reading"
+input = { subscription = "app", reading = false }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c4", tool = "Edit", size = 262144 }
+expect = { sent = ["harness allow c4 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c5", tool = "Edit", size = 262144 }
+expect = { sent = ["harness allow c5 hook"] }
+
+[[step]]
+action = "subscriber.reading"
+input = { subscription = "app" }
+expect = {}
+
+[[step]]
+action = "observe.deliveries"
+input = { subscription = "app" }
+expect = { most_calls = 1 }
+
+[[step]]
+action = "observe.delivered"
+input = { subscription = "app", show = ["arguments"] }
+expect = { events = ["op.proposed c4 tool=Edit arguments=whole", "op.dispatching c4", "op.proposed c5 tool=Edit arguments=whole", "op.dispatching c5"] }

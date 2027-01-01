@@ -64,6 +64,8 @@ impl Backend for NoLauncher {
     ) {
     }
 
+    fn reenrol(&mut self, _: SessionId, _: InstanceNo, _: &CredentialBlock) {}
+
     fn stop(&mut self, _session: SessionId, _instance: InstanceNo) {}
 
     fn recover(

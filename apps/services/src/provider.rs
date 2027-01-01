@@ -5,12 +5,22 @@
 //! **One call at a time, in the order they came.** Each call's answer is
 //! recorded with its effect ([`crate::operations`]), then sent, then dropped
 //! once the kernel has it. A tool that waits for something slow would hold
-//! up the others: it belongs to a provider of its own.
+//! up the others: it belongs to a provider of its own. The work-item service
+//! is on this machine, and a request to it is given up after
+//! [`crate::work_service::TIMEOUT`].
+//!
+//! **A change outside the store may be left open.** If the work-item service
+//! was sent a change and its answer was lost, the kernel is not answered,
+//! because nobody knows. The same request is sent again between calls, at
+//! growing intervals, and on every new connection, until the service says
+//! what became of it. Then the kernel is told, asked or not: in time, the
+//! agent gets its result, and later the kernel closes the open outcome.
 //!
 //! **After a break the kernel asks.** When a connection ends, whatever was
 //! waiting here is left alone. The kernel asks about each operation it has
 //! no answer for when the provider connects again, and each is answered from
-//! the store: with its result, or as never applied.
+//! the store: with its result, as never applied, or as still running if it is
+//! a change left open.
 //!
 //! **While the store does not answer, the provider stays away.** It does not
 //! connect, so the kernel denies a call at once as `provider_unavailable`
@@ -20,18 +30,25 @@
 //! one its tables were first used with, it does not connect either, and says
 //! why in health ([`ProviderFailure::KernelChanged`]).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mitzo_client_events::Name;
-use mitzo_client_transport::provider::{PROVIDER_QUEUE, ProviderRequest, ProviderResult};
-use mitzo_client_transport::{ClientError, ProviderInbound};
+use mitzo_client_transport::ids::OpId;
+use mitzo_client_transport::provider::{
+    PROVIDER_QUEUE, ProviderQueryAnswer, ProviderRequest, ProviderResult, QueryAnswer,
+};
+use mitzo_client_transport::{ClientError, ProviderInbound, ProviderRequests};
 
 use crate::feed::{Connect, Link, Status};
+use crate::knowledge::Library;
+use crate::operations::{Answer, Outcome};
 use crate::service::Timing;
 use crate::store::Store;
+use crate::work_service::{self, WorkService};
+use crate::{Diagnostic, DiagnosticSink};
 
 /// Everything the provider needs, apart from its thread.
 #[derive(Clone)]
@@ -44,6 +61,12 @@ pub struct ToolProvider {
     pub timing: Timing,
     /// How each session reaches the kernel.
     pub connect: Connect,
+    /// The owner's published knowledge.
+    pub knowledge: Arc<Library>,
+    /// The work-item service, if there is one.
+    pub work_items: Option<WorkService>,
+    /// Where a failure of that service is reported.
+    pub diag: DiagnosticSink,
 }
 
 impl std::fmt::Debug for ToolProvider {
@@ -101,7 +124,7 @@ impl std::fmt::Display for ProviderFailure {
 
 /// Milliseconds since the Unix epoch, as a call's deadline is given. The
 /// kernel is on this machine and reads the same clock.
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
@@ -124,6 +147,190 @@ fn queue(waiting: &mut VecDeque<ProviderRequest>, request: ProviderRequest) {
     }
 }
 
+/// The longest wait before a change that was left open is asked again, in
+/// retry delays.
+const LONGEST_WAIT: u32 = 16;
+
+/// When a change that was left open is asked again.
+struct Again {
+    at: Instant,
+    /// The wait after that, in retry delays.
+    wait: u32,
+}
+
+/// One connection's part: its calls, and the changes that are open.
+struct Calls<'a> {
+    provider: &'a ToolProvider,
+    store: &'a Store,
+    handle: &'a tokio::runtime::Handle,
+    link: &'a Link<'a>,
+    /// The operations outside the store that the kernel has no answer of.
+    open: BTreeMap<OpId, Again>,
+    /// Those whose answer the kernel was given unasked on this connection.
+    /// Its question about one may have been on its way. It asks when a
+    /// provider connects and not later, so no question comes after that.
+    told: BTreeSet<OpId>,
+}
+
+impl Calls<'_> {
+    /// Runs one operation of the store's.
+    fn stored<T>(
+        &self,
+        operation: impl Future<Output = Result<T, String>>,
+    ) -> Result<T, ProviderFailure> {
+        self.handle
+            .block_on(within(self.provider.timing.call_timeout, operation))
+            .map_err(ProviderFailure::Store)
+    }
+
+    /// Answers what the kernel sent.
+    fn serve(&mut self, request: ProviderRequest) -> Result<(), ProviderFailure> {
+        match request {
+            ProviderRequest::Invoke(i) => {
+                let run = self.store.run(&i, now(), &self.provider.knowledge);
+                let outcome = self.stored(run)?;
+                self.conclude(i.op, outcome)?;
+            }
+            ProviderRequest::Query(op) | ProviderRequest::Cancel(op) => {
+                if self.told.contains(&op) {
+                    return Ok(());
+                }
+                let outcome = self.stored(self.store.settle(op))?;
+                if !self.conclude(op, outcome)? {
+                    let answer = ProviderQueryAnswer {
+                        op,
+                        answer: QueryAnswer::StillRunning,
+                    };
+                    self.link
+                        .call(|c| c.provider_query_answer(&answer))
+                        .map_err(|e| unavailable("answer a question", &e))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Asks again for the one that has waited longest, if its time has come.
+    fn ask_again(&mut self) -> Result<(), ProviderFailure> {
+        let due = self
+            .open
+            .iter()
+            .filter(|(_, again)| again.at <= Instant::now())
+            .min_by_key(|(_, again)| again.at)
+            .map(|(op, _)| *op);
+        let Some(op) = due else {
+            return Ok(());
+        };
+        let outcome = self.stored(self.store.settle(op))?;
+        if self.conclude(op, outcome)? {
+            self.told.insert(op);
+        }
+        Ok(())
+    }
+
+    /// Gives the kernel the answer of `op`, once there is one. False if there
+    /// is none yet: it is asked again later.
+    fn conclude(&mut self, op: OpId, outcome: Outcome) -> Result<bool, ProviderFailure> {
+        let answer = match outcome {
+            Outcome::Answer(answer) => answer,
+            Outcome::Begun { ask, earlier } => {
+                let service = self.provider.work_items.as_ref();
+                let asked = self
+                    .handle
+                    .block_on(work_service::answer(service, &ask, earlier));
+                if let Some((code, detail)) = asked.trouble {
+                    (self.provider.diag)(Diagnostic {
+                        stage: "work_items",
+                        code,
+                        detail: format!("{op}: {detail}"),
+                    });
+                }
+                let Some(answer) = asked.answer else {
+                    self.leave_open(op);
+                    return Ok(false);
+                };
+                self.stored(self.store.finish(op, &answer))?;
+                answer
+            }
+        };
+        self.give(op, answer)?;
+        self.open.remove(&op);
+        Ok(true)
+    }
+
+    fn leave_open(&mut self, op: OpId) {
+        let wait = self.open.get(&op).map_or(1, |again| again.wait);
+        let again = Again {
+            at: Instant::now() + self.provider.timing.retry_delay * wait,
+            wait: (wait * 2).min(LONGEST_WAIT),
+        };
+        self.open.insert(op, again);
+    }
+
+    /// Sends the kernel the answer of `op`, and drops it here once it is there.
+    fn give(&self, op: OpId, answer: Answer) -> Result<(), ProviderFailure> {
+        let result = ProviderResult {
+            op,
+            ok: answer.ok,
+            content: answer.content,
+            not_applied: !answer.ok,
+        };
+        self.link
+            .call(|c| c.provider_result(&result))
+            .map_err(|e| unavailable("answer a call", &e))?;
+        self.stored(self.store.forget(op))
+    }
+}
+
+pub(crate) fn unavailable(what: &str, e: &dyn std::fmt::Display) -> ProviderFailure {
+    ProviderFailure::Unavailable(format!("{what}: {e}"))
+}
+
+/// Connects to the kernel as the provider `name`.
+pub(crate) fn attach<'a>(
+    name: &Name,
+    credential: &str,
+    connect: &Connect,
+    timing: Timing,
+    stop: &'a AtomicBool,
+) -> Result<(Link<'a>, ProviderRequests), ProviderFailure> {
+    let link = Link::connect(connect, timing, stop).map_err(|e| unavailable("connect", &e))?;
+    let (_, requests) = link
+        .call(|c| c.authenticate_provider(name.clone(), credential))
+        .map_err(|e| match e {
+            ClientError::Caller(r) => {
+                ProviderFailure::Refused(format!("authenticate: refused {:?}", r.code))
+            }
+            e => unavailable("authenticate", &e),
+        })?;
+    Ok((link, requests))
+}
+
+/// Takes the last failure off health.
+pub(crate) fn recovered(status: &Mutex<Status>) {
+    status
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .last_error = None;
+}
+
+/// The kernel's next request, if one comes within `patience`.
+pub(crate) fn next(
+    requests: &ProviderRequests,
+    patience: Duration,
+) -> Result<Option<ProviderRequest>, ProviderFailure> {
+    let why = match requests.recv_timeout(patience) {
+        None => return Ok(None),
+        Some(ProviderInbound::Request(r)) => return Ok(Some(r)),
+        Some(ProviderInbound::KernelFailing) => "it is stopping",
+        Some(ProviderInbound::Disconnected) if requests.fell_behind() => {
+            "too many requests were waiting here"
+        }
+        Some(ProviderInbound::Disconnected) => "the connection ended",
+    };
+    Err(ProviderFailure::Unavailable(why.into()))
+}
+
 /// One session: connected, authenticated, and then answering calls until it
 /// fails or `stop` is set.
 pub fn run_session(
@@ -133,9 +340,6 @@ pub fn run_session(
     stop: &AtomicBool,
     status: &Mutex<Status>,
 ) -> Result<(), ProviderFailure> {
-    let unavailable = |what: &str, e: &dyn std::fmt::Display| {
-        ProviderFailure::Unavailable(format!("{what}: {e}"))
-    };
     // Before connecting: the kernel sends calls as soon as it has a provider.
     let ours = |answer: Result<bool, String>| match answer {
         Ok(true) => Ok(()),
@@ -145,23 +349,32 @@ pub fn run_session(
     let limit = provider.timing.call_timeout;
     ours(handle.block_on(within(limit, store.is_for(&provider.credential))))?;
 
-    let link = Link::connect(&provider.connect, provider.timing, stop)
-        .map_err(|e| unavailable("connect", &e))?;
-    let (_, requests) = link
-        .call(|c| c.authenticate_provider(provider.name.clone(), provider.credential.clone()))
-        .map_err(|e| match e {
-            ClientError::Caller(r) => {
-                ProviderFailure::Refused(format!("authenticate: refused {:?}", r.code))
-            }
-            e => unavailable("authenticate", &e),
-        })?;
+    let (link, requests) = attach(
+        &provider.name,
+        &provider.credential,
+        &provider.connect,
+        provider.timing,
+        stop,
+    )?;
     // Only a credential the kernel took says anything about its directory.
     ours(handle.block_on(within(limit, store.claim(&provider.credential))))?;
-    status
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .last_error = None;
+    recovered(status);
 
+    let mut calls = Calls {
+        provider,
+        store,
+        handle,
+        link: &link,
+        open: BTreeMap::new(),
+        told: BTreeSet::new(),
+    };
+    for op in calls.stored(store.outside())? {
+        let again = Again {
+            at: Instant::now(),
+            wait: 1,
+        };
+        calls.open.insert(op, again);
+    }
     let mut waiting = VecDeque::new();
     while !stop.load(Ordering::Relaxed) {
         // Everything that has come is taken before the next call runs, so a
@@ -173,49 +386,15 @@ pub fn run_session(
             } else {
                 Duration::ZERO
             };
-            match requests.recv_timeout(patience) {
-                Some(ProviderInbound::Request(r)) => {
-                    queue(&mut waiting, r);
-                    continue;
-                }
-                Some(ProviderInbound::KernelFailing) => {
-                    return Err(ProviderFailure::Unavailable("it is stopping".into()));
-                }
-                Some(ProviderInbound::Disconnected) => {
-                    let why = if requests.fell_behind() {
-                        "too many requests were waiting here"
-                    } else {
-                        "the connection ended"
-                    };
-                    return Err(ProviderFailure::Unavailable(why.into()));
-                }
-                None => {}
+            if let Some(r) = next(&requests, patience)? {
+                queue(&mut waiting, r);
+                continue;
             }
         }
-        let Some(request) = waiting.pop_front() else {
-            continue;
-        };
-        let (op, answer) = handle
-            .block_on(within(provider.timing.call_timeout, async {
-                Ok(match request {
-                    ProviderRequest::Invoke(i) => (i.op, store.run(&i, now()).await?),
-                    ProviderRequest::Query(op) | ProviderRequest::Cancel(op) => {
-                        (op, store.settle(op).await?)
-                    }
-                })
-            }))
-            .map_err(ProviderFailure::Store)?;
-        let result = ProviderResult {
-            op,
-            ok: answer.ok,
-            content: answer.content,
-            not_applied: !answer.ok,
-        };
-        link.call(|c| c.provider_result(&result))
-            .map_err(|e| unavailable("answer a call", &e))?;
-        handle
-            .block_on(within(provider.timing.call_timeout, store.forget(op)))
-            .map_err(ProviderFailure::Store)?;
+        match waiting.pop_front() {
+            Some(request) => calls.serve(request)?,
+            None => calls.ask_again()?,
+        }
     }
     Ok(())
 }

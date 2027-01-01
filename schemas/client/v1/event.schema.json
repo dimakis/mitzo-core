@@ -2264,6 +2264,10 @@
               "reenrolment": {
                 "type": "boolean",
                 "description": "A re-enrolment: a second issue for the same launch, sent on the re-enrolment frame."
+              },
+              "credential": {
+                "$ref": "common.schema.json#/$defs/credential",
+                "description": "Which credential was issued (revision 26). Absent from a kernel before that revision, and read as none."
               }
             },
             "required": [

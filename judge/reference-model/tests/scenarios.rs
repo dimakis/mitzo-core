@@ -27,7 +27,7 @@ const PENDING: &[&str] = &[
     "LIM-approval-expiry",
     // 3.12 The current-state reads (revision 21).
     "READ-state",
-    // 4.3 Budget, and the enrolment interface (revision 21).
+    // 4.3 Budget.
     "B1",
     "B2",
     "B3",
@@ -35,21 +35,12 @@ const PENDING: &[&str] = &[
     "B5",
     "B-two-crashes",
     "B-two-asks",
-    "ENROL",
     // 5 The recovery hold.
     "HOLD-at-risk",
     "HOLD-every-proposal",
     "HOLD-subagent",
     "HOLD-release",
     "HOLD-late-result",
-    // 4.7.1 The relay's reports: the answer, or none.
-    "W5",
-    "W5-not-applied",
-    "W6",
-    "W6a",
-    "W6b",
-    "W7",
-    "W8",
 ];
 
 fn model_dir() -> PathBuf {
@@ -92,6 +83,41 @@ fn no_scenario_depends_on_the_record_sizes() {
             report.render()
         );
     }
+}
+
+/// A chat's account has gone and the owner submits a turn: a kernel may refuse
+/// the submit, or admit it and fail the launch. No scenario may call either
+/// wrong.
+#[test]
+fn no_scenario_calls_an_early_account_refusal_wrong() {
+    let mut adapter = ModelAdapter::with_early_account_refusal();
+    let report = run_suite(&scenarios(), &mut adapter);
+    assert_eq!(
+        report.verdict(),
+        Verdict::Conformant,
+        "\n{}",
+        report.render()
+    );
+}
+
+/// Section 3.10's second check of `STO-call`: one history, under two call
+/// limits. Both scenarios find room for exactly what the formula sets aside,
+/// so that they pass shows that the limit changes none of it, as long as the
+/// histories are the same.
+#[test]
+fn the_same_history_runs_under_two_call_limits() {
+    let scenarios = scenarios();
+    let history = |id: &str| {
+        let scenario = scenarios.iter().find(|s| s.id == id);
+        let steps = &scenario.expect("the scenario is there").steps;
+        let (config, rest) = steps.split_first().expect("it has steps");
+        assert_eq!(config.action, "config", "{id}");
+        (config.input.clone(), rest.to_vec())
+    };
+    let (lower, steps) = history("sto-call-under-a-lower-limit");
+    let (higher, same) = history("sto-call-under-a-higher-limit");
+    assert_ne!(lower, higher);
+    assert_eq!(steps, same);
 }
 
 #[test]

@@ -31,6 +31,15 @@ Its PostgreSQL tables (application spec, section 3.5):
 - `gateway.needs_you_dismissed` (`migrations/0004_needs_you_dismissed.sql`),
   **owned**: which finished items the owner dismissed with "Not needed". Its
   `seq` is the gateway source's cursor in the list.
+- `gateway.account_key_tries` and `gateway.account_key_seen`
+  (`migrations/0005_account_keys.sql`), **owned**: every try to add an API
+  key from a device (its label, kind, time, device and answer; never the
+  key), and which of them each device has told the owner of.
+- `gateway.service_changes` (`migrations/0006_service_changes.sql`),
+  **owned**: each change the owner makes to what the services process owns,
+  under the ID of the device's request, and what services answered. One
+  without an answer is pending and is sent until it has one. An answered one
+  is kept for a week. Nothing makes one yet.
 
 And one small file, `holds.json` in `state_dir`: a stop's hold that the
 database could not take, until it can. If that file exists and cannot be
@@ -89,6 +98,14 @@ and the commands that resolve it. `after` is the newest kernel event the
 device has seen; the answer waits, briefly, until the index has read past it.
 `POST /api/needs-you/dismiss` `{id}` dismisses a finished item for every
 device ("Not needed"), once.
+`POST /api/accounts/add-key` hands the kernel an API key the owner adds from
+a signed-in device (the `add_key` module). It is the only route to that call,
+takes only a submit from this origin's own page with a one-use token
+(`GET /api/accounts/add-key`), sends the key once and keeps none of it.
+`GET /api/accounts/key-tries` is the record of tries, and
+`POST /api/accounts/key-tries/seen` notes that the owner has seen some on this
+device. The other devices' event streams get an `accounts` event, and those
+with push a notification.
 The owner's messages and stops: `POST /api/messages`, `GET /api/messages`,
 `POST /api/messages/ID/take-back`, `POST /api/messages/ID/send`,
 `POST /api/stop` and `POST /api/holds/ID/lift`; their changes arrive on the
@@ -122,7 +139,16 @@ gateway's closed list of codes (`{"gateway": {"code": …}}`).
    sent as `X-Internal-Token`. Without it the Work tab says the service
    cannot be reached. How to run it against the stub, and what the real
    service still lacks, is in `apps/client/README.md` ("The Work tab").
-6. `mitzo-gateway serve --config gateway.json`, supervised like the kernel
+6. **Services** (optional). `"services": {"socket": "/abs/channel.sock",
+   "credential_file": "FILE"}` names the socket the services process listens
+   on and the credential this gateway shows there, both of which
+   `services.json` names under `gateway` (`apps/services/README.md`). Over it
+   the gateway passes on the owner's holds and changes, and every session's
+   state without content (the `services` module). A stop waits up to
+   `confirm_ms` (2000 if it is left out) for services to confirm its hold,
+   then goes ahead and says "stop incomplete" until they do. It does not
+   wait for services that are not connected.
+7. `mitzo-gateway serve --config gateway.json`, supervised like the kernel
    daemon. Restarting it stops no turn; devices reconnect from their cursors.
 
 ## Reaching it from the phone

@@ -1,0 +1,67 @@
+format = 1
+id = "w5-not-applied-survives-a-restart"
+row = "W5-not-applied"
+title = "What is known of a failed write is read back from the log: the one not applied holds nothing up, the other does"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "relay.sent"
+input = { call = "w1" }
+expect = {}
+
+[[step]]
+action = "relay.answer"
+input = { call = "w1", refs = { "refs/heads/topic" = "ng" } }
+expect = {}
+
+[[step]]
+action = "observe.hold"
+expect = { shown = [] }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.hold"
+expect = { shown = [] }
+
+[[step]]
+action = "observe.needs_owner"
+expect = { needs = [] }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2", mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", session = "s2", operation = "reply" }
+expect = { reply = "held", sent = ["relay release w2 binding=same"] }
+
+[[step]]
+action = "relay.sent"
+input = { call = "w2" }
+expect = {}
+
+[[step]]
+action = "relay.answer"
+input = { call = "w2", status = 500 }
+expect = {}
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.hold"
+input = { session = "s2" }
+expect = { shown = ["w2"] }

@@ -167,8 +167,8 @@ impl ScriptLog {
 /// are rendered, the second as the Codex 0.171.0 captures' stub answered
 /// (`crates/codex-protocol/examples/capture.rs`); OpenAI's Chat Completions
 /// is refused until it is written from captured fixtures. A script the
-/// dialect cannot render (in Responses, an `apply_patch` call whose input is
-/// not patch text) is refused here, so a mistake in a script is never
+/// dialect cannot render (in Responses, a freeform call whose input is not
+/// text) is refused here, so a mistake in a script is never
 /// played as a confusing harness failure.
 pub fn script_responder(
     api: ModelApi,
@@ -437,21 +437,27 @@ fn message(
 /// assistant replies after it, where a run of adjacent assistant items (a
 /// message, reasoning, or tool calls made together) is one reply.
 ///
-/// A [`ScriptedCall`] named `apply_patch` is Codex's freeform patch tool: a
+/// A [`ScriptedCall`] of one of Codex's [`FREEFORM`] tools is a
 /// `custom_tool_call` whose input is the call's input text (a string, or
 /// its `input` member). Every other call (`exec_command`, a dynamic tool)
-/// is a `function_call` whose arguments are the input as a JSON string.
+/// is a `function_call` whose arguments are the input as a JSON string. A
+/// call named `NAMESPACE.TOOL` is of `TOOL` in that namespace; no tool name
+/// has a dot in it.
 mod responses {
     use super::*;
 
-    /// The patch text of an `apply_patch` call's input: a string, or an
-    /// object's string `input` member.
-    fn patch_text(input: &Value) -> Option<&str> {
+    /// Codex's tools that take text and not JSON: a patch, and a script that
+    /// calls other tools.
+    const FREEFORM: [&str; 2] = ["apply_patch", "exec"];
+
+    /// The text of a freeform call's input: a string, or an object's string
+    /// `input` member.
+    fn freeform_text(input: &Value) -> Option<&str> {
         input.as_str().or_else(|| input["input"].as_str())
     }
 
-    /// Every reply in `script` can be rendered: each `apply_patch` call's
-    /// input is patch text.
+    /// Every reply in `script` can be rendered: each freeform call's input is
+    /// text.
     pub(super) fn check(script: &ModelScript) -> Result<(), String> {
         fn reply(r: &Reply) -> Result<(), String> {
             match r {
@@ -460,11 +466,12 @@ mod responses {
                 | Reply::Usage { reply: inner, .. } => reply(inner),
                 Reply::Calls(cs) => {
                     for c in cs {
-                        if c.name == "apply_patch" && patch_text(&c.input).is_none() {
+                        if FREEFORM.contains(&c.name.as_str()) && freeform_text(&c.input).is_none()
+                        {
                             return Err(format!(
-                                "an apply_patch call's input must be patch text (a string, \
-                                 or an object with a string `input`), not {}",
-                                c.input
+                                "an {} call's input must be text (a string, or an object with \
+                                 a string `input`), not {}",
+                                c.name, c.input
                             ));
                         }
                     }
@@ -621,19 +628,27 @@ mod responses {
                         let n = ids.fetch_add(1, Ordering::SeqCst);
                         let call_id = format!("call_mitzo_stub_{n:04}");
                         calls.push((call_id.clone(), c.name.clone()));
-                        if c.name == "apply_patch" {
+                        if FREEFORM.contains(&c.name.as_str()) {
                             // `check` refused a script with any other input.
-                            let input = patch_text(&c.input).unwrap_or_else(|| {
-                                unreachable!("apply_patch input checked: {}", c.input)
+                            let input = freeform_text(&c.input).unwrap_or_else(|| {
+                                unreachable!("{} input checked: {}", c.name, c.input)
                             });
-                            json!({"type": "custom_tool_call", "id": format!("ctc_mitzo_stub_{n:04}"),
-                                "call_id": call_id, "name": c.name, "status": "completed",
-                                "input": input})
-                        } else {
-                            json!({"type": "function_call", "id": format!("fc_mitzo_stub_{n:04}"),
-                                "call_id": call_id, "name": c.name, "status": "completed",
-                                "arguments": c.input.to_string()})
+                            return json!({"type": "custom_tool_call",
+                                "id": format!("ctc_mitzo_stub_{n:04}"), "call_id": call_id,
+                                "name": c.name, "status": "completed", "input": input});
                         }
+                        let (namespace, name) = match c.name.split_once('.') {
+                            Some((namespace, name)) => (Some(namespace), name),
+                            None => (None, c.name.as_str()),
+                        };
+                        let mut item = json!({"type": "function_call",
+                            "id": format!("fc_mitzo_stub_{n:04}"), "call_id": call_id,
+                            "name": name, "status": "completed",
+                            "arguments": c.input.to_string()});
+                        if let Some(namespace) = namespace {
+                            item["namespace"] = namespace.into();
+                        }
+                        item
                     })
                     .collect();
                 output(items, stream, input_tokens, ids)
@@ -865,8 +880,13 @@ mod tests {
     }
 
     #[test]
-    fn a_patch_call_whose_input_is_not_patch_text_is_refused_up_front() {
+    fn a_freeform_call_whose_input_is_not_text_is_refused_up_front() {
         let bad = || Reply::call("apply_patch", json!({"patch": "*** Begin Patch"}));
+        let e = script_responder(
+            ModelApi::OpenAiResponses,
+            ModelScript::new(Reply::call("exec", json!({"cmd": "text(1)"}))),
+        );
+        assert!(e.err().unwrap().contains("an exec call"));
         for script in [
             ModelScript::new(bad()),
             ModelScript::new(Reply::text("x")).scene("[s]", vec![Reply::text("a"), bad()]),
@@ -1070,6 +1090,39 @@ mod tests {
     }
 
     #[test]
+    fn responses_calls_carry_a_script_as_text_and_a_namespace_of_their_own() {
+        let s = ModelScript::new(Reply::Calls(vec![
+            ScriptedCall {
+                name: "exec".into(),
+                input: json!("text(1)"),
+            },
+            ScriptedCall {
+                name: "mitzo.probe".into(),
+                input: json!({"note": "b"}),
+            },
+            ScriptedCall {
+                name: "exec_command".into(),
+                input: json!({"cmd": "c"}),
+            },
+        ]));
+        let (r, _) = script_responder(ModelApi::OpenAiResponses, s).unwrap();
+        let e = events(&r(&responses_req(codex_convo("x", 0, true))).body);
+        let done: Vec<&Value> = e
+            .iter()
+            .filter(|e| e["type"] == "response.output_item.done")
+            .map(|e| &e["item"])
+            .collect();
+        assert_eq!(done[0]["type"], "custom_tool_call");
+        assert_eq!(done[0]["input"], "text(1)");
+        assert_eq!(done[1]["type"], "function_call");
+        assert_eq!(done[1]["namespace"], "mitzo");
+        assert_eq!(done[1]["name"], "probe");
+        for plain in [done[0], done[2]] {
+            assert!(plain.get("namespace").is_none(), "{plain}");
+        }
+    }
+
+    #[test]
     fn a_responses_usage_reply_reports_its_input_whole_or_streamed() {
         let full = |reply| Reply::Usage {
             input_tokens: 195_000,
@@ -1091,7 +1144,7 @@ mod tests {
         let usage = &later.last().unwrap()["response"]["usage"];
         assert_eq!(usage["input_tokens"], 10);
 
-        // The check on patch text sees through it.
+        // The check on freeform text sees through it.
         let bad = ModelScript::new(full(Reply::call("apply_patch", json!({"cmd": "x"}))));
         assert!(script_responder(ModelApi::OpenAiResponses, bad).is_err());
     }

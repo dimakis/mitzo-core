@@ -31,7 +31,10 @@
 //!   owner's waiting messages for that session, then forwards the stop's
 //!   commands as the device made them and records each answer. The hold is
 //!   in the store, or, while the database is down, in the gateway's local
-//!   file ([`HoldFile`]); either way it is in force across a restart. It
+//!   file ([`HoldFile`]); either way it is in force across a restart. If the
+//!   gateway has services, the stop then waits a short time for them to
+//!   confirm the hold ([`HoldLink`]) and goes ahead without them if they do
+//!   not, and the hold says so until they have. It
 //!   lifts when the owner next writes, sends a kept message or lifts it.
 //!   A message whose command's answer was unknown when the stop came is
 //!   kept too, marked `unsettled`: the log settles it if the kernel had
@@ -67,6 +70,7 @@ use crate::outbox::{
     Attempt, AttemptKind, Behind, FINISHED_KEPT_DAYS, Hold, HoldFile, MESSAGE_ID_MAX, Message,
     MessageState, Outbox, Outcome, StopAnswer, StopCommand,
 };
+use crate::services::HoldLink;
 use crate::{Diagnostic, DiagnosticSink};
 
 /// How many events one catch-up read asks for.
@@ -324,6 +328,8 @@ pub struct Engine {
     loaded: bool,
     next_seq: i64,
     updates: broadcast::Sender<Update>,
+    /// How services learn of the holds, if the gateway has any.
+    services: Option<HoldLink>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -344,6 +350,7 @@ impl Engine {
         store: Outbox,
         port: Arc<dyn Port>,
         file: HoldFile,
+        services: Option<HoldLink>,
         diag: DiagnosticSink,
     ) -> (Self, Deliverer, mpsc::Receiver<Request>) {
         let (tx, rx) = mpsc::channel(64);
@@ -362,6 +369,7 @@ impl Engine {
             loaded: false,
             next_seq: 1,
             updates: updates.clone(),
+            services,
         };
         (engine, Deliverer { tx, updates }, rx)
     }
@@ -420,8 +428,44 @@ impl Engine {
                     }
                     Err(broadcast::error::RecvError::Closed) => return,
                 },
+                () = confirmation(&mut self.services) => self.on_confirmed().await,
                 _ = t.tick() => self.on_tick().await,
             }
+            self.pass_on_holds();
+        }
+    }
+
+    /// Tells services of the holds, if they have changed.
+    fn pass_on_holds(&self) {
+        if let Some(services) = &self.services {
+            let complete = self.loaded && self.holds.values().all(|h| h.recorded);
+            services.pass_on(self.holds.keys().copied(), complete);
+        }
+    }
+
+    /// Whether services have not confirmed the holds as they are now. Never
+    /// so without services.
+    fn unconfirmed(&self) -> bool {
+        self.services.as_ref().is_some_and(|s| !s.confirmed())
+    }
+
+    /// Services have confirmed the holds: a stop that went ahead without
+    /// them is no longer incomplete for that.
+    async fn on_confirmed(&mut self) {
+        if self.unconfirmed() {
+            return;
+        }
+        let late: Vec<u64> = self
+            .holds
+            .values()
+            .filter(|h| h.unconfirmed)
+            .map(|h| h.session)
+            .collect();
+        for session in late {
+            if let Some(h) = self.holds.get_mut(&session) {
+                h.unconfirmed = false;
+            }
+            self.record_hold(session).await;
         }
     }
 
@@ -430,7 +474,8 @@ impl Engine {
     /// the store. The file's holds are in force first, whatever the store
     /// says.
     pub(crate) async fn start(&mut self, file_holds: Vec<Hold>) {
-        for h in file_holds {
+        for mut h in file_holds {
+            h.unconfirmed &= self.services.is_some();
             self.stops.insert(h.stop.clone(), h.clone());
             self.holds.insert(h.session, h);
         }
@@ -443,6 +488,7 @@ impl Engine {
             );
         }
         self.try_load().await;
+        self.pass_on_holds();
     }
 
     async fn try_load(&mut self) {
@@ -457,7 +503,9 @@ impl Engine {
             }
         };
         self.recovered("outbox_load");
-        for h in holds {
+        for mut h in holds {
+            // Nobody is left to confirm it if services were taken away.
+            h.unconfirmed &= self.services.is_some();
             // A hold only in the file is newer than the store's.
             self.holds.entry(h.session).or_insert(h);
         }
@@ -1460,6 +1508,7 @@ impl Engine {
                     .zip(&commands)
                     .all(|(a, b)| a.params == *b)
         };
+        let mut placed = false;
         match self.holds.get(&session) {
             Some(h) if h.stop == id => {
                 if !same(h) {
@@ -1489,12 +1538,15 @@ impl Engine {
                         })
                         .collect(),
                     recorded: false,
+                    unconfirmed: self.services.is_some(),
                 };
                 // In force from here: nothing of the owner's is sent to a
                 // held session. One bounded store call records it (or the
-                // file does) before any command is forwarded.
+                // file does) before any command is forwarded. It is
+                // published once it is known whether services confirm it.
                 self.holds.insert(session, hold);
-                self.record_hold(session).await;
+                self.write_hold(session).await;
+                placed = true;
             }
         }
         let pending: Vec<usize> = self.holds[&session]
@@ -1504,6 +1556,24 @@ impl Engine {
             .filter(|(_, c)| matches!(c.answer, StopAnswer::None | StopAnswer::Gateway { .. }))
             .map(|(i, _)| i)
             .collect();
+        // Services confirm the hold before a command goes, or they do not
+        // within the time they have, and the stop goes ahead without them.
+        let mut confirmed = false;
+        if self.holds[&session].unconfirmed && (placed || !pending.is_empty()) {
+            self.pass_on_holds();
+            if let Some(services) = &mut self.services {
+                confirmed = services.confirms().await;
+            }
+            if confirmed && let Some(h) = self.holds.get_mut(&session) {
+                h.unconfirmed = false;
+            }
+        }
+        if confirmed && pending.is_empty() {
+            self.write_hold(session).await;
+        }
+        if placed || confirmed {
+            self.publish_hold(session);
+        }
         for i in pending {
             let params = self.holds[&session].commands[i].params.clone();
             let answer = match self.forward(params).await {
@@ -1547,8 +1617,19 @@ impl Engine {
         }
     }
 
-    /// Writes the session's hold to the store, or else to the file.
+    /// Writes the session's hold and publishes it.
     async fn record_hold(&mut self, session: u64) {
+        self.write_hold(session).await;
+        self.publish_hold(session);
+    }
+
+    fn publish_hold(&self, session: u64) {
+        let hold = self.holds.get(&session).cloned();
+        self.publish(Update::Hold { session, hold });
+    }
+
+    /// Writes the session's hold to the store, or else to the file.
+    async fn write_hold(&mut self, session: u64) {
         let Some(h) = self.holds.get(&session).cloned() else {
             return;
         };
@@ -1576,11 +1657,17 @@ impl Engine {
                 }
             }
         }
-        let h = self.holds.get(&session).cloned();
-        if let Some(h) = &h {
+        if let Some(h) = self.holds.get(&session) {
             self.stops.insert(h.stop.clone(), h.clone());
         }
-        self.publish(Update::Hold { session, hold: h });
+    }
+}
+
+/// Waits until services confirm more holds; for ever without services.
+async fn confirmation(services: &mut Option<HoldLink>) {
+    match services {
+        Some(services) => services.changed().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -1600,12 +1687,13 @@ pub fn spawn(
     store: Outbox,
     kernel: Kernel,
     file: HoldFile,
+    services: Option<HoldLink>,
     diag: DiagnosticSink,
     tick: Duration,
 ) -> Result<Deliverer, String> {
     let file_holds = file.read().map_err(|e| format!("the hold file: {e}"))?;
     let live = kernel.live();
-    let (engine, handle, rx) = Engine::new(store, Arc::new(kernel), file, diag);
+    let (engine, handle, rx) = Engine::new(store, Arc::new(kernel), file, services, diag);
     tokio::spawn(engine.run(file_holds, rx, live, tick));
     Ok(handle)
 }

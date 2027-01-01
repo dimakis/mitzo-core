@@ -1,0 +1,78 @@
+format = 1
+id = "lim-tool-result-passes"
+row = "LIM-tool-content"
+title = "The result that passes the tool limit is recorded and reaches the harness, and then the turn is cancelled; a later one cancels nothing again"
+
+[[step]]
+action = "config"
+input = { tool_limit = 250000, result_bound = 100000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+# It counts as it is stored: cut to the result bound.
+[[step]]
+action = "harness.result"
+input = { call = "c1", size = 1000000 }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c2"] }
+
+[[step]]
+action = "provider.result"
+input = { call = "c2", size = 100000 }
+expect = { sent = ["harness result c2"] }
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "running" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Read" }
+expect = { sent = ["harness allow c3 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c4", tool = "mitzo.search", via = "inband" }
+expect = { sent = ["mitzo invoke c4"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "provider.result"
+input = { call = "c4", size = 100000 }
+expect = { sent = ["harness result c4", "harness interrupt t1"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.completed c4"], ["turn.cancelling t1 cause=tool_limit"]] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c3", size = 100000 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.completed c3"]] }
+
+[[step]]
+action = "harness.turn_result"
+input = { error = true }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["turn.ended t1 reason=limit"]] }

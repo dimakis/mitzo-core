@@ -156,6 +156,18 @@ pub struct Config {
     pub result_bound: u64,
     /// Content per turn, in units (section 3.10).
     pub content_limit: u64,
+    /// The call limit: one tool call's canonical operation, in bytes (section
+    /// 3.8, `LIM-call-size`).
+    pub call_limit: u64,
+    /// The tool limit: a turn's calls and results, in bytes (section 3.10,
+    /// `LIM-tool-content`).
+    pub tool_limit: u64,
+    /// The bytes in one page of events, like the two below (section 3.12).
+    pub page_bytes: u64,
+    /// The bytes in one delivery to a subscriber.
+    pub delivery_bytes: u64,
+    /// The bytes in a subscriber's buffer.
+    pub buffer_bytes: u64,
     /// The profiles each session's relay serves (section 4.3): one
     /// credential record each in a launch's allowance.
     pub relay_profiles: u64,
@@ -198,14 +210,45 @@ pub struct Config {
     pub held_installation: u64,
     /// Commands in one push.
     pub push_commands: usize,
+    /// How long the upstream has to answer a push that the relay has begun
+    /// to send, in milliseconds (row W6; section 4.7.5, rule 9).
+    pub push_deadline: u64,
+    /// The same for an API write.
+    pub api_deadline: u64,
     /// How long after its launch a session's credential block expires, where
     /// the judge's issuer refuses to renew it (section 4.7.4). `None`: it is
     /// always renewed in time.
     pub credential_life: Option<u64>,
+    /// The kernel refuses a submit that would launch a session on an account
+    /// it knows has gone, and does not leave it to the launch. No scenario
+    /// sets this: both are right (README, readings).
+    pub early_account_refusal: bool,
 }
 
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
+
+/// The call limit section 3.8 starts with.
+pub const CALL_LIMIT: u64 = 256 * KIB;
+
+/// The bytes a control record may have, and so all of a call's record but the
+/// call (section 3.8). The contract gives no number, so no scenario is near
+/// this one (README, readings).
+pub const CONTROL_RECORD: u64 = 2 * KIB;
+
+/// The limits a start of the kernel can find changed, as the owner changed
+/// the configuration while it was down. One that is not named keeps its value.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Changed {
+    /// The call limit.
+    pub call_limit: Option<u64>,
+    /// The bytes in a page of events.
+    pub page_bytes: Option<u64>,
+    /// The bytes in a delivery.
+    pub delivery_bytes: Option<u64>,
+    /// The bytes in a subscriber's buffer.
+    pub buffer_bytes: Option<u64>,
+}
 
 impl Default for Config {
     fn default() -> Self {
@@ -250,6 +293,11 @@ impl Default for Config {
             containment_retries: 3,
             result_bound: 100,
             content_limit: 1_000,
+            call_limit: CALL_LIMIT,
+            tool_limit: 16 * MIB,
+            page_bytes: 8 * MIB,
+            delivery_bytes: 8 * MIB,
+            buffer_bytes: 8 * MIB,
             relay_profiles: 1,
             paid_starts: 2,
             count_every: 10,
@@ -267,7 +315,10 @@ impl Default for Config {
             held_session: 512 * MIB,
             held_installation: 2_048 * MIB,
             push_commands: 32,
+            push_deadline: 300_000,
+            api_deadline: 60_000,
             credential_life: None,
+            early_account_refusal: false,
         }
     }
 }
@@ -291,6 +342,11 @@ impl Config {
                 "containment_retries" => self.containment_retries = int(key, value)?,
                 "result_bound" => self.result_bound = int(key, value)?,
                 "content_limit" => self.content_limit = int(key, value)?,
+                "call_limit" => self.call_limit = int(key, value)?,
+                "tool_limit" => self.tool_limit = int(key, value)?,
+                "page_bytes" => self.page_bytes = int(key, value)?,
+                "delivery_bytes" => self.delivery_bytes = int(key, value)?,
+                "buffer_bytes" => self.buffer_bytes = int(key, value)?,
                 "relay_profiles" => self.relay_profiles = int(key, value)?,
                 "paid_starts" => self.paid_starts = int(key, value)?,
                 "count_every" => {
@@ -325,6 +381,12 @@ impl Config {
                 other => return Err(format!("unknown config key '{other}'")),
             }
         }
+        if !self.carries_the_largest_event() {
+            return Err(
+                "page_bytes, delivery_bytes and buffer_bytes must each hold the largest event"
+                    .to_owned(),
+            );
+        }
         match self
             .installation_events
             .iter()
@@ -333,6 +395,33 @@ impl Config {
             Some(name) => Err(format!("'{name}' is not one of the providers")),
             None => Ok(()),
         }
+    }
+
+    /// Take over what the owner changed while the kernel was down.
+    pub fn change(&mut self, changed: &Changed) {
+        for (limit, to) in [
+            (&mut self.call_limit, changed.call_limit),
+            (&mut self.page_bytes, changed.page_bytes),
+            (&mut self.delivery_bytes, changed.delivery_bytes),
+            (&mut self.buffer_bytes, changed.buffer_bytes),
+        ] {
+            if let Some(to) = to {
+                *limit = to;
+            }
+        }
+    }
+
+    /// Whether each of the three byte bounds holds the largest event there
+    /// can be: a proposal with a call at the call limit, or a result at the
+    /// result bound (section 3.12).
+    pub fn carries_the_largest_event(&self) -> bool {
+        let largest = self
+            .call_limit
+            .max(self.result_bound)
+            .saturating_add(CONTROL_RECORD);
+        [self.page_bytes, self.delivery_bytes, self.buffer_bytes]
+            .iter()
+            .all(|bound| *bound >= largest)
     }
 }
 

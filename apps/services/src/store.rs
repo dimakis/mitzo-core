@@ -32,6 +32,7 @@ use mitzo_client_events::{Cursor, Name};
 use tokio_postgres::NoTls;
 use tokio_postgres::config::Host;
 
+use crate::inbox::MemoryInbox;
 use crate::operations::MemoryTables;
 use crate::{Diagnostic, DiagnosticSink};
 
@@ -44,6 +45,15 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0002_tool_operations",
         include_str!("../migrations/0002_tool_operations.sql"),
+    ),
+    ("0003_inbox", include_str!("../migrations/0003_inbox.sql")),
+    (
+        "0004_gateway_channel",
+        include_str!("../migrations/0004_gateway_channel.sql"),
+    ),
+    (
+        "0005_tool_calls_outside",
+        include_str!("../migrations/0005_tool_calls_outside.sql"),
     ),
 ];
 
@@ -312,11 +322,18 @@ pub struct MemoryStore {
     pub rows: Mutex<BTreeMap<String, String>>,
     /// What the tool provider keeps.
     tools: Mutex<MemoryTables>,
+    /// The session inbox.
+    inbox: Arc<tokio::sync::Mutex<MemoryInbox>>,
 }
 
 impl MemoryStore {
     /// The tool provider's tables. Holding them is one transaction.
     pub(crate) fn tools(&self) -> MutexGuard<'_, MemoryTables> {
         self.tools.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The inbox's tables. Holding them is one transaction.
+    pub(crate) async fn inbox(&self) -> tokio::sync::OwnedMutexGuard<MemoryInbox> {
+        Arc::clone(&self.inbox).lock_owned().await
     }
 }

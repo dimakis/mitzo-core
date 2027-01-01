@@ -1,0 +1,60 @@
+format = 1
+id = "in-use-replaced-before-the-issue"
+row = "ENROL-in-use"
+title = "The key is replaced after the submit was admitted and before the launch is issued its credential: the launch gets the new one, and its record says so"
+
+[[step]]
+action = "account.add_key"
+input = { makes = "k1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "start"
+input = { account = "main" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k2", at_issue = true }
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["session.opening s1 instance=2", "turn.waiting t2 origin=owner"],
+  ["relay.credential_issued s1 label=main kind=anthropic-api-key profile=model credential=k2"],
+] }
+
+[[step]]
+action = "observe.relay"
+expect = { value = "k2" }
+
+[[step]]
+action = "launch.ready"
+expect = { sent = ["harness prompt t2"] }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=anthropic-api-key state=usable credential=k2 at=0 by=client",
+], refreshed = true }

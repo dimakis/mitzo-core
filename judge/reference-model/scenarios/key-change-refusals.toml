@@ -1,0 +1,66 @@
+format = 1
+id = "key-change-refusals"
+row = "ENROL-change"
+title = "A change from another role, one that does not fit, one for an account that is not there and one for a subscription are each refused, and nothing changes"
+
+[[step]]
+action = "account.enrol"
+input = { makes = "k1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "account.enrol"
+input = { label = "plan", kind = "anthropic-oauth", makes = "p1", expires = 60000 }
+expect = { reply = "added" }
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k2", caller = "provider:mitzo" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "account.remove_key"
+input = { credential = "k1", caller = "service:mitzo" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k3", malformed = true }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "account.remove_key"
+input = { credential = "k1", malformed = true }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k4", looks_like = "openai-api-key" }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "account.replace_key"
+input = { label = "other", credential = "k1", makes = "k5" }
+expect = { reply = "account_missing" }
+
+[[step]]
+action = "account.remove_key"
+input = { label = "other", credential = "k1" }
+expect = { reply = "account_missing" }
+
+[[step]]
+action = "account.replace_key"
+input = { label = "plan", credential = "p1", makes = "k6" }
+expect = { reply = "kind_not_changeable" }
+
+[[step]]
+action = "account.remove_key"
+input = { label = "plan", credential = "p1" }
+expect = { reply = "kind_not_changeable" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=anthropic-api-key state=usable credential=k1 at=0 by=mac",
+  "plan kind=anthropic-oauth state=usable credential=p1 at=0 by=mac",
+], refreshed = true }

@@ -204,6 +204,7 @@ impl Rig {
                 crate::outbox::Outbox::Memory(Arc::default()),
                 kernel.clone(),
                 crate::outbox::HoldFile::new(None),
+                None,
                 diag.clone(),
                 Duration::from_millis(50),
             )
@@ -1079,6 +1080,7 @@ async fn push_registration_from_another_origin_is_refused() {
 // ----- The service state feed (decision D1, route (b)) -----
 
 mod feed;
+mod services;
 mod work;
 
 // ----- The current-state reads and one session's events -----
@@ -1099,6 +1101,7 @@ mod needs_you;
 // ----- The real kernel (docs/app.md section 9, slice 12) -----
 
 mod accounts;
+mod add_key;
 mod backends;
 mod real_kernel;
 

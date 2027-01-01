@@ -2,7 +2,7 @@
 // gateway client, with only the gateway's HTTP answers (`fetch`) and its event
 // stream (`EventSource`) played by the test, as the gateway would send them.
 
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
@@ -211,7 +211,7 @@ describe('the chat list', () => {
       wireView('5', { name: 'Older chat', name_source: 'first_input', last_input_at: 1_000 }),
     ];
     listCursor = 'c1.50.0';
-    await open('/');
+    await open('/chats');
     const needs = await screen.findByRole('region', { name: 'Needs you' });
     expect(within(needs).getByRole('link', { name: 'Open List the files' })).toHaveTextContent(
       'Waiting for you',
@@ -246,7 +246,7 @@ describe('the chat list', () => {
   it('a new chat is named by the gateway once its first input arrives', async () => {
     views = [];
     listCursor = 'c1.50.0';
-    await open('/');
+    await open('/chats');
     expect(await screen.findByText('No open chats.')).toBeInTheDocument();
     views = [
       wireView('8', { name: 'Plan the release', name_source: 'first_input', last_input_at: 9 }),
@@ -359,6 +359,31 @@ describe('a chat', () => {
     );
     expect(screen.getByText('Steer: Sent. The agent takes it at its next step.')).toBeInTheDocument();
     expect(screen.queryByLabelText('Your message, not sent yet')).toBeNull();
+  });
+
+  it('its buttons leave the focus in the field, so the tab bar does not move them mid-tap', async () => {
+    const s = script();
+    await open('/chats/1', [
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', prompt(TURN_1, 'go')),
+    ]);
+    const field = await screen.findByRole('textbox', { name: 'Message Mitzo' });
+    const user = userEvent.setup();
+    const press = async (name: string) => {
+      await user.type(field, 'Also this');
+      const target = screen.getByRole('button', { name });
+      await user.pointer({ keys: '[MouseLeft>]', target });
+      expect(field).toHaveFocus();
+      await user.pointer({ keys: '[/MouseLeft]', target });
+    };
+    await press('Steer current turn');
+    await vi.waitFor(() => expect(posts()).toHaveLength(1));
+    await press('Stop generation');
+    await vi.waitFor(() => expect(outbox.of('stop')).toHaveLength(1));
+    await stream(s.ev('turn.ended', { turn: TURN_1, reason: 'cancelled' }));
+    await press('Send message');
+    await vi.waitFor(() => expect(posts()).toHaveLength(2));
   });
 
   it('a discarded steer goes again as a new message only when the owner asks, and once', async () => {
@@ -534,7 +559,7 @@ describe('a chat', () => {
     const s = script();
     await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })]);
     const status = await screen.findByRole('region', { name: 'Conversation status' });
-    expect(status).toHaveTextContent('Idle');
+    expect(status).toHaveTextContent('Ready');
     const chatStream = FakeSource.opened.find((o) => o.url.includes('&session=1'))!;
     await act(async () => {
       chatStream.closeFromServer();
@@ -550,24 +575,36 @@ describe('a chat', () => {
   });
 });
 
+/** The chat's settings, while they are open. */
+const settings = () => screen.queryByRole('region', { name: 'Chat settings' });
+const openSettings = async () => {
+  await userEvent.click(await screen.findByRole('button', { name: 'Chat settings' }));
+  expect(settings()).not.toBeNull();
+};
+
 describe("the chat's mode, in its header", () => {
   const openIdle = async () => {
     const s = script();
     await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.open', { instance: 1 })]);
     return s;
   };
-  const modeControl = () => screen.getByRole('combobox', { name: 'Mode' }) as HTMLSelectElement;
+  const modes = () =>
+    within(screen.getByRole('group', { name: 'Mode' })).getAllByRole('button') as HTMLButtonElement[];
+  /** The mode the settings show as the chat's. */
+  const modeShown = () =>
+    modes()
+      .filter((b) => b.getAttribute('aria-pressed') === 'true')
+      .map((b) => b.textContent);
+  const choose = (name: string) =>
+    userEvent.click(within(screen.getByRole('group', { name: 'Mode' })).getByRole('button', { name }));
 
   it('offers Ask, Agent and Auto, sends one mode change, and follows the kernel, not the tap', async () => {
     const s = await openIdle();
-    const select = await screen.findByRole('combobox', { name: 'Mode' });
-    expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual([
-      'Ask',
-      'Agent',
-      'Auto',
-    ]);
-    expect(modeControl().value).toBe('agent');
-    await userEvent.selectOptions(modeControl(), 'auto');
+    expect(screen.getByText('Idle · Agent')).toBeInTheDocument();
+    await openSettings();
+    expect(modes().map((b) => b.textContent)).toEqual(['Ask', 'Agent', 'Auto']);
+    expect(modeShown()).toEqual(['Agent']);
+    await choose('Auto');
     await vi.waitFor(() => expect(commands).toHaveLength(1));
     expect(commands[0].command).toEqual({
       method: 'session.set_mode',
@@ -575,23 +612,26 @@ describe("the chat's mode, in its header", () => {
       expect_policy: 1,
       mode: 'auto',
     });
-    // Admitted is not changed: the header still shows the kernel's mode.
-    expect(modeControl().value).toBe('agent');
+    // Admitted is not changed: the header and the settings still show the kernel's mode.
+    expect(modeShown()).toEqual(['Agent']);
+    expect(screen.getByText('Idle · Agent')).toBeInTheDocument();
     await stream(s.ev('session.mode_changed', { mode: 'auto', policy_revision: 2 }));
-    expect(modeControl().value).toBe('auto');
+    expect(modeShown()).toEqual(['Auto']);
+    expect(screen.getByText('Idle · Auto')).toBeInTheDocument();
     // Choosing the mode already in force sends nothing.
-    await userEvent.selectOptions(modeControl(), 'auto');
+    await choose('Auto');
     expect(commands).toHaveLength(1);
   });
 
   it("shows a refusal in words, with no retry, and leaves the kernel's mode", async () => {
     answer = () => json(409, { refused: { code: 'stale' } });
     await openIdle();
-    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Mode' }), 'ask');
+    await openSettings();
+    await choose('Ask');
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('The session changed since this screen was drawn.');
     expect(within(alert).queryByRole('button', { name: 'Send again' })).toBeNull();
-    expect(modeControl().value).toBe('agent');
+    expect(modeShown()).toEqual(['Agent']);
     await userEvent.click(within(alert).getByRole('button', { name: 'OK' }));
     expect(screen.queryByRole('alert')).toBeNull();
   });
@@ -599,7 +639,8 @@ describe("the chat's mode, in its header", () => {
   it('an uncertain mode change is sent again unchanged, under the same command ID', async () => {
     answer = () => json(502, { gateway: { code: 'outcome_unknown' } });
     await openIdle();
-    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Mode' }), 'ask');
+    await openSettings();
+    await choose('Ask');
     const alert = await screen.findByRole('alert');
     answer = admitted;
     await userEvent.click(within(alert).getByRole('button', { name: 'Send again' }));
@@ -614,12 +655,19 @@ describe("the chat's mode, in its header", () => {
     const card = screen.getByRole('region', { name: 'Approval required' });
     expect(within(card).getByRole('button', { name: 'Switch this chat to Auto' })).toBeInTheDocument();
 
-    // The header's change: one alert, under the header, none on the card.
-    await userEvent.selectOptions(modeControl(), 'ask');
+    // The header's change: one alert, in its settings, none on the card.
+    await openSettings();
+    await choose('Ask');
     await vi.waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(1));
     expect(within(card).queryByRole('alert')).toBeNull();
-    const header = screen.getByRole('alert');
-    expect(header.closest('.chat-mobile-topbar')).not.toBeNull();
+    let header = screen.getByRole('alert');
+    expect(settings()).toContainElement(header);
+    // Settings closed, it stays: still one alert, now under the header.
+    await userEvent.click(screen.getByRole('button', { name: 'Close chat settings' }));
+    expect(settings()).toBeNull();
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    header = screen.getByRole('alert');
+    expect(screen.getByRole('banner')).toContainElement(header);
     await userEvent.click(within(header).getByRole('button', { name: 'OK' }));
     expect(screen.queryByRole('alert')).toBeNull();
 
@@ -635,8 +683,20 @@ describe("the chat's mode, in its header", () => {
   it('a closed chat shows its mode and offers no change', async () => {
     const s = script();
     await open('/chats/1', [s.ev('session.opening', opening('ask')), s.ev('session.closed', {})]);
-    expect(await screen.findByText('Ask')).toBeInTheDocument();
-    expect(screen.queryByRole('combobox', { name: 'Mode' })).toBeNull();
+    expect(await screen.findByText('Closed · Ask')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Chat settings' })).toBeNull();
+  });
+
+  it('settings close on Escape, giving focus back, and on a tap outside them', async () => {
+    await openIdle();
+    await openSettings();
+    await userEvent.keyboard('{Escape}');
+    expect(settings()).toBeNull();
+    expect(screen.getByRole('button', { name: 'Chat settings' })).toHaveFocus();
+    await openSettings();
+    await userEvent.click(screen.getByRole('log', { name: 'Conversation' }));
+    expect(settings()).toBeNull();
+    expect(commands).toHaveLength(0);
   });
 });
 
@@ -651,10 +711,14 @@ describe('closing a chat from its screen', () => {
     return s;
   };
   const confirm = () => screen.queryByRole('region', { name: 'Close the chat' });
+  const askToClose = async () => {
+    await openSettings();
+    await userEvent.click(screen.getByRole('button', { name: 'Close chat' }));
+  };
 
   it('asks first, then sends one close at the revision, and shows Closed from the kernel', async () => {
     const s = await openRunning();
-    await userEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await askToClose();
     // One tap only asks: nothing is sent.
     expect(commands).toHaveLength(0);
     expect(confirm()).toHaveTextContent('A running turn is cancelled');
@@ -671,15 +735,15 @@ describe('closing a chat from its screen', () => {
       s.ev('session.quiesced', {}),
       s.ev('session.closed', {}),
     );
-    const heading = screen.getByText('Closed', { selector: '.workspace-controls-context > span' });
+    const heading = screen.getByText('Closed · Agent', { selector: '.workspace-controls-context > span' });
     expect(heading).toBeInTheDocument();
     expect(screen.getByLabelText('Message Mitzo')).toBeDisabled();
-    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Chat settings' })).toBeNull();
   });
 
   it('"Keep it" sends nothing', async () => {
     await openRunning();
-    await userEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await askToClose();
     await userEvent.click(within(confirm() as HTMLElement).getByRole('button', { name: 'Keep it' }));
     expect(confirm()).toBeNull();
     expect(commands).toHaveLength(0);
@@ -688,7 +752,7 @@ describe('closing a chat from its screen', () => {
   it('shows a refusal in words', async () => {
     answer = () => json(409, { refused: { code: 'stale' } });
     await openRunning();
-    await userEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await askToClose();
     await userEvent.click(
       within(confirm() as HTMLElement).getByRole('button', { name: 'Close the chat' }),
     );
@@ -700,7 +764,7 @@ describe('closing a chat from its screen', () => {
   it('an uncertain close is sent again unchanged, under the same command ID', async () => {
     answer = () => json(502, { gateway: { code: 'outcome_unknown' } });
     await openRunning();
-    await userEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await askToClose();
     await userEvent.click(
       within(confirm() as HTMLElement).getByRole('button', { name: 'Close the chat' }),
     );
@@ -714,7 +778,7 @@ describe('closing a chat from its screen', () => {
   it('a close the kernel had nothing to do for says so', async () => {
     answer = () => json(200, { result: { answer: 'no_effect' } });
     await openRunning();
-    await userEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await askToClose();
     await userEvent.click(
       within(confirm() as HTMLElement).getByRole('button', { name: 'Close the chat' }),
     );
@@ -728,7 +792,7 @@ describe('closing a chat from its screen', () => {
   it('an open question to close does not follow the owner to another chat', async () => {
     views = [wireView('1'), wireView('2', { name: 'Other chat', name_source: 'first_input' })];
     await openRunning();
-    await userEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    await askToClose();
     expect(confirm()).not.toBeNull();
     // Straight to another chat, as a notification's tap does: the same page stays.
     await act(async () => {
@@ -745,7 +809,7 @@ describe('closing a chat from its screen', () => {
     const s = script();
     await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.closed', {})]);
     expect(await screen.findByLabelText('Message Mitzo')).toBeDisabled();
-    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Chat settings' })).toBeNull();
   });
 });
 
@@ -906,26 +970,26 @@ describe('a long chat', () => {
     expect(questions()).toEqual(range(13 - PAGE_TURNS, 12));
     expect(screen.queryByText(`Answer ${12 - PAGE_TURNS}`)).toBeNull();
     // Its state is the session's, from the read and the events after it.
-    expect(screen.getByRole('region', { name: 'Conversation status' })).toHaveTextContent('Idle');
+    expect(screen.getByRole('region', { name: 'Conversation status' })).toHaveTextContent('Ready');
 
     // Earlier: the page before, whole turns, read on a stream of its own up to the page shown.
-    await userEvent.click(screen.getByRole('button', { name: 'Earlier messages' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }));
     const middle = starts[12 - 2 * PAGE_TURNS];
     const page = await streamAt(chatUrl(middle.after));
-    expect(screen.getByText('Reading earlier messages…')).toBeInTheDocument();
+    expect(screen.getByText('Loading earlier messages…')).toBeInTheDocument();
     // The gateway sends everything after the cursor; the page stops at the first event shown.
     await send(page, eventsAfter(events, middle.after));
     expect(page.readyState).toBe(2);
     expect(questions()).toEqual(range(13 - 2 * PAGE_TURNS, 12));
 
     // Earlier again: the rest, from the start of the log.
-    await userEvent.click(screen.getByRole('button', { name: 'Earlier messages' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }));
     const first = await streamAt(chatUrl('start'));
     await send(first, events);
     expect(first.readyState).toBe(2);
     // No gap and no duplicate.
     expect(questions()).toEqual(range(1, 12));
-    expect(screen.queryByRole('button', { name: 'Earlier messages' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Show earlier messages' })).toBeNull();
     const paged = screen.getByRole('log', { name: 'Conversation' }).innerHTML;
 
     // The same chat folded from the start renders the same.
@@ -937,6 +1001,54 @@ describe('a long chat', () => {
     await open('/chats/1', events);
     expect(questions()).toEqual(range(1, 12));
     expect(screen.getByRole('log', { name: 'Conversation' }).innerHTML).toBe(paged);
+  });
+
+  it('scrolling up near the top reads one page; opening, folding and arriving read none', async () => {
+    const { events, starts } = longChat(12);
+    turnStarts = { '1': starts };
+    views = [wireView('1', { name: 'Question 1', name_source: 'first_input' })];
+    // The log's height, as a browser would lay it out: each row 100 px.
+    let row = 100;
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.className === 'chat-messages' ? this.children.length * row : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(300);
+    window.history.pushState({}, '', '/chats/1');
+    render(<App />);
+    const last = starts[12 - PAGE_TURNS];
+    await send(await streamAt(chatUrl(last.after)), eventsAfter(events, last.after));
+    const log = screen.getByRole('log', { name: 'Conversation' });
+    const scrollTo = async (top: number) => {
+      log.scrollTop = top;
+      fireEvent.scroll(log);
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+    };
+    const pages = () => FakeSource.opened.filter((o) => o.url.includes('session=1')).length;
+    // Opened at its end: only its own stream.
+    expect(pages()).toBe(1);
+    // A reply that folds makes the log shorter: still at the end, nobody scrolled.
+    row = 60;
+    await scrollTo(log.scrollHeight - 300);
+    expect(pages()).toBe(1);
+
+    row = 100;
+    await scrollTo(200);
+    expect(pages()).toBe(2);
+    const middle = starts[12 - 2 * PAGE_TURNS];
+    await send(await streamAt(chatUrl(middle.after)), eventsAfter(events, middle.after));
+    expect(questions()).toEqual(range(13 - 2 * PAGE_TURNS, 12));
+    // The page arrived above and the place was kept: that scroll is not the reader's.
+    fireEvent.scroll(log);
+    expect(pages()).toBe(2);
+    // Down is not towards it.
+    await scrollTo(log.scrollTop + 10);
+    expect(pages()).toBe(2);
+    await scrollTo(100);
+    expect(pages()).toBe(3);
   });
 
   it('a page that can no longer be read says so, and one that failed can be tried again', async () => {
@@ -951,7 +1063,7 @@ describe('a long chat', () => {
     const pageUrl = chatUrl(starts[12 - 2 * PAGE_TURNS].after);
 
     // The stream closed before the page was read: shown with its reason, and tried again.
-    await userEvent.click(screen.getByRole('button', { name: 'Earlier messages' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }));
     const lost = await streamAt(pageUrl);
     await act(async () => {
       lost.closeFromServer();
@@ -962,7 +1074,7 @@ describe('a long chat', () => {
       '[mitzo] earlier page read failed',
       expect.objectContaining({ stage: 'transcript_page', session: '1' }),
     );
-    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Retry earlier messages' }));
 
     // The kernel no longer keeps that page: said so, and the page shown stays.
     const rotated = await streamAt(pageUrl);
@@ -994,11 +1106,11 @@ describe('a long chat', () => {
     const kept = eventsAfter(events, starts[9].after);
     await send(whole, kept);
     expect(questions()).toEqual(range(10, 12));
-    expect(screen.queryByRole('button', { name: 'Earlier messages' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Show earlier messages' })).toBeNull();
     expect(screen.queryByText('Earlier messages are no longer kept.')).toBeNull();
     // Its view is the session's read, not one made up for a missing opening.
     await vi.waitFor(() => expect(useChat.getState().transcripts['1'].chats.sessions['1'].view.mode).toBe('auto'));
-    expect(screen.getByRole('region', { name: 'Conversation status' })).toHaveTextContent('Idle');
+    expect(screen.getByRole('region', { name: 'Conversation status' })).toHaveTextContent('Ready');
     expect(console.warn).toHaveBeenCalledWith(
       '[mitzo] transcript page rotated out; read from the start',
       expect.objectContaining({ stage: 'transcript_page', code: 'history_rotated', session: '1' }),
@@ -1018,13 +1130,13 @@ describe('a long chat', () => {
     await send(await streamAt(chatUrl(last.after)), eventsAfter(events, last.after));
     expect(questions()).toEqual(range(9 - PAGE_TURNS, 8));
     // Earlier reads from the start, where the log now begins at turn 2.
-    await userEvent.click(screen.getByRole('button', { name: 'Earlier messages' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }));
     const first = await streamAt(chatUrl('start'));
     await send(first, eventsAfter(events, starts[1].after));
     expect(questions()).toEqual(range(2, 8));
     // The view is the session's read again, not one guessed for the missing opening.
     await vi.waitFor(() => expect(useChat.getState().transcripts['1'].chats.sessions['1'].view.mode).toBe('auto'));
-    expect(screen.getByRole('region', { name: 'Conversation status' })).toHaveTextContent('Idle');
+    expect(screen.getByRole('region', { name: 'Conversation status' })).toHaveTextContent('Ready');
   });
 
   it('a chat whose turn starts cannot be read is read from the start, as before', async () => {
@@ -1040,7 +1152,7 @@ describe('a long chat', () => {
     );
     await open('/chats/1', events);
     expect(questions()).toEqual(range(1, 8));
-    expect(screen.queryByRole('button', { name: 'Earlier messages' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Show earlier messages' })).toBeNull();
     expect(console.warn).toHaveBeenCalledWith(
       '[mitzo] transcript read from the start',
       expect.objectContaining({ stage: 'transcript_turns', code: 'store_unavailable' }),

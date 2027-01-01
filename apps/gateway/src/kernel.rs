@@ -5,6 +5,8 @@
 //!   returns the kernel's answer. It never retries: a command whose answer
 //!   was lost is resent by the device, with the same command ID.
 //! - [`Kernel::read`] reads the log from a device's cursor.
+//! - [`Kernel::add_key`] hands the kernel an API key the owner is adding. It
+//!   is not a command, and it is sent once.
 //! - [`Kernel::state`] makes one current-state read for a device.
 //! - The subscription's events go to every signed-in device's stream through
 //!   [`Kernel::live`]. When it is made again (after a reconnect, or the
@@ -27,6 +29,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use mitzo_client_events::{After, Cursor, LoggedEvent};
+use mitzo_client_transport::account::{AddKeyParams, AddKeyRefusal, AddKeyResult};
 use mitzo_client_transport::wire::{
     CallerName, CommandParams, CommandRefusal, CommandResult, ReadParams, ReadRefusal,
     ReadRefusalCode, ReadResult, SubscribeParams,
@@ -41,6 +44,13 @@ use crate::{Diagnostic, DiagnosticSink};
 /// Makes a new connection to the kernel's socket.
 pub type Connector = Arc<dyn Fn() -> io::Result<UnixStream> + Send + Sync>;
 
+/// How long each call to the kernel may take.
+const DEADLINE: Duration = Duration::from_secs(30);
+
+/// The longest that handing the kernel one thing takes: a new connection's
+/// authentication, and then the call, each with its own [`DEADLINE`].
+pub const LONGEST_CALL: Duration = Duration::from_secs(2 * DEADLINE.as_secs());
+
 /// How the gateway paces its kernel connection.
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
@@ -54,7 +64,7 @@ impl Default for Timing {
     fn default() -> Self {
         Self {
             retry: Duration::from_secs(1),
-            deadline: Duration::from_secs(30),
+            deadline: DEADLINE,
         }
     }
 }
@@ -176,6 +186,17 @@ pub enum CommandError {
     Refused(CommandRefusal),
     /// The gateway could not forward it, or lost the answer.
     Gateway(GatewayCode),
+}
+
+/// Why the kernel did not say that a key is saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddKeyError {
+    /// The kernel's refusal.
+    Refused(AddKeyRefusal),
+    /// The kernel was not handed it: nothing was saved.
+    NotSent(GatewayCode),
+    /// It was sent and its answer was lost: it may have been saved.
+    Unknown,
 }
 
 /// Why a read was not answered.
@@ -482,6 +503,36 @@ impl Kernel {
                 }
                 CommandError::Gateway(GatewayCode::OutcomeUnknown)
             }
+        })
+    }
+
+    /// Hands the kernel an API key, once: nothing here sends it again.
+    /// Blocking. The diagnostic of a lost answer is in words of its own, so
+    /// that it can quote nothing.
+    pub fn add_key(&self, params: &AddKeyParams) -> Result<AddKeyResult, AddKeyError> {
+        let conn = self.conn().map_err(AddKeyError::NotSent)?;
+        let (answer, overran) = self.guarded(&conn.socket, || conn.client.add_key(params));
+        answer.map_err(|e| {
+            let how = match e {
+                ClientError::AddKey(r) => return AddKeyError::Refused(r),
+                ClientError::Caller(_) => {
+                    self.lost(&conn, GatewayCode::KernelCredentialRefused);
+                    return AddKeyError::NotSent(GatewayCode::KernelCredentialRefused);
+                }
+                ClientError::Io(_) => "the connection could not be written",
+                ClientError::Disconnected => "the connection closed before the answer",
+                ClientError::Protocol(_)
+                | ClientError::Command(_)
+                | ClientError::Read(_)
+                | ClientError::ChangeKey(_) => "the answer did not fit the wire",
+            };
+            self.report("kernel_add_key", "outcome_unknown", how.into());
+            if overran {
+                self.lost(&conn, GatewayCode::KernelUnreachable);
+            } else {
+                self.drop_conn(&conn);
+            }
+            AddKeyError::Unknown
         })
     }
 

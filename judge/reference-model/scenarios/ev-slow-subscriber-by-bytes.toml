@@ -1,0 +1,77 @@
+format = 1
+id = "ev-slow-subscriber-by-bytes"
+row = "EV-slow-subscriber"
+title = "A subscriber's buffer is bounded in bytes too: it holds the largest call, and a client that leaves more waiting is dropped and loses nothing"
+
+[[step]]
+action = "config"
+input = { buffer_bytes = 700000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "event.subscribe"
+input = { subscription = "slow", after = "head" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "subscriber.reading"
+input = { subscription = "slow", reading = false }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit", size = 262144 }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "subscriber.reading"
+input = { subscription = "slow" }
+expect = {}
+
+[[step]]
+action = "observe.subscription"
+input = { subscription = "slow" }
+expect = { state = "live" }
+
+[[step]]
+action = "observe.delivered"
+input = { subscription = "slow", show = ["arguments"] }
+expect = { events = ["op.proposed c1 tool=Edit arguments=whole", "op.dispatching c1"] }
+
+[[step]]
+action = "subscriber.reading"
+input = { subscription = "slow", reading = false }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Edit", size = 262144 }
+expect = { sent = ["harness allow c2 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Edit", size = 262144 }
+expect = { sent = ["harness allow c3 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c4", tool = "Edit", size = 262144 }
+expect = { sent = ["harness allow c4 hook"] }
+
+[[step]]
+action = "subscriber.reading"
+input = { subscription = "slow" }
+expect = {}
+
+[[step]]
+action = "observe.subscription"
+input = { subscription = "slow" }
+expect = { state = "ended", reason = "lagged" }
+
+[[step]]
+action = "observe.delivered"
+input = { subscription = "slow", read_on = true, show = ["arguments"] }
+expect = { events = ["op.proposed c2 tool=Edit arguments=whole", "op.dispatching c2", "op.proposed c3 tool=Edit arguments=whole", "op.dispatching c3", "op.proposed c4 tool=Edit arguments=whole", "op.dispatching c4"] }

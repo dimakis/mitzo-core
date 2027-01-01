@@ -1,7 +1,7 @@
 //! The Mitzo application's gateway (step I3 of the first v1 integration
 //! slice; application spec sections 3.1 to 3.3, 3.5 and 3.8).
 //!
-//! It does four things, and nothing else:
+//! It does these things, and nothing else:
 //!
 //! - **Sign-in.** One owner; each device gets a login that expires. A request
 //!   without a live login is refused ([`logins`], one PostgreSQL table).
@@ -21,6 +21,13 @@
 //!   a local file. These are the two delays the application's rule 5 allows;
 //!   choosing turn or steer is the only command the gateway makes, and only
 //!   from a message a signed-in device sent.
+//! - **Services are told what only the gateway knows.** Over one local
+//!   channel ([`services`]): the owner's holds, his changes to what services
+//!   own, and every session's state without content. A stop waits a short
+//!   time for services to confirm its hold, and never depends on them.
+//! - **An API key passes through, once.** The owner adds one from a signed-in
+//!   device; the gateway hands it to the kernel, keeps none of it, and
+//!   records the try ([`add_key`], [`key_tries`]).
 //! - **Working copies are made before an open.** For a chat on one of the
 //!   repositories the owner configured, a new clone the session will own
 //!   ([`working_copies`]). The device names it in the open it makes; the
@@ -34,6 +41,7 @@
 //! own requests and its own event stream. The gateway composes no command
 //! but the turn or steer that carries an owner's message.
 
+pub mod add_key;
 pub mod apns;
 pub mod chats;
 pub mod client_files;
@@ -41,6 +49,7 @@ pub mod config;
 pub mod deliver;
 pub mod http;
 pub mod kernel;
+pub mod key_tries;
 pub mod logins;
 pub mod needs_you;
 pub mod outbox;
@@ -48,6 +57,7 @@ pub mod passphrase;
 pub mod pg;
 pub mod push;
 pub mod service_feed;
+pub mod services;
 pub mod work_items;
 pub mod working_copies;
 

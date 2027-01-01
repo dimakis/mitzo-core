@@ -9,10 +9,14 @@ it, and the planted bugs they must catch.
 |---|---|
 | `src/model.rs` | The model: a pure state machine with no I/O, no threads and no clock of its own |
 | `src/model/admission.rs` | Admitting a command (section 3.6): command IDs and receipts, what a message names, callers' credentials and connections |
+| `src/model/accounts.rs` | The owner's model accounts (section 4.3): the custodian's store, the calls and commands that change it, and the credential each launch is issued |
+| `src/model/calls.rs` | The size of a tool call (sections 3.2, 3.8 and 3.10): the call limit, a turn's tool limit, and what the log, an invoke and an event hold of a call |
 | `src/model/events.rs` | Events (section 3.12): reads and subscriptions, who may read, the closed lists, and what a client finds there that needs the owner |
 | `src/model/writes.rs` | The writes a session's relay holds (section 4.7): the write grammars, their classes, and rows W1 to W4 with W1a, W2a and W2b |
+| `src/model/answers.rs` | How a write ends that the relay has begun to send (section 4.7.1): rows W5 to W7 with W6a and W6b |
 | `src/model/rotation.rs` | Rotating the log (section 3.10), and the part of the day's budget a rotation carries |
 | `src/adapter.rs` | `ModelAdapter`, which drives the model through the runner's `Adapter` trait |
+| `src/adapter/accounts.rs` | Its steps about the accounts |
 | `src/config.rs` | The manifest's tool table and the limits of section 3.8, with defaults |
 | `src/reserve.rs` | The storage reserve (section 3.10): what each admitted thing may still write, and the space it holds |
 | `src/fault.rs` | Planted bugs: one deliberate defect each, named after the row it breaks |
@@ -39,33 +43,32 @@ and `judge/table-rows.txt`, and `--allow-empty` goes from `run.sh`.
 
 ## Row IDs
 
-Rows with an ID in the note keep it (`1` to `30`, `R0` to `R6`, `T1` to
-`T10a` with `T9b`, `S1` to `S11`, `F1` to `F7`, `B1` to `B5`, and the
-relay's write rows `W1` to `W8` with `W1a`, `W2a`, `W2b`, `W6a` and `W6b`).
-Every rule without a row number has the identifier section 3.13 gives it.
-Revision 20 adopted the IDs this model had derived and added new ones, and
-revisions 21 and 22 added more; the prefix names the rule's section: `CMD-` and
-`ROLE-` for the command and role tables, `OPEN-`, `ORIGIN`, `INPUT-ID`,
-`STEER-`, `START-kind`, `SERVE` and `GRANT-ALL` (3.5), `ADM-` for admission
-(3.6), `UNK-` (3.7), `LIM-` (3.8), `GATE-`, `MODE-` and `CLOCK-` (3.9),
-`STO-` and `ROT-` (3.10), `POL-` (3.11), `EV-` and `READ-state` (3.12),
-`B-` and `ENROL` (4.3), `W5-not-applied` (4.7.1), `GRAM-` and
-`GRANT-ruleset` (4.7.2), `BIND` (4.7.3), `RENEW` (4.7.4), `HELD-client`
-(4.7.5), `NPM` (4.7.6), `NI1` to `NI12` (4.7.7) and `HOLD-` (5).
+Rows with an ID in the note keep it (`1` to `30`, `R0` to `R6`, `T1` to `T10a`
+with `T9b`, `S1` to `S11`, `F1` to `F8`, `B1` to `B5`, and the relay's write
+rows `W1` to `W8` with `W1a`, `W2a`, `W2b`, `W6a` and `W6b`). Every rule
+without a row number has the identifier section 3.13 gives it. Revision 20
+adopted the IDs this model had derived and added new ones, and revisions 21,
+22, 24 and 26 added more; the prefix names the rule's section: `CMD-` and
+`ROLE-` for the command and role tables, `CALL-whole` (3.2), `OPEN-`, `ORIGIN`,
+`INPUT-ID`, `STEER-`, `START-kind`, `SERVE` and `GRANT-ALL` (3.5), `ADM-` for
+admission (3.6), `UNK-` (3.7), `LIM-` (3.8), `GATE-`, `MODE-` and `CLOCK-`
+(3.9), `STO-`, `ROT-`, `LIM-tool-content` and `CALL-one-copy` (3.10), `POL-`
+(3.11), `EV-` and `READ-state` (3.12), `B-`, `ENROL`, `ENROL-` and
+`RELAY-key-back` (4.3), `W5-not-applied` (4.7.1), `GRAM-` and `GRANT-ruleset`
+(4.7.2), `BIND` (4.7.3), `RENEW` (4.7.4), `HELD-client` (4.7.5), `NPM` (4.7.6),
+`NI1` to `NI12` (4.7.7) and `HOLD-` (5).
 
 A row that must not be encoded here is listed as `reserved`. No scenario may
 cite it, and the coverage report lists it apart. The note reserves `S10`
-(until the boot identity is checked). The others are rules of revision 22
-about bytes on the wire, a real client or a real App, which this model cannot
-show; `table-rows.txt` names who tests each (section 15.3). Of the relay's
-write rows the model has `W1` to `W4` with `W1a`, `W2a` and `W2b`, and what
-becomes of an operation of kind R where another row ends it; the rows for the
-relay's answer, or none (`W5` to `W8`), are pending. The `fresh` start kind, reserved in revision 19,
-is cited as `START-kind`.
+(until the boot identity is checked). The others are rules of revisions 22
+and 24 about bytes on the wire, a real client or a real App, which this model
+cannot show; `table-rows.txt` names who tests each. The model has all
+of the relay's write rows, but for a stop with a released write (below). The
+`fresh` start kind, reserved in revision 19, is cited as `START-kind`.
 
 The test fails unless the uncovered rows are exactly the `PENDING` list in
 `tests/scenarios.rs`. Each pull request that adds scenarios removes the rows
-it covers, so the list can only shrink.
+it covers, so the list grows only when the note adds a rule.
 
 ## The scenario vocabulary
 
@@ -80,7 +83,10 @@ milliseconds: `approval_expiry`, `provider_deadline`, `native_deadline`,
 `cancel_deadline`, `launch_deadline`, `steer_deadline`,
 `max_pending_approvals`, `max_in_flight`, `steers_per_turn`, `query_answers`,
 `containment_retries`, `result_bound` and `content_limit` (in units of
-content), `relay_profiles` (how many profiles a session's relay serves),
+content), `call_limit` and `tool_limit` (in bytes: one call, and a turn's
+calls and results), `page_bytes`, `delivery_bytes` and `buffer_bytes` (the
+bytes in a page of events, in a delivery and in a subscriber's buffer; each
+has to hold the largest event), `relay_profiles` (how many profiles a session's relay serves),
 `paid_starts` (the further kernel starts kept paid for), `count_every` (N
 of section 4.3: a budget count is written every N requests),
 `subscriber_buffer` (in events), `max_subscriptions` (live at once, for each
@@ -89,12 +95,13 @@ events), the relay's settings below, `providers` (the configured names, which ac
 and `interrupt_stops_tools` (the manifest's capability, rows T4 and 30; on
 by default here so that most scenarios see the ordinary row T4, though the
 note's manifests declare it off until an admission shows otherwise).
-`start {mode, overrides, serves, turn, grant_expires, grant}` opens a session,
+`start {mode, overrides, serves, turn, grant_expires, grant, account}` opens a session,
 releases its launch and submits turn `t1`. `grant_expires` is when the
 session's grant ends by itself, in milliseconds from now; without it the
 grant has no expiry. `grant` is what the session's network grant asks for, a
 table from a repository's name to `read` or `write`; without it the grant
-names no repository.
+names no repository. `account` is the account the session runs on ("The
+owner's accounts", below).
 
 For the relay's writes, `config` also sets `repositories` (a table from a
 repository's name to the check record its configuration entry holds,
@@ -110,11 +117,12 @@ Without it every block is renewed in time. The profile's caps are the note's:
 no key changes them.
 
 **Commands.** `session.open {session, mode, overrides, serves, caller,
-opened_for, args, grant_expires, grant}` (`grant` from the owner only),
+opened_for, args, grant_expires, grant, account}` (`grant` and `account` from
+the owner only),
 `turn.submit {turn, caller, for_call,
 start, seed, size, seed_size}`, `turn.steer {turn, steer, caller, for_call,
 instance, size}`, `turn.cancel {turn}`, `session.close`, `session.restart
-{instance, start, seed, seed_size}`, `grant.revoke`, `session.mode {mode}`,
+{instance, start, seed, seed_size, account}`, `grant.revoke`, `session.mode {mode}`,
 `session.overrides {tools}`,
 `session.budget {value}`, `session.retry`, `session.abandon`,
 `approval.approve {call, other_approval}`, `approval.reject {call}`,
@@ -133,11 +141,11 @@ the child's configuration, compared with that operation's arguments.
 `instance` names the instance a steer is for, or the one a restart that
 only stops ends. `start` (`resume` or `fresh`) and `seed` (a label that
 stands for the seed's digest) patch the pending launch configuration
-(section 3.5, the start kind). Session and steer labels are the judge's
-handles: an owner's command naming a session no step opened, or a steer
-label already used, is a malformed scenario, not a refusal. The same holds
-for a label left behind in an earlier generation of the store: it names what
-it named, and nothing new.
+(section 3.5, the start kind), and so does a restart's `account`. Session and
+steer labels are the judge's handles: an owner's command naming a session no
+step opened, or a steer label already used, is a malformed scenario, not a
+refusal. The same holds for a label left behind in an earlier generation of
+the store: it names what it named, and nothing new.
 
 **A command's message.** Any command also takes what section 3.6 checks
 before the command itself:
@@ -175,9 +183,61 @@ which names the one before. That is how a command first sent before a
 rotation looks when it is sent again, and it is refused `stale` even when
 its session was left behind.
 
+**The owner's accounts** (section 4.3). A session runs on the `account` its
+open names. One whose open names none runs on an account of the judge's own,
+which the adapter makes; it leaves that account and its
+`relay.credential_issued` out of every observation.
+
+These come on a client's connection, so they take `caller` or `connection`,
+and `malformed`. They are no commands, and take no `id`:
+
+| Action | Reply |
+|---|---|
+| `account.add_key {label, kind, makes, value, looks_like, models}` | `added`; `added not_ready` for `ready: false`; or a refusal |
+| `account.replace_key {label, credential, makes, value, looks_like, models, at_issue}` | `replaced`, or a refusal |
+| `account.remove_key {label, credential, at_issue}` | `removed`, or a refusal |
+| `accounts.list` | `{ accounts = [...], refreshed = true }`, or a refusal |
+
+`account.enrol`, `account.replace` and `account.remove` are the Mac's own
+commands, with the same inputs and the same words for a reply. They have no
+caller, and work while the kernel is down. `account.enrol` also takes the two
+subscription kinds, which need `expires`, in milliseconds from now;
+`account.replace` needs it too if the credential it names is a subscription,
+and an API key never has one. `account.enrol` with `without_id = true` stands
+for an account saved before credentials had IDs.
+
+| Input | Meaning |
+|---|---|
+| `label` | The account's label, `main` by default |
+| `kind` | `anthropic-api-key`, the default, or `openai-api-key` |
+| `makes` | The judge's label for the credential that the change makes, if it is made. IDs are random, so an adapter learns the ID from the answer, or from the accounts read, and writes this label in its place. A label belongs to one step: only the same step sent again has it too, and if that makes another credential, the label is the newest one's |
+| `credential` | The credential the change names: such a label, or `none` |
+| `value` | The judge's label for the key itself, by default the one in `makes`. An adapter makes a value of its own for each label |
+| `looks_like` | The kind that the value's prefix shows. Without it the value fits the account's kind |
+| `at_issue = true` | The change arrives while a launch is asking for its credential, and the custodian takes it first. It waits for the next launch on a named account, so the step has no reply. An adapter's custodian makes the change when it is asked to issue, before it answers |
+
+An account is written as `main kind=anthropic-api-key state=usable
+credential=k1 at=0 by=client models=m1,m2`: `at` and `by` (`mac` or `client`)
+are the time and the way, and what an account does not have is left out. One
+that the kernel's view has as `not_enrolled` is left out whole.
+
+`custodian.status {answers}` makes the custodian stop answering
+`account.status`, or answer again; it still writes and issues.
+`custodian.fail_write {says, wrote}` makes its next write go wrong: it says
+`failed`, having written nothing, or says `nothing`, and then `wrote` tells
+whether the change is in its store.
+
+`observe.relay {session, instance}` returns `{ value = "k1" }`: the label of
+the key that the relay of that launch was given, by default the newest launch,
+or `none`. It is what the judge's relay received, and
+`relay.credential_issued` is what the kernel says of it. An instance that was
+never launched is `none` too.
+
 **Reading events** (section 3.12). `event.read {session, groups, after, keep,
 show}` returns `{ events = [...] }`, everything up to the head: an adapter
-whose kernel answers in pages reads them all. `event.subscribe
+whose kernel answers in pages reads them all. With `pages = true` it returns
+`{ pages = [[...], [...]] }` instead, the events of each page, without a page
+that has none. `event.subscribe
 {subscription, session, groups, after, keep}` replies `ok`, and
 `subscription` is the judge's label for it. Both take `caller` or
 `connection`, as a command does, and `malformed`; a refusal is the `reply`.
@@ -189,7 +249,7 @@ as long as the kernel does.
 | `after` | `start`, `head`, `ahead` (a cursor past the head), or a name an earlier answer was kept under |
 | `keep` | Keeps the answer's cursor under a name: past everything the read examined; for a subscription and for `cursor_ahead`, the head; for `history_rotated`, `first_cursor`. No other refusal carries one |
 | `groups` | The groups of section 3.12's table: `session`, `turn`, `operation`, `budget`, `recovery`, `content`, `installation`. None named is all of them |
-| `show` | Members of the event to render beside its record: `epoch`, `at` and `command` in front of it, as `[epoch=1 at=0 command=m1] `, and `content` (what the `content` member holds: `prompt`, `steer`, `arguments` or `result`) and `launch` (`parameters`, or only their `digest`) after it |
+| `show` | Members of the event to render beside its record: `epoch`, `at` and `command` in front of it, as `[epoch=1 at=0 command=m1] `, and `content` (what the `content` member holds: `prompt`, `steer`, `arguments` or `result`), `arguments` and `launch` (`parameters`, or only their `digest`) after it. `arguments` is what a tool call's `op.proposed` carries: `whole` is every byte of what the harness reported, and its digest; `cut` and `digest` are less. An adapter compares them |
 
 An event is written as its record is in `observe.log`. The order of events
 inside one step is not specified, so an adapter sorts them there too.
@@ -204,7 +264,11 @@ taking what it is sent, or take it again. `observe.delivered {subscription,
 show, read_on}` returns `{ events = [...] }`, what it was delivered since the
 last call; with `read_on = true`, followed by what a read finds from where the
 client resumes, so that a scenario does not depend on how many events were in
-flight. `observe.subscription {subscription}` returns the `state` its client
+flight. `observe.deliveries {subscription}` returns `{ most_calls = 1 }`: the
+most `op.proposed` events that came in one delivery, of the deliveries whose
+events `observe.delivered` has not returned yet. How a kernel divides events
+over deliveries is its own affair, within the bound.
+`observe.subscription {subscription}` returns the `state` its client
 knows: `live`, `ended` with a `reason`, or `gone` when the connection closed
 without one. A client that is not reading has not heard, so there it is a
 malformed scenario. `rules.change {installation_events}` changes the read
@@ -224,7 +288,8 @@ store's bound with reading 37. `observe.outside_lists` returns
 `{ events = [...] }`: every event so far whose type, or a value in it, is on
 none of section 3.12's closed lists.
 
-**The scripted harness.** `harness.report {call, tool, via, args, instance}`,
+**The scripted harness.** `harness.report {call, tool, via, args, size, ends,
+long_id, instance}`,
 `harness.result {call, error, digest, size}` (`size` is the result's full
 length in units, 0 by default, and `digest` is the full content's),
 `harness.content {size}` (output streamed during the turn),
@@ -237,6 +302,27 @@ input was `queued`, `started`, `completed` or `cancelled`, or the harness
 does not know, inside an envelope the schema marks display-only or not),
 `harness.reading {reading}`. A turn's input ID is its
 own ID; a turn begun from a steer has the steer's ID as both.
+
+How large a reported call is:
+
+| Input | Meaning |
+|---|---|
+| `size` | The bytes of its canonical operation, its tool's name and its arguments, in the encoding its digest is taken over (section 3.8): at least 256. An adapter fills an argument until the call has exactly that size. A call without it is small: its whole record is no larger than a control record |
+| `ends` | The judge's label for the call's last bytes. Two calls with the same `size` and another label differ there, and nowhere before |
+| `long_id = true` | Its tool-call ID alone is larger than a control record |
+
+`harness.echo {call, size, result}`: the harness's own output names that call,
+or with `result = true` its result, beside the report. An adapter's harness
+writes it as the real one does, among the model's output. It may come before
+the report. `harness.calls_until_denied {call, tool, size}` reports native
+calls `call.1`, `call.2` and so on, each ended by its result before the next,
+until one is denied, and returns `{ admitted = true, denied = "capacity",
+recorded = true }`: whether any was admitted, the reason at the end (`none` if
+200 calls went by, or one got no answer), and whether the log has the three
+records of each admitted call, in order, and no others. It reads the log, as
+`observe.log` does, and the scenario reads what came before first. None of
+the labels may be in use. How many were admitted depends on the kernel's
+record sizes, so it does not say.
 
 **A scripted provider.** `provider.result {call, ok, not_applied, digest,
 size, provider}` (`not_applied`: the provider holds a durable no-apply record,
@@ -287,6 +373,25 @@ What the relay does with a write it holds:
 | `relay.reading {session, reading}` | The relay stops reading its control channel, or reads again. Meanwhile a release stays queued at the gate. What the relay itself reports still arrives |
 | `relay.client_gone {call}` | The relay reports that the client of that write has gone. Before the dispatch that ends the write (row W3), and so it does while the release is queued (row W2a). Once the release has left it changes nothing: only the relay's report that it did not send the write says so (section 4.7.1) |
 | `relay.not_sent {call, cause}` | `relay.not_sent` for a released write (row W4). `cause` is `client_gone`, or what the relay's own check at release found: `binding_mismatch`, `out_of_scope` or `credential_expired`. The fifth cause, `gate_closed`, goes with a stop and is reserved (below) |
+| `relay.sent {call}` | The relay has begun to write that released write to the provider. It is no outcome and nothing is recorded; from here on the write can not end as not sent |
+| `relay.answer {call, ...}` | The provider's own answer, as the relay reports it (rows W5, W6a and W6b): one of the answers below |
+| `relay.upstream_lost {call}` | The relay lost its connection to the provider before an answer (row W6) |
+
+An answer is one of:
+
+| Input | Meaning |
+|---|---|
+| `refs` | Git's report on a push, with HTTP status 200: `ok` or `ng` for each of its refs, as `{ "refs/heads/a" = "ok", "refs/heads/b" = "ng" }` |
+| `data`, `errors` | A GraphQL answer, with HTTP status 200. `data` is what that entry holds: `result`, the mutation's result; `null_result`, null in the result's place; `null`, null as a whole; or `absent`, no such entry. `errors` lists each error's type (`NOT_FOUND`, `FORBIDDEN`, `UNPROCESSABLE`, `INTERNAL`, `TIMEOUT`), or `unlisted_code` for a code that the profile does not have on its closed list |
+| `status` | Any other answer, by its HTTP status |
+
+A scenario gives an answer only where the kind of request is certain. `reply`
+is asked for by REST, so it alone has a 2xx `status`. `open`,
+`resolve_thread`, `unresolve_thread`, `edit` and `mark_ready` are asked for by
+GraphQL, so they alone have `data`. The other operations have a route of each
+kind, and take neither. Any write can get a `status` that is not 2xx. The
+closed list of codes that show that a mutation never ran is empty until one is
+captured (`W5-not-applied`, case (b)), so no scenario has a code that is on it.
 
 **Reserved: a released write whose session stops.** Rows W4 and W6 can be read
 two ways about when such a write gets its outcome, and a later revision of the
@@ -326,9 +431,10 @@ file may be, and is thrown away) and the old generation is in force; after
 bound so that its free space, neither written nor set aside, is exactly
 `leave` less `short` units. `leave` is a table of `records`, `receipts`,
 `results` (each at the result bound) and `contents` (each a whole turn's
-content at its limit), every one at its maximum size; `{}` is a store at its
-bound. Until a scenario fills the store it has room for everything.
-`kernel.restart {unavailable, self_test, corrupt, raise}`
+content at its limit), every one at its maximum size, and `bytes`, for tool
+calls; `{}` is a store at its bound. Until a scenario fills the store it has room for everything.
+`kernel.restart {unavailable, self_test, corrupt, raise, call_limit, page_bytes,
+delivery_bytes, buffer_bytes}`
 restarts the kernel from what is on that device: `unavailable` lists the
 sessions whose containment cannot be shown quiesced, `self_test = false`
 fails the start-up self-test, and `corrupt = true` makes a record other
@@ -336,7 +442,11 @@ than the tail unreadable. That record stays on the device, so every later
 `kernel.restart` also finds the log untrusted (step R0). `raise` is the
 space added to the bound before the log is read. A start that cannot pay for
 its own recovery pass replies `store_full`, writes nothing, and every later
-action replies the same until a start with a higher bound. While a kernel is fail-stop every action replies
+action replies the same until a start with a higher bound. The last four are
+limits that the owner changed while the kernel was down, and one that is not
+named keeps its value. A start whose bounds cannot carry a call at the call
+limit replies `config_refused`, a word of the seam, writes nothing, and every
+later action replies the same until a start that can. While a kernel is fail-stop every action replies
 `kernel_down`, and the call whose write failed replies `storage_failed`.
 
 **What a step returns.** A command or message returns a table with `reply`
@@ -354,6 +464,7 @@ judge's witnesses received:
 |---|---|
 | `harness allow c1 hook` | An allow for that report of call `c1` |
 | `harness deny c1 hook <reason>` | A deny, with the row's reason |
+| `harness deny c1 hook too_large size=262145 limit=262144` | The same for a call over the call limit: the answer gives its size and the limit. Where the limit is another one (reading 65) the numbers are left out |
 | `harness pass c1 hook` | A Mitzo tool's hook or permission request let through, creating no operation (section 2) |
 | `harness result c1`, `harness unknown c1`, `harness not_run c1` | A Mitzo tool's result, "outcome unknown, do not retry", or "not run", on its in-band call |
 | `harness result c1 truncated` | The result cut to the result bound, with the truncation notice |
@@ -379,11 +490,20 @@ command and the other records of the receipt's durable step, sorted, for
 example `turn.cancel with turn.cancelling t1 cause=owner`. `observe.op {call}`, `observe.session`,
 `observe.turn {turn}`, `observe.steer {steer}` and `observe.hold` (the at-risk operations no release
 covers) return state. A closed session a rotation left behind is `none`.
+`observe.call {call}` returns `{ recorded = "whole", copies = 1, results = 1,
+invoked = "whole" }`: what the call's `op.proposed` holds of it, `whole`,
+`cut` or `digest`, or `none` if there is no such record; how many records of
+the log hold the call; how many hold its result; and, once an invoke has left,
+what the provider was sent. An adapter compares bytes, in the log's records
+and at the scripted provider. A scenario asks it about a call that it gave a
+`size`, and about a result that is not empty.
 `observe.session_id` returns `{ new = true }` if no earlier session of the
 installation had the ID the kernel gave this one. `observe.counter {name}` returns something the note
 says is counted and not recorded (for example `steer_completed_unqueued`,
-row T9a, `steer_refusal_dropped`, row T9b, and `earlier_generation`, a
-message about an operation from before a rotation). `observe.notices` returns
+row T9a, `steer_refusal_dropped`, row T9b, `earlier_generation`, a
+message about an operation from before a rotation, `repeat_result`, the same
+answer again, row W6b, and `late_result`, an answer after the owner's
+acknowledgement, row W7). `observe.notices` returns
 `{ notices = [...] }`: what connected clients were told from memory since
 the last `observe.notices`, which is not an event and has no cursor
 (section 3.12). The only notice is `kernel.failing reason=storage`, sent
@@ -401,22 +521,30 @@ causes `left_over`, `stopped`, `kernel_restart` and `refused`, and on
 `op.reconciled` the field `outcome` (`completed` or `failed`).
 `not_applied`, which goes with a failure only, is written
 `not_applied=true` on `op.failed` and `op.reconciled`. `session.opening`
-carries `serves=` when the owner's open grants `deliver`, `grant=` when its
-network grant names a repository (`grant=app:write,docs:read`, by name, with
+carries `account=` when the open names one, `serves=` when the owner's open
+grants `deliver`, `grant=` when its network grant names a repository (`grant=app:write,docs:read`, by name, with
 the permission as the kernel reduced it), and, for a relaunch, the pending launch configuration it launched with (`start=`,
-`seed=` and `seed_origin=`); `resume` with nothing pending is the default
+`seed=`, `seed_origin=` and `account=`); `resume` with nothing pending is the default
 and is left unwritten, and so is the mode on a relaunch, which is the
 session's. `session.restart_requested` carries the whole
 pending configuration after its patch. A result over the bound is recorded
 with `truncated=true length=<full length> digest=<digest>`, and a turn's
 content as `turn.content t1 size=<units recorded>`.
 
+The issue of a credential is `relay.credential_issued s1 label=main
+kind=anthropic-api-key profile=model credential=k1`, with `expiry=` where the
+credential has one. A model credential is issued once for a launch, so
+`reenrolment` is always false and is left out.
+
 A relay's write is proposed as `op.proposed w1 class=R-push repository=app
 refs=create:refs/heads/topic turn=t1`: its class, and what its canonical
 operation says of the target. A push has `refs=`, each command in order as
 `create:`, `update:` or `delete:` and the ref, or `move:` for a tag that is
 neither created nor deleted; an API write has `operation=` and, where there is
-one, `author=`. `turn=` is there if a turn was running.
+one, `author=`. `turn=` is there if a turn was running. Its answer is recorded
+as the operation's result: `op.completed w1 status=200
+refs=ok:refs/heads/a,ng:refs/heads/b` has the HTTP status, and for a push what
+became of each ref, in the order of the push.
 
 A rotation's records name things a scenario cannot know, so the adapter
 compares them and writes what it found:
@@ -442,8 +570,7 @@ section 3.12's closed lists, lacks one the record needs, or has two that do
 not go together (a cancel's reason and cause, an unknown outcome's reason and
 where its effect may be, `not_applied` without a failure). A relay's write has
 lists of its own, since some values are for kind R only and others never are.
-The lists leave out the values that only a pending row of the relay's writes can
-write. A scenario also fails if the model counts an `invariant_violation`: the
+A scenario also fails if the model counts an `invariant_violation`: the
 kernel's check at dispatch found that its own records contradict each other
 (section 4.7.3, items 3 and 7). An adapter reads that from the kernel's
 diagnostics at the end of every scenario.
@@ -452,7 +579,8 @@ diagnostics at the end of every scenario.
 
 Revisions 20 and 21 settled the questions this model had left open against
 revision 19. The model follows the contract as it stood at revision 23, for
-every part it has. Revision 22 changed only the relay: its writes (kind R),
+every part it has, and of revisions 24 and 26 what is said
+below. Revision 22 changed only the relay: its writes (kind R),
 of which the model has the part said under "Row IDs", and the renewal of its
 credentials, which the relay's and the kernel's own tests cover (`RENEW`).
 Revision 23 settled reading 26:
@@ -466,6 +594,45 @@ Revision 23 settled reading 26:
   `mode-change-outlives-a-turn-end`), and an old "Auto" cannot undo a newer
   "Ask" (`mode-change-delayed-auto-is-stale`). Another policy change in
   between makes it `stale` (`pol-change-names-the-policy-revision`).
+
+Of revision 24 the model has the owner's keys (`ENROL-key`) and the larger tool
+calls:
+
+- **One call is at most the call limit**, and is refused over it, never cut
+  (`lim-call-size-*`). `too_large` has its place in row 1a's order
+  (`op-too-large-in-row-1as-order`).
+- **What is asked, approved and run is one record** (`call-whole-*`), and the
+  only copy of the call (`call-one-copy*`); row 4's record names the operation
+  and does not repeat it (`op-dispatch-names-the-call`).
+- **A turn has a tool limit beside its content limit** (`lim-tool-*`), with a
+  cause of its own in row T4 (`turn-tool-limit-when-interrupt-cannot-stop`).
+- **A larger call sets nothing more aside.** One history runs under two call
+  limits (`sto-call-under-a-*`), and trace F8 at the bound
+  (`f8-large-call-at-the-bound`).
+- **The owner can read all of a call before answering** (`ev-call-*`).
+
+Other tests have to show the rest: that the bytes are the same bytes, which is
+an adapter's comparison here; the size of a real call in the digest's encoding;
+what a real harness does with a call at the limit (admission suite 4); and that
+an application does not offer Approve for a call it can not show.
+
+Of revision 26 the model has all that a kernel shows:
+
+- **A late or repeated change is `stale`.** A replacement and a removal name the
+  credential they change (`key-late-change-is-stale`), also after a removal and a
+  new add under the same label (`key-late-replacement-after-removal-and-add`,
+  `key-late-removal-after-removal-and-add`), and whichever of two devices, or a
+  device and the Mac, comes second (`key-two-devices-one-wins`).
+- **A launch never uses a credential that was replaced or removed before its
+  issue.** The scenarios make the change before the submit, between the submit
+  and the issue, and after the issue (`in-use-*`).
+
+Other tests have to show the rest, because this model can not: that the value is
+found nowhere but in the custodian's store; that two changes which truly run at
+once are taken one after the other; and that a crash in the middle of a rename
+leaves one of the two files. Of `ENROL-notice` the model has the two signs that
+the kernel gives, the accounts read and the chat's log; the notice on the
+owner's other devices is the application's.
 
 What revisions 20 and 21 settled:
 
@@ -565,10 +732,12 @@ the question is with the Mitzo Core seat for the note's next revision.
    containment report has no client; the judge's seam still hears
    `storage_failed`, as every action whose write failed does, and the
    clients' notice is read with `observe.notices`.
-10. **The proposal's own record.** The reserve's row for an operation lists
-    its decision and what follows, not `op.proposed`. Every record belongs
-    to exactly one row, and this one can belong to no other, so the model
-    counts it there (`sto-reserve-operation`).
+10. **The proposal's own record.** Settled by revision 24: `op.proposed` is
+    paid from free space at its real size, beside the operation's allowance.
+    The model counts the bytes of its call, and one control record at most for
+    the rest. So a scenario that wants a refusal leaves no room for the
+    proposal at all, or not all of the allowance (`sto-reserve-operation`,
+    `sto-call-under-a-*`).
 11. **What a steer pays for.** The reserve's table has a steer pay for the
     start and end of the turn it may become, and row T10 for "the rest".
     Section 14.2's R45, adopted later, has the steer pay for its own three
@@ -594,7 +763,8 @@ the question is with the Mitzo Core seat for the note's next revision.
 15. **A record's maximum size.** Section 3.8 names one record size and one
     result size; section 3.10 adds a receipt's. The model gives every other
     record one maximum size, and counts content by its size alone, with no
-    framing.
+    framing. Of a tool call it counts the bytes, and one such record for the
+    rest (reading 10).
 16. **A result that reconciles.** Section 3.10 bounds a result; the table
     pays for a reconciliation as a record. The note does not say whether
     `op.reconciled` holds the late result. No scenario gives one a size.
@@ -743,7 +913,9 @@ the question is with the Mitzo Core seat for the note's next revision.
 47. **When a held body is given back.** It is deleted when its operation
     becomes terminal. The model stops counting it when the operation leaves
     `proposed`, `awaiting_approval` and `dispatching`, so an unknown outcome
-    holds no body. No scenario fills a cap with one.
+    holds no body. Only row W8 says so of an unknown one, after a restart
+    (`w8-restart-deletes-held-bodies`). No other scenario fills a cap with
+    one.
 48. **One write permission.** The note speaks of the permission a class
     needs, and a real App has one for contents and one for pull requests.
     The judge's grant has `write` for both.
@@ -757,10 +929,11 @@ the question is with the Mitzo Core seat for the note's next revision.
     They do not say whether the kernel sends the relay anything for that. The
     model sends nothing, and an adapter leaves such a message out, so no
     scenario depends on it.
-51. **A not-sent report out of place.** The note does not say what the kernel
+51. **A relay's report out of place.** The note does not say what the kernel
     does when the relay reports not sent a write that was never released to it,
-    or one that has ended. Row W6b is about a second answer only. Here either
-    is a malformed scenario.
+    one that it had begun to send, or one that has ended; nor when it reports
+    an answer or a lost connection for a write it had not said it was sending.
+    Row W6b is about a second answer only. Here each is a malformed scenario.
 52. **What of check one a scenario can show.** `BIND-kernel` has seven items.
     A stop, a lost client, a policy change and an expiry each end the write
     first, by rows 10, W3, W2b and 9, and nothing changes a grant within a
@@ -770,3 +943,82 @@ the question is with the Mitzo Core seat for the note's next revision.
 53. **An expired credential beside another failure.** The note gives check one
     no order. The model says `stale_authority` if anything else fails too. By
     reading 52 no scenario can have both.
+54. **Who keeps the upstream deadline.** Section 4.7.5, rule 9 sets it, and row
+    W6 follows when it passes. Whether the relay reports that or the kernel's
+    own clock finds it, the note does not say. The scenarios let the time pass
+    with `clock.advance`; if the relay keeps the clock, an adapter's relay
+    reports it in that step. They have the release, and the report that it is
+    being sent, at the same instant, so they do not depend on which starts the
+    clock. What starts it if that report is lost stays open.
+55. **A push answered without a report.** A push is `failed` "only if" the
+    report says that no ref was updated. For a refusal (4xx) or a redirect,
+    which come before git runs, the note's bindings have it `failed`. For a
+    5xx status neither text decides between `failed` and an unknown outcome.
+    The model says `failed` for each. No scenario has such an answer to a push.
+56. **A GraphQL answer with neither data nor errors.** It is `failed`, since
+    there is no result, and nothing shows that the mutation never ran. The
+    note does not name it, and it is a malformed scenario here.
+57. **How the client learns that its write is unknown.** Row W6 has the client
+    told, if it is still there. The note does not say by what message, or
+    whether the relay answers it alone. As with reading 50, the model sends
+    nothing and an adapter leaves such a message out, so no scenario checks
+    it.
+58. **A submit to a chat whose account has gone.** The text has the launch fail
+    at row S3. A kernel can know from its view that the account has gone, and
+    refuse the submit `account_missing` before it launches anything; the note's
+    next revision is to say so. Both are right here. The scenarios do not check
+    that reply, only that no harness starts and no relay gets a key
+    (`in-use-removed-under-a-running-chat`). They take the same for
+    `account_expired` (`enrol-expired-is-not-issued`).
+    `no_scenario_calls_an_early_account_refusal_wrong` runs every scenario
+    against such a kernel.
+59. **When a launch is issued its credential.** After `session.opening` is
+    durable; the note does not say how long after. The model does it in the same
+    call. An adapter waits until the credential is issued or refused before the
+    step ends, so that "after the issue" means the same for every kernel.
+60. **Which refusal comes first.** `ENROL-change` lists the refusals and gives
+    them no order. The model decides `forbidden`, `account_missing`,
+    `kind_not_changeable`, `stale` and then `invalid` for a value that does not
+    fit the kind. No scenario has a change that two of them fit.
+61. **The Mac's words.** The note does not say how the Mac's commands put a
+    refusal. An adapter writes the word that the same refusal has on the wire.
+62. **An account of another kind under the same label.** A chat uses an account
+    added later under its label "if it is of a kind and has a model they may
+    use". The judge's manifest does not say which kinds those are, so the model
+    takes only the kind the chat had: any other fails the launch,
+    `credential_unavailable`. No scenario encodes it.
+63. **A refused credential.** A new credential starts `usable` though the
+    provider refused the old one. The state `refused` comes with row B3, so no
+    scenario shows this yet.
+64. **After `store_unknown`.** The note does not say whether the kernel refreshes
+    its view then. The model does not: the next accounts read or start does. The
+    scenarios read the accounts first, as the owner is told to.
+65. **The numbers in `too_large`.** "The answer gives the call's size and the
+    limit." For a call whose other fields are too long, and for one that opens a
+    session, the limit that it passed is not the call limit, and the text does
+    not say which numbers the answer gives. The scenarios' answer leaves them
+    out there, and an adapter does too.
+66. **How large a control record is.** The contract gives no number for the
+    bound that the rest of a call's record, and a child's `session.opening`,
+    have to keep. The model takes 2,048 bytes, which section 3.8 reports of the
+    kernel as built. The scenarios stay far from it: a call of 200,000 bytes to
+    open a session.
+67. **What counts against the tool limit.** "At the size its record is charged":
+    the model counts the bytes of the call, or of the result as it was stored,
+    and one control record at most for the rest. For a result, the text can also
+    be read as its largest size. The scenarios leave room for the records, and
+    have results of the result bound's size wherever their sum matters. So none
+    shows that a total of exactly the limit does not pass it.
+68. **A result that reconciles** (row 18). It counts against the tool limit like
+    any other, and can cancel its turn if that is still running. No scenario has
+    one that does.
+69. **A relay's write** is its session's and not its turn's, so the model does
+    not count it against a turn's tool limit. No scenario encodes it.
+70. **A Mitzo tool's hook or permission report over the call limit.** It is no
+    proposal, so the model lets it through like any other; the in-band call is
+    what is refused. No scenario encodes it.
+71. **The largest event.** The bounds have to hold it "in the encoding the
+    client receives", which the note does not fix. The scenarios' bounds are
+    smaller than the call itself, well over twice its size, or, where one call
+    has to fit and two must not, a little less than twice its size. How many
+    bytes an event has beside its call is left open too.
