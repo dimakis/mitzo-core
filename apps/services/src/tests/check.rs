@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::knowledge::{DOCUMENTS, Publisher, revision};
 use super::*;
+use crate::knowledge::part::MAX_BYTES;
 use crate::{check, tools};
 
 /// `whole_config` after `change`, loaded.
@@ -126,10 +127,49 @@ fn the_operator_is_told_what_is_set_up_and_what_cannot_be_used() {
     let said = check::report(&little).expect("usable");
     assert_eq!(said.lines().count(), 1, "{said}");
 
-    // Nor is the knowledge, when nothing runs that would read it.
+    // Nor is the knowledge, when nothing would read it.
     let none = changed(dir.path(), &publisher, |f| {
         without("", "provider")(f);
         f["knowledge"]["publications"] = json!(dir.path().join("none"));
     });
     assert_eq!(check::report(&none).expect("usable"), "tools: none");
+}
+
+/// The documents that new chats start with are made into their text, as the
+/// process would, so one that is missing is found here. That needs no
+/// provider: chats are told them without a tool.
+#[test]
+fn the_operator_is_told_what_new_chats_start_with_or_why_it_cannot_be() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let publisher = Publisher::new();
+    publisher.publish('a', DOCUMENTS);
+    let starting = |with: &[&str], provider: bool| {
+        let config = changed(dir.path(), &publisher, |f| {
+            f["knowledge"]["start_with"] = json!(with);
+            if !provider {
+                without("", "provider")(f);
+            }
+        });
+        check::report(&config)
+    };
+    for provider in [true, false] {
+        let said = starting(&["notes.md", "guides/lamp.md"], provider).expect("usable");
+        let lines: Vec<&str> = said.lines().collect();
+        let knowledge = format!("knowledge: 3 documents, revision {}", revision('a'));
+        assert_eq!(lines[1], knowledge);
+        assert!(
+            lines[2].starts_with("new chats start with: 2 of them, "),
+            "{said}"
+        );
+        assert_eq!(lines.len(), if provider { 4 } else { 3 }, "{said}");
+
+        let why = starting(&["notes.md", "gone.md"], provider).expect_err("refused");
+        assert!(why.starts_with("knowledge: "), "{why}");
+        assert!(why.contains("\"gone.md\""), "{why}");
+        assert!(why.ends_with("(knowledge_document_missing)"), "{why}");
+    }
+
+    publisher.publish('b', &[("long.md", &"x".repeat(MAX_BYTES))]);
+    let why = starting(&["long.md"], true).expect_err("refused");
+    assert!(why.ends_with("(knowledge_too_long)"), "{why}");
 }

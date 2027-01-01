@@ -275,12 +275,14 @@ Print it again after an update that changes a tool, or a change to what
 `FILE` sets up, and make no other edit by hand. Any change to it, a
 description included, changes the launch manifest's digest.
 
-`check` prints the tools that `FILE` sets up, the knowledge's revision, and
-whether a setting says how free the web is. It fails if the publication that
-`knowledge` names does not pass its checks, or if the web setting cannot be
-read. `serve` starts all the same and says so at each call, so run `check`
-before a start with a new configuration. It reads files only: it does not say
-whether the store, the kernel or the work-item service answers.
+`check` prints the tools that `FILE` sets up, the knowledge's revision, how
+much of it new chats start with, and whether a setting says how free the web
+is. It fails if the publication that `knowledge` names does not pass its
+checks, if the documents of `knowledge.start_with` make no text (one is
+missing, or they are too long), or if the web setting cannot be read. `serve`
+starts all the same and says so when it matters, so run `check` before a start
+with a new configuration. It reads files only: it does not say whether the
+store, the kernel or the work-item service answers.
 
 `FILE` (see the `config` module's docs for the full shape) names the
 loopback listener, the PostgreSQL connection (as `mitzo_services`, over a

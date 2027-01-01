@@ -18,9 +18,9 @@
 //! feed session ends, its cursor stays), and nothing here has ever sent a
 //! command to the kernel, in any name.
 //!
-//! `check` says what `FILE` sets up, and fails if the publication or the web
-//! setting it names cannot be used (see the `check` module). It starts
-//! nothing.
+//! `check` says what `FILE` sets up, and fails if the publication, the
+//! documents new chats start with or the web setting it names cannot be used
+//! (see the `check` module). It starts nothing.
 //!
 //! `tools` prints the table of Mitzo's own tools (see the `tools` module) as
 //! `kerneld.json` takes it, in `launcher.harness.mitzo_tools`: those that
