@@ -120,22 +120,10 @@
 }
 
 .workspace-nav .workspace-nav-link {
-  position: relative;
   gap: 10px;
   padding: 10px;
   border-radius: 10px;
   font-size: 14px;
-}
-
-.workspace-nav .notification-badge {
-  position: absolute;
-  top: 0;
-  left: 24px;
-  min-width: 16px;
-  margin: 0;
-  padding: 1px 3px;
-  font-size: 10px;
-  line-height: 12px;
 }
 
 .workspace-rail--collapsed {
@@ -147,10 +135,6 @@
   justify-content: center;
 }
 
-.workspace-rail--collapsed .workspace-nav-link {
-  position: relative;
-}
-
 .workspace-rail--collapsed .workspace-nav-label {
   position: absolute;
   width: 1px;
@@ -160,9 +144,8 @@
 }
 
 .workspace-rail--collapsed .notification-badge {
-  position: absolute;
-  top: 2px;
   right: 0;
+  left: auto;
 }
 
 .layout-storage-notice {

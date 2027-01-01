@@ -1,0 +1,41 @@
+format = 1
+id = "w6-api-write-deadline"
+row = "W6"
+title = "An API write that has no answer 60 s after the relay began to send it is unknown"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "reply" }
+expect = { reply = "held", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "relay.sent"
+input = { call = "w1" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "clock.advance"
+input = { ms = 59999 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 1 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.outcome_unknown w1 reason=relay_no_answer scope=remote"],
+] }

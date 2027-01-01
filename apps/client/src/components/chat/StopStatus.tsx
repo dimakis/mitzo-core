@@ -26,7 +26,7 @@ export function StopStatus({ session }: { session: string }) {
   const state = chat?.view.state;
   // A plain stop leaves the instance open: everything can still be stopped.
   const offerEverything = !report.everything && state === 'open';
-  const incomplete = report.canComplete || report.refused || !hold.recorded;
+  const incomplete = report.canComplete || report.refused || !hold.recorded || hold.unconfirmed;
   return (
     <section
       className="chat-stop-status"

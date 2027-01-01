@@ -39,7 +39,10 @@ use mitzo_client_events::{Filter, Hub, Name, ReadRequest, SubscribeRequest, Subs
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::account::{self, AddKeyParams, AddKeyRefusal, AddKeyRefusalCode, AddKeyResult};
+use crate::account::{
+    self, AddKeyParams, AddKeyRefusal, AddKeyRefusalCode, AddKeyResult, ChangeKeyRefusal,
+    ChangeKeyRefusalCode, RemoveKeyParams, RemoveKeyResult, ReplaceKeyParams, ReplaceKeyResult,
+};
 use crate::closer::{Closer, Steps};
 use crate::frame::{self, Line};
 use crate::ids::GeneralId;
@@ -106,6 +109,22 @@ pub trait Service: Send + Sync + 'static {
     fn add_key(&self, params: AddKeyParams) -> Result<AddKeyResult, AddKeyRefusal> {
         drop(params);
         Err(AddKeyRefusal::bare(AddKeyRefusalCode::StoreFailed))
+    }
+
+    /// Puts a new API key under an account, in place of the credential the
+    /// params name (kernel note revision 26, section 4.3, `ENROL-change`).
+    /// As for [`add_key`](Self::add_key): for the owner only, the write
+    /// decides, and a service that keeps no accounts changes nothing.
+    fn replace_key(&self, params: ReplaceKeyParams) -> Result<ReplaceKeyResult, ChangeKeyRefusal> {
+        drop(params);
+        Err(ChangeKeyRefusal::bare(ChangeKeyRefusalCode::StoreFailed))
+    }
+
+    /// Removes the account whose credential the params name, as for
+    /// [`replace_key`](Self::replace_key).
+    fn remove_key(&self, params: RemoveKeyParams) -> Result<RemoveKeyResult, ChangeKeyRefusal> {
+        drop(params);
+        Err(ChangeKeyRefusal::bare(ChangeKeyRefusalCode::StoreFailed))
     }
 
     /// The provider side, if this service has one. Without it a connection
@@ -706,9 +725,24 @@ fn run_conn(inner: &Arc<Inner>, id: u64, steps: Steps, writer: &Arc<Writer>, rev
                 ),
             }),
             Ok(req) if req.method == method::AUTHENTICATE => authenticate(inner, &mut session, req),
-            Ok(req) if req.method == account::ADD_KEY => {
-                Outcome::Answer(add_key(inner, &session, req))
-            }
+            Ok(req) if req.method == account::ADD_KEY => Outcome::Answer(change_account(
+                &session,
+                req,
+                |p| AddKeyParams::decode(p).and_then(|p| inner.service.add_key(p)),
+                AddKeyRefusal::bare(AddKeyRefusalCode::Forbidden),
+            )),
+            Ok(req) if req.method == account::REPLACE_KEY => Outcome::Answer(change_account(
+                &session,
+                req,
+                |p| ReplaceKeyParams::decode(p).and_then(|p| inner.service.replace_key(p)),
+                ChangeKeyRefusal::bare(ChangeKeyRefusalCode::Forbidden),
+            )),
+            Ok(req) if req.method == account::REMOVE_KEY => Outcome::Answer(change_account(
+                &session,
+                req,
+                |p| RemoveKeyParams::decode(p).and_then(|p| inner.service.remove_key(p)),
+                ChangeKeyRefusal::bare(ChangeKeyRefusalCode::Forbidden),
+            )),
             Ok(req) => {
                 dispatch(inner, &session, writer, req).map_or(Outcome::Written, Outcome::Answer)
             }
@@ -791,9 +825,17 @@ fn invalid(detail: impl Into<String>) -> CommandRefusal {
     }
 }
 
-/// The answer to `account.add_key`. It is apart from [`dispatch`] so that
-/// the params are cleared whatever the answer is. Nothing here reports them.
-fn add_key(inner: &Inner, session: &Session, req: Request) -> Value {
+/// The answer to `account.add_key`, `account.replace_key` or
+/// `account.remove_key`: what `run` makes of the params for the owner, and
+/// `forbidden` for anyone else, before the params are looked at. It is apart
+/// from [`dispatch`] so that the params are cleared whatever the answer is.
+/// Nothing here reports them.
+fn change_account<T: Serialize, R: Serialize>(
+    session: &Session,
+    req: Request,
+    run: impl FnOnce(Value) -> Result<T, R>,
+    forbidden: R,
+) -> Value {
     let rid = req.id;
     let params = Wiped::new(req.params);
     let Some(caller) = &session.caller else {
@@ -808,12 +850,12 @@ fn add_key(inner: &Inner, session: &Session, req: Request) -> Value {
     if session.revoked.revoked.load(Ordering::SeqCst) {
         return caller_refusal(&rid, CallerRefusalCode::Unauthenticated);
     }
-    let added = if *caller == CallerName::Owner {
-        AddKeyParams::decode(params.take()).and_then(|p| inner.service.add_key(p))
+    let changed = if *caller == CallerName::Owner {
+        run(params.take())
     } else {
-        Err(AddKeyRefusal::bare(AddKeyRefusalCode::Forbidden))
+        Err(forbidden)
     };
-    match added {
+    match changed {
         Ok(result) => rpc::result(&rid, to_value(&result)),
         Err(refusal) => rpc::refusal(&rid, to_value(&refusal)),
     }

@@ -178,6 +178,43 @@ describe('in a wide window', () => {
     expect(width()).toBe(280);
   });
 
+  it('kept widths that are not widths are the defaults, and the next change is kept', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    localStorage.setItem('mitzo-desktop-panel-widths', '{"navigation":"wide"}');
+    open('/chats/1');
+    const divider = await screen.findByRole('separator', { name: 'Resize conversations' });
+    expect(divider).toHaveAttribute('aria-valuenow', '280');
+    // The device's storage works: only what it held was wrong.
+    expect(screen.queryByText(/browser storage is unavailable/)).toBeNull();
+    expect(console.warn).toHaveBeenCalledWith(
+      '[mitzo] layout preference invalid',
+      expect.objectContaining({ stage: 'layout_preference_decode' }),
+    );
+    divider.focus();
+    await userEvent.keyboard('{Home}');
+    cleanup();
+    open('/chats/1');
+    expect(
+      await screen.findByRole('separator', { name: 'Resize conversations' }),
+    ).toHaveAttribute('aria-valuenow', '160');
+  });
+
+  it('a layout that cannot be read says so, and has the defaults', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('denied', 'SecurityError');
+    });
+    open('/chats/1');
+    expect(
+      await screen.findByRole('separator', { name: 'Resize conversations' }),
+    ).toHaveAttribute('aria-valuenow', '280');
+    expect(screen.getByText(/browser storage is unavailable/)).toBeInTheDocument();
+    expect(console.warn).toHaveBeenCalledWith(
+      '[mitzo] layout preference unavailable',
+      expect.objectContaining({ stage: 'layout_preference_read', name: 'SecurityError' }),
+    );
+  });
+
   it('a layout that cannot be kept still applies, and says so', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {

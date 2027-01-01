@@ -1,0 +1,73 @@
+format = 1
+id = "w7-owner-acknowledges"
+row = "W7"
+title = "The owner acknowledges a write whose outcome is unknown: it stays at risk, and a later answer is dropped and counted"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "relay.sent"
+input = { call = "w1" }
+expect = {}
+
+[[step]]
+action = "relay.upstream_lost"
+input = { call = "w1" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "op.acknowledge"
+input = { call = "w1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.unknown_acknowledged w1"],
+] }
+
+[[step]]
+action = "observe.hold"
+expect = { shown = ["w1"] }
+
+[[step]]
+action = "relay.answer"
+input = { call = "w1", refs = { "refs/heads/topic" = "ok" } }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.counter"
+input = { name = "late_result" }
+expect = { count = 1 }
+
+[[step]]
+action = "observe.op"
+input = { call = "w1" }
+expect = { state = "unknown_acknowledged" }
+
+[[step]]
+action = "observe.hold"
+expect = { shown = ["w1"] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok", sent = ["harness prompt t2"] }

@@ -256,6 +256,8 @@ impl<S: Storage> Kernel<S> {
             // Row S8: a later instance; the owner's grants are the session's,
             // recorded on instance 1 and by `session.served`.
             serves: Vec::new(),
+            // The same for the network grant: fixed at the open.
+            network: None,
             opener: None,
             config: None,
             launched: Some(LaunchStart {

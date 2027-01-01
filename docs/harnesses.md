@@ -123,7 +123,7 @@ model call.
 | [schema 0.179] | The same schema for Codex CLI 0.179.0, generated locally on 2026-12-22 and compared with 0.171.0's (section 4.11) |
 | [capture, Claude] | Observed by the admission suites' builder on Claude Code 2.1.322 against a loopback stub, with no sandbox profile yet. Reported to this design in the same way. |
 | [run] | Observed on 2026-12-28 by running the pinned Codex 0.171.0 binary from the launch plan as built (pull request 170), against a scripted stub, with no sandbox profile and no model call. The runs that also go through the relay are tests in the Codex adapter crate (pull request 194), which the T1a job runs (pull request 202). What sections 4.2 to 4.5, 4.8 and 4.9 say of code mode, sub-agents, web search, `sleep`, namespaces, reading an image and commands that outlive a turn was observed the same way on 2026-12-30. |
-| [suites] | Observed on 2026-12-30 by running admission suites 4 to 6 against the pinned Codex 0.171.0 under the sandbox profile, on a macOS runner, with a scripted stub and no model call (Admission workflow, runs 52733050003 and 52734319195). The Codex side of the suites was then still on a branch; it lands with slice C6. |
+| [suites] | Observed on 2026-12-30 by running admission suites 4 to 6 against the pinned Codex 0.171.0 under the sandbox profile, on a macOS runner, with a scripted stub and no model call (Admission workflow, runs 52733050003, 52734319195 and 52799020724, from the branch of slice C6). The workflow now runs them on every change to the suites. |
 | [NV] | Not verified. Section 4.10 names the experiment that would settle it. |
 
 The label says where a claim comes from, not that it is settled: [help] and
@@ -156,7 +156,7 @@ variables, and the relay has its Responses provider.
 | `start_session`, `Plumbing`, the stub model | `crates/session-harness` [src] | Stub provider, relay, gated launch, always-quiesced end | Neutral, except `RESERVED_ENV` (`lib.rs` lines 80 to 82) and `client_env` (lines 422 to 429), which still name `ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY` (slice S6) |
 | `mitzo-harness` | `crates/harness`, pull request 39 [src] | `adapter`, `frame`, `kind` (`HarnessKind::{ClaudeCode, Codex}`; `ModelApi` with `OpenAiResponses`), `launch`, `wire`. `Announced` and `announced()` came with pull request 49, `Announced.permission_mode` with pull request 104. | Neutral |
 | The relay, its `Provider`, `Profile`, `CredentialKind` | `crates/relay` (pull requests 33, 37 and 47) [src] | Section 5. `Provider` is `AnthropicMessages` and `OpenAiChat` only (`provider.rs` lines 14 to 19): there is no Responses provider (slice R2). `CredentialKind` is `AnthropicApiKey`, `AnthropicOauth`, `OpenAiApiKey` and `GithubAppToken`, the last from the network proxy of pull request 47 (`credential.rs` lines 28 to 42); there is no `chatgpt-oauth`. | Neutral by design; the renames of section 5.6 are made |
-| The custodian | `crates/kerneld/src/custodian.rs`, pull request 92 [src] | `account enrol`, `list` and `remove`, with expiry | Neutral. Part of slices K1 and K2. |
+| The custodian | `crates/kerneld/src/custodian.rs`, pull requests 92, 224 and 242 [src] | `account enrol`, `list`, `replace` and `remove`, with expiry; an ID for each credential; an API key added, replaced or removed from a client | Neutral. Part of slices K1 and K2. |
 | The judge's statement of the neutral vocabulary | `schemas/` | Not there: `schemas/` holds only `client/v1` (section 3.2) | |
 
 So the seam is not invented here. It is the kernel's two enums, the
@@ -939,9 +939,13 @@ manifest. The Codex list is longer:
 | A saved login in the account's Codex home | The session has its own Codex home and cannot read the account's | Suite 7 |
 | Web search run by the provider | `web_search = "disabled"`; left out, Codex offers it to some models. The relay also refuses the tool type. | [run] |
 
-Each line is to be a row for suite 6 with Codex as the harness. The Codex
-side of that suite is still on a branch and lands with slice C6, which is
-to say which lines it covers. T1a (section 4.10) covered the rules file, the
+Each line is to be a row for suite 6 with Codex as the harness. Its Codex
+side (`crates/admission/src/codex/hostile.rs`) plants hooks with their
+recorded trust, credential helpers, MCP servers, a plugin, instruction
+files and skills, and what a session can leave for the next one, a rules
+file included. It does not plant the goal, the queue, the memory files, or
+a rules file in the workspace. Suite 4 covers `view_image`
+(`4.ungated-read`). T1a (section 4.10) covered the rules file, the
 configuration and the hooks file once, as an experiment. The fixtures for
 the Codex-home rows came with pull request 144.
 
@@ -1380,7 +1384,7 @@ above.
 
 | Need | Answer |
 |---|---|
-| A list of accounts | A read of the custodian's records: label, kind, the kind's family for display (Anthropic or OpenAI), state, expiry if any, and whether it renews itself (never, in version 1). Never the secret. State is one of `usable`, `expired`, `refused`, `not_enrolled`, with a reason from a closed list: `credential_expired`, `credential_refused`, `permission_refused`, `limit_reached`. `refused` and `limit_reached` are the last thing a relay reported for that credential, and are cleared by a new enrolment or a later success. |
+| A list of accounts | A read of the custodian's records: label, kind, the kind's family for display (Anthropic or OpenAI), state, expiry if any, and whether it renews itself (never, in version 1); from revision 24, when and by which way (at the Mac or from a client) it was added; and from revision 26 the credential's ID, which a replacement or a removal names (section 5.8). Never the secret. State is one of `usable`, `expired`, `refused`, `not_enrolled`, with a reason from a closed list: `credential_expired`, `credential_refused`, `permission_refused`, `limit_reached`. `refused` and `limit_reached` are the last thing a relay reported for that credential, and are cleared by a new enrolment, a replacement or a later success. From revision 27 (not built) the list has every account that has a file, and two more states, each with its own reasons: `unreadable` (`damaged`, `exposed`) and `unknown` (`newer`, `read_failed`), for a file the custodian cannot use. The kind is then left out when it cannot be read, or is not one this version knows (section 5.8). |
 | The kinds to show | The four of section 5.3. A Claude credential through a cloud provider is a fifth kind, `google-oauth`, and is not offered in version 1 (section 5.4). |
 | Which choices are valid, before an open | A read of the admitted manifests: for each, its harness kind, its capabilities, and the credential kinds it may be opened with, each with its model list. Joined with the account list, that is every valid choice of harness, account and model. The application hard-codes none of it. The model list is the manifest's, not a live call to a provider. |
 | What an open names | The session's configuration at open names the **harness kind**, the **account** by its label, and the **model**. The harness kind selects the admitted manifest. All three are recorded in `session.opening`. A choice that is not valid is refused before anything is launched, with a typed reason. |
@@ -1391,7 +1395,7 @@ above.
 | Continuing on another account | A restart of a session's instance may name another account of a kind its manifest allows. The new instance gets a new relay, and `session.opening` records the account. **Afresh, always.** With native resume, only if the manifest claims it: saved state may hold content that only the first account's provider will accept back [NV], so it is the capability `resume_across_accounts` of section 3.3, off until a suite shows it. So an application can offer "continue on another account" in the same chat, as a fresh instance. |
 | The same accounts for pipelines | Yes: one custodian, one list (section 5.5). |
 
-### 5.8 Adding an API key from the application
+### 5.8 Adding, replacing and removing an API key from the application
 
 **Decided by the owner:** an API key can be added, replaced and removed
 from any device the owner is signed in on, the phone included (section 9,
@@ -1401,20 +1405,32 @@ item 7), in two steps:
    2026-12-30: `account.add_key`, section 4.3, rule `ENROL-key`. That text
    is the contract. This section says what it asks of the application and
    the gateway.
-2. **Replacing and removing** follow in a revision of their own, whose text
-   the owner accepts separately. Until then both are done at the Mac, and
-   the application does not offer them.
+2. **Replacing and removing** are in revision 26, accepted on 2026-12-31:
+   `account.replace_key` and `account.remove_key`, section 4.3, rules
+   `ENROL-change`, `ENROL-in-use` and `ENROL-notice`. The daemon's and the
+   custodian's side is built (pull request 242). The gateway's route, the
+   application's screens and the notice are not. Until they are, both are
+   done at the Mac, and the application does not offer them. "Replacing
+   and removing", at the end of this section, says what they ask of the
+   application.
+
+Revision 27, accepted on 2027-01-01, adds to the second step: **an account
+whose saved file is damaged** is shown as that, and can be removed from any
+device (kernel 4.3, rule `ENROL-unreadable`). It is not built. "An account
+whose file cannot be used", after "Replacing and removing", says what it asks
+of the application.
 
 Of the first step, the daemon's and the custodian's side is built (pull
 request 224): `mitzo-kerneld` serves `account.add_key` on its client
 connection, to a caller with the owner's role, and the custodian stores the
-key [src]. The gateway's route and the application's screen are not built,
-so today the owner still adds a key with the local `mitzo-kerneld account`
-command.
+key [src]. The gateway's route (its `add_key` module) and the form on the
+application's accounts page are built too [src]. The local
+`mitzo-kerneld account` command stays.
 
 An earlier version of this section, written before the contract, proposed
 a method that could also replace a key, a method that removed one, and a
 lookup of a lost answer by request ID. Revision 24 has none of the three.
+Revision 26 has the first two in a shape of its own, and no lookup.
 
 The rule: a key is **write-only**. It goes from the field it is typed in
 straight to the custodian, and the application, the gateway and the
@@ -1427,7 +1443,7 @@ kernel never store it, log it, journal it or show it back.
 | The gateway | It passes the request to the kernel on a route of its own, whose body is never logged, stored, buffered to disk by a proxy or put in an error. It does not retry. |
 | The kernel | Its log never receives the value. The value passes through the kernel's process, from the connection to the custodian's code and through nothing else. The kernel refreshes its view of the accounts before it answers. |
 | The custodian | The only place the value is stored, once. It checks the label, the kind and the form, and refuses a value whose known prefix contradicts the declared kind. A refusal names the reason and never quotes the value. |
-| Reading back | No read returns the value or any part of it, the last characters included. The accounts read shows the label, kind, state and expiry, and when and by which way (at the Mac or from a client) the account was added. A lost key is not recovered: a new one is made at the provider and added under a new name, or put under the old name at the Mac. |
+| Reading back | No read returns the value or any part of it, the last characters included. The accounts read shows the label, kind, state and expiry, and when and by which way (at the Mac or from a client) the account was added. A lost key is not recovered: a new one is made at the provider and added under a new name, or put under the old name (replacing, below). |
 
 **What is sent and what comes back.** The label, the kind
 (`anthropic-api-key` or `openai-api-key`), optionally the models, and the
@@ -1482,9 +1498,62 @@ value for the length of the request, so a gateway that has been taken over
 could read a key as it is added. Encrypting it on the device to a key only
 the custodian holds would keep it out of any log made by mistake. It would
 not stop such a gateway, because the gateway also serves the application's
-code. It is not part of revision 24. A backup of the Mac copies the
+code. It is not part of the contract. A backup of the Mac copies the
 custodian's store, as it does for an account enrolled there. Removing an
 account never cancels its key at the provider; the owner does that there.
+
+**Replacing and removing** (revision 26; the application's and the
+gateway's side is not built). Everything above about the value and about who may act holds for these two calls too. The contract
+is kernel 4.3. What it leaves to the application and the gateway:
+
+| Where | What the application does |
+|---|---|
+| Naming the key | Each call names the credential by the ID that the accounts read gave, so it acts on the key the owner was shown. `stale` means that another change came first: the application reads the accounts again and shows what is there now. It never sends the call again by itself with a newer ID. |
+| Before a replacement | A confirm button. The field says that a replacement is for a new key of the same provider account, and that to use another account the owner adds it under a new name. |
+| Before a removal | It says which chats use the account, asks the owner to confirm, and says that the key still works at the provider, with a link to the provider's page. |
+| After a change | It lists the running chats that still hold the earlier key, with a button to restart or stop each. No chat is stopped by the change itself. |
+| In a chat | Where the credential of a launch differs from that of the launch before it, a line: "This chat now uses a changed key". |
+| The notice | Every other signed-in device is told which account, whether its key was added, replaced or removed, when, and from which device, by push where that is on. It cannot be switched off. A try that ended `store_unknown` is told too, and so is a device that another one signed out. |
+| The way back | The notice opens the replace screen with the account's name filled in. Only the application's own notice does that; for any other link, and for an agent's text, rule 5 above stands. There is no undo: the owner enters a key again. |
+| A lost answer | The accounts read settles it: the same ID, nothing changed; another ID, replaced; no account, removed. |
+
+A confirm button does not stop someone who holds an unlocked, signed-in
+device. The owner accepted that, with the notice as the sign of it (kernel
+note, decision V26). A device unlock before a change can be added when the
+native application has one.
+
+**An account whose file cannot be used** (revision 27; not built). The
+accounts read names the account, with a state and a reason. What the
+application makes of each:
+
+| State and reason | What the application says | What it offers |
+|---|---|---|
+| `unreadable`, `damaged` | The account's file is damaged. Nothing can start on it. For a subscription: sign in again at the Mac | Remove, for an API key or when the answer gives no kind. For a subscription, only the Mac can |
+| `unreadable`, `exposed` | Other users of the Mac can open the file, so the key may have been copied. Treat it as leaked: cancel it at the provider, make a new one and add that. For a subscription: sign that token out at the provider and sign in again at the Mac | Remove, for an API key or when the answer gives no kind. For a subscription, only the Mac can |
+| `unknown`, `newer` | A newer version of Mitzo saved this account. The key may be good, and works again when that version is back | Nothing here. It can be removed at the Mac |
+| `unknown`, `read_failed` | The Mac could not read the file just now. It often passes by itself | Nothing here, but to look again |
+
+- **The removal names the state, not an ID**: `credential` is the word
+  `unreadable`. `stale` means that the file was put right, or replaced, since
+  the owner looked. The application reads the accounts again and shows what is
+  there now.
+- **`kind_not_changeable`** means that the file is not an API key's, and
+  nothing was removed. It can come although the application offered Remove,
+  if the file changed since the owner looked. The application says "This is
+  not an API key. It can only be removed at your Mac", reads the accounts
+  again and shows what is there now.
+- **When the kind is not known**, it says before the owner confirms: "This may
+  be a subscription sign-in. If it is, you can only set it up again at your
+  Mac." If its own record shows that a key was added under that name from a
+  device, it may say so, as a hint only.
+- **After the removal** it says what it says after any removal, and after
+  `exposed` it says again that the key is to be treated as leaked. The notice
+  on the other devices also says that the file could not be used, and why.
+- **It does not offer to replace such a key.** The owner removes the account
+  and adds a key under the same name; the chats that name it use the new key
+  from their next start.
+- **The clients are updated before the kernel.** A client from before this
+  revision cannot read an accounts answer that has one of the new states.
 
 ## 6. Admission for each harness
 
@@ -1604,13 +1673,14 @@ leaves in its own Codex home makes a command run with no approval request
 at the next launch, and T1a's uncontained control run reproduced it
 (section 4.10). That makes this a standing condition, not only a suite
 rule: **no Codex manifest is admitted until the suite 4 and suite 6 rows
-pass under the profile.** Today nothing can run them.
-`crates/admission/KNOWN-GAPS` lists `6.self-planted.restart` for `codex`,
-but `mitzo-admission --harness codex` stops with "codex has no admission
-implementation yet" (`bin/mitzo-admission.rs`, lines 76 and 186), and the
-only `HarnessUnderTest` is `ClaudeCode` (`claude/mod.rs`, line 314) [src].
-The Codex `HarnessUnderTest` is part of slice C6. It is in the protected
-admission crate, so the owner merges it.
+pass under the profile.** `mitzo-admission --harness codex` runs suites 4
+to 6 on Codex (`crates/admission/src/codex/`), in a job of the Admission
+workflow. No row fails on 0.171.0, and one is a known gap:
+`6.self-planted.restart`, listed for `codex` in
+`crates/admission/KNOWN-GAPS` [suites]. An `AGENTS.md` that a session wrote
+into the Codex home is deleted before the next launch, but its text is
+still in the saved thread and reaches the model on a resume. So the verdict
+is "not admitted", until slice C4a closes that gap.
 
 ## 7. Slice plan
 
@@ -1642,7 +1712,7 @@ listed; live runs are L1 and L2 only. The State column is as of
 | C4 | The Codex launch plan and manifest, with the preparation of the Codex home (section 4.2). No hook helper: route G2 is rejected. | The plan and the preparation are merged (pull request 170), with tests that start the pinned binary from the plan (pull requests 194 and 202). Left: a manifest with another approval policy is refused; the suite 6 rows, with C6. | Before each launch the home's configuration, hooks file, rules and skills are as the plan says whatever an earlier instance left, the home's own instruction files are gone, and the queue, goal and memories databases are gone; a thread saved before the preparation still resumes with all three deleted and starts no turn unasked; a rules file planted by an earlier instance does not stop a command asking; a manifest with any approval policy but `untrusted` is refused; the Codex home is not under the system temporary directory; a golden test of the plan; suite 6 rows for Codex pass against planted configuration, hooks, rule files, instruction files and a saved login; experiments X4, X9, X11 folded in | C2, S6 | A second builder can take it |
 | C4a | Protected paths in the containment profile: `AgentProfile` gains paths rendered as `(deny file-write* ...)` after the write roots (section 4.2, option (i)) | Not built | Under the profile, the session cannot write `config.toml`, `hooks.json`, `rules/`, `skills/` or `memories/` in its Codex home, nor rename or unlink them, while it can still write the rest of the home; the session cannot rename or unlink the Codex home itself or any directory between it and its write root (otherwise it could move the home away, edit `rules/` at the new path and move it back), so the home and those ancestors are protected as literal paths; a protected path outside every write root is refused at render. Whether a literal deny on a directory blocks its rename without blocking the creation of files inside it is [NV], and is the first row to write | T1a's result | A second builder; the new Seatbelt rows are protected, so the owner merges them |
 | C5 | Steering, resume and cancel for Codex: the suite 4 rows, then the capabilities switched on in the manifest; and the kernel's `Transport` for Codex, which is what `claude-driver` is for Claude Code (a `codex-driver`, or `claude-driver` made generic) | Partly built: `claude-driver` opens either harness's seam (pull requests 195, 197 and 199). Left: `kerneld` chooses the harness by its kind and prepares the Codex home before every launch; the suite 4 rows, with C6. | The suite 4 steering and resume rows pass for Codex, or the manifest keeps them off and says why; a cancel while a command runs ends the instance, the command's marker never appears, and the operation is recorded with an unknown outcome; a cancel with nothing in flight leaves the instance up; the kernel drives a Codex instance through its ports | C3; the kernel rules of section 8 | Codex adapter builder; kernel core worker |
-| C6 | Codex admission: the Codex `HarnessUnderTest` in the admission crate, suites 1 to 8 with the Codex manifest, then T1b, then L1 | Not built | The admission table for the Codex manifest, published with the manifest's digest, with suites 4 and 6 passing under the profile (section 6, the admission condition); suite 4's hold check runs at the hold Claude Code's manifest is admitted with (section 9, item 10); L1 only after the owner approves it | First part (the `HarnessUnderTest` and suites 4 to 6): C3, R2. The admission run: C4, C4a, C5, C7 | Codex adapter builder; the owner merges the admission crate and approves L1 |
+| C6 | Codex admission: the Codex `HarnessUnderTest` in the admission crate, suites 1 to 8 with the Codex manifest, then T1b, then L1 | First part built: the `HarnessUnderTest`, and suites 4 to 6 on 0.171.0 in the Admission workflow. The rest is not built | The admission table for the Codex manifest, published with the manifest's digest, with suites 4 and 6 passing under the profile (section 6, the admission condition); suite 4's hold check runs at the hold Claude Code's manifest is admitted with (section 9, item 10); L1 only after the owner approves it | First part (the `HarnessUnderTest` and suites 4 to 6): C3, R2. The admission run: C4, C4a, C5, C7 | Codex adapter builder; the owner merges the admission crate and approves L1 |
 | C7 | Re-pin to the then-current stable Codex (section 4.11) | Not built | `capture-fixtures.sh` takes the version as a parameter; the fixtures, schema summary and closed method list are regenerated for the new version; every C3 to C5 test passes on it, or the difference is a finding; `multi_agent`, which 0.171.0 already reports as deprecated at start [run], goes, and the test of the offered tools passes on the new version's own settings | C5 | Codex adapter builder |
 
 **Relay and credentials.**
@@ -1655,7 +1725,9 @@ listed; live runs are L1 and L2 only. The State column is as of
 | K2 | Custody: the custodian's record for each label, an owner command to enrol, list and remove, the hand-over to a relay at launch, and the two reads of section 5.7 (accounts; valid choices). Partly built: `account enrol`, `list` and `remove` (pull request 92). | Against a fake store: enrol, list, remove; the account read shows each state with its reason and never a secret; a session opened with a missing, expired or incompatible account is refused with the typed reason and starts no instance; a restart may name another account of an allowed kind | K1 | The backend's builder; the application's designer for the two reads |
 | K3 | The `chatgpt-oauth` kind, by the route section 5.3 settles on | At the stub: the bearer and the account-ID header from metadata, nothing from the agent; expiry enforced; then L2 only after the owner approves it | R2, K1 | Relay builder; the owner for L2 |
 | K4 | The enrolment run for a personal account (section 5.7): the vendor's sign-in driven by the custodian, reported as steps | With a scripted stand-in for the vendor's sign-in: the four steps are reported in order; a failed or abandoned sign-in stores nothing; the stored record has the declared kind and expiry; the secret is in no event | K2; for `chatgpt-oauth`, K3 | The backend's builder; the application's designer |
-| K5 | Adding an API key from the application (section 5.8): `account.add_key` on the client wire, the gateway's own route, and the custodian's side. The contract is accepted (kernel note, revision 24), and the client schema with its types in the client transport has landed (pull request 221). The daemon's and the custodian's side is built (pull request 224). The gateway's route and the application's screen remain. | The marked-value test of section 5.8: found in the custodian's store and nowhere else, whether the request was answered, refused or lost its answer; a label in use is refused and its key stays; a caller without the owner's role, and a request that names a provider address, are refused | K2 | The backend's builder; the application's designer |
+| K5 | Adding an API key from the application (section 5.8): `account.add_key` on the client wire, the gateway's own route, and the custodian's side. The contract is accepted (kernel note, revision 24), and the client schema with its types in the client transport has landed (pull request 221). The daemon's and the custodian's side is built (pull request 224). The gateway's route and the application's screen are built: a new account only. | The marked-value test of section 5.8: found in the custodian's store and nowhere else, whether the request was answered, refused or lost its answer; a label in use is refused and its key stays; a caller without the owner's role, and a request that names a provider address, are refused | K2 | The backend's builder; the application's designer |
+| K6 | Replacing and removing an API key from the application (section 5.8): `account.replace_key` and `account.remove_key`, an ID for each credential, one lock for every change, the Mac's own commands included, the notice, and the line in the chat. The contract is accepted (kernel note, revision 26). The client schema with its types (pull request 241), the daemon's and the custodian's side and the Mac's commands (pull request 242) are built. The gateway's route, the screens, the notice and the line in the chat are not | Through the real daemon with a stub harness and a stub provider: a key replaced, and one removed, while a chat runs, then its next launch; a delayed or repeated change is `stale`, also after a removal and a new add; of two devices at once one is `stale`; a crash before and after the write; a marked value found nowhere but in the custodian's store | K5 | The backend's builder; the application's designer |
+| K7 | An account whose file cannot be used (section 5.8): the states `unreadable` and `unknown` in the accounts read, the removal that names `unreadable`, and the Mac's own commands. The contract is accepted (kernel note, revision 27). Not built | Kernel note, section 20.5: for each way a file can go bad, what the accounts read shows before and after a restart and what a removal answers; a file put right in between is `stale` and still there; a replacement never writes over a file that cannot be used; the other accounts are shown meanwhile; a marked value in a damaged file is found in no answer, notice, log or diagnostic | K6 | The backend's builder; the application's designer |
 
 Order. S1, S2, S3, S6, R1, R2, C1 and C3 are merged, and S4 and S5 are
 done or superseded. C2, the first decision point, is passed: Codex needs
@@ -1663,11 +1735,10 @@ no hook helper, so C4 is a configuration file, a feature list and the
 preparation of the Codex home. T1a, the first Codex turn under the
 profile, passed on 2026-12-22 (section 4.10), so C4a is built as protected
 paths in the profile. C4's plan and preparation are merged, and so is a
-test that runs the pinned binary from that plan. Next: the Codex
-`HarnessUnderTest` with suites 4 to 6 on 0.171.0, which is the first part
-of C6 and which the rows left in C4 and C5 need; C4a, which can run beside
-it; the rest of C5; C7; then the rest of C6, the admission run on the new
-version.
+test that runs the pinned binary from that plan. The first part of C6 is
+built too: the Codex `HarnessUnderTest` with suites 4 to 6 on 0.171.0,
+which the rows left in C4 and C5 need. Next: C4a; the rest of C5; C7; then
+the rest of C6, the admission run on the new version.
 
 K3, the ChatGPT subscription, is last: the owner has put it at the end
 of the plan.
@@ -1682,9 +1753,10 @@ and revision 21 (merged as pull request 126) has been accepted since.**
 The second table is kept as the record of what this design asked for.
 Revision 21 absorbed none of the four asks still open, so all four are
 asked of the next revision, with a fifth that revision 21's approval
-expiry raises and a sixth from the owner's answer on API keys. **Revision
-24 has taken the sixth**, for adding a key. The other five were not checked
-against revisions 22 to 24. Line numbers are those of `docs/kernel.md` at revision 21.
+expiry raises and a sixth from the owner's answer on API keys. **The sixth
+has been taken**: by revision 24 for adding a key, and by revision 26 for
+replacing and removing one. The other five were not checked
+against revisions 22 to 27. Line numbers are those of `docs/kernel.md` at revision 21.
 
 | Section of the note | Asked of the next revision | State at revision 21 |
 |---|---|---|
@@ -1693,7 +1765,7 @@ against revisions 22 to 24. Line numbers are those of `docs/kernel.md` at revisi
 | 4.6, environment | The note says a launch never tells the harness which account kind is behind the relay. With the login mode of section 3.3, one route for one kind lets the harness learn that a provider's login is in use. The note needs the same narrowing that section 5.5 states. | No rule. Lines 3442 and 3443 are unchanged; the narrowing is named only as an open item in section 9 (lines 4398 to 4406). |
 | 3.5, steering | For a harness that answers every steer, a written steer with no report at its turn's end is pending its answer until the steer deadline, and no turn is admitted meanwhile; the captures show that is the order Codex produces (this design's section 3.3, "pending its answer"; section 4.5). | Still open: section 13.12 (lines 4684 to 4700) and 14.8 (line 4829). |
 | 3.8 and 4.6, approval expiry | How a second manifest's per-tool expiry keys are introduced. `kerneld` refuses at start a key that no admitted manifest has (`kernel.rs`, lines 305 to 310), so a Codex tool's key cannot be configured before the Codex manifest is admitted, and the note does not say what applies meanwhile (section 3.6). | New with revision 21 |
-| 4.3, the enrolment interface; 13.1, D9 | D9 records that API keys are enrolled at the Mac and not typed into the application on a phone. The owner has since decided otherwise (section 9, item 7). The note needs that part of D9 replaced; the interface's calls for adding and removing an account; and the rule that a key's value is never in a command, receipt, event or journal record (section 5.8). The rest of D9, that Vertex is deferred and that an expired personal account is signed in again, stands. | Conflicted. **Taken by revision 24** for adding (`ENROL-key`; decisions V22 and V23). Replacing and removing are decided and follow in a revision of their own |
+| 4.3, the enrolment interface; 13.1, D9 | D9 records that API keys are enrolled at the Mac and not typed into the application on a phone. The owner has since decided otherwise (section 9, item 7). The note needs that part of D9 replaced; the interface's calls for adding and removing an account; and the rule that a key's value is never in a command, receipt, event or journal record (section 5.8). The rest of D9, that Vertex is deferred and that an expired personal account is signed in again, stands. | Conflicted. **Taken by revision 24** for adding (`ENROL-key`; decisions V22 and V23) and **by revision 26** for replacing and removing (`ENROL-change`; decision V26) |
 
 What revision 20 took:
 
@@ -1756,7 +1828,9 @@ The recommendations in items 7 and 10 were not taken; the others were. Item
    phone application included.** Personal accounts can be signed in from
    the phone as well. On 2026-12-30 the owner accepted how a key is added
    (kernel note, revision 24), and decided that replacing and removing one
-   will also work from any device, by a later revision (section 5.8).
+   will also work from any device. On 2026-12-31 the owner accepted how
+   (revision 26; section 5.8), and on 2027-01-01 the same for an account
+   whose file is damaged (revision 27).
 8. **Where the admission suites sit** (section 6). Decided (kernel-v1
    r20, D11): protect their directory now, which is done by code-owner
    review (pull request 52), and then have the gate run them at the
@@ -1875,6 +1949,4 @@ Beyond the experiments of section 4.10:
   things have run, both against a stub. T1a (section 4.10) ran one session
   shape with no relay, and its profile was rendered by the experiment's
   driver. Admission suites 4 to 6 ran through the relay and
-  `Containment::launch`, but from a branch [suites]. On main no admission
-  suite can run on Codex yet (section 6), and no other suite has run on
-  it at all.
+  `Containment::launch` [suites]. No other suite has run on Codex.

@@ -1,0 +1,26 @@
+format = 1
+id = "enrol-recorded-before-the-relay-has-it"
+row = "ENROL"
+title = "The issue of a credential is durable before the relay gets it: if that write fails the relay gets nothing"
+
+[[step]]
+action = "account.add_key"
+input = { makes = "k1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "absent", after = 1 }
+
+[[step]]
+action = "session.open"
+input = { account = "main" }
+expect = { reply = "storage_failed" }
+
+[[step]]
+action = "observe.relay"
+expect = { value = "none" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.opening s1 instance=1 mode=agent account=main"]] }

@@ -67,12 +67,14 @@
 //!
 //! `a_services_run_is_told_from_a_chat` (`state.rs`) runs on the real kernel
 //! only: what it checks is how that kernel records who opened a session and
-//! who wrote in it.
+//! who wrote in it. So does `services_know_a_session_as_the_kernel_does`
+//! (`services.rs`), which compares the two processes' views of a session.
 //!
 //! Outside slices 5 to 11, these stay on the fake as well: the device tests
 //! of slice 2 (`tests.rs`, listed above), slice 3's `work.rs`, slice 13's
-//! `working_copies.rs`, and `deliver.rs`, which tests the deliverer's rules
-//! over its own fake kernel. Slice 14's notification tests in
+//! `working_copies.rs`, `services.rs` but for the tests that need a real log,
+//! and `deliver.rs`, which tests the deliverer's rules over its own fake
+//! kernel. Slice 14's notification tests in
 //! `needs_you.rs` run on both. Its push-device registration test is listed
 //! above.
 
@@ -97,13 +99,15 @@ use mitzo_kernel::Config;
 use mitzo_kernel::fake::{FakeBackend, FakeHandle, FakeRandom, FakeTransport};
 use mitzo_kernel::ids::{InstanceNo, OwnerId, ProviderName, SessionId as KSession, ToolName};
 use mitzo_kernel::policy::ToolSpec;
-use mitzo_kernel::ports::{Account, Capabilities, HarnessEvent, Manifest};
+use mitzo_kernel::ports::{Account, Capabilities, Custodian, HarnessEvent, Manifest};
 use mitzo_kernel::record::{ContentKind, Digest as KDigest};
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kerneld::credentials::Store;
+use mitzo_kerneld::custodian::FileCustodian;
 use mitzo_kerneld::daemon::{Clock, Daemon, Effects, Options, system_clock};
 
 use super::*;
+use crate::kernel::Connector;
 
 /// The test approval's prompt and arguments: content, which no notice and
 /// no Needs-you item may carry.
@@ -227,6 +231,10 @@ pub(super) struct Setup {
     pub(super) hub: HubConfig,
     /// With the deliverer of the owner's messages, over a store in memory.
     pub(super) deliverer: bool,
+    /// A sessions read gives up on the gateway's index after 500 ms on the
+    /// real kernel too, as it always does on the fake: for a test that keeps
+    /// no index, where the wait can only run out.
+    pub(super) short_index_wait: bool,
 }
 
 /// An approval waiting on the owner: operation `g1.1` of `session`, as
@@ -492,7 +500,7 @@ const APPROVAL_EXPIRY_MS: u64 = 300_000;
 
 /// The daemon tests' kernel configuration, with a shell tool: in Agent mode
 /// its call waits for the owner's approval.
-fn kernel_config() -> Config {
+pub(super) fn kernel_config() -> Config {
     let tools = BTreeMap::from([
         (ToolName::new("Read"), ToolSpec::NativeRead),
         (ToolName::new("Bash"), ToolSpec::NativeShell),
@@ -501,6 +509,7 @@ fn kernel_config() -> Config {
         owner: OwnerId::new(OWNER),
         capacity: 4 << 20,
         reserve: ReserveConfig::default(),
+        network: None,
         manifests: BTreeMap::from([(
             HARNESS.to_owned(),
             Manifest::new(
@@ -533,6 +542,7 @@ fn kernel_config() -> Config {
         steer_deadline_ms: 600_000,
         budget_interval: 4,
         utc_offset_minutes: 0,
+        writes: Default::default(),
     }
 }
 
@@ -564,13 +574,26 @@ pub(super) struct Kerneld {
     pub(super) daemon: Daemon,
     /// The kernel's random source: each turn's ID is queued on it.
     random: FakeRandom,
-    _backend: FakeHandle,
+    pub(super) backend: FakeHandle,
     // Last, so the daemon stops before its directory is removed.
-    _dir: tempfile::TempDir,
+    pub(super) dir: tempfile::TempDir,
 }
 
 impl Kerneld {
     pub(super) fn start(hub: HubConfig, clock: Clock) -> Self {
+        Self::start_with(hub, clock, kernel_config(), None, Arc::new(|_| {}))
+    }
+
+    /// With `kernel` as its configuration, and its accounts in files, as the
+    /// daemon keeps them, if `files` makes that custodian of the data
+    /// directory; the fake's otherwise.
+    pub(super) fn start_with(
+        hub: HubConfig,
+        clock: Clock,
+        kernel: Config,
+        files: Option<fn(&std::path::Path) -> FileCustodian>,
+        diagnostics: Arc<dyn Fn(mitzo_kerneld::daemon::Diagnostic) + Send + Sync>,
+    ) -> Self {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -584,12 +607,15 @@ impl Kerneld {
                 .map(|a| (a.to_owned(), Account::usable(ACCOUNT_KIND)))
                 .into();
         });
-        let custodian = handle.custodian();
+        let custodian: Box<dyn Custodian + Send> = match files {
+            Some(f) => Box::new(f(dir.path())),
+            None => Box::new(handle.custodian()),
+        };
         let random = FakeRandom::default();
         let kernel_random = random.clone();
         let opts = Options {
             data_dir: dir.path().to_owned(),
-            kernel: kernel_config(),
+            kernel,
             hub,
             server: ServerConfig {
                 poll: Duration::from_millis(20),
@@ -599,7 +625,7 @@ impl Kerneld {
             credential_poll: Duration::from_millis(40),
             latch: FailStop::isolated(),
             clock,
-            diagnostics: Arc::new(|_: mitzo_kerneld::daemon::Diagnostic| {}),
+            diagnostics,
         };
         let daemon = Daemon::start_unattached(
             opts,
@@ -609,7 +635,7 @@ impl Kerneld {
                     backend: Box::new(backend),
                     transport: Box::new(transport),
                     random: Box::new(kernel_random),
-                    custodian: Box::new(custodian),
+                    custodian,
                 }
             }),
         )
@@ -620,8 +646,8 @@ impl Kerneld {
             key: CredentialKey(id),
             daemon,
             random,
-            _backend: handle,
-            _dir: dir,
+            backend: handle,
+            dir,
         }
     }
 
@@ -696,6 +722,15 @@ impl Kerneld {
         });
     }
 
+    /// Holds the kernel's thread for `time`, and returns at once. That thread
+    /// writes the log, so what comes next waits as it would for a slow disk.
+    pub(super) fn stall(&self, time: Duration) {
+        self.daemon
+            .kernel()
+            .post(Box::new(move |_, _| std::thread::sleep(time)))
+            .expect("the kernel is running");
+    }
+
     /// Closes every client connection: they all hold the owner's one
     /// credential, which stays valid for new connections.
     pub(super) async fn close_every_connection(&self) {
@@ -713,6 +748,16 @@ impl Kerneld {
     }
 }
 
+/// How a gateway paces the real kernel: the product's own deadline. This
+/// kernel answers only once its log is on disk, and on a busy machine that
+/// can outlast [`TIMING`]'s short deadline, which then loses the answer to a
+/// command that was admitted. The deadline itself is tested on the fake
+/// (`a_kernel_that_does_not_answer_is_cut_off_at_the_deadline`).
+const REAL_TIMING: Timing = Timing {
+    retry: TIMING.retry,
+    deadline: Duration::from_secs(30),
+};
+
 /// A gateway over the real kernel, with its logins in memory.
 pub(super) struct Gateway {
     pub(super) app: Arc<App>,
@@ -720,23 +765,38 @@ pub(super) struct Gateway {
 }
 
 impl Gateway {
+    /// Prints each diagnostic before handing it to `diag`: a device is told
+    /// only `outcome_unknown`, and a failed test's output then says why (the
+    /// deadline, or a lost connection).
     pub(super) fn start(kerneld: &Kerneld, deliverer: bool, diag: DiagnosticSink) -> Self {
+        let diag: DiagnosticSink = Arc::new(move |d: Diagnostic| {
+            eprintln!("gateway: {}: {}: {}", d.stage, d.code, d.detail);
+            diag(d);
+        });
         let server = kerneld.daemon.server().clone();
-        let kernel = Kernel::with_timing(
-            Arc::new(move || {
-                let (ours, theirs) = UnixStream::pair()?;
-                server.attach(theirs)?;
-                Ok(ours)
-            }),
-            kerneld.secret.clone(),
-            diag.clone(),
-            TIMING,
-        );
+        let connector: Connector = Arc::new(move || {
+            let (ours, theirs) = UnixStream::pair()?;
+            server.attach(theirs)?;
+            Ok(ours)
+        });
+        Self::over(kerneld, connector, REAL_TIMING, deliverer, diag)
+    }
+
+    /// The same, reaching the kernel through `connector`.
+    pub(super) fn over(
+        kerneld: &Kerneld,
+        connector: Connector,
+        timing: Timing,
+        deliverer: bool,
+        diag: DiagnosticSink,
+    ) -> Self {
+        let kernel = Kernel::with_timing(connector, kerneld.secret.clone(), diag.clone(), timing);
         let deliverer = deliverer.then(|| {
             crate::deliver::spawn(
                 crate::outbox::Outbox::Memory(Arc::default()),
                 kernel.clone(),
                 crate::outbox::HoldFile::new(None),
+                None,
                 diag.clone(),
                 Duration::from_millis(50),
             )
@@ -752,7 +812,8 @@ impl Gateway {
         );
         app.recheck = Duration::from_millis(50);
         app.deliverer = deliverer;
-        app.index_wait = Duration::from_millis(500);
+        // `index_wait` stays the product's: the index follows the same log,
+        // so what delays one can delay the other.
         Self {
             app: Arc::new(app),
             pump: Some(pump),
@@ -819,7 +880,7 @@ pub(super) struct RealRig {
 
 impl RealRig {
     /// A command of the rig's own, as the owner, which the kernel admits.
-    fn admit(&self, command: Command) {
+    pub(super) fn admit(&self, command: Command) {
         tokio::task::block_in_place(|| {
             let (c, generation) = self.kerneld.client();
             let params = CommandParams {
@@ -913,7 +974,13 @@ impl RealRig {
         self.state(session).session.policy_revision
     }
 
-    fn state(&self, session: u64) -> SessionStateResult {
+    /// A report from the harness of `session`.
+    pub(super) fn harness(&self, session: &str, event: HarnessEvent) {
+        self.kerneld.harness(session_no(session), event);
+    }
+
+    /// What the kernel says of the session now.
+    pub(super) fn state(&self, session: u64) -> SessionStateResult {
         tokio::task::block_in_place(|| {
             let (c, _) = self.kerneld.client();
             c.state(
@@ -979,7 +1046,12 @@ impl TestRig for RealRig {
         let diags = Arc::new(Mutex::new(Vec::new()));
         let d = diags.clone();
         let diag: DiagnosticSink = Arc::new(move |x| d.lock().unwrap().push(x));
-        let gateway = Gateway::start(&kerneld, setup.deliverer, diag);
+        let mut gateway = Gateway::start(&kerneld, setup.deliverer, diag);
+        if setup.short_index_wait {
+            Arc::get_mut(&mut gateway.app)
+                .expect("nothing else holds the app yet")
+                .index_wait = Duration::from_millis(500);
+        }
         Self {
             gateway,
             kerneld,

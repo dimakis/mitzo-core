@@ -4,6 +4,7 @@
 // stream starts after the cursor the caller keeps. No acknowledgements, no
 // snapshots and no polling.
 
+import { accountsMayHaveChanged } from './accounts/signal';
 import { parseUpdate, type OutboxUpdate } from './chat/outbox';
 import type { KernelStatus, Refusal } from './gateway';
 
@@ -221,7 +222,12 @@ export function openEventStream(
         }
         handlers.onEvent(e);
       },
-      open: () => handlers.onConnect?.(),
+      open() {
+        handlers.onConnect?.();
+        if (session === undefined) accountsMayHaveChanged();
+      },
+      // Another device added an API key, or may have. It carries no more than that.
+      accounts: accountsMayHaveChanged,
       outbox(m) {
         const u = parseUpdate(m.data);
         if (!u) {

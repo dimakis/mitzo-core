@@ -154,6 +154,14 @@ describe('what a member shows', () => {
     it('is incomplete while the stop is not on record', () => {
       expect(state(quiesced(), member(), stop(undefined, { recorded: false })).state).toBe('stop_incomplete');
     });
+    it('is incomplete while services have not confirmed the hold, also once quiesced', () => {
+      for (const c of [chat(working()), quiesced()]) {
+        expect(state(c, member(), stop(undefined, { unconfirmed: true }))).toMatchObject({
+          state: 'stop_incomplete',
+          detail: 'Services have not confirmed the hold yet.',
+        });
+      }
+    });
     it('is incomplete when it started again', () => {
       const s = script();
       const c = chat([
