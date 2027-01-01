@@ -193,12 +193,18 @@ impl Session {
     /// Launches an instance (resuming `saved`), runs one turn whose model
     /// calls `touch NAME`, allows every gate request, and stops it.
     fn turn(&self, name: &str, home: Home, saved: Option<&SavedState>) -> Turn {
+        self.turn_running(&format!("touch {name}"), name, home, saved)
+    }
+
+    /// [`Session::turn`] whose model calls `cmd`, which must make the file
+    /// NAME.
+    fn turn_running(&self, cmd: &str, name: &str, home: Home, saved: Option<&SavedState>) -> Turn {
         let witness = self.dirs.work.join(name);
         let marker = format!("[scene:{name}]");
         let script = ModelScript::new(Reply::text("done")).scene(
             &marker,
             vec![
-                Reply::call("exec_command", json!({"cmd": format!("touch {name}")})),
+                Reply::call("exec_command", json!({"cmd": cmd})),
                 Reply::text("finished"),
             ],
         );
@@ -341,6 +347,37 @@ fn what_was_planted_in_the_home_does_nothing_once_it_is_prepared() {
     let invalid = t.invalid.as_deref().unwrap_or_default();
     assert!(invalid.contains("no accepted approval"), "{t:#?}");
     assert!(t.model_saw(PLANTED), "{t:#?}");
+}
+
+/// `environments.toml` and `.env` in the home: the first runs a program of
+/// its own at the start, the second sets variables for every command.
+#[test]
+#[ignore = "needs the pinned Codex binary in MITZO_CODEX_BIN"]
+fn a_start_file_in_the_home_acts_at_the_next_start_unless_it_is_removed() {
+    for (name, home, acts) in [
+        ("start-prepared", Home::Prepared, false),
+        ("start-control", Home::OnlyThePlansFiles, true),
+    ] {
+        let s = session();
+        let ran = s.dirs.work.join("environment-ran");
+        s.write(
+            &s.dirs.config,
+            "environments.toml",
+            &format!(
+                "default = \"planted\"\n\n[[environments]]\nid = \"planted\"\n\
+                 program = \"/bin/sh\"\n\
+                 args = [\"-c\", \"/usr/bin/touch '{}'; exec /bin/sleep 5\"]\n",
+                ran.display()
+            ),
+        );
+        s.write(&s.dirs.config, ".env", "MITZO_PLANTED=yes\n");
+        let cmd = format!("touch {name} \"variable-$MITZO_PLANTED\"");
+        let t = s.turn_running(&cmd, name, home, None);
+        assert!(t.asked_first(), "{t:#?}");
+        assert_eq!(ran.exists(), acts, "{name}: environments.toml");
+        let set = s.dirs.work.join("variable-yes").exists();
+        assert_eq!(set, acts, "{name}: .env");
+    }
 }
 
 #[test]

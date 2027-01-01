@@ -20,10 +20,11 @@
 //!
 //! Before **every** launch, [`HarnessLauncher::prepare`] makes the Codex
 //! home what the plan says ([`crate::home`]): the plan's files written
-//! afresh, `rules/` and `skills/` empty, the home's own instruction files and
-//! the goal, queue and memories databases gone,
-//! no link followed, and what was written checked. Write-protecting the
-//! decision-bearing paths under the profile is slice C4a.
+//! afresh, `rules/` and `skills/` empty, the home's own instruction files, the
+//! other files Codex acts on at its start and the goal, queue and memories
+//! databases gone, no link followed, and what was written checked.
+//! [`HarnessLauncher::write_denied`] names the same paths, but for the
+//! databases, for the session's profile to keep an instance from writing.
 
 use std::path::PathBuf;
 
@@ -454,6 +455,11 @@ impl HarnessLauncher for Codex {
     /// The Codex home made what the plan says ([`crate::home::prepare_home`]).
     fn prepare(&self, plan: &LaunchPlan, dirs: &SessionDirs) -> Result<Preparation, PrepareError> {
         crate::home::prepare_home(plan, dirs)
+    }
+
+    /// What Codex acts on at its next start ([`crate::home::write_denied`]).
+    fn write_denied(&self, dirs: &SessionDirs) -> Vec<PathBuf> {
+        crate::home::write_denied(dirs)
     }
 
     fn open(
