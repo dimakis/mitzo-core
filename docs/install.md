@@ -114,7 +114,9 @@ This copies the pinned Claude Code into `~/.mitzo-app/harness`, so that an
 update of your own Claude Code never changes what the kernel runs, and
 records its SHA-256. It makes two owner credentials, each kept in a file only
 you can read and never printed, then writes `kerneld.json` (tools: read,
-write, edit and shell, in each chat's own working copy). If a step fails, run
+write, edit and shell, in each chat's own working copy, and
+`instructions_dir`, `~/.mitzo-app/instructions`, yours alone, where the kernel
+finds what each chat is told). If a step fails, run
 `S kerneld` again: credentials already kept are not made twice, and
 `kerneld.json` is only written once everything before it worked.
 
@@ -217,7 +219,10 @@ It asks for the passphrase you will type on the phone, and writes
 `gateway.json`: the tailnet address with TLS, the kernel's socket and
 credential, the database socket in the root, the built client, and
 `state_dir` (`~/.mitzo-app/gateway/state`, yours alone), where a stop's hold
-the database cannot take is kept across a restart.
+the database cannot take is kept across a restart, and `instructions_dir`,
+the same directory as in `kerneld.json`, where the gateway writes what each
+chat is told. Remove nothing from it: a chat cannot be opened again without
+its text.
 
 ```
 Choose the passphrase you will type on the phone to sign in.
@@ -307,6 +312,20 @@ S restart gateway
 | `S status` | Each agent, the database, the kernel and the gateway; exit 1 if any is down |
 | `S restart [postgres\|kerneld\|gateway]` | Restart one agent, or all three (after an upgrade) |
 | `S stop` / `S start` | Unload, or load, all three. Stopping the kernel ends no session's record: sessions resume from the log |
+
+### An installation from before `instructions_dir`
+
+`S install` never changes `kerneld.json` or `gateway.json`. If yours have no
+`instructions_dir`, no chat can be started with your published knowledge: the
+gateway refuses to make its text, or the kernel does not find it. Add it once:
+
+1. `mkdir -p -m 700 ~/.mitzo-app/instructions`
+2. In `~/.mitzo-app/kerneld/kerneld.json`, inside `launcher.harness`, add
+   `"instructions_dir": "DIR"`, where `DIR` is what
+   `echo ~/.mitzo-app/instructions` prints.
+3. In `~/.mitzo-app/gateway/gateway.json`, at the top level, add the same
+   line. Write the whole path in both: `~` is not expanded there.
+4. `S restart`.
 
 ### If the tailnet name or address changes
 

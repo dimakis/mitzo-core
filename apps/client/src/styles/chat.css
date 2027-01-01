@@ -972,7 +972,7 @@
   overflow-y: auto;
 }
 
-.chat-input-field:is(:focus, :focus-visible) {
+.workspace-chat .chat-input-field:is(:focus, :focus-visible) {
   border: 0;
   outline: none;
   box-shadow: none;
@@ -1025,6 +1025,10 @@
   color: var(--color-accent);
 }
 
+.chat-input-btn--send:disabled {
+  opacity: 1;
+}
+
 .chat-input-btn--stop {
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 12%, var(--surface));
@@ -1054,11 +1058,6 @@
   /* The chats, and a new one, are beside a chat. Nothing is beside a run. */
   .workspace-controls--navigation .chat-top-action {
     display: none;
-  }
-
-  .workspace-controls-heading > .workspace-controls-toggle {
-    padding: var(--space-2) var(--space-3);
-    background: var(--color-panel);
   }
 
   .workspace-controls-label {
