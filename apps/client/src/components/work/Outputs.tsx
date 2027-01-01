@@ -1,16 +1,19 @@
 // An item's saved documents, from today's components/WorkOutputs.tsx. A document
-// opens in place and is read by range (docs/app.md 3.6). The service takes no
+// opens in place and is read by range (docs/app.md 3.6); Markdown is drawn as
+// text, as today's SavedArtifactDialog draws it. The service takes no
 // upload, sends no whole file to download or share, and keeps back the chat and
 // the path a document came from.
 
 import { useWorkState } from '../../data/work/context';
 import { ARTIFACTS_LIMIT, type ArtifactMeta } from '../../data/work/types';
 import { Icon } from '../chat/Icon';
+import { Markdown } from '../chat/Markdown';
 import { RefusalLine, bytes } from './parts';
 
 function Reader({ id }: { id: string }) {
   const reader = useWorkState((s) => s.readers[id]);
   const readMore = useWorkState((s) => s.readMore);
+  const closeArtifact = useWorkState((s) => s.closeArtifact);
   if (!reader) return null;
   const { meta } = reader;
   return (
@@ -20,6 +23,10 @@ function Reader({ id }: { id: string }) {
       </p>
       {reader.binary ? (
         <p>This document is not text, so it is not shown here.</p>
+      ) : /\.mdx?$/i.test(meta.filename) ? (
+        <div className="work-document">
+          <Markdown text={reader.text} />
+        </div>
       ) : (
         <pre className="work-artifact-text">{reader.text}</pre>
       )}
@@ -42,6 +49,9 @@ function Reader({ id }: { id: string }) {
           Read more
         </button>
       )}
+      <button type="button" className="work-secondary" onClick={() => closeArtifact(id)}>
+        Close
+      </button>
     </div>
   );
 }

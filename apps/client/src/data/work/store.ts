@@ -132,6 +132,7 @@ export interface WorkState {
   dismissChanged(itemId: string): void;
   openArtifact(meta: ArtifactMeta): Promise<void>;
   readMore(artifactId: string): Promise<void>;
+  closeArtifact(artifactId: string): void;
 }
 
 /** What a screen shows, for `revalidate`. */
@@ -565,6 +566,14 @@ export function createWorkStore(service: WorkService = createWorkService()) {
           read: reader.read + bytes.length,
           nextOffset: r.value.nextOffset,
         });
+      },
+
+      closeArtifact(artifactId) {
+        // A range still on its way is dropped (readMore compares).
+        decoders.delete(artifactId);
+        set((s) => ({
+          readers: Object.fromEntries(Object.entries(s.readers).filter(([id]) => id !== artifactId)),
+        }));
       },
     };
   });

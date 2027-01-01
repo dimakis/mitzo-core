@@ -430,7 +430,7 @@ describe('an artifact larger than one read', () => {
     const big = 'b'.repeat(32);
     const stub = createWorkStub({
       items: [{ id: 'x', summary: 'Big document' }],
-      artifacts: [{ id: big, itemId: 'x', filename: 'big.md', title: 'Big plan', content }],
+      artifacts: [{ id: big, itemId: 'x', filename: 'big.txt', title: 'Big plan', content }],
     });
     const user = userEvent.setup();
     renderAt(stub, '/work/x');
@@ -450,6 +450,28 @@ describe('an artifact larger than one read', () => {
       { id: big, revision: 1, offset: READ_LIMIT * 2, limit: READ_LIMIT },
     ]);
     expect(reader.querySelector('pre')?.textContent).toBe(content);
+  });
+
+  it('draws Markdown as formatted text, and closes', async () => {
+    const stub = createWorkStub({
+      items: [{ id: 'x', summary: 'One document' }],
+      artifacts: [
+        { id: 'c'.repeat(32), itemId: 'x', filename: 'plan.md', title: 'The plan', content: '# Steps\n\n1. First' },
+      ],
+    });
+    const user = userEvent.setup();
+    renderAt(stub, '/work/x');
+    await user.click(await screen.findByRole('button', { name: 'The plan' }));
+    const reader = await screen.findByLabelText('Reading The plan');
+    expect(await within(reader).findByRole('heading', { name: 'Steps' })).toBeInTheDocument();
+
+    await user.click(within(reader).getByRole('button', { name: 'Close' }));
+    expect(screen.queryByLabelText('Reading The plan')).toBeNull();
+
+    // Closed is not forgotten: it opens again from its start.
+    await user.click(screen.getByRole('button', { name: 'The plan' }));
+    expect(await screen.findByRole('heading', { name: 'Steps' })).toBeInTheDocument();
+    expect(calls(stub, 'artifacts/read')).toHaveLength(2);
   });
 });
 
@@ -667,7 +689,7 @@ describe('an artifact whose revision changes (review fixes)', () => {
     while (content.length < READ_LIMIT * 2) content += 'A line of the plan.\n';
     return createWorkStub({
       items: [{ id: 'x', summary: 'Big document' }],
-      artifacts: [{ id, itemId: 'x', filename: 'big.md', title: 'Big plan', content }],
+      artifacts: [{ id, itemId: 'x', filename: 'big.txt', title: 'Big plan', content }],
     });
   }
 
@@ -678,7 +700,7 @@ describe('an artifact whose revision changes (review fixes)', () => {
     await user.click(await screen.findByRole('button', { name: 'Big plan' }));
     const reader = await screen.findByLabelText('Reading Big plan');
     await within(reader).findByRole('button', { name: 'Read more' });
-    stub.write.saveArtifact({ id, itemId: 'x', filename: 'big.md', title: 'Big plan', content: 'v2' });
+    stub.write.saveArtifact({ id, itemId: 'x', filename: 'big.txt', title: 'Big plan', content: 'v2' });
     await user.click(within(reader).getByRole('button', { name: 'Read more' }));
     await waitFor(() => expect(calls(stub, 'artifacts/read')).toHaveLength(2));
     expect(within(reader).queryByRole('alert')).toBeNull();
@@ -709,7 +731,7 @@ describe('an artifact whose revision changes (review fixes)', () => {
     await waitFor(() => expect(held).toHaveLength(1));
 
     // A newer revision is saved; the list shows it on return, and the owner opens it.
-    stub.write.saveArtifact({ id, itemId: 'x', filename: 'big.md', title: 'Big plan', content: 'Version two.' });
+    stub.write.saveArtifact({ id, itemId: 'x', filename: 'big.txt', title: 'Big plan', content: 'Version two.' });
     await act(async () => {
       fireEvent(window, new Event('focus'));
       await new Promise((r) => setTimeout(r, 20));
