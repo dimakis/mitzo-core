@@ -5,7 +5,7 @@
 
 use mitzo_client_events::event::{
     BudgetCount, BudgetDay, BudgetRefusal, BudgetRefused, BudgetSession, BudgetUnit,
-    CredentialProfile, DenyReason, DispatchTarget, EffectClass, Event, GrantRevoked,
+    CredentialProfile, DenyReason, DispatchTarget, EffectClass, Empty, Event, GrantRevoked,
     KernelSelfTest, Locality, Mode, OpAwaitingApproval, OpDenied, OpDispatching, OpFailed, OpKind,
     OpOutcomeUnknown, OpProposed, OpRef, RelayCredentialIssued, RelayUpstreamRefused, ResultMeta,
     RevokeCause, SessionModeChanged, SessionOpen, SessionOpening, SessionRecoveryReleased,
@@ -952,7 +952,7 @@ fn a_turns_end_does_not_put_a_write_at_risk() {
     l.hold(1, Some(1), 1);
     l.dispatching(1, 1);
     l.turn_ended(1, 1, TurnEndReason::Cancelled);
-    assert_eq!(kinds(&l), []);
+    assert!(kinds(&l).is_empty());
 }
 
 /// Case (b) for a write: it counts whenever it failed, unless it was never
@@ -971,7 +971,7 @@ fn a_failed_write_is_at_risk_until_released() {
         // Nothing can raise an item from it again once it is covered.
         if held {
             release(&l, 1, 1);
-            assert_eq!(kinds(&l), []);
+            assert!(kinds(&l).is_empty());
         }
         let stored = serde_json::to_value(l.fold()).unwrap();
         assert_eq!(stored["sessions"]["1"]["ops"], json!({}), "let go");

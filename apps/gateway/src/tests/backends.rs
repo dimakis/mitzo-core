@@ -399,7 +399,7 @@ impl TestRig for Rig {
             &session,
             vec![Event::OpProposed(OpProposed {
                 op: op(),
-                turn,
+                turn: Some(turn),
                 instance: 1,
                 tool_call_id: Some("call-1".into()),
                 tool: "Bash".into(),

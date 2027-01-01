@@ -21,8 +21,8 @@ use mitzo_kernel::ids::{
 };
 use mitzo_kernel::log::DataDirLock;
 use mitzo_kernel::network::{
-    AppId, CheckRecord, ConfiguredRepository, InstallationId, NetworkConfig, NetworkProfile,
-    Permission, Renewal, RepositoryId,
+    AppId, CheckRecord, ConfiguredRepository, DEFAULT_PROTECTED_REF, InstallationId, NetworkConfig,
+    NetworkProfile, Permission, Renewal, RepositoryId,
 };
 use mitzo_kernel::op::{CancelCause, ConnectionId, EffectClass, OpId, OpKind, UnknownReason};
 use mitzo_kernel::policy::{Mark, ToolSpec};
@@ -1409,7 +1409,7 @@ fn config_with_network() -> Config {
             name: "app".to_owned(),
             id: RepositoryId(101),
             permission: Permission::Write,
-            protected_refs: BTreeSet::new(),
+            protected_refs: BTreeSet::from([DEFAULT_PROTECTED_REF.to_owned()]),
             check: Some(CheckRecord {
                 repository: RepositoryId(101),
                 app,
