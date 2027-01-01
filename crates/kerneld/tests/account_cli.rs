@@ -2,9 +2,13 @@
 //! `ENROL-change`): a value goes on standard input, an account in use is
 //! never enrolled over, and a change names the credential that `list` shows.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+
+use mitzo_client_transport::account::KeyValue;
+use mitzo_kerneld::custodian::{AccountStore, Enrolment};
 
 const VALUE: &str = "sk-ant-api03-mitzo-account-cli-test-0001";
 const NEW_VALUE: &str = "sk-ant-api03-mitzo-account-cli-test-0002";
@@ -100,6 +104,32 @@ fn an_account_is_replaced_and_removed_by_the_credential_the_list_shows() {
         "",
     ));
     assert_eq!(listed(dir, "work"), None);
+}
+
+/// A device can add a key under any name the contract allows, one that looks
+/// like a flag included, and the Mac can change each of them.
+#[test]
+fn an_account_a_device_added_is_changed_under_any_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    for label in ["Work.Key_2", "1.0", "-x", "--models", "--credential"] {
+        let key = Enrolment {
+            kind: "anthropic-api-key".into(),
+            models: BTreeSet::from(["m".to_owned()]),
+            expiry_ms: None,
+            value: KeyValue::new(VALUE),
+        };
+        let store = AccountStore::new(dir);
+        let first = store.add(label, &key, 1).unwrap().to_string();
+        let replace = ["replace", label, "--credential", &first];
+        done(&account(dir, &replace, NEW_VALUE));
+        assert_eq!(store.status(label, 2).unwrap().models, key.models);
+        let second = listed(dir, label).unwrap()[3].clone();
+        assert_ne!(second, first);
+        let remove = ["remove", label, "--credential", &second];
+        done(&account(dir, &remove, ""));
+        assert_eq!(listed(dir, label), None);
+    }
 }
 
 /// A subscription is renewed at the Mac, which no device can do.
