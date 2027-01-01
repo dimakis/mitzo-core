@@ -38,7 +38,7 @@ use crate::service::{Registry, Timing};
 use crate::store::Store;
 
 mod channel;
-mod google;
+mod gws;
 mod inbox;
 mod knowledge;
 mod provider;
@@ -290,6 +290,39 @@ fn the_web_is_configured_with_its_own_credential_and_setting() {
     );
     let err = load(web("/tmp/web.json"), &[("web", own.clone())]).expect_err("its name");
     assert!(err.contains("a tool provider's name"), "{err}");
+}
+
+/// The Google provider has a credential of its own and the name of its own
+/// service. The program is named by an absolute path, and there is no field for
+/// a Google credential.
+#[test]
+fn gws_is_configured_with_its_own_credential_and_program() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secret = secret_file(dir.path(), "provider", "provider-secret");
+    let own = secret_file(dir.path(), "gws", "gws-secret");
+    let load = |gws: serde_json::Value, services: &[(&str, PathBuf)]| {
+        let mut file: serde_json::Value =
+            serde_json::from_str(&config_json(Path::new("/tmp/feed.sock"), services))
+                .expect("JSON");
+        file["provider"] = serde_json::json!({
+            "kernel_socket": "/tmp/kernel.sock", "credential_file": secret, "gws": gws,
+        });
+        load_config(dir.path(), &file.to_string())
+    };
+    let gws = |program: &str| serde_json::json!({"credential_file": own, "program": program});
+    let cfg = load(gws("/opt/gws"), &[]).expect("loads");
+    let shown = format!("{cfg:?}");
+    assert!(shown.contains("/opt/gws"), "{shown}");
+    assert!(!shown.contains("gws-secret"), "{shown}");
+
+    let err = load(gws("gws"), &[]).expect_err("a relative path");
+    assert!(err.contains("program must be an absolute path"), "{err}");
+    let err = load(gws("/opt/gws"), &[("gws", own.clone())]).expect_err("its name");
+    assert!(err.contains("a tool provider's name"), "{err}");
+    let mut more = gws("/opt/gws");
+    more["token"] = "x".into();
+    let err = load(more, &[]).expect_err("no such field");
+    assert!(err.contains("unknown field `token`"), "{err}");
 }
 
 /// A credential file readable by others is refused.

@@ -25,6 +25,9 @@
 //!   those tools: the latest publication, if it can be verified.
 //! - **It reads the public web for agents** ([`web`]), as a provider of its own,
 //!   `provider:web`, because a page can be slow.
+//! - **It runs commands on the owner's Google Workspace for agents** ([`gws`]),
+//!   to read and to write, as `provider:gws`. The sign-in is the `gws`
+//!   program's. The kernel asks the owner first.
 //! - **It hosts named services** ([`service`]): the tool provider, the
 //!   pull-request watch and the flow runner (decision F1). All but the tool
 //!   provider follow the gateway's channel: each reads the content-free
@@ -38,8 +41,6 @@
 //! - **It can read pull requests from GitHub** ([`pull_requests`]), with a
 //!   credential of its own that can only read. Nothing calls this yet: the
 //!   pull-request watch will.
-//! - **It can read the owner's Google calendar** ([`google`]), with a sign-in of
-//!   its own that can only read. Nothing calls this yet: the tools will.
 //! - **It takes from the gateway what only the gateway knows** ([`channel`]):
 //!   the owner's holds, his changes to what services own, and every session's
 //!   state without content. No other caller is accepted there.
@@ -59,11 +60,12 @@ pub mod boundary;
 pub mod channel;
 pub mod config;
 pub mod feed;
-pub mod google;
+pub mod gws;
 pub mod http;
 pub mod inbox;
 pub mod knowledge;
 pub mod operations;
+mod parallel;
 pub mod provider;
 pub mod pull_requests;
 pub mod service;

@@ -36,12 +36,13 @@ use mitzo_client_events::Name;
 
 use crate::config::Config;
 use crate::feed::{self, Connect, Follower, Status};
+use crate::gws::Gws;
 use crate::knowledge::Library;
+use crate::parallel::{self, ParallelProvider, Runs};
 use crate::provider::{self, ToolProvider};
 use crate::store::Store;
 use crate::tools;
 use crate::web::Web;
-use crate::web::provider::{self as web_provider, WebProvider};
 use crate::{Diagnostic, DiagnosticSink};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -111,8 +112,8 @@ enum Work {
     Feed(Follower),
     /// It runs tool calls for the kernel.
     Tools(ToolProvider),
-    /// It reads the web for the kernel.
-    Web(WebProvider),
+    /// It runs the calls of tools that reach the internet.
+    Parallel(ParallelProvider),
 }
 
 /// Why a named service's session ended.
@@ -127,7 +128,7 @@ impl Work {
         match self {
             Work::Feed(f) => &f.name,
             Work::Tools(p) => &p.name,
-            Work::Web(p) => &p.name,
+            Work::Parallel(p) => &p.name,
         }
     }
 
@@ -135,7 +136,7 @@ impl Work {
         match self {
             Work::Feed(f) => f.timing,
             Work::Tools(p) => p.timing,
-            Work::Web(p) => p.timing,
+            Work::Parallel(p) => p.timing,
         }
     }
 
@@ -162,9 +163,9 @@ impl Work {
                     detail: e.to_string(),
                 })
             }
-            Work::Web(p) => {
-                web_provider::run_session(p, handle, stop, status).map_err(|e| Failure {
-                    stage: "web_provider",
+            Work::Parallel(p) => {
+                parallel::run_session(p, handle, stop, status).map_err(|e| Failure {
+                    stage: p.runs.stage(),
                     code: e.code(),
                     detail: e.to_string(),
                 })
@@ -214,7 +215,7 @@ impl Registry {
     /// Builds the registry from the checked configuration and the call
     /// timing (the configuration's own for a served process, a faster one
     /// for tests), each named service connecting to the gateway's feed
-    /// socket and the two providers to the kernel's. Nothing runs yet.
+    /// socket and the providers to the kernel's. Nothing runs yet.
     pub fn new(
         config: &Config,
         timing: Timing,
@@ -274,17 +275,23 @@ impl Registry {
                 diag: Arc::clone(&diag),
             };
             entries.insert(name, Entry::new(Work::Tools(provider)));
-            if let Some(w) = &p.web {
-                let name = crate::web::provider_name();
-                let web = Web::new(Arc::clone(&w.way), w.setting.clone(), Arc::clone(&diag));
-                let provider = WebProvider {
+            let mut parallel = |name: Name, credential: &str, runs: Arc<dyn Runs>| {
+                let provider = ParallelProvider {
                     name: name.clone(),
-                    credential: w.credential.clone(),
+                    credential: credential.to_owned(),
                     timing,
-                    connect: kernel,
-                    web: Arc::new(web),
+                    connect: Arc::clone(&kernel),
+                    runs,
                 };
-                entries.insert(name, Entry::new(Work::Web(provider)));
+                entries.insert(name, Entry::new(Work::Parallel(provider)));
+            };
+            if let Some(w) = &p.web {
+                let web = Web::new(Arc::clone(&w.way), w.setting.clone(), Arc::clone(&diag));
+                parallel(crate::web::provider_name(), &w.credential, Arc::new(web));
+            }
+            if let Some(g) = &p.gws {
+                let gws = Gws::new(g.program.clone(), Arc::clone(&g.renews), Arc::clone(&diag));
+                parallel(crate::gws::provider_name(), &g.credential, Arc::new(gws));
             }
         }
         Registry {

@@ -28,6 +28,7 @@ use crate::operations::{Answer, Outcome};
 use crate::tools;
 use crate::work_service::WorkService;
 
+mod gws;
 mod web;
 pub(super) mod work;
 
@@ -42,6 +43,8 @@ struct Kerneld {
     credential: String,
     /// The web provider's.
     web: String,
+    /// The Google provider's.
+    gws: String,
     harness: TransportHandle,
     daemon: Daemon,
     _dir: tempfile::TempDir,
@@ -61,7 +64,8 @@ impl Kerneld {
             "mitzo_tools": mitzo_tools,
         }))
         .expect("the harness section");
-        let providers = [tools::PROVIDER, crate::web::PROVIDER].map(ProviderName::new);
+        let providers = [tools::PROVIDER, crate::web::PROVIDER, crate::gws::PROVIDER];
+        let providers = providers.map(ProviderName::new);
         let providers = BTreeSet::from(providers);
         session::check_mitzo_tools(&section.mitzo_tools, &providers).expect("taken");
         let plan = session::plan(&section, DEADLINE_MS).expect("a plan");
@@ -98,7 +102,7 @@ impl Kerneld {
         let callers = credentials::Store::new(dir.path());
         let secret = |caller: &str| callers.add(caller).expect("added").1;
         let (owner, credential) = (secret("owner"), secret("provider:mitzo"));
-        let web = secret("provider:web");
+        let (web, gws) = (secret("provider:web"), secret("provider:gws"));
         let (backend, fake) = FakeBackend::new();
         fake.script(|s| {
             let usable = Account::usable(session::ANTHROPIC_KINDS[0]);
@@ -134,6 +138,7 @@ impl Kerneld {
             owner: owner.to_string(),
             credential: credential.to_string(),
             web: web.to_string(),
+            gws: gws.to_string(),
             harness,
             daemon,
             _dir: dir,
@@ -173,7 +178,7 @@ impl Kerneld {
         credential: &str,
         work_items: Option<WorkService>,
     ) -> Services {
-        self.services_of(store, credential, work_items, None, None)
+        self.services_of(store, credential, work_items, None, None, None)
     }
 
     fn services_of(
@@ -183,6 +188,7 @@ impl Kerneld {
         work_items: Option<WorkService>,
         knowledge: Option<Source>,
         web: Option<config::Web>,
+        gws: Option<config::Gws>,
     ) -> Services {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -195,6 +201,7 @@ impl Kerneld {
             credential: credential.to_owned(),
             work_items,
             web,
+            gws,
         });
         config.knowledge = knowledge;
         let (connect, opened) = self.connector();
@@ -809,7 +816,7 @@ fn an_agent_reads_the_owners_knowledge_from_the_latest_publication() {
     let k = Kerneld::new();
     let publisher = Publisher::new();
     let knowledge = Some(publisher.source());
-    let services = k.services_of(Store::memory(), &k.credential, None, knowledge, None);
+    let services = k.services_of(Store::memory(), &k.credential, None, knowledge, None, None);
     services.start();
     let a = k.session("a");
     once_connected(&k, a, "handover_read", json!({}));

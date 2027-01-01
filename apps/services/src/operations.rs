@@ -113,7 +113,7 @@ pub enum Outcome {
 
 /// What the agent is told of a call that did not arrive, or was cancelled
 /// before it ran.
-const NEVER_RAN: &str = "This call never ran, and nothing was changed.";
+pub(crate) const NEVER_RAN: &str = "This call never ran, and nothing was changed.";
 
 /// The same, for a call that waited here past its deadline.
 pub(crate) const TOO_LATE: &str = "The call's time ran out before it started. Nothing was changed.";
@@ -345,7 +345,9 @@ impl Store {
                             }
                             Action::ReadKnowledge(_) => read,
                             Action::Work(_) => unreachable!("begun above"),
-                            Action::ReadWeb(_) => unreachable!("another provider's"),
+                            Action::ReadWeb(_) | Action::RunGws(_) | Action::ReadGws(_) => {
+                                unreachable!("another provider's")
+                            }
                         };
                         Answer::of(tool, said)
                     }
@@ -586,6 +588,8 @@ async fn act(
         }
         Action::ReadKnowledge(_) => Ok(read),
         Action::Work(_) => unreachable!("begun before this"),
-        Action::ReadWeb(_) => unreachable!("another provider's"),
+        Action::ReadWeb(_) | Action::RunGws(_) | Action::ReadGws(_) => {
+            unreachable!("another provider's")
+        }
     }
 }
