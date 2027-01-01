@@ -207,6 +207,10 @@ pub struct Config {
     /// the judge's issuer refuses to renew it (section 4.7.4). `None`: it is
     /// always renewed in time.
     pub credential_life: Option<u64>,
+    /// The kernel refuses a submit that would launch a session on an account
+    /// it knows has gone, and does not leave it to the launch. No scenario
+    /// sets this: both are right (README, readings).
+    pub early_account_refusal: bool,
 }
 
 const KIB: u64 = 1024;
@@ -275,6 +279,7 @@ impl Default for Config {
             push_deadline: 300_000,
             api_deadline: 60_000,
             credential_life: None,
+            early_account_refusal: false,
         }
     }
 }

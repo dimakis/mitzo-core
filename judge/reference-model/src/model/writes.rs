@@ -882,7 +882,18 @@ mod tests {
         let mut model = Model::new(Config::default(), BTreeSet::new());
         let grant = Grant::from([("app".to_owned(), Permission::Write)]);
         let owner = Caller::Owner;
-        model.open("s1", Mode::Agent, &[], &[], &owner, None, "", None, &grant);
+        model.open(
+            "s1",
+            Mode::Agent,
+            &[],
+            &[],
+            &owner,
+            None,
+            "",
+            None,
+            &grant,
+            None,
+        );
         model.launch("s1", true);
         let request = Request {
             repository: "app".to_owned(),

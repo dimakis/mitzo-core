@@ -1065,15 +1065,26 @@ fn identifier_forms_agree() {
         assert_eq!(CredentialRef::new(&ok).unwrap().to_string(), ok);
     }
     for bad in [
+        String::new(),
         "t-1".to_owned(),
         t.to_uppercase(),
         t[..31].to_owned(),
         format!("{t}0"),
         format!("{}g", &t[..31]),
         format!("0x{}", &t[..30]),
+        // Rust's own number parser takes a sign.
+        format!("+{}", &t[..31]),
     ] {
         assert!(TurnId::new(bad.clone()).is_err(), "{bad}");
         assert!(SteerId::new(bad.clone()).is_err(), "{bad}");
+        assert!(CredentialId::new(&bad).is_err(), "{bad}");
+        assert!(CredentialRef::new(&bad).is_err(), "{bad}");
+    }
+    // `none` names a credential without an ID, and is not one.
+    assert!(CredentialRef::new("none").is_ok());
+    assert!(CredentialId::new("none").is_err());
+    for bad in ["None", "NONE", "null", " none"] {
+        assert!(CredentialRef::new(bad).is_err(), "{bad}");
     }
 
     // The general id form: command IDs.
