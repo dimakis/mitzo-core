@@ -135,6 +135,8 @@ describe.skipIf(!CHROME)('in a browser (skipped without one: see PREVIEW_BROWSER
     }
 
     await app.getByRole('link', { name: /Speed up the importer/ }).first().click();
+    // The card's last row can be tapped: the tab bar is not over it.
+    await app.getByRole('button', { name: 'Switch this chat to Auto' }).click({ trial: true });
     await app.getByRole('button', { name: 'Approve' }).click();
     await app.getByText('The index is in place').waitFor();
     expect(await said.isVisible()).toBe(false);
