@@ -2,15 +2,12 @@
 // docs/harnesses.md section 5.8). Only the owner fills it in: it starts
 // empty, and nothing here reads a link, the page's address or a message.
 //
-// The key is never in React's state. It is in the field until the owner
-// submits, and then in one request (`data/accounts/add-key.ts`). The field
-// is cleared as the form is sent, when the screen goes away and when the
-// app goes to the background.
+// The key is never in React's state (`secrets/SecretField.tsx`).
 //
 // After an answer that leaves it open whether the key was saved, the
 // accounts are read before another try is offered.
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   addKey,
   KEY_KINDS,
@@ -23,6 +20,7 @@ import { readAccounts, useAccounts } from '../../data/accounts/store';
 import { useKeyTries } from '../../data/accounts/tries';
 import { kindName } from '../../data/open/picker';
 import { describeRefusal } from '../../data/refusals';
+import { SecretField, useSecretField } from '../secrets/SecretField';
 
 /** What the last try came to. */
 type Outcome =
@@ -66,47 +64,16 @@ function said(answer: Exclude<AddKeyAnswer, { state: 'unknown' }>, label: string
   return { state: 'said', good: false, text };
 }
 
-/** Clears the field when the page is hidden, left or brought back. */
-function useClearedField(clear: () => void) {
-  useEffect(() => {
-    const hidden = () => {
-      if (document.visibilityState === 'hidden') clear();
-    };
-    document.addEventListener('visibilitychange', hidden);
-    document.addEventListener('freeze', clear);
-    window.addEventListener('pagehide', clear);
-    // A page the browser kept comes back as it was left.
-    window.addEventListener('pageshow', clear);
-    return () => {
-      document.removeEventListener('visibilitychange', hidden);
-      document.removeEventListener('freeze', clear);
-      window.removeEventListener('pagehide', clear);
-      window.removeEventListener('pageshow', clear);
-    };
-  }, [clear]);
-}
-
 export function AddKey({ onClose }: { onClose: () => void }) {
   const [label, setLabel] = useState('');
   const [kind, setKind] = useState<KeyKind>(KEY_KINDS[0]);
-  const [filled, setFilled] = useState(false);
+  const key = useSecretField();
+  const { filled, clear } = key;
   const [outcome, setOutcome] = useState<Outcome>({ state: 'none' });
   const [taken, setTaken] = useState<Set<string> | null>(null);
   const accounts = useAccounts((s) => s.accounts.value);
-  const field = useRef<HTMLInputElement | null>(null);
   const shown = useRef(true);
 
-  const clear = useCallback(() => {
-    if (field.current) field.current.value = '';
-    setFilled(false);
-  }, []);
-  useClearedField(clear);
-  // Leaving the screen: the field is cleared before it goes, since the
-  // browser may keep a removed one for a while.
-  const attach = useCallback((el: HTMLInputElement | null) => {
-    if (el === null && field.current) field.current.value = '';
-    field.current = el;
-  }, []);
   useEffect(() => {
     shown.current = true;
     return () => {
@@ -155,8 +122,7 @@ export function AddKey({ onClose }: { onClose: () => void }) {
   };
 
   const submit = async () => {
-    const value = field.current?.value.trim() ?? '';
-    clear();
+    const value = key.take();
     setOutcome({ state: 'sending' });
     const answer = await addKey(label, kind, value);
     void useKeyTries.getState().load();
@@ -220,26 +186,7 @@ export function AddKey({ onClose }: { onClose: () => void }) {
           No agent set up on this Mac takes this kind, so no chat could use it yet.
         </p>
       )}
-      <label>
-        Key
-        <input
-          ref={attach}
-          type="password"
-          autoComplete="off"
-          autoCapitalize="none"
-          autoCorrect="off"
-          spellCheck={false}
-          data-1p-ignore="true"
-          data-lpignore="true"
-          data-bwignore="true"
-          placeholder="Paste the key"
-          disabled={busy}
-          onInput={(e) => setFilled(e.currentTarget.value.trim() !== '')}
-        />
-      </label>
-      <p className="accounts-detail">
-        It goes straight to the Mac and is never shown again. Leaving Mitzo clears this field.
-      </p>
+      <SecretField label="Key" placeholder="Paste the key" field={key} disabled={busy} />
       {accounts === null && (
         <p className="accounts-detail">You can add a key once your accounts have been read.</p>
       )}
