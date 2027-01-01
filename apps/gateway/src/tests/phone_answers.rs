@@ -6,14 +6,14 @@
 use std::sync::atomic::AtomicBool;
 
 use mitzo_client_events::event::{OpKind, OpRef};
-use mitzo_client_events::{OperationId, TurnId};
+use mitzo_client_events::{Cursor, OperationId, TurnId};
 use mitzo_kernel::ports::ProviderMsg;
 
 use super::backends::{ALWAYS_ASKS, MITZO_TOOL, OPENS_SESSION, SECRET_ARGS, awaiting};
 use super::needs_you::{NeedsYouRig, caught_up};
 use super::*;
 use crate::logins::token_digest;
-use crate::needs_you::IndexStore;
+use crate::needs_you::{Fold, Health, IndexStore};
 use crate::phone_answers::PART_MAX;
 
 /// The phone's two secrets.
@@ -254,14 +254,7 @@ async fn an_answer_to_another_request_than_the_one_shown_is_refused<R: TestRig>(
 both!(only_what_waits_has_a_request);
 async fn only_what_waits_has_a_request<R: TestRig>() {
     let rig = R::start(Setup::default());
-    rig.phone().await;
-    // The list has not been read yet: that nothing waits is not known.
-    let (s, b) = rig.part("approval_waiting:1:g1.1", 0).await;
-    assert_eq!(
-        (s, gateway_code(&b)),
-        (StatusCode::SERVICE_UNAVAILABLE, "index_behind")
-    );
-    let _f = rig.follow(rig.app().needs_you.clone(), Arc::new(IndexStore::memory()));
+    let _f = rig.phone_and_index().await;
     let w = rig.approval_waiting().await;
     let shown = rig.shown(&w).await;
     assert_eq!(shown["text"], SECRET_ARGS);
@@ -285,6 +278,52 @@ async fn only_what_waits_has_a_request<R: TestRig>() {
         let (s, b) = rig.part(item, 0).await;
         assert_eq!((s, b), (StatusCode::OK, json!({"waiting": false})));
     }
+}
+
+// While the list is behind the log, as when it is built again after a
+// restart, it cannot say that nothing waits, and no answer is compared with
+// it: an approval it has not reached is neither denied to the phone nor
+// decided. Once it has caught up, the same answer works.
+both!(while_the_list_catches_up_nothing_is_said_or_decided);
+async fn while_the_list_catches_up_nothing_is_said_or_decided<R: TestRig>() {
+    let rig = R::start(Setup {
+        short_index_wait: true,
+        ..Setup::default()
+    });
+    rig.phone().await;
+    let index = &rig.app().needs_you;
+    let follow = || rig.follow(index.clone(), Arc::new(IndexStore::memory()));
+    let first = follow();
+    let w = rig.held_waiting("git push", "make").await;
+    let shown = rig.shown(&w).await;
+    first.abort();
+    assert!(first.await.unwrap_err().is_cancelled());
+    // One page of the log, as a rebuild publishes it: healthy, and not at
+    // the end.
+    let log = rig.log();
+    let early = Cursor::At(log[0].position);
+    index.publish(early, &Fold::default(), Health::Ok, None);
+    assert_eq!(index.view().kernel_cursor(), early);
+
+    let (s, b) = rig.part(&w.waiting_item(), 0).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "index_behind")
+    );
+    // Nor does an answer pass that leaves out what it would release.
+    let mut unseen = shown.clone();
+    unseen["request"]["earlier"] = json!([]);
+    for answer in ["approve", "reject"] {
+        assert_eq!(rig.reply(&shown, answer).await, "not_sent");
+        assert_eq!(rig.reply(&unseen, answer).await, "not_sent");
+        assert!(!rig.has(&w, answer));
+    }
+    assert_eq!(rig.log().len(), log.len(), "nothing was written");
+
+    let _f = follow();
+    caught_up(index, w.at).await;
+    assert_eq!(rig.reply(&unseen, "approve").await, "changed");
+    assert_eq!(rig.reply(&shown, "approve").await, "approved");
 }
 
 both!(with_the_kernel_out_of_reach_nothing_is_decided);
@@ -421,6 +460,36 @@ async fn a_lost_reply_is_asked_for_once_more_and_then_not_known() {
     assert_eq!(outcome, "unknown");
     first.send(()).unwrap();
     second.send(()).unwrap();
+}
+
+/// The kernel does not take the answer, for a reason that may pass: nothing
+/// was decided, and the same answer works later. Only a failed write leaves
+/// it unknown, because the record may be on the disk all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_the_kernel_does_not_take_has_decided_nothing() {
+    let rig = Rig::new();
+    let _f = rig.phone_and_index().await;
+    let w = rig.approval_waiting().await;
+    let shown = rig.shown(&w).await;
+    for (code, outcome) in [
+        (CommandRefusalCode::Busy, "not_sent"),
+        (CommandRefusalCode::Capacity, "not_sent"),
+        (CommandRefusalCode::Reservation, "not_sent"),
+        (CommandRefusalCode::IdentifierUnavailable, "not_sent"),
+        // The log shows that it still waits.
+        (CommandRefusalCode::Stale, "not_sent"),
+        (CommandRefusalCode::Mismatch, "not_sent"),
+        (CommandRefusalCode::StorageFailed, "unknown"),
+    ] {
+        *rig.service.refuse.lock().unwrap() = Some(code);
+        assert_eq!(
+            rig.reply(&shown, "approve").await,
+            outcome,
+            "{}",
+            code.code()
+        );
+    }
+    assert_eq!(rig.reply(&shown, "approve").await, "approved");
 }
 
 /// What the phone showed is no longer how things stand: more is known of an

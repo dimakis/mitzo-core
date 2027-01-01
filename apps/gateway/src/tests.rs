@@ -63,6 +63,8 @@ struct FakeService {
     /// If set, the next command waits on it before answering: a kernel that
     /// accepts and then does not answer.
     hold: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// If set, the next command is refused with it, and not admitted.
+    refuse: Mutex<Option<CommandRefusalCode>>,
     /// Every current-state read it was asked, with its caller.
     state_reads: Mutex<Vec<(CallerName, StateRequest)>>,
     /// The cursor its current-state answers are as of: `start` if unset.
@@ -121,6 +123,9 @@ impl Service for FakeService {
         }
         if *caller != CallerName::Owner {
             return Err(CommandRefusal::new(CommandRefusalCode::Forbidden));
+        }
+        if let Some(code) = self.refuse.lock().unwrap().take() {
+            return Err(CommandRefusal::new(code));
         }
         let canonical = serde_json::to_value(&params.command).unwrap();
         let mut admitted = self.admitted.lock().unwrap();

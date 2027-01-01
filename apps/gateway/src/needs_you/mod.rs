@@ -426,7 +426,8 @@ impl NeedsYou {
         self.push_badge();
     }
 
-    fn publish(&self, cursor: Cursor, fold: &Fold, health: Health, code: Option<&str>) {
+    /// Publishes the kernel source's list as of `cursor`.
+    pub(crate) fn publish(&self, cursor: Cursor, fold: &Fold, health: Health, code: Option<&str>) {
         let items = fold.items();
         self.update(|p| {
             p.kernel = SourceView::new(KERNEL, cursor.into(), health, code);

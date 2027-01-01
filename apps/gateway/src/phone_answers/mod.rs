@@ -38,6 +38,11 @@
 //! the approval and the answer, so the same answer sent again has one effect
 //! and the first one's outcome. It keeps nothing, and never sends an answer
 //! later.
+//!
+//! Both use the gateway's own list of what waits, and only once it has read
+//! the log to where the log ends now. Until then a request is refused
+//! (`index_behind`) and an answer is not sent: a list that is behind can
+//! neither say that nothing waits, nor be what an answer is compared with.
 
 mod text;
 
@@ -64,7 +69,7 @@ use crate::deliver::{PHONE_PREFIX, Port};
 use crate::http::{App, json_body, json_response, refusal, same_origin};
 use crate::kernel::{CommandError, GatewayCode, Kernel, ReadError, code_str};
 use crate::logins::{Check, PhoneUse};
-use crate::needs_you::{Asked, Health, ItemKind, KERNEL};
+use crate::needs_you::{Asked, ItemKind, View};
 use crate::{Diagnostic, DiagnosticSink};
 
 /// The most bytes of text one answer carries. A tool call's arguments are
@@ -99,10 +104,11 @@ pub enum Outcome {
     /// It waits no longer, for another reason: for example, its turn was
     /// cancelled. Nothing was decided.
     NotWaiting,
-    /// The kernel took the approval and refused to run the operation, or
-    /// refused the answer: nothing ran.
+    /// The kernel took the approval and refused to run the operation:
+    /// nothing ran.
     Refused,
-    /// It did not reach the kernel: nothing was decided.
+    /// It did not reach the kernel, or the kernel did not take it: it
+    /// decided nothing, and the approval may still wait.
     NotSent,
     /// It was sent and its reply was lost, or what it did could not be
     /// read: it may have been decided.
@@ -186,10 +192,45 @@ async fn allowed(app: &App, uri: &Uri, headers: &HeaderMap, may: PhoneUse) -> Re
     }
 }
 
+/// The Needs-you list, once it has read to where the log ends now. It is
+/// waited for, up to [`App::index_wait`], and refused if it has not got there:
+/// while it catches up, each page it has read is a point in the past.
+async fn current_list(app: &App) -> Result<Arc<View>, GatewayCode> {
+    let behind = |why: String| {
+        app.report("phone_list", "index_behind", why);
+        GatewayCode::IndexBehind
+    };
+    let params = ReadParams {
+        after: app.needs_you.view().kernel_cursor().into(),
+        filter: None,
+        limit: Some(1),
+    };
+    let kernel = app.kernel.clone();
+    let head = match tokio::task::spawn_blocking(move || kernel.read(&params)).await {
+        Ok(Ok(page)) => page.head,
+        Ok(Err(ReadError::Gateway(code))) => return Err(code),
+        // The list stands where the log no longer does: it will be rebuilt.
+        Ok(Err(ReadError::Refused(r))) => {
+            return Err(behind(format!("read refused: {}", r.code.code())));
+        }
+        Err(e) => {
+            app.report("phone_list", "task_failed", e.to_string());
+            return Err(GatewayCode::KernelUnreachable);
+        }
+    };
+    let view = app.needs_you.view_after(head, app.index_wait).await;
+    if view.kernel_cursor() < head {
+        return Err(behind(format!(
+            "the index has not reached {}",
+            String::from(head)
+        )));
+    }
+    Ok(view)
+}
+
 /// The waiting approval of item `id`, if the list has it: its session and
 /// what it asks.
-fn waiting(app: &App, id: &str) -> Option<(SessionId, Asked)> {
-    let view = app.needs_you.view();
+fn waiting(view: &View, id: &str) -> Option<(SessionId, Asked)> {
     let item = view
         .items
         .iter()
@@ -210,18 +251,12 @@ pub(crate) async fn request(
     let Some(req) = json_body::<RequestBody>(&headers, &body) else {
         return refusal(GatewayCode::BadRequest);
     };
-    let Some((session, asked)) = waiting(&app, &req.item) else {
-        // Only a list that is up to date can say that nothing waits.
-        let current = app
-            .needs_you
-            .view()
-            .source(KERNEL)
-            .is_some_and(|s| s.health == Health::Ok);
-        return if current {
-            json_response(StatusCode::OK, json!({"waiting": false}))
-        } else {
-            refusal(GatewayCode::IndexBehind)
-        };
+    let list = match current_list(&app).await {
+        Ok(list) => list,
+        Err(code) => return refusal(code),
+    };
+    let Some((session, asked)) = waiting(&list, &req.item) else {
+        return json_response(StatusCode::OK, json!({"waiting": false}));
     };
     let chat = text::one_line(&app.needs_you.chats().name(&session).0);
     let expires_at = asked.expires_at;
@@ -319,7 +354,14 @@ pub(crate) async fn answer(
         request.session.as_str(),
         request.asked.op.as_str()
     );
-    let listed = waiting(&app, &item).map(|(_, asked)| asked);
+    let list = match current_list(&app).await {
+        Ok(list) => list,
+        Err(code) => {
+            app.report("phone_answer", "not_sent", code_str(code).into());
+            return json_response(StatusCode::OK, json!({"outcome": Outcome::NotSent}));
+        }
+    };
+    let listed = waiting(&list, &item).map(|(_, asked)| asked);
     let (kernel, diag) = (app.kernel.clone(), app.diag.clone());
     let outcome = tokio::task::spawn_blocking(move || {
         let reader = Reader {
@@ -512,7 +554,7 @@ impl Reader<'_> {
     }
 
     /// Checks an answer against what would be shown now, sends it, and says
-    /// what became of it.
+    /// what became of it. `listed` is from a list read to the log's end.
     fn decide(
         &self,
         r: &Request,
@@ -520,22 +562,28 @@ impl Reader<'_> {
         answer: Answer,
         (id, command): (String, Command),
     ) -> Outcome {
-        // Waiting, as far as the list knows: the same approval, and the same
-        // text. Otherwise the kernel knows better, and refuses an answer to
-        // what does not wait; but it must be about what the log holds.
-        let same = match listed {
+        match listed {
+            // It waits: the same approval, and the same text.
             Some(asked) => match self.describe(&r.session, asked) {
-                Ok(now) => now.request == *r,
-                Err(Unshown::Missing(_)) => false,
+                Ok(now) if now.request == *r => {}
+                Ok(_) | Err(Unshown::Missing(_)) => return Outcome::Changed,
                 Err(Unshown::Gateway(code)) => return self.not_sent(code),
             },
-            None => match self.in_log(r) {
-                Ok(held) => held,
-                Err(code) => return self.not_sent(code),
-            },
-        };
-        if !same {
-            return Outcome::Changed;
+            // It does not. The command is sent only if the log shows that
+            // the approval ended, so that it can decide nothing now: if it
+            // is the answer that did, sent again, the kernel gives the first
+            // receipt.
+            None => {
+                match self.in_log(r) {
+                    Ok(true) => {}
+                    Ok(false) => return Outcome::Changed,
+                    Err(code) => return self.not_sent(code),
+                }
+                match self.became(r) {
+                    Became::Ended(_) => {}
+                    other => return self.told(other),
+                }
+            }
         }
         let Some((owner, generation)) = self.kernel.envelope() else {
             return self.not_sent(GatewayCode::KernelUnreachable);
@@ -553,11 +601,22 @@ impl Reader<'_> {
             Ok(CommandResult::Admitted { receipt } | CommandResult::Duplicate { receipt }) => {
                 receipt
             }
-            Ok(CommandResult::NoEffect) => return self.what_became(r),
-            Err(Lost::Refused(CommandRefusalCode::Stale)) => return self.what_became(r),
+            // It waits no longer; or, for the last, this very answer was
+            // admitted before, for another generation of the kernel's store.
+            Ok(CommandResult::NoEffect)
+            | Err(Lost::Refused(CommandRefusalCode::Stale | CommandRefusalCode::Mismatch)) => {
+                return self.told(self.became(r));
+            }
             Err(Lost::Refused(code)) => {
                 self.report("answer_refused", code.code().into());
-                return Outcome::Refused;
+                // A refused command decided nothing, and the approval may
+                // still wait. But a write that failed may be on the disk all
+                // the same, and then it counts (the kernel note, 3.10).
+                return if code == CommandRefusalCode::StorageFailed {
+                    Outcome::Unknown
+                } else {
+                    Outcome::NotSent
+                };
             }
             Err(Lost::NotSent(code)) => return self.not_sent(code),
             Err(Lost::Unknown) => return Outcome::Unknown,
@@ -618,8 +677,21 @@ impl Reader<'_> {
         })
     }
 
-    /// The approval waits no longer: what became of it, from the log.
-    fn what_became(&self, r: &Request) -> Outcome {
+    /// What the phone is told of an approval that its answer did not decide.
+    fn told(&self, became: Became) -> Outcome {
+        match became {
+            Became::Ended(outcome) => outcome,
+            Became::Another => Outcome::Changed,
+            Became::Waits => {
+                self.report("still_waits", "by the log, it waits for an answer".into());
+                Outcome::NotSent
+            }
+            Became::Unread => Outcome::Unknown,
+        }
+    }
+
+    /// What became of the approval, from the log.
+    fn became(&self, r: &Request) -> Became {
         let mut after = After::Cursor(r.asked.at);
         let mut raised = false;
         for _ in 0..LOOK_PAGES {
@@ -628,19 +700,19 @@ impl Reader<'_> {
                     Ok(page) => page,
                     Err(e) => {
                         self.report("log_unreadable", format!("{e:?}"));
-                        return Outcome::NotWaiting;
+                        return Became::Unread;
                     }
                 };
             for e in &events {
                 match &e.event {
                     Event::OpAwaitingApproval(a) if a.op == r.asked.op => {
                         if a.approval != r.approval {
-                            return Outcome::Changed;
+                            return Became::Another;
                         }
                         raised = true;
                     }
                     Event::OpDenied(d) if d.op == r.asked.op => {
-                        return match d.reason {
+                        return Became::Ended(match d.reason {
                             DenyReason::Expired => Outcome::Expired,
                             // The last two: an approval the kernel then did
                             // not run.
@@ -648,25 +720,41 @@ impl Reader<'_> {
                             | DenyReason::StaleAuthority
                             | DenyReason::ProviderUnavailable => Outcome::Answered,
                             DenyReason::Policy | DenyReason::KernelRestart => Outcome::NotWaiting,
-                        };
+                        });
                     }
-                    Event::OpDispatching(d) if d.op == r.asked.op => return Outcome::Answered,
-                    Event::OpCancelled(c) if c.op == r.asked.op => return Outcome::NotWaiting,
+                    Event::OpDispatching(d) if d.op == r.asked.op => {
+                        return Became::Ended(Outcome::Answered);
+                    }
+                    Event::OpCancelled(c) if c.op == r.asked.op => {
+                        return Became::Ended(Outcome::NotWaiting);
+                    }
                     _ => {}
                 }
             }
             if at_head {
-                // No such approval was ever raised for it.
                 return if raised {
-                    Outcome::NotWaiting
+                    Became::Waits
                 } else {
-                    Outcome::Changed
+                    Became::Another
                 };
             }
             after = next.into();
         }
-        Outcome::NotWaiting
+        self.report("log_unreadable", "its end is too far on".into());
+        Became::Unread
     }
+}
+
+/// What the log says of the approval an answer names.
+enum Became {
+    /// It waits no longer, and why.
+    Ended(Outcome),
+    /// It still waits.
+    Waits,
+    /// No such approval was raised for the operation, or another one was.
+    Another,
+    /// The log could not be read, or not far enough.
+    Unread,
 }
 
 /// Why a command was not admitted.
