@@ -200,7 +200,7 @@ const command = (method: string, answer: StopAnswer): StopCommand => ({
 
 /** A hold over one session, with only what its report reads. */
 const hold = (h: Record<string, unknown>): Hold =>
-  ({ session: '1', stop: 's1', placedAt: 1, commands: [], recorded: true, ...h }) as unknown as Hold;
+  ({ session: '1', stop: 's1', placedAt: 1, commands: [], recorded: true, unconfirmed: false, ...h }) as unknown as Hold;
 
 const admitted: StopAnswer = { answer: 'result', result: { answer: 'admitted', receipt: {} } };
 
@@ -270,6 +270,21 @@ describe('a stop and its hold, in words', () => {
       'Stop incomplete: the hold is not recorded in the gateway’s store yet.',
     );
     expect(report.complete).toBe(false);
+  });
+
+  it('a stop that services have not confirmed says so until they do', () => {
+    const chatNow = chat([], { state: 'open', turn: { turn: 't', state: 'ended' } });
+    const line = 'Stop incomplete: services have not confirmed the hold.';
+    const commands = [command('turn.cancel', admitted)];
+    const early = describeStop(hold({ commands, unconfirmed: true }), chatNow);
+    expect(early.lines).toContain(line);
+    // There is nothing to send again: the gateway tells services by itself.
+    expect(early).toMatchObject({ canComplete: false, refused: false, complete: false });
+    const later = describeStop(hold({ commands }), chatNow);
+    expect(later.lines).not.toContain(line);
+    expect(later.complete).toBe(true);
+    const everything = hold({ commands: [command('session.restart', admitted)], unconfirmed: true });
+    expect(describeStop(everything, chat([], { state: 'quiesced' })).complete).toBe(false);
   });
 
   it('"Stop everything" says what it is waiting for, then that every process ended', () => {

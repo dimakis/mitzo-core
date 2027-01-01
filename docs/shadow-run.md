@@ -294,8 +294,13 @@ never appears in a process list. A value that contradicts its kind is refused.
 
 ```
 enrolled LABEL (anthropic-oauth)
-LABEL	anthropic-oauth	Usable
+LABEL	anthropic-oauth	Usable	CREDENTIAL
 ```
+
+A label holds one credential, and `CREDENTIAL` is its ID. Enrolling under a
+label in use is refused. To put a new value there, use `account replace LABEL
+--credential CREDENTIAL` in place of `account enrol LABEL --kind …`. The kind
+stays, and so do the models unless `--models` is given.
 
 The value is stored under `kerneld/accounts`, readable by you alone. The
 kernel records that a credential was issued to a launch, never its value.

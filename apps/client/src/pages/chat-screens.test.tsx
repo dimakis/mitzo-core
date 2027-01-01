@@ -361,6 +361,31 @@ describe('a chat', () => {
     expect(screen.queryByLabelText('Your message, not sent yet')).toBeNull();
   });
 
+  it('its buttons leave the focus in the field, so the tab bar does not move them mid-tap', async () => {
+    const s = script();
+    await open('/chats/1', [
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', prompt(TURN_1, 'go')),
+    ]);
+    const field = await screen.findByRole('textbox', { name: 'Message Mitzo' });
+    const user = userEvent.setup();
+    const press = async (name: string) => {
+      await user.type(field, 'Also this');
+      const target = screen.getByRole('button', { name });
+      await user.pointer({ keys: '[MouseLeft>]', target });
+      expect(field).toHaveFocus();
+      await user.pointer({ keys: '[/MouseLeft]', target });
+    };
+    await press('Steer current turn');
+    await vi.waitFor(() => expect(posts()).toHaveLength(1));
+    await press('Stop generation');
+    await vi.waitFor(() => expect(outbox.of('stop')).toHaveLength(1));
+    await stream(s.ev('turn.ended', { turn: TURN_1, reason: 'cancelled' }));
+    await press('Send message');
+    await vi.waitFor(() => expect(posts()).toHaveLength(2));
+  });
+
   it('a discarded steer goes again as a new message only when the owner asks, and once', async () => {
     const s = script();
     await open('/chats/1', [

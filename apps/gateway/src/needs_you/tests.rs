@@ -567,6 +567,7 @@ fn a_provider_refusal_names_its_account_and_offers_what_helps() {
             profile,
             expiry: None,
             reenrolment: false,
+            credential: None,
         })
     };
     for (reason, outside) in [

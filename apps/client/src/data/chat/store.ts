@@ -9,6 +9,7 @@
 
 import { create } from 'zustand';
 import { openEventStream, type EventSourceFactory, type KernelEvent } from '../events';
+import { follow, loginGone, transient, type FollowSpec, type StreamState } from '../follower';
 import { createGateway, type Gateway, type Refusal, type Result, type TurnStart } from '../gateway';
 import { useSession } from '../store';
 import { steerNeedsOwner } from './describe';
@@ -40,23 +41,9 @@ import {
   type StopCommandParams,
 } from './outbox';
 
-/** The stream as the screens show it. */
-export type StreamState =
-  /** Not opened yet. */
-  | { state: 'idle' }
-  /** Open, or reconnecting by itself (EventSource resumes from its cursor). */
-  | { state: 'live' }
-  /** Closed by the gateway; opening again from the last cursor after `inMs`. */
-  | { state: 'reopening'; inMs: number }
-  /** The kernel refused the read; it is not retried. */
-  | { state: 'refused'; refusal: Refusal };
-
-/** The longest wait before reopening a closed stream. */
-export const MAX_REOPEN_MS = 30_000;
 /** How often, and after how long, a failed one-session read is tried again. */
 const SESSION_READ_ATTEMPTS = 3;
 const SESSION_READ_RETRY_MS = 1_000;
-const FIRST_REOPEN_MS = 1_000;
 /** How many times a post the gateway could not take yet is tried again by itself. */
 const POST_ATTEMPTS = 5;
 
@@ -80,6 +67,12 @@ export type OutboxRequest =
   | { kind: 'send'; id: string }
   | { kind: 'lift'; session: string };
 
+/**
+ * A request the gateway passes to one of the application's services. It
+ * carries its own request ID, so calling it twice has one effect.
+ */
+export type ServiceCall = () => Promise<Result<unknown>>;
+
 /** What became of the owner's last action of one kind, until the next. */
 export type Action =
   | { state: 'sending'; envelope?: CommandEnvelope }
@@ -89,7 +82,14 @@ export type Action =
    * The answer was lost: it may have happened. Sending the same envelope, or
    * making the same request, again is safe.
    */
-  | { state: 'uncertain'; refusal: Refusal; envelope?: CommandEnvelope; request?: OutboxRequest }
+  | {
+      state: 'uncertain';
+      refusal: Refusal;
+      envelope?: CommandEnvelope;
+      request?: OutboxRequest;
+      /** A request to another of the gateway's services, as `perform` was given it. */
+      call?: ServiceCall;
+    }
   /** The kernel had nothing to change. */
   | { state: 'no_effect' };
 
@@ -261,6 +261,11 @@ export interface ChatState extends Chats {
    * approval expired (section 4.3). Offered once for each operation.
    */
   askAgain(session: string, op: string, tool: string): Promise<boolean>;
+  /**
+   * Makes a service request under `key`, with the same outcome, refusal and
+   * retry rules as every action.
+   */
+  perform(key: string, call: ServiceCall): Promise<boolean>;
   /** Forgets an action's outcome once it has been seen. */
   dismiss(key: string): void;
 }
@@ -271,25 +276,6 @@ export interface ChatDeps {
   /** Runs a flush of queued events; a frame later by default. */
   schedule?: (flush: () => void) => void;
   newId?: () => string;
-}
-
-/** The gateway codes that pass by themselves: the kernel unreachable, or the gateway's index behind. */
-const TRANSIENT_GATEWAY = new Set(['kernel_unreachable', 'index_behind']);
-
-/**
- * A read that failed for a reason that passes (the gateway or the kernel was
- * unreachable, or the gateway's index had not caught up): tried again after a
- * wait. Anything else (a kernel read refusal, a gateway fault that will not
- * clear by itself, an answer this client cannot read) is shown as it is.
- */
-function transient(r: Refusal): boolean {
-  if (r.source === 'network') return r.code === 'unreachable';
-  return r.source === 'gateway' && TRANSIENT_GATEWAY.has(r.code);
-}
-
-/** The gateway's answers that mean this device has no live login. */
-function loginGone(r: Refusal): boolean {
-  return r.source === 'gateway' && (r.code === 'not_signed_in' || r.code === 'login_expired');
 }
 
 /** The gateway's answers that mean the command may have happened. */
@@ -322,6 +308,7 @@ function storedNothing(r: Refusal): boolean {
 }
 
 export { isAfter };
+export { MAX_REOPEN_MS, type StreamState } from '../follower';
 
 /**
  * A chat as its screen shows it: its transcript's fold once the chat is open
@@ -380,6 +367,18 @@ export function wasAskedAgain(chat: ChatSession, op: string, tool: string): bool
   return inputs.has(askAgainPrompt(tool, op));
 }
 
+/** The envelope that sends `command` under `id`, or the refusal that stops it being sent. */
+export function envelopeFor(
+  command: CommandEnvelope['command'],
+  id: string,
+): { envelope: CommandEnvelope } | { refusal: Refusal } {
+  const kernel = useSession.getState().kernel;
+  if (kernel?.state !== 'connected') {
+    return { refusal: { source: 'gateway', code: 'kernel_unreachable' } };
+  }
+  return { envelope: { id, owner: kernel.owner, generation: kernel.generation, command } };
+}
+
 export function createChatStore(deps: ChatDeps = {}) {
   const gateway = deps.gateway ?? createGateway();
   const schedule = deps.schedule ?? ((f) => setTimeout(f, 16));
@@ -387,145 +386,42 @@ export function createChatStore(deps: ChatDeps = {}) {
 
   return create<ChatState>()((set, get) => {
     /**
-     * Follows one event stream: from `spec.cursor()`, folding bursts in one
-     * update, reopening after the last folded cursor when the gateway closes
-     * it, while the device is signed in. `prepare` runs before each opening
-     * and may refuse (it reads the list once); it is told whether this
-     * follower has been stopped meanwhile. `onOpen` runs at each opening.
+     * Follows one of the kernel's event streams (`follower.ts`): every
+     * session's, or one chat's. `onConnect` runs when the stream connects, at
+     * its opening and at each reconnection the EventSource makes.
      */
-    function follower(spec: {
-      session?: string;
-      cursor(): string;
-      fold(events: KernelEvent[]): void;
-      setStream(s: StreamState): void;
-      prepare?(isStopped: () => boolean): Promise<Refusal | null>;
-      /**
-       * The stream was refused. `true` when the spec has moved its cursor so
-       * that opening again can succeed: it is opened again at once.
-       */
-      onRefused?(refusal: Refusal): boolean;
-      onOpen?(): void;
-      /** The stream connected, at its opening and at each reconnection the EventSource makes. */
-      onConnect?(): void;
-      onOutbox?(u: OutboxUpdate | null): void;
-    }): () => void {
+    function follower(
+      spec: Pick<
+        FollowSpec<KernelEvent>,
+        'cursor' | 'fold' | 'setStream' | 'prepare' | 'onRefused' | 'onOpen'
+      > & { session?: string; onConnect?(): void; onOutbox?(u: OutboxUpdate | null): void },
+    ): () => void {
       let stopped = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let close: () => void = () => {};
-      let backoff = FIRST_REOPEN_MS;
-      let queue: KernelEvent[] = [];
-      let flushScheduled = false;
-
-      const flush = () => {
-        flushScheduled = false;
-        if (queue.length === 0) return;
-        const events = queue;
-        queue = [];
-        // The gateway sends only events after the cursor; one that is not is
-        // a duplicate, and folding it twice would show it twice.
-        let last = spec.cursor();
-        const fresh = events.filter((e) => {
-          if (isAfter(e.cursor, last)) {
-            last = e.cursor;
-            return true;
-          }
-          console.warn('[mitzo] event not after the cursor', {
-            stage: 'event_stream',
-            code: 'duplicate_event',
-            session: spec.session,
-            cursor: e.cursor,
-            after: last,
-          });
-          return false;
-        });
-        if (fresh.length > 0) spec.fold(fresh);
-      };
-
-      /** Opens again after a growing wait, if the device is still signed in. */
-      const reopenLater = () => {
-        void useSession
-          .getState()
-          .check()
-          .then(() => {
-            if (stopped || useSession.getState().auth.state !== 'signed_in') return;
-            const wait = backoff;
-            backoff = Math.min(wait * 2, MAX_REOPEN_MS);
-            spec.setStream({ state: 'reopening', inMs: wait });
-            timer = setTimeout(() => void open(), wait);
-          });
-      };
-
-      const open = async () => {
-        if (spec.prepare) {
-          const refusal = await spec.prepare(() => stopped);
-          if (stopped) return;
-          if (refusal) {
-            if (loginGone(refusal)) {
-              useSession.getState().loginEnded(refusal);
-            } else if (transient(refusal)) {
-              reopenLater();
-            } else {
-              spec.setStream({ state: 'refused', refusal });
-            }
-            return;
-          }
-        }
-        spec.setStream({ state: 'live' });
-        spec.onOpen?.();
-        close = openEventStream(
-          spec.cursor(),
-          {
-            onEvent(e) {
-              backoff = FIRST_REOPEN_MS;
-              queue.push(e);
-              if (!flushScheduled) {
-                flushScheduled = true;
-                schedule(flush);
-              }
+      const stop = follow<KernelEvent>({
+        ...spec,
+        about: spec.session === undefined ? {} : { session: spec.session },
+        isAfter,
+        schedule,
+        open: (after, on) =>
+          openEventStream(
+            after,
+            {
+              ...on,
+              onStatus: (s) => useSession.getState().setKernel(s),
+              onConnect: () => {
+                if (!stopped) spec.onConnect?.();
+              },
+              onOutbox: (u) => {
+                if (!stopped) spec.onOutbox?.(u);
+              },
             },
-            onStatus: (s) => useSession.getState().setKernel(s),
-            onConnect: () => {
-              if (!stopped) spec.onConnect?.();
-            },
-            onOutbox: (u) => {
-              if (!stopped) spec.onOutbox?.(u);
-            },
-            onEnd(end) {
-              flush();
-              if (end.kind === 'login') {
-                useSession.getState().loginEnded({ source: 'gateway', code: end.code });
-                return;
-              }
-              if (end.kind === 'refused') {
-                console.warn('[mitzo] event read refused', {
-                  stage: 'event_stream',
-                  code: end.refusal.code,
-                  session: spec.session,
-                  cursor: spec.cursor(),
-                });
-                if (!stopped && spec.onRefused?.(end.refusal)) {
-                  void open();
-                  return;
-                }
-                spec.setStream({ state: 'refused', refusal: end.refusal });
-                return;
-              }
-              // Closed by the gateway (for example, it restarted): open again
-              // from the last cursor.
-              reopenLater();
-            },
-          },
-          deps.factory,
-          spec.session,
-        );
-      };
-      void open();
-
+            deps.factory,
+            spec.session,
+          ),
+      });
       return () => {
         stopped = true;
-        if (timer !== undefined) clearTimeout(timer);
-        close();
-        flush();
+        stop();
       };
     }
 
@@ -659,19 +555,6 @@ export function createChatStore(deps: ChatDeps = {}) {
       return false;
     }
 
-    /** A new envelope for `command`, or the refusal that stops it being sent. */
-    function envelopeFor(
-      command: CommandEnvelope['command'],
-    ): { envelope: CommandEnvelope } | { refusal: Refusal } {
-      const kernel = useSession.getState().kernel;
-      if (kernel?.state !== 'connected') {
-        return { refusal: { source: 'gateway', code: 'kernel_unreachable' } };
-      }
-      return {
-        envelope: { id: newId(), owner: kernel.owner, generation: kernel.generation, command },
-      };
-    }
-
     /**
      * The policy revision a change of mode names: that of the mode the owner
      * was shown. The open chat's own copy has it once a policy change is in
@@ -715,7 +598,7 @@ export function createChatStore(deps: ChatDeps = {}) {
     }
 
     async function run(key: string, command: CommandEnvelope['command']): Promise<boolean> {
-      const made = envelopeFor(command);
+      const made = envelopeFor(command, newId());
       if ('refusal' in made) {
         setAction(key, { state: 'refused', refusal: made.refusal });
         return false;
@@ -1058,7 +941,7 @@ export function createChatStore(deps: ChatDeps = {}) {
     ): { commands: StopCommandParams[] } | { refusal: Refusal } {
       const commands: StopCommandParams[] = [];
       for (const body of bodies) {
-        const made = envelopeFor(body);
+        const made = envelopeFor(body, newId());
         if ('refusal' in made) return made;
         commands.push(made.envelope);
       }
@@ -1541,7 +1424,28 @@ export function createChatStore(deps: ChatDeps = {}) {
           if (req.kind === 'take_back' && !ok && takeBackRefused(key, req.id)) return true;
           return ok;
         }
+        if (a.call) return get().perform(key, a.call);
         return a.envelope ? dispatch(key, a.envelope) : false;
+      },
+
+      async perform(key, call) {
+        if (get().actions[key]?.state === 'sending') return false;
+        setAction(key, { state: 'sending' });
+        const r = await call();
+        if (r.ok) {
+          setAction(key, null);
+          return true;
+        }
+        const { refusal } = r;
+        console.warn('[mitzo] service request not answered', {
+          stage: 'service_request',
+          action: key,
+          source: refusal.source,
+          code: refusal.code,
+        });
+        if (loginGone(refusal)) useSession.getState().loginEnded(refusal);
+        setAction(key, uncertain(refusal) ? { state: 'uncertain', refusal, call } : { state: 'refused', refusal });
+        return false;
       },
 
       async stop(session) {
