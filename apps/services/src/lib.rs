@@ -25,6 +25,9 @@
 //!   those tools: the latest publication, if it can be verified.
 //! - **It reads the public web for agents** ([`web`]), as a provider of its own,
 //!   `provider:web`, because a page can be slow.
+//! - **It runs commands on the owner's Google Workspace for agents** ([`gws`]),
+//!   to read and to write, as `provider:gws`. The sign-in is the `gws`
+//!   program's. The kernel asks the owner first.
 //! - **It hosts named services** ([`service`]): the tool provider, the
 //!   pull-request watch and the flow runner (decision F1). All but the tool
 //!   provider follow the gateway's channel: each reads the content-free
@@ -58,10 +61,12 @@ pub mod channel;
 pub mod check;
 pub mod config;
 pub mod feed;
+pub mod gws;
 pub mod http;
 pub mod inbox;
 pub mod knowledge;
 pub mod operations;
+mod parallel;
 pub mod provider;
 pub mod pull_requests;
 pub mod service;

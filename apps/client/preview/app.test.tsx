@@ -116,7 +116,7 @@ describe('what the owner does', () => {
     expect(await screen.findByText(/no agent runs in the preview/, undefined, SLOW)).toBeInTheDocument();
     // In the chat it opened, with the message there once, and ready for the next.
     expect(window.location.pathname).toMatch(/^\/chats\/\d+$/);
-    expect(screen.getByRole('button', { name: 'Send message' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Send message' }, SLOW)).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getAllByText('What can you do?', { selector: '.chat-messages *' })).toHaveLength(1),
     );

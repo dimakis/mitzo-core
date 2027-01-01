@@ -2,15 +2,21 @@
 
 This is the runbook for MVP 1's installation (`docs/app.md` section 8.2): the
 application running every day on the owner's Mac, beside today's app, and
-reached from his phone. It installs three launchd agents:
+reached from his phone. It installs four launchd agents:
 
 | Agent | What | Where |
 |---|---|---|
 | `dev.mitzo.app.postgres` | PostgreSQL 17, a cluster of the application's own | A Unix socket in the root, port 5433; no TCP listener |
 | `dev.mitzo.app.kerneld` | `mitzo-kerneld`, the kernel | A Unix socket in the root |
 | `dev.mitzo.app.gateway` | `mitzo-gateway`, serving the built client | `https://<tailnet name>:8643`, on the tailnet address only |
+| `dev.mitzo.app.services` | `mitzo-services`, which runs the tools Mitzo gives agents: published knowledge, web pages, handovers | `127.0.0.1:8644`, for its health only, and a Unix socket in the root |
 
-Everything is in one root, `~/.mitzo-app`, plus those three agent files in
+The fourth is optional. An installation without it works, and its agents have
+no tools but their files and commands.
+
+**Updating an installation that runs?** Go to [Updating](#updating).
+
+Everything is in one root, `~/.mitzo-app`, plus those agent files in
 `~/Library/LaunchAgents`. Both are fixed by the script: no environment
 variable or argument can point it elsewhere.
 
@@ -22,7 +28,7 @@ and none of its names overlap with them or with the maintenance shadow run
 can run at once.
 
 **Nothing is deleted.** The script runs no `rm` and drops no database.
-`uninstall` moves the root and the three agent files to `~/.Trash`, and only
+`uninstall` moves the root and the agent files to `~/.Trash`, and only
 when the root holds the marker the script wrote and no agent is loaded.
 
 `S` below is `scripts/app-install/app-install.sh` in a checkout of this
@@ -57,7 +63,7 @@ phone that trusts it trusts no other site.
 | PostgreSQL 17 (Homebrew) | `brew list postgresql@17 >/dev/null && echo ok` | `ok` (otherwise `brew install postgresql@17`) |
 | Tailscale, signed in, MagicDNS on | `tailscale status --json \| python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"])'` | `<mac>.<tailnet>.ts.net.` |
 | Claude Code 2.1.322, its native binary | `claude --version` | `2.1.322 (Claude Code)`. If yours is another version, install 2.1.322 somewhere and set `CLAUDE_BIN` to it for step 3 only |
-| The gateway's port is free | `lsof -nP -iTCP:8643 -sTCP:LISTEN` | No output |
+| The gateway's and the services' ports are free | `lsof -nP -iTCP:8643 -iTCP:8644 -sTCP:LISTEN` | No output |
 
 ## 1. Build and install
 
@@ -65,22 +71,23 @@ phone that trusts it trusts no other site.
 S install
 ```
 
-This builds `mitzo-kerneld`, `mitzo-gateway` and `mitzo-containment-gate`
-(`cargo build --release --locked`) and the client (`npm ci`, `npm run
-build`), and copies them into the root, recording the revision. It makes the
+This builds `mitzo-kerneld`, `mitzo-gateway`, `mitzo-services` and
+`mitzo-containment-gate` (`cargo build --release --locked`) and the client
+(`npm ci`, `npm run build`), and copies them into the root, recording the revision. It makes the
 root and its marker on first use.
 
 ```
-Building mitzo-kerneld mitzo-gateway mitzo-containment (release, --locked) at …
+Building mitzo-kerneld mitzo-gateway mitzo-services mitzo-containment (release, --locked) at …
 …
 Building the client (npm ci, npm run build)
 …
-ok   installed mitzo-kerneld mitzo-gateway mitzo-containment-gate to …/.mitzo-app/bin and the client to …/.mitzo-app/client/…, at …
+ok   installed mitzo-kerneld mitzo-gateway mitzo-services mitzo-containment-gate to …/.mitzo-app/bin and the client to …/.mitzo-app/client/…, at …
 running agents keep the old files until restarted: … restart
+agents have no tools of Mitzo's yet; to give them some: … services (docs/install.md, step 7)
 ```
 
-To upgrade later: pull `main`, run `S install`, then `S restart`. Each client
-build is kept in its own directory; `client/current` names the one served.
+Each client build is kept in its own directory; `client/current` names the one
+served. To install a later version, see [Updating](#updating).
 
 ## 2. The database
 
@@ -95,7 +102,7 @@ ok   PostgreSQL cluster in …/.mitzo-app/postgres/data: socket …/.mitzo-app/p
 The cluster accepts only your macOS account over its socket (peer
 authentication), as itself or as the gateway's role `mitzo_gateway`. The
 socket directory is yours alone. The database `mitzo_app`, the role and the
-gateway's schema are made by `S start` (step 7), once the server runs.
+gateway's schema are made by `S start` (step 8), once the server runs.
 
 ## 3. The kernel
 
@@ -234,20 +241,80 @@ ok   gateway.json: listen 100.…:8643 (tailnet only), TLS, database mitzo_app
 The passphrase is asked once. If you mistyped it, move
 `~/.mitzo-app/gateway/gateway.json` to the Trash and run `S gateway` again.
 
-## 7. Start
+## 7. The services: what agents can use beside their files
+
+```
+S services --knowledge DIR --tree NAME
+```
+
+Each group of tools can be left out on its own:
+
+| Group | On | Off | At first |
+|---|---|---|---|
+| Your published knowledge (`knowledge_read`) | `--knowledge DIR --tree NAME` | `--no-knowledge` | off |
+| Public web pages (`web_read`) | `--web` | `--no-web` | on |
+| Work items | `--work-items URL --work-items-credential FILE` | `--no-work-items` | off |
+| Handovers (`handover_write`, `handover_read`) | always | | on |
+
+- **Knowledge.** `DIR` is the absolute path of the directory that holds the
+  publications and the link `current`. `NAME` is the directory in a
+  publication that holds its files. Every chat can read all of it
+  (`apps/services/README.md`, "The owner's knowledge"). Nothing in it is
+  changed.
+- **Web pages.** How free that is, is in `~/.mitzo-app/services/web.json`. It
+  starts as `{"pages": "any"}`; `apps/services/README.md`, "The web", has the
+  other forms. A change holds from the next read on, without a restart.
+- **Work items** wait for today's app to serve them (dimakis/mitzo#1700). Leave
+  them out until then. `FILE` holds this installation's credential at that
+  service, and must be yours alone (`chmod 600`).
+
+What you do not name stays as it was, so `S services` alone changes nothing but
+what a new version's tools need.
+
+```
+tools: handover_read handover_write knowledge_read web_read
+knowledge: … documents, revision …
+web: the owner's setting can be read
+     changed: services.json, kerneld.json, gateway.json
+ok   the services' configuration is written; each file it changed is kept as it was, as .backup-1, .backup-2 and so on
+left out: work items (today's app does not serve them yet; docs/install.md, step 7)
+to run it: … plists && … stop && … start
+a chat's running turn is cut off by the stop. Each chat goes on with the new tools from its next message
+```
+
+On a new installation, go on with step 8. On one that runs, run the line after
+`to run it:`.
+
+Before anything is written, the step checks that `mitzo-services` starts on this
+Mac at all, with an empty environment. Then `mitzo-services` checks the
+configuration, the publication and the web setting before anything is replaced.
+If one is refused, it says why, and no agent's configuration has changed.
+
+What it writes:
+
+| File | What |
+|---|---|
+| `services/services.json` | The services' own configuration |
+| `kerneld/kerneld.json` | `mitzo_tools`, the table of those tools, and `providers`, who serves them |
+| `gateway/gateway.json` | `services`, the gateway's end of its channel to them |
+| both of those two | `instructions_dir`, where it is missing: an installation from before it cannot start a chat with your published knowledge |
+| `….json.backup-1`, `-2` and so on | Each of those three as it was before a change; 1 is the oldest. Nothing removes them |
+| `secrets/provider-mitzo`, `provider-web`, `services-channel` | Their credentials, made once, yours alone and never printed |
+
+## 8. Start
 
 ```
 S plists
 S start
 ```
 
-`plists` writes the three agent definitions, lints them with `plutil`, and
+`plists` writes the agent definitions, lints them with `plutil`, and
 puts them in `~/Library/LaunchAgents`, so they start again at every login.
 It refuses to replace a file of the same name that does not run from the
 root. `start` loads them in order, waiting for each:
 
 ```
-ok   launchd agents dev.mitzo.app.postgres, dev.mitzo.app.kerneld, dev.mitzo.app.gateway in …/Library/LaunchAgents (not loaded yet)
+ok   launchd agents dev.mitzo.app.postgres, dev.mitzo.app.kerneld, dev.mitzo.app.gateway, dev.mitzo.app.services in …/Library/LaunchAgents
 ok   dev.mitzo.app.postgres loaded
 ok   PostgreSQL accepts connections on …/.mitzo-app/postgres/run
 ok   database mitzo_app: role mitzo_gateway, schema gateway
@@ -255,16 +322,26 @@ ok   dev.mitzo.app.kerneld loaded
 ok   mitzo-kerneld listens on …/.mitzo-app/kerneld/kernel.sock
 ok   dev.mitzo.app.gateway loaded
 ok   mitzo-gateway answers at https://<mac>.<tailnet>.ts.net:8643/
+ok   database mitzo_app: role mitzo_services, schema services
+ok   dev.mitzo.app.services loaded
+ok   mitzo-services works, connected to the database, the kernel and the gateway
 ```
 
+Without step 7, the last three lines are missing.
+
 The gateway's check is a request to `/api/me` over TLS, verified against the
-local CA, expecting `401` (no device signed in).
+local CA, expecting `401` (no device signed in). The services' check is their
+own health report, `curl http://127.0.0.1:8644/health`. They start last: while
+they are down, chats work and a call to one of their tools is refused.
 
 If a step does not come up, the script stops and prints the last lines of
 that agent's log. The logs are `~/.mitzo-app/postgres/postgres.log`,
-`~/.mitzo-app/kerneld/kerneld.log` and `~/.mitzo-app/gateway/gateway.log`.
+`~/.mitzo-app/kerneld/kerneld.log`, `~/.mitzo-app/gateway/gateway.log` and
+`~/.mitzo-app/services/services.log`. If only the services do not come up, run
+`S stop`, then `S start`: the kernel and the gateway must have started after
+`S services`.
 
-## 8. On the phone
+## 9. On the phone
 
 Open `https://<mac>.<tailnet>.ts.net:8643/` in Safari, sign in with the
 passphrase, then **Share > Add to Home Screen**. Until the phone shell
@@ -309,23 +386,10 @@ S restart gateway
 
 | Command | What |
 |---|---|
-| `S status` | Each agent, the database, the kernel and the gateway; exit 1 if any is down |
-| `S restart [postgres\|kerneld\|gateway]` | Restart one agent, or all three (after an upgrade) |
-| `S stop` / `S start` | Unload, or load, all three. Stopping the kernel ends no session's record: sessions resume from the log |
-
-### An installation from before `instructions_dir`
-
-`S install` never changes `kerneld.json` or `gateway.json`. If yours have no
-`instructions_dir`, no chat can be started with your published knowledge: the
-gateway refuses to make its text, or the kernel does not find it. Add it once:
-
-1. `mkdir -p -m 700 ~/.mitzo-app/instructions`
-2. In `~/.mitzo-app/kerneld/kerneld.json`, inside `launcher.harness`, add
-   `"instructions_dir": "DIR"`, where `DIR` is what
-   `echo ~/.mitzo-app/instructions` prints.
-3. In `~/.mitzo-app/gateway/gateway.json`, at the top level, add the same
-   line. Write the whole path in both: `~` is not expanded there.
-4. `S restart`.
+| `S status` | Each agent, whether what it runs answers, the tools agents have and the knowledge's revision; exit 1 if anything is down |
+| `S services …` | Change which tools agents have (step 7) |
+| `S restart [postgres\|kerneld\|gateway\|services]` | Restart one agent, or all of them |
+| `S stop` / `S start` | Unload, or load, all of them. Stopping the kernel ends no session's record: sessions resume from the log |
 
 ### If the tailnet name or address changes
 
@@ -343,6 +407,99 @@ refuses and says so; the certificate in use is left unchanged. Instead:
    (it asks for the passphrase again).
 4. `S restart gateway`.
 
+## Updating
+
+Your chats, accounts and signed-in devices stay. A chat's running turn is cut
+off when the kernel stops, so wait until none runs, or send the message again
+afterwards. This is the whole update, also from a version that had no services.
+
+**1. Keep a copy to go back to.** The application is down for a moment.
+
+```
+S stop
+cp -Rpc ~/.mitzo-app ~/.mitzo-app.before
+S start
+```
+
+`stop` must come first: a copy of a running database is not one. The copy takes
+no space at first (`-c` shares what has not changed). `cp` may say that
+something `is a socket (not copied)`; that is right. If there is a
+`~/.mitzo-app.before` from an earlier update, move it to the Trash first.
+
+**2. Build the new version, and take up its tools.**
+
+```
+git pull
+S install
+S services
+```
+
+The first time, `S services` needs its arguments: step 7. After that, it keeps
+your choices. `S install` ends as in step 1, and `S services` as in step 7, or,
+if this version has the same tools:
+
+```
+ok   the services are already set up so; nothing changed
+```
+
+**3. Run it.**
+
+```
+S plists
+S stop
+S start
+S status
+```
+
+`S start` prints what step 8 shows. `S status` ends like this:
+
+```
+ok   mitzo-services works
+tools: handover_read handover_write knowledge_read web_read
+knowledge: … documents, revision …
+web: the owner's setting can be read
+left out: work items (today's app does not serve them yet; docs/install.md, step 7)
+gateway certificate notAfter=…
+```
+
+**What happens to open chats.** The tools are part of the launch manifest, so a
+change to them gives the kernel a new one. Nothing is started by that. An open
+chat goes on at its next message: its agent starts again where it was, under
+the new manifest and with the new tools. To read the manifest's digest:
+
+```
+grep 'manifest claude-code' ~/.mitzo-app/kerneld/kerneld.log | tail -1
+```
+
+### Going back
+
+**Only the services**, keeping the new version:
+
+```
+S services --off
+S stop
+S start
+```
+
+Agents have no tools of Mitzo's from their next message on. `S services` sets
+them up again, as they were.
+
+**The whole version**, if the new one does not work. An older version refuses a
+configuration it does not know, so its programs alone are not enough: this
+puts the copy back.
+
+```
+S stop
+S uninstall
+mv ~/.mitzo-app.before ~/.mitzo-app
+S plists
+S start
+```
+
+Everything is as it was at the copy. What was said in chats since is not in it;
+it is in `~/.Trash/mitzo-app-…`, which `uninstall` names, until you empty the
+Trash.
+
 ## Uninstall
 
 ```
@@ -354,21 +511,24 @@ S uninstall
 ok   moved …/Library/LaunchAgents/dev.mitzo.app.postgres.plist to …/.Trash/mitzo-app-…
 ok   moved …/Library/LaunchAgents/dev.mitzo.app.kerneld.plist to …/.Trash/mitzo-app-…
 ok   moved …/Library/LaunchAgents/dev.mitzo.app.gateway.plist to …/.Trash/mitzo-app-…
+ok   moved …/Library/LaunchAgents/dev.mitzo.app.services.plist to …/.Trash/mitzo-app-…
 ok   moved …/.mitzo-app (binaries, database, kernel log, certificates) to …/.Trash/mitzo-app-…/mitzo-app
 on the phone, remove the 'Mitzo app local CA' profile in Settings > General > VPN & Device Management
 ```
 
-It refuses while any of the three agents is loaded, and refuses a root
+It refuses while any of the agents is loaded, and refuses a root
 without its marker, a root that is a link, and a root that resolves to the
 home directory or a parent of it. The database is inside the root, so it
 goes to the Trash with it; nothing is dropped. Emptying the Trash is yours.
 
 ## What was verified, and where
 
-The script's guards and order are tested by
-`scripts/app-install/test-app-install.sh` (run by
+The script's guards and order are tested by `test-app-install.sh` and
+`test-services.sh` in `scripts/app-install` (run by
 `cargo test -p mitzo-gateway --test app_install_script`), with stub binaries,
 stub `launchctl` and a throwaway home directory; the certificate step runs
-the real `openssl` and checks the chain, the names and the constraint. What
+the real `openssl` and checks the chain, the names and the constraint. That an
+open chat goes on with a changed tool table is tested on the kernel, in
+`crates/kerneld/tests/providers.rs`. What
 needs the real machine (launchd, PostgreSQL, the kernel's containment,
-Tailscale and the phone) is verified by the owner running steps 1 to 8.
+Tailscale and the phone) is verified by the owner running steps 1 to 9.

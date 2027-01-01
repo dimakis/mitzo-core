@@ -28,6 +28,7 @@ use crate::operations::{Answer, Outcome};
 use crate::tools;
 use crate::work_service::WorkService;
 
+mod gws;
 mod search;
 mod web;
 pub(super) mod work;
@@ -37,12 +38,18 @@ const ACCOUNT: &str = "acct-a";
 const MODEL: &str = "model-a";
 const DEADLINE_MS: u64 = 600_000;
 
+/// What the agent was told of a call: whether it succeeded and its text, or
+/// why the kernel did not run it.
+type Told = Result<(bool, String), DenyCode>;
+
 /// The daemon, on a tool table and with one session whose turn is running.
 struct Kerneld {
     owner: String,
     credential: String,
     /// The web provider's.
     web: String,
+    /// The Google provider's.
+    gws: String,
     harness: TransportHandle,
     daemon: Daemon,
     _dir: tempfile::TempDir,
@@ -54,15 +61,23 @@ impl Kerneld {
     }
 
     fn with(mitzo_tools: Value) -> Self {
+        Self::with_deadline(mitzo_tools, DEADLINE_MS)
+    }
+
+    /// The same, where a provider has `provider_deadline_ms` for a call.
+    fn with_deadline(mitzo_tools: Value, provider_deadline_ms: u64) -> Self {
         let section: HarnessSection = serde_json::from_value(json!({
+            "kind": "claude-code",
             "program": "/opt/claude",
             "digest": format!("sha256:{}", "0".repeat(64)),
             "model": MODEL,
             "tools": ["read"],
             "mitzo_tools": mitzo_tools,
+            "relay": {"base_url": "https://provider.example"},
         }))
         .expect("the harness section");
-        let providers = [tools::PROVIDER, crate::web::PROVIDER].map(ProviderName::new);
+        let providers = [tools::PROVIDER, crate::web::PROVIDER, crate::gws::PROVIDER];
+        let providers = providers.map(ProviderName::new);
         let providers = BTreeSet::from(providers);
         session::check_mitzo_tools(&section.mitzo_tools, &providers).expect("taken");
         let plan = session::plan(&section, DEADLINE_MS).expect("a plan");
@@ -80,7 +95,7 @@ impl Kerneld {
             max_grant_all_ms: 3_600_000,
             launch_deadline_ms: DEADLINE_MS,
             providers,
-            provider_deadline_ms: DEADLINE_MS,
+            provider_deadline_ms,
             native_deadline_ms: DEADLINE_MS,
             cancel_deadline_ms: DEADLINE_MS,
             approval_expiry_ms: DEADLINE_MS,
@@ -99,7 +114,7 @@ impl Kerneld {
         let callers = credentials::Store::new(dir.path());
         let secret = |caller: &str| callers.add(caller).expect("added").1;
         let (owner, credential) = (secret("owner"), secret("provider:mitzo"));
-        let web = secret("provider:web");
+        let (web, gws) = (secret("provider:web"), secret("provider:gws"));
         let (backend, fake) = FakeBackend::new();
         fake.script(|s| {
             let usable = Account::usable(session::ANTHROPIC_KINDS[0]);
@@ -135,6 +150,7 @@ impl Kerneld {
             owner: owner.to_string(),
             credential: credential.to_string(),
             web: web.to_string(),
+            gws: gws.to_string(),
             harness,
             daemon,
             _dir: dir,
@@ -174,7 +190,7 @@ impl Kerneld {
         credential: &str,
         work_items: Option<WorkService>,
     ) -> Services {
-        self.services_of(store, credential, work_items, None, None)
+        self.services_of(store, credential, work_items, None, None, None)
     }
 
     fn services_of(
@@ -184,6 +200,7 @@ impl Kerneld {
         work_items: Option<WorkService>,
         knowledge: Option<Source>,
         web: Option<config::Web>,
+        gws: Option<config::Gws>,
     ) -> Services {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -196,6 +213,7 @@ impl Kerneld {
             credential: credential.to_owned(),
             work_items,
             web,
+            gws,
         });
         config.knowledge = knowledge;
         let (connect, opened) = self.connector();
@@ -322,30 +340,26 @@ impl Kerneld {
         self.harness(session, event);
     }
 
-    /// What the agent was told of `call`, once it was: whether it succeeded
-    /// and its text, or why the kernel did not run it.
-    fn told(&self, call: &str) -> Result<(bool, String), DenyCode> {
-        let find = || {
-            self.harness
-                .sent()
-                .into_iter()
-                .find_map(|s| match s.action {
-                    Outbound::Harness(HarnessAction::InBandResult {
-                        call: c,
-                        ok,
-                        content,
-                        ..
-                    }) if &*c == call => Some(Ok((ok, content.to_string()))),
-                    Outbound::Harness(HarnessAction::InBandNotRun { call: c, reason })
-                        if &*c == call =>
-                    {
-                        Some(Err(reason))
-                    }
-                    _ => None,
-                })
-        };
+    /// What the agent was told of `call`, once it was.
+    fn told(&self, call: &str) -> Told {
+        let find = || self.answers().into_iter().find(|(c, _)| c == call);
         wait_until(call, || find().is_some());
-        find().expect("just seen")
+        find().expect("just seen").1
+    }
+
+    /// Each call the agent was given an answer to so far, and that answer.
+    fn answers(&self) -> Vec<(String, Told)> {
+        let answer = |action| match action {
+            Outbound::Harness(HarnessAction::InBandResult {
+                call, ok, content, ..
+            }) => Some((call, Ok((ok, content)))),
+            Outbound::Harness(HarnessAction::InBandNotRun { call, reason }) => {
+                Some((call, Err(reason)))
+            }
+            _ => None,
+        };
+        let sent = self.harness.sent().into_iter();
+        sent.filter_map(|s| answer(s.action)).collect()
     }
 
     /// The agent's call and its successful result.
@@ -364,8 +378,11 @@ impl Kerneld {
         events
     }
 
-    /// The type and data of every event.
+    /// The type and data of every event, up to what the agent was last told.
     fn events(&self) -> Vec<(String, Value)> {
+        // The agent is told before the event of it can be read. A drive
+        // returns once every step before it can be.
+        self.drive(|_, _| ());
         let c = self.client();
         c.authenticate(CallerName::Owner, self.owner.as_str())
             .expect("the owner");
@@ -810,7 +827,7 @@ fn an_agent_reads_the_owners_knowledge_from_the_latest_publication() {
     let k = Kerneld::new();
     let publisher = Publisher::new();
     let knowledge = Some(publisher.source());
-    let services = k.services_of(Store::memory(), &k.credential, None, knowledge, None);
+    let services = k.services_of(Store::memory(), &k.credential, None, knowledge, None, None);
     services.start();
     let a = k.session("a");
     once_connected(&k, a, "handover_read", json!({}));
