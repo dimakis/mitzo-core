@@ -37,6 +37,10 @@
 //! **Every session may read all of it.** Sessions have no audience yet
 //! (section 3.10, slice 32), so the configuration must name a publication that
 //! holds nothing some session may not see.
+//!
+//! **What a new chat is told of it** without asking is made in [`part`].
+
+pub mod part;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::Metadata;
@@ -49,7 +53,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::tools::{self, Action, Class, Load, RESULT_LIMIT_MAX, Reply, Tool};
+use crate::tools::{self, Action, Class, Load, Needs, RESULT_LIMIT_MAX, Reply, Tool};
 use crate::{Diagnostic, DiagnosticSink, sha256_hex};
 
 /// The most files a publication may have.
@@ -71,6 +75,8 @@ pub struct Source {
     pub publications: PathBuf,
     /// The name of the directory, in each version, that holds its files.
     pub tree: String,
+    /// The documents a new chat is told, in order ([`part`]).
+    pub start_with: Vec<String>,
 }
 
 /// Why there is no verified publication.
@@ -230,8 +236,10 @@ fn files_under(tree: &Path, owner: u32) -> Result<BTreeSet<String>, Unverified> 
 
 /// Whether the file at `path` is one an agent may read: Markdown, and in no
 /// hidden directory. A publication carries its own Git directory, for one.
-fn is_document(path: &str) -> bool {
-    path.ends_with(".md") && !path.split('/').any(|part| part.starts_with('.'))
+/// The path is from the tree, so it has no empty part: none begins with `/`.
+pub(crate) fn is_document(path: &str) -> bool {
+    let hidden_or_empty = |part: &str| part.is_empty() || part.starts_with('.');
+    path.ends_with(".md") && !path.split('/').any(hidden_or_empty)
 }
 
 /// The directory `current` links to, which has to be beside it, and the owner
@@ -345,6 +353,7 @@ pub struct Ask {
 pub const READ: Tool = Tool {
     name: "knowledge_read",
     provider: tools::PROVIDER,
+    needs: Needs::Knowledge,
     class: Class::ReadOnly,
     load: Load::OnDemand,
     description: "Reads the owner's published knowledge: decisions, guidance and background. Use \

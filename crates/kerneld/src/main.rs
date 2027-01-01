@@ -190,14 +190,14 @@ fn serve_effects(
     let Some(section) = launcher else {
         return Ok(no_effects());
     };
-    if let Some(n) = section.relay.budget {
+    for n in section.harnesses.iter().filter_map(|h| h.relay.budget) {
         diag(Diagnostic {
             stage: "config",
             code: "relay_budget_ignored",
             session: None,
             step: None,
             detail: format!(
-                "kerneld.json launcher.relay.budget ({n}) is no longer used: the session's budget and the daily cap apply; remove it"
+                "kerneld.json has a relay budget ({n}), which is no longer used: the session's budget and the daily cap apply; remove it"
             ),
         });
     }
