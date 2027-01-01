@@ -979,7 +979,10 @@ fn a_key_added_by_the_owner_is_used_by_the_next_session() {
     let before = now();
     assert_eq!(
         c.add_key(&add("phone", KEY)).unwrap(),
-        AddKeyResult { ready: true }
+        AddKeyResult {
+            ready: true,
+            credential: None
+        }
     );
     assert_eq!(contents(&dir.path().join("journal")), journal);
     assert_eq!(read_all(&c, After::Start), events);
@@ -1047,7 +1050,10 @@ fn a_saved_key_the_kernel_cannot_look_up_is_usable_from_the_next_read() {
     let (c, _) = run.owner(&secret);
     assert_eq!(
         c.add_key(&add("phone", KEY)).unwrap(),
-        AddKeyResult { ready: false }
+        AddKeyResult {
+            ready: false,
+            credential: None
+        }
     );
     assert!(dir.path().join("accounts").join("phone.json").exists());
     let l = accounts(&c);
@@ -1109,7 +1115,10 @@ fn a_store_that_cannot_be_written_says_that_nothing_was_saved() {
     std::fs::remove_file(&accounts_dir).unwrap();
     assert_eq!(
         c.add_key(&add("a-label-of-mine", KEY)).unwrap(),
-        AddKeyResult { ready: true }
+        AddKeyResult {
+            ready: true,
+            credential: None
+        }
     );
 }
 
