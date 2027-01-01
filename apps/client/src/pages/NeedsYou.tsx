@@ -7,7 +7,7 @@
 // gateway keeps only what waits now.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useShallow } from 'zustand/react/shallow';
 import { Icon } from '../components/chat/Icon';
 import { useDesktop } from '../components/desktop/useDesktop';
@@ -24,7 +24,10 @@ import '../styles/inbox.css';
 
 const NONE: NeedsYouItem[] = [];
 
-function Record({
+/** On the history entry of an item opened from the list, the entry before it. */
+const FROM_LIST = { fromList: true };
+
+function Row({
   item,
   place,
   opened,
@@ -48,7 +51,7 @@ function Record({
           </time>
         </span>
         <strong>{title}</strong>
-        <p>{place}</p>
+        <span className="inbox-record-place">{place}</span>
         <span className="inbox-record-footer">
           <small>{GROUPS[item.group]}</small>
           <span className="inbox-record-open">
@@ -97,20 +100,25 @@ export function NeedsYou() {
   // (slice 14). The rest of the address is the search and the filters.
   const [params, setParams] = useSearchParams();
   const opened = params.get('item');
-  const change = (key: string, value: string | null, replace = true) =>
-    setParams(
-      (old) => {
-        const next = new URLSearchParams(old);
-        if (value) next.set(key, value);
-        else next.delete(key);
-        return next;
-      },
-      { replace },
-    );
+  const location = useLocation();
+  const navigate = useNavigate();
+  const change = (
+    key: string,
+    value: string | null,
+    options: { replace: boolean; state?: unknown } = { replace: true },
+  ) =>
+    setParams((old) => {
+      const next = new URLSearchParams(old);
+      if (value) next.set(key, value);
+      else next.delete(key);
+      return next;
+    }, options);
 
   // The list held may be from before the notification (the app was in the
-  // background, or the stream is behind): opening an item reads the list
-  // again, and only that read, or a later one, can say the item has gone.
+  // background, or the stream is behind): opening an item it lacks reads the
+  // list again, and only that read, or a later one, can say the item has gone.
+  // An item it has needs no read of its own: the first later list without it
+  // says so.
   const refresh = useNeedsYou((s) => s.refresh);
   const readSeq = useNeedsYou((s) => s.readSeq);
   // The read that can answer for the opened item, tied to that item: a read
@@ -118,7 +126,12 @@ export function NeedsYou() {
   const [checkedFrom, setCheckedFrom] = useState<{ item: string; from: number } | null>(null);
   useEffect(() => {
     if (opened === null) return;
-    setCheckedFrom({ item: opened, from: useNeedsYou.getState().nextReadSeq() });
+    const held = useNeedsYou.getState();
+    if (held.view?.items.some((i) => i.id === opened)) {
+      setCheckedFrom({ item: opened, from: held.readSeq + 1 });
+      return;
+    }
+    setCheckedFrom({ item: opened, from: held.nextReadSeq() });
     void refresh(useChat.getState().cursor);
   }, [opened, refresh]);
   const open = all.find(({ item }) => item.id === opened)?.item;
@@ -141,7 +154,22 @@ export function NeedsYou() {
       list: list.current?.scrollTop ?? 0,
       page: page()?.scrollTop ?? 0,
     };
-    change('item', id, false);
+    // One history entry for the open item, whichever it is: the list is the
+    // entry before it, and the open item's entry says so.
+    change(
+      'item',
+      id,
+      opened === null
+        ? { replace: false, state: FROM_LIST }
+        : { replace: true, state: location.state },
+    );
+  };
+  // Back to the list's own entry, so that none is left behind. Where the entry
+  // before is not this list, the open item's entry becomes the list: an item
+  // opened by its address, or one whose filters changed beside it.
+  const close = () => {
+    if (location.state?.fromList === true) void navigate(-1);
+    else change('item', null);
   };
   useEffect(() => {
     if (opened !== null) {
@@ -178,12 +206,7 @@ export function NeedsYou() {
     >
       <Health retry />
       {hideList ? (
-        <button
-          ref={back}
-          type="button"
-          className="inbox-back"
-          onClick={() => change('item', null)}
-        >
+        <button ref={back} type="button" className="inbox-back" onClick={close}>
           <Icon name="back" size={16} /> Back to Inbox
         </button>
       ) : (
@@ -204,7 +227,7 @@ export function NeedsYou() {
             {shown.length > 0 && (
               <ul className="inbox-records">
                 {shown.map(({ item, place }) => (
-                  <Record
+                  <Row
                     key={item.id}
                     item={item}
                     place={place}

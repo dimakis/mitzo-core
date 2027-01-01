@@ -443,6 +443,58 @@ describe('the needs-you tab', () => {
     expect(screen.queryByRole('region', { name: 'Inbox details' })).toBeNull();
   });
 
+  it('“Back to Inbox” goes back, so the way out of the Inbox is one step', async () => {
+    const resizeTo = windowOf(390);
+    list = viewOf([approvalItem(), budgetItem()]);
+    window.history.pushState({}, '', '/chats');
+    await open('/needs-you', []);
+    const entries = window.history.length;
+    for (const name of [APPROVAL, /has spent its budget/]) {
+      await openRow(name);
+      await openRow(/Back to Inbox/);
+      await row(APPROVAL);
+      expect(window.location.search).toBe('');
+    }
+    // One item after another beside the list is still one step from it.
+    resizeTo(1280);
+    await openRow(APPROVAL);
+    await openRow(/has spent its budget/);
+    resizeTo(390);
+    await openRow(/Back to Inbox/);
+    await row(APPROVAL);
+    expect(window.history.length).toBe(entries + 1);
+    act(() => window.history.back());
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/chats'));
+  });
+
+  it('going back keeps the filters chosen beside the open item', async () => {
+    const resizeTo = windowOf(1280);
+    list = viewOf([approvalItem(), storageItem()]);
+    await open('/needs-you', []);
+    await openRow(APPROVAL);
+    await openRow(/^Filters$/);
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Status' }), 'Nothing blocked');
+    resizeTo(390);
+    await openRow(/Back to Inbox/);
+    await row(/store is 90% full/);
+    expect(window.location.search).toBe('?status=decision');
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+  });
+
+  it('opening a listed item reads nothing, and the next list without it says it has gone', async () => {
+    list = viewOf([approvalItem(), storageItem()]);
+    await open('/needs-you', []);
+    await row(APPROVAL);
+    const before = reads.length;
+    await openRow(APPROVAL);
+    await within(await details()).findByRole('heading', { name: APPROVAL });
+    expect(reads).toHaveLength(before);
+    list = viewOf([storageItem()]);
+    await act(async () => useNeedsYou.getState().refresh());
+    expect(await screen.findByText('That item no longer needs you')).toBeVisible();
+    expect(reads).toHaveLength(before + 1);
+  });
+
   it('a wide window has the list and the open item side by side', async () => {
     const resizeTo = windowOf(1280);
     list = viewOf([approvalItem(), budgetItem()]);
