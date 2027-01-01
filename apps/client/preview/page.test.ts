@@ -70,8 +70,14 @@ const CHROME =
 
 describe.skipIf(!CHROME)('in a browser (skipped without one: see PREVIEW_BROWSER in page.test.ts)', () => {
   let browser: Browser;
-  /** What the browser's own process said: Playwright's errors leave it out. */
-  const log = () => readFileSync(join(dir, 'browser.log'), 'utf8').split('\n').slice(-40).join('\n');
+  /** The last the browser's own process said, which Playwright's errors leave out. */
+  const log = () =>
+    readFileSync(join(dir, 'browser.log'), 'utf8')
+      .split('\n')
+      .filter((line) => !/<launching>|\bdbus\b/.test(line))
+      .slice(-15)
+      .map((line) => line.replace(/^\S+ pw:browser /, '').slice(0, 200))
+      .join('\n');
   beforeAll(async () => {
     // Playwright reads these once, when it loads.
     vi.stubEnv('DEBUG', 'pw:browser');
