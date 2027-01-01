@@ -1,11 +1,26 @@
 import Foundation
 
 /// The notification category of a waiting approval, as the gateway sends it.
-/// Only Review is registered for it with iOS; the app's own view adds the
-/// answers.
+/// Only Review is registered for it with iOS: while nothing is fetched, there
+/// is no approval to name in an answer.
 public let approvalCategory = "approval"
 
+/// The category once the request is in the notification.
+public let requestCategory = "approval-request"
+
 public let reviewButton = "review"
+
+/// The Reject that is registered. It is for the notification it came with.
+public let rejectButton = Choice.reject.rawValue
+
+/// The buttons that are registered with iOS for each category. They serve the
+/// Watch too, and a notification whose view did not load. So never Approve:
+/// only the app's own view adds it, for it needs the whole request shown, and
+/// a rejection lets nothing run. Once the Watch app is installed, its view is
+/// the one place to answer on the Watch, and the views alone add Reject.
+public func registeredButtons(watchApp: Bool) -> [String: [String]] {
+    [approvalCategory: [reviewButton], requestCategory: watchApp ? [reviewButton] : [rejectButton, reviewButton]]
+}
 
 /// How long after its button was last made an answer from the Watch counts,
 /// in seconds. The Watch could hold an answer while the iPhone is out of
@@ -37,6 +52,10 @@ public enum Press: Equatable, Sendable {
     case other
 
     public init(_ identifier: String, on request: Carried?, now: Date = Date()) {
+        if identifier == rejectButton {
+            self = request == nil ? .answerToAnother(.reject) : .answer(.reject)
+            return
+        }
         let parts = identifier.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false).map { String($0) }
         guard parts.count >= 2, !parts[1].isEmpty, let choice = Choice(rawValue: parts[0]) else {
             self = .other

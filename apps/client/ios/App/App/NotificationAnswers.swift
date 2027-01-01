@@ -23,16 +23,18 @@ final class NotificationAnswers: NSObject, UNUserNotificationCenterDelegate {
     init(relay: PhoneRelay) { self.relay = relay }
 
     /// At launch, before iOS hands over the tap that launched the app.
-    func start() {
-        center.delegate = self
-        // Review only: the same registration serves the Watch, and a
-        // notification whose view did not load. The view adds the answers.
+    func start() { center.delegate = self }
+
+    func register(watchApp: Bool) {
         let review = UNNotificationAction(identifier: reviewButton, title: "Review", options: [.foreground])
-        center.setNotificationCategories([
+        let reject = UNNotificationAction(
+            identifier: rejectButton, title: "Reject", options: [.authenticationRequired, .destructive])
+        center.setNotificationCategories(Set(registeredButtons(watchApp: watchApp).map { category, buttons in
             UNNotificationCategory(
-                identifier: approvalCategory, actions: [review], intentIdentifiers: [],
+                identifier: category, actions: buttons.map { $0 == rejectButton ? reject : review },
+                intentIdentifiers: [],
                 hiddenPreviewsBodyPlaceholder: "Approval waiting", options: [])
-        ])
+        }))
     }
 
     /// Capacitor makes itself the delegate when its bridge is made. This

@@ -7,9 +7,9 @@ import os
 private let log = Logger(subsystem: "dev.mitzo.core", category: "watch")
 
 /// The app's own view of an opened approval, by the rules of the iPhone's:
-/// Reject is there once it holds the whole request, and Approve once the end
-/// of it has been on the screen. Both are buttons of the notification, so iOS
-/// gives the answer to the app on the iPhone.
+/// Reject is there if the notification names a request, and Approve once the
+/// view holds all of it and the end has been on the screen. Both are buttons
+/// of the notification, so iOS gives the answer to the app on the iPhone.
 final class ApprovalController: WKUserNotificationHostingController<ApprovalView> {
     private let model = ApprovalModel()
 
@@ -44,6 +44,7 @@ final class ApprovalModel: ObservableObject {
     @Published private(set) var reading = Reading()
     var offer: ([UNNotificationAction]) -> Void = { _ in }
 
+    /// What an answer is to.
     private var carried: Carried?
     private var identifier: String?
     private var work: Task<Void, Never>?
@@ -57,8 +58,9 @@ final class ApprovalModel: ObservableObject {
         }
         identifier = request.identifier
         work?.cancel()
-        set(.getting)
         let userInfo = request.content.userInfo
+        let named = Carried(userInfo: userInfo)
+        set(.getting, named)
         work = Task { [weak self] in
             let found = await watchRequest(of: userInfo) { await Phone.shared.ask($0) }
             guard !Task.isCancelled, let self else { return }
@@ -67,7 +69,7 @@ final class ApprovalModel: ObservableObject {
                 self.set(.request(whole, changed: carried.changed), carried)
             case .failure(let why):
                 log.error("no request: \(why.rawValue, privacy: .public)")
-                self.say(why.watchWords)
+                self.say(why.watchWords, why == .notWaiting ? nil : named)
             }
         }
     }
@@ -81,16 +83,18 @@ final class ApprovalModel: ObservableObject {
         if carried != nil { offerAnswers() }
     }
 
-    private func say(_ words: String) {
+    /// Words in place of the request, so no Approve. Reject stays if it is
+    /// still known what it would be to.
+    private func say(_ words: String, _ named: Carried? = nil) {
         work?.cancel()
-        set(.words(words))
+        set(.words(words), named)
     }
 
-    private func set(_ state: State, _ carried: Carried? = nil) {
+    private func set(_ state: State, _ carried: Carried?) {
         self.state = state
         self.carried = carried
         reading = Reading()
-        if carried != nil { reading.hold() }
+        if case .request = state { reading.hold() }
         offerAnswers()
         clock?.cancel()
         clock = carried == nil ? nil : Task { [weak self] in

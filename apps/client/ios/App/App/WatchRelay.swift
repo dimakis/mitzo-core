@@ -17,9 +17,14 @@ final class WatchRelay: NSObject, WCSessionDelegate {
         }
     }
 
+    /// Told whether the Watch app is installed, at each launch and when that
+    /// changes.
+    private var installed: (Bool) -> Void = { _ in }
+
     /// At launch: a message from the Watch can be what launched the app.
-    func start() {
-        guard WCSession.isSupported() else { return }
+    func start(installed: @escaping (Bool) -> Void) {
+        guard WCSession.isSupported() else { return installed(false) }
+        self.installed = installed
         WCSession.default.delegate = self
         WCSession.default.activate()
     }
@@ -43,7 +48,12 @@ final class WatchRelay: NSObject, WCSessionDelegate {
 
     func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {
         if let error { log.error("no link to the Watch: \(error.localizedDescription, privacy: .public)") }
+        // If it cannot be known: as if it were there. Both views still have
+        // Reject then.
+        installed(state != .activated || session.isWatchAppInstalled)
     }
+
+    func sessionWatchStateDidChange(_ session: WCSession) { installed(session.isWatchAppInstalled) }
 
     func sessionDidBecomeInactive(_ session: WCSession) {}
 

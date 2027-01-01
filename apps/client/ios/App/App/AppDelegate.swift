@@ -14,7 +14,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         answers.start()
-        watch.start()
+        watch.start { [answers] in answers.register(watchApp: $0) }
         return true
     }
 

@@ -19,5 +19,6 @@ struct WatchApp: App {
             }
         }
         WKNotificationScene(controller: ApprovalController.self, category: approvalCategory)
+        WKNotificationScene(controller: ApprovalController.self, category: requestCategory)
     }
 }
