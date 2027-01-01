@@ -9,10 +9,12 @@ private let log = Logger(subsystem: "dev.mitzo.core", category: "push")
 class AppDelegate: UIResponder, UIApplicationDelegate {
 
     var window: UIWindow?
-    let answers = NotificationAnswers()
+    let watch = WatchRelay()
+    lazy var answers = NotificationAnswers(relay: watch.relay)
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         answers.start()
+        watch.start { [answers] in answers.register(watchApp: $0) }
         return true
     }
 

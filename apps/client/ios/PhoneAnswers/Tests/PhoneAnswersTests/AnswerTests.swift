@@ -108,6 +108,7 @@ final class AnswerTests: XCTestCase {
         }
         XCTAssertEqual(AnswerResult.expired.notice(for: .approve)?.title, "Not approved: too late")
         XCTAssertEqual(AnswerResult.answered.notice(for: .reject)?.title, "Not rejected: already answered")
+        XCTAssertEqual(AnswerResult.late.notice(for: .reject)?.title, "Not rejected: your answer came too late")
         XCTAssertEqual(AnswerResult.offline.notice(for: .approve)?.title, "Nothing was decided")
     }
 

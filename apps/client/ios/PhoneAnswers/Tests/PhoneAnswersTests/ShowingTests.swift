@@ -2,17 +2,6 @@ import Foundation
 import XCTest
 @testable import PhoneAnswers
 
-/// Every kind of approval, as the gateway writes it.
-private let kinds: [(String, String)] = [
-    ("a shell command", "make\n  make install\nDirectory: /w\nAgent's reason: Builds it"),
-    ("a file write", "File: /w/a.txt\nContent:\n  one\n  two"),
-    ("a Mitzo tool", "item: a1\ntitle: Ship it"),
-    ("a tool that always asks", "account: work\nmodel: m"),
-    ("one that releases earlier calls",
-     "rm a\n\nApproving this also clears the warning on the earlier calls below. "
-        + "Each may have run only in part.\n\nEarlier call 1 of 1: Bash, unknown\nrm b"),
-]
-
 final class ShowingTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_798_800_000)
 
@@ -70,6 +59,7 @@ final class ShowingTests: XCTestCase {
         for why in NoRequest.allCases {
             XCTAssertEqual(Shown.problem(in: Shown.problem(why)), why)
             XCTAssertFalse(why.words.isEmpty)
+            XCTAssertFalse(why.watchWords.contains("Review"), "the Watch has no such button")
         }
         XCTAssertNil(Shown.problem(in: [:]))
     }
@@ -141,5 +131,16 @@ final class ReadingTests: XCTestCase {
         let l = lines(of: text)
         XCTAssertEqual(l.map(\.text).joined(separator: "\n"), text, "nothing is changed")
         XCTAssertEqual(l.map(\.hang), [4, 6, 4, 4, 12])
+    }
+
+    func testRowsHoldTheWholeTextAndOnlyALabelStartsAtTheLeftEdge() {
+        for (kind, text) in kinds {
+            XCTAssertEqual(rows(of: text).map { $0.start + $0.rest }.joined(separator: "\n"), text, kind)
+        }
+        let long = "Content: " + String(repeating: "é", count: 1_000)
+        let r = rows(of: long + "\n  Directory: /tmp\n")
+        XCTAssertEqual(r.map(\.start), ["Cont", "", "", "  Dire", ""])
+        XCTAssertEqual(r.prefix(3).map { $0.start + $0.rest }.joined(), long)
+        XCTAssertTrue(r.allSatisfy { $0.start.count <= $0.hang && $0.rest.count <= 400 })
     }
 }

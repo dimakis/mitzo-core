@@ -264,6 +264,8 @@ module.
 | The view | `ios/App/NotificationView` | The opened notification. Approve is there once it holds the whole request and the end has been on the screen; Reject needs neither. `RequestText.swift` is the one place that knows whether a long text is scrolled or paged |
 | The answer | `ios/App/App/NotificationAnswers.swift` | The app's notification delegate. It sends the answer in the background, within about 25 seconds, and replaces the notification if it did not work |
 | The digests | `ios/App/App/PhoneAnswersPlugin.swift` | Gives the client the digests of both secrets, which it registers with the push token |
+| The Watch app | `ios/App/MitzoWatch` | Its own view of the notification, by the same rules. It does nothing else |
+| The Watch's text | `ios/App/App/WatchRelay.swift` | Gives the Watch app the text of a request that it lacks, in parts |
 
 - **Two secrets, and neither is the login.** The phone makes them, and only
   their SHA-256 leaves it. One can only read a waiting approval: the app and
@@ -278,11 +280,27 @@ module.
 - **An answer is never kept to be sent later.** The phone says "nothing was
   decided" only when that is certain. A lost reply is asked for once more at
   once, with the same answer, which has one effect at the gateway.
+- **The Watch holds no login and no secret.** Its buttons are buttons of the
+  notification: iOS gives the answer to the app on the iPhone, which sends it
+  as it does its own. The Watch has the request from the notification, or asks
+  the iPhone for it, and checks the SHA-256 itself.
+- **An answer from the Watch counts for 30 seconds.** The Watch could hold one
+  while the iPhone is out of reach. iOS does not say when a button was tapped,
+  so the Watch's buttons carry the time they were made, and are made again
+  every 10 seconds. The iPhone sends nothing for an older one, and says so.
 - **Reject and Review are registered with iOS, and Approve never is.** So where
   the view did not load, and on a Watch, there are those two. Reject needs a
   request to name: the gateway's push has the category `approval`, with Review
   only, and the service extension changes it to `approval-request` once it has
   fetched the request.
+- **Once the Watch app is installed, Review alone is registered**, so that its
+  view is the one place to answer on the Watch. The views, there and on the
+  iPhone, add Reject themselves. The app on the iPhone sees to this when it
+  runs, which the Watch app's first message to it also causes.
+- **Not tried on a device yet:** that the Watch uses this view for a
+  notification the iPhone sends on, that the text arrives there, what the
+  unlock rule does for an answer from the Watch, and that its buttons can be
+  made again while they are on the screen.
 
 ### Installing it (the owner's steps)
 
@@ -337,8 +355,8 @@ reads it.
    cp ios/local.xcconfig.example ios/local.xcconfig     # then put your Team ID in it
    ```
 
-   It serves the app and its two extensions, and the App ID can be set there
-   too (it must equal `topic` above). Xcode registers the extensions' own IDs
+   It serves the app, its two extensions and the Watch app, and the App ID can be set there
+   too (it must equal `topic` above). Xcode registers the others' own IDs
    by itself. In Xcode, connect the phone, choose it, and Run. A build run
    from Xcode uses APNs's development environment, hence step 3's default
    `--environment development` (`production` for TestFlight or the App Store).
@@ -372,6 +390,17 @@ reads it.
    tap the message field. The chat's title and the buttons beside it stay at
    the top, also while you drag the messages. Close the keyboard: no gap is
    left at the bottom.
+
+9. **Answer from the Watch** (watchOS 11 or later). In the Watch app on the
+   phone, install Mitzo Core if it is not on the Watch yet, and open the app on
+   the phone once. Then lock the phone, and with the Watch on your wrist:
+
+   | Ask an agent for | Open the notification on the Watch, and |
+   |---|---|
+   | A short command | Approve. The command runs, and the phone stays locked |
+   | Another one | Reject. The agent is told |
+   | A long command | Approve is missing until you have gone to the end, by scrolling or with Next |
+   | A file, in Ask mode | Approve, and look at the file |
 
 If you set the team or the bundle ID in Xcode before there was a
 `local.xcconfig`, undo that first: `git checkout ios/App/App.xcodeproj`.

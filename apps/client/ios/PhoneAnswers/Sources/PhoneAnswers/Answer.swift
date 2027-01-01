@@ -23,6 +23,8 @@ public enum AnswerResult: String, CaseIterable, Sendable {
     case offline
     /// The gateway did not take the answer.
     case notTaken = "not_taken"
+    /// It came from the Watch too long after the tap, and was not sent.
+    case late
     /// The button named another request than its notification, or none: not
     /// sent.
     case unmatched
@@ -32,7 +34,7 @@ public enum AnswerResult: String, CaseIterable, Sendable {
     /// The gateway's name for an outcome; nil for one this app does not know.
     init?(outcome: String) {
         switch AnswerResult(rawValue: outcome) {
-        case nil, .signIn, .offline, .notTaken, .unmatched, .notSetUp: return nil
+        case nil, .signIn, .offline, .notTaken, .late, .unmatched, .notSetUp: return nil
         case .some(let r): self = r
         }
     }
@@ -75,6 +77,9 @@ public enum AnswerResult: String, CaseIterable, Sendable {
                           "Your phone could not reach Mitzo, so your answer was not sent.")
         case .notTaken:
             return Notice("Nothing was decided", "Mitzo did not take your answer. Open it to answer there.")
+        case .late:
+            return Notice("\(not): your answer came too late",
+                          "It took too long from your Watch, so it was not sent. Nothing was decided.")
         case .unmatched:
             return Notice("Nothing was decided",
                           "Your answer could not be matched to this request. Open Mitzo to answer there.")

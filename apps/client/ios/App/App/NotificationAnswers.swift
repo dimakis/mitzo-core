@@ -24,22 +24,25 @@ private let own = "mitzo-phone-"
 /// else to Capacitor, whose push plugin tells the client.
 final class NotificationAnswers: NSObject, UNUserNotificationCenterDelegate {
     private let center = UNUserNotificationCenter.current()
+    private let relay: PhoneRelay
     private let lock = NSLock()
     private var router: NotificationRouter?
     /// Taps that came before Capacitor was there, on a cold start.
     private var early: [UNNotificationResponse] = []
 
+    init(relay: PhoneRelay) { self.relay = relay }
+
     /// At launch, before iOS hands over the tap that launched the app.
-    func start() {
-        center.delegate = self
-        // These serve the Watch too, and a notification whose view did not
-        // load. So never Approve: only the view adds it.
+    func start() { center.delegate = self }
+
+    func register(watchApp: Bool) {
         let review = UNNotificationAction(identifier: reviewButton, title: "Review", options: [.foreground])
         let reject = UNNotificationAction(
             identifier: rejectButton, title: "Reject", options: [.authenticationRequired, .destructive])
-        center.setNotificationCategories(Set([(approvalCategory, [review]), (requestCategory, [reject, review])].map {
+        center.setNotificationCategories(Set(registeredButtons(watchApp: watchApp).map { category, buttons in
             UNNotificationCategory(
-                identifier: $0.0, actions: $0.1, intentIdentifiers: [],
+                identifier: category, actions: buttons.map { $0 == rejectButton ? reject : review },
+                intentIdentifiers: [],
                 hiddenPreviewsBodyPlaceholder: "Approval waiting", options: [])
         }))
     }
@@ -75,11 +78,19 @@ final class NotificationAnswers: NSObject, UNUserNotificationCenterDelegate {
     ) {
         let request = response.notification.request
         let carried = Carried(userInfo: request.content.userInfo)
+        let now = Date()
         switch Press(response.actionIdentifier, on: carried) {
-        case .answer(let choice):
-            Task { @MainActor in await answer(choice, to: request, carried, done: done) }
-        case .answerToAnother(let choice):
-            Task { @MainActor in await answer(choice, to: request, nil, done: done) }
+        case .answer(let choice), .answerToAnother(let choice), .late(let choice):
+            Task { @MainActor in
+                // From the Watch, for a notification that came without its
+                // request: what the Watch showed is what this app gave it.
+                var shown = carried
+                if shown == nil, let item = request.content.userInfo["key"] as? String {
+                    shown = await relay.given(for: item)
+                }
+                let press = Press(response.actionIdentifier, on: shown, now: now)
+                await answer(choice, press, to: request, shown, done: done)
+            }
         case .other:
             let router = lock.withLock { () -> NotificationRouter? in
                 if self.router == nil { early.append(response) }
@@ -98,18 +109,19 @@ final class NotificationAnswers: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /// Sends the answer and says what became of it. `carried` is nil when the
-    /// view had shown another request than this notification's: then nothing
-    /// is sent, and this one is shown again. Ends by itself within the time iOS
-    /// gives, and at once when iOS says that the time is up.
+    /// Sends the answer and says what became of it. Nothing is sent for a late
+    /// one, or when the view had shown another request than this
+    /// notification's: then this one is shown again. Ends by itself within
+    /// the time iOS gives, and at once when iOS says that the time is up.
     @MainActor private func answer(
-        _ choice: Choice, to request: UNNotificationRequest, _ carried: Carried?, done: @escaping () -> Void
+        _ choice: Choice, _ press: Press, to request: UNNotificationRequest, _ carried: Carried?,
+        done: @escaping () -> Void
     ) async {
-        let state = Answering(carried == nil ? .unmatched : .unknown)
+        let state = Answering(press == .answer(choice) ? .unknown : press == .late(choice) ? .late : .unmatched)
         let work = Task { () -> Void in
             let store = KeychainStore()
             let transport = URLSessionTransport()
-            if let carried {
+            if press == .answer(choice), let carried {
                 // iOS gives about 30 seconds. An answer may take the gateway
                 // more than ten, and after this it is not known.
                 state.known = await bounded(seconds: 24, late: .unknown) {

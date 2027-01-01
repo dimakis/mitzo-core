@@ -26,6 +26,9 @@ final class NotificationService: UNNotificationServiceExtension {
             self.content = content
             work = Task {
                 // iOS gives about 30 seconds.
+                // Here too, because the Watch cannot ask for this setting.
+                let settings = await UNUserNotificationCenter.current().notificationSettings()
+                guard settings.showPreviewsSetting != .never else { return finish(.failure(.previewsOff)) }
                 finish(await bounded(seconds: 25, late: .failure(.unreachable)) {
                     await fetchRequest(item: item, store: KeychainStore(), transport: URLSessionTransport())
                 })
