@@ -35,6 +35,11 @@ fn installed_under(program: &str, args: &[&str]) -> (PathBuf, PathBuf) {
     (real.clone(), prefix.to_path_buf())
 }
 
+/// The configuration of the TLS library macOS gives to `git` and `curl`. They
+/// end at their first TLS connection if they may not read it, and no variable
+/// names another. It is a file of macOS itself.
+const TLS_CONFIG: &str = "/private/etc/ssl/openssl.cnf";
+
 /// A session whose programs run under the version 1 agent profile, with the
 /// relay's port as the only one it may connect to.
 fn contained(registry: Registry) -> Option<Session> {
@@ -86,7 +91,7 @@ fn contained(registry: Registry) -> Option<Session> {
         tag: "npm-test".into(),
         exec_roots,
         read_roots: vec![base.clone()],
-        read_files: vec![s.root.join("relay-ca.pem")],
+        read_files: vec![s.root.join("relay-ca.pem"), TLS_CONFIG.into()],
         write_roots: vec![base.join("home"), base.join("project")],
         session_tmp: base.join("tmp"),
         relay_port: Some(s.relay.local_addr().port()),

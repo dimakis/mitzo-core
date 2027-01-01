@@ -337,6 +337,7 @@ impl Session {
             ("npm_config_update_notifier", "false".into()),
             ("npm_config_fund", "false".into()),
             ("GIT_CONFIG_NOSYSTEM", "1".into()),
+            ("GIT_ATTR_NOSYSTEM", "1".into()),
             ("GIT_TERMINAL_PROMPT", "0".into()),
             ("GIT_CONFIG_COUNT", "3".into()),
             ("GIT_CONFIG_KEY_0", "http.proxyAuthMethod".into()),
