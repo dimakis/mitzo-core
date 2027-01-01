@@ -72,9 +72,18 @@ crate: nothing under `crates/` may depend on it.
   section 3.11): each tool's name, class, description, arguments, result
   limit, and whether it is to be loaded up front. Nothing passes that last
   mark on to the harness yet, so all are. A test over the whole table
-  runs in CI and prints its size. The first two are `handover_write` and
-  `handover_read`: what a session wants to know again once its context is
-  gone.
+  runs in CI and prints its size. `handover_write` and `handover_read` keep
+  what a session wants to know again once its context is gone.
+- **Its tools read and change work items** (slice 16, `src/work.rs`):
+  `work_search`, `work_read`, `work_update` and `document_read`. They ask the
+  work-item service over HTTP on loopback (`src/work_service.rs`) and never
+  open its store. A change names the revision it expects, so one made by
+  today's app in between is never overwritten: the agent is told `conflict`.
+  A change is recorded as begun before it is asked for. If its answer is
+  lost, the same request is sent again until the service says what became of
+  it, and until then nobody is told that it was not made. Any session can
+  read and change any item; whether a change needs the owner's approval
+  follows the session's mode.
 
 **After the kernel's log is rotated** past the cursor a named service needs,
 the service asks the gateway's feed for the current state of each session it
@@ -97,7 +106,9 @@ Its PostgreSQL tables (`migrations/`):
   its beginning.
 - `services.tool_operations` (`0002_tool_operations.sql`), **owned**: the
   answer of each tool call that the kernel does not have yet, and each call
-  that is known never to have arrived.
+  that is known never to have arrived. A call that acts outside this store
+  has its row before it is made, with the request and no answer
+  (`0005_tool_calls_outside.sql`).
 - `services.handovers` (the same file), **owned**: what each session last
   saved with `handover_write`.
 - `services.kernel_store` (the same file), **owned**: which kernel data
@@ -165,7 +176,10 @@ local socket or a literal loopback address), the gateway's feed socket, and
 each named service with its credential file (the credential the gateway's
 `service_feed` configuration names for it). To run the tools it also names
 the kernel's client socket and the file with the credential that
-`mitzo-kerneld credential add provider:mitzo` made. For the gateway's channel
+`mitzo-kerneld credential add provider:mitzo` made. For the work-item tools,
+`provider.work_items` names that service's loopback URL and the file with
+this process's own credential there; without it those tools answer
+`unavailable`. For the gateway's channel
 it names, under `gateway`, the socket to listen on (in a directory only its
 owner can open) and the file with the credential the gateway shows there;
 `gateway.json`'s `services` names the same two. SIGTERM, which launchd sends,
@@ -184,8 +198,8 @@ runs as the owner's operating-system account, and what that account can open
 
 `cargo test -p mitzo-services` runs the configuration, migration-shape,
 feed-session and control-surface tests against an in-process transport
-server, runs the tools for the real daemon in this process, and starts the
-built program to check what it inherits; no model is called. The PostgreSQL
+server, runs the tools for the real daemon in this process, against a stub of
+the work-item service, and starts the built program to check what it inherits; no model is called. The PostgreSQL
 store and the role rights run
 with `MITZO_SERVICES_TEST_DATABASE` set to a connection string whose role
 may create roles and schemas:

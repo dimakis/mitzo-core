@@ -16,6 +16,10 @@ path = "src/main.rs"
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+# A document's range that is not text on its own comes as base64.
+base64 = { version = "0.23", default-features = false, features = ["std"] }
+# The work-item service on loopback (src/work_service.rs), and GitHub
+# (src/pull_requests/https.rs).
 http-body-util = "0.1"
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }

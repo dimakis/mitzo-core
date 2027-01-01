@@ -18,6 +18,9 @@
 //! - **It runs Mitzo's own tools** ([`provider`]): the calls the kernel sends
 //!   it as `provider:mitzo`, each once ([`operations`]). [`tools`] is the
 //!   table of them: what an agent is told of each, and the rules each follows.
+//!   Those for work items ([`work`]) ask the work-item service through its
+//!   interface ([`work_service`]); this process never opens that service's
+//!   store.
 //! - **It hosts named services** ([`service`]): the tool provider, the
 //!   pull-request watch and the flow runner (decision F1). All but the tool
 //!   provider follow the gateway's channel: each reads the content-free
@@ -58,6 +61,8 @@ pub mod pull_requests;
 pub mod service;
 pub mod store;
 pub mod tools;
+pub mod work;
+pub mod work_service;
 
 #[cfg(test)]
 mod tests;

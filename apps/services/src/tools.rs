@@ -12,11 +12,10 @@
 //! the kernel enforces. The tests at the end of this file check the rules that
 //! need no judgement, over the whole table.
 //!
-//! **Why these two.** An agent loses its context when it is compacted or
-//! started afresh. `handover_write` keeps what it needs to go on, and
-//! `handover_read` gives it back (application spec, section 4.6). They need
-//! nothing from a later slice, and between them have both classes and a
-//! ranged read.
+//! **Why the handover tools.** An agent loses its context when it is compacted
+//! or started afresh. `handover_write` keeps what it needs to go on, and
+//! `handover_read` gives it back (application spec, section 4.6). The tools
+//! for work items are in [`crate::work`].
 //!
 //! **Loading on demand is not on.** Every tool is loaded up front until the
 //! launch plan offers a search (section 3.11). Each entry already says which
@@ -27,6 +26,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::work;
+
 /// The provider that runs every tool in [`TABLE`], as `kerneld.json` names it.
 pub const PROVIDER: &str = "mitzo";
 
@@ -36,10 +37,10 @@ pub fn provider_name() -> Name {
 }
 
 /// The areas a tool's name may start with.
-pub const AREAS: &[&str] = &["handover"];
+pub const AREAS: &[&str] = &["document", "handover", "work"];
 
 /// The actions a tool's name may end with.
-pub const ACTIONS: &[&str] = &["read", "write"];
+pub const ACTIONS: &[&str] = &["read", "search", "update", "write"];
 
 /// The most characters a description may have.
 pub const DESCRIPTION_MAX: usize = 300;
@@ -166,15 +167,32 @@ pub enum Action {
         /// The byte to start at.
         from: usize,
     },
+    /// Ask the work-item service, which is outside the services' own store.
+    Work(work::Ask),
 }
 
 /// What a tool has to say, before it is cut to the tool's limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
+    /// A line shown before the text, in every part of it: which revision it
+    /// is of, say. Empty for none. It is short, and no byte of `from` counts
+    /// it.
+    pub head: String,
     /// All of it, however long.
     pub text: String,
     /// Where `text` starts in what it was read from, in bytes.
     pub from: usize,
+}
+
+impl Reply {
+    /// One that is `text` from its start, with no line before it.
+    pub fn whole(text: String) -> Self {
+        Reply {
+            head: String::new(),
+            text,
+            from: 0,
+        }
+    }
 }
 
 /// Every tool.
@@ -242,6 +260,10 @@ pub const TABLE: &[Tool] = &[
             Ok(Action::WriteHandover { text })
         },
     },
+    work::SEARCH,
+    work::READ,
+    work::UPDATE,
+    work::DOCUMENT,
 ];
 
 #[derive(Deserialize)]
@@ -262,7 +284,7 @@ struct WriteArgs {
 const WHY_MAX: usize = 200;
 
 /// A call's arguments as `T`, or what is wrong with them.
-fn arguments<T: DeserializeOwned>(args: &Value) -> Result<T, String> {
+pub(crate) fn arguments<T: DeserializeOwned>(args: &Value) -> Result<T, String> {
     T::deserialize(args).map_err(|e| {
         let why: String = e.to_string().chars().take(WHY_MAX).collect();
         format!("The arguments do not fit: {why}.")
@@ -278,17 +300,24 @@ impl Tool {
     /// The text the agent gets: `reply` whole if it is within the limit, or
     /// its start and the line that says how to read the rest.
     pub fn result(&self, reply: Reply) -> String {
-        let Reply { text, from } = reply;
-        if text.len() <= self.result_limit {
-            return text;
+        let Reply {
+            mut head,
+            text,
+            from,
+        } = reply;
+        if !head.is_empty() {
+            head.push('\n');
+        }
+        if head.len() + text.len() <= self.result_limit {
+            return head + &text;
         }
         // The line is longest for the last byte, which has the most digits.
         let line = (self.more)(from + text.len()).len();
-        let mut shown = self.result_limit.saturating_sub(line + 1);
+        let mut shown = self.result_limit.saturating_sub(head.len() + line + 1);
         while !text.is_char_boundary(shown) {
             shown -= 1;
         }
-        format!("{}\n{}", &text[..shown], (self.more)(from + shown))
+        format!("{head}{}\n{}", &text[..shown], (self.more)(from + shown))
     }
 
     /// Its entry of `launcher.harness.mitzo_tools` in `kerneld.json`.
@@ -330,7 +359,10 @@ mod tests {
     /// The table's size in bytes, as the agent is told of it: what is loaded
     /// up front, and all of it. Pinned, so that a change to it shows in the
     /// diff.
-    const SIZE: (usize, usize) = (0, 761);
+    const SIZE: (usize, usize) = (0, 3130);
+
+    /// The bytes of the line before the text that the rules are checked with.
+    const HEAD: usize = 100;
 
     /// Whether `name` is an area and an action, each on its list.
     fn well_named(name: &str) -> bool {
@@ -362,14 +394,17 @@ mod tests {
                 fault("result limit");
             }
             // More than it may return, of characters that a cut could split.
+            let head = "h".repeat(HEAD);
             let result = t.result(Reply {
+                head: head.clone(),
                 text: "\u{20ac}".repeat(RESULT_LIMIT_MAX),
                 from: 1_000,
             });
             if result.len() > t.result_limit {
                 fault("result over its limit");
             }
-            let (shown, line) = result.rsplit_once('\n').unwrap_or((&result, ""));
+            let text = result.strip_prefix(&format!("{head}\n")).unwrap_or("");
+            let (shown, line) = text.rsplit_once('\n').unwrap_or((text, ""));
             if line.trim().is_empty() || line != (t.more)(1_000 + shown.len()) {
                 fault("no line for the rest");
             }
@@ -487,7 +522,8 @@ mod tests {
         let tools: Vec<MitzoTool> = serde_json::from_value(configured()).expect("its form");
         check_mitzo_tools(&tools, &BTreeSet::from([ProviderName::new(PROVIDER)])).expect("taken");
         let names: Vec<_> = tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["handover_read", "handover_write"]);
+        let table: Vec<_> = TABLE.iter().map(|t| t.name).collect();
+        assert_eq!(names, table);
         assert_eq!(tools[0].class, ToolClass::ReadOnly);
         assert_eq!(tools[1].class, ToolClass::Effectful);
 
@@ -536,6 +572,29 @@ mod tests {
         assert!(find("handover_burn").is_none());
     }
 
+    /// The line before the text is in every part, and moves no byte.
+    #[test]
+    fn a_line_before_the_text_counts_to_the_limit_and_not_to_the_bytes() {
+        let tool = Tool {
+            result_limit: 80,
+            more: |at| format!("[Cut at {at}.]"),
+            ..TABLE[0]
+        };
+        let reply = |text: String| Reply {
+            head: "Revision 7".into(),
+            text,
+            from: 5,
+        };
+        let fits = tool.result(reply("x".repeat(69)));
+        assert_eq!(fits, format!("Revision 7\n{}", "x".repeat(69)));
+        let cut = tool.result(reply("x".repeat(70)));
+        let shown = 80 - "Revision 7\n".len() - "\n[Cut at 75.]".len();
+        assert_eq!(
+            cut,
+            format!("Revision 7\n{}\n[Cut at {}.]", "x".repeat(shown), 5 + shown)
+        );
+    }
+
     /// Reading on from where each cut result says gives the whole text.
     #[test]
     fn a_cut_result_is_read_on_to_its_end() {
@@ -544,6 +603,7 @@ mod tests {
         let (mut read, mut from) = (String::new(), 0);
         loop {
             let result = tool.result(Reply {
+                head: String::new(),
                 text: whole[from..].to_owned(),
                 from,
             });
