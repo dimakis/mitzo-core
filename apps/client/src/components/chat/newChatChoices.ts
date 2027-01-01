@@ -5,7 +5,14 @@
 
 import { useMemo } from 'react';
 import { create } from 'zustand';
-import { kindName, pickerChoices, type AccountView, type ManifestView } from '../../data/open/picker';
+import {
+  fileReason,
+  fileUnusable,
+  kindName,
+  pickerChoices,
+  type AccountView,
+  type ManifestView,
+} from '../../data/open/picker';
 import { DEFAULT_BUDGET, useOpen, type Mode, type Source } from '../../data/open/store';
 
 /** An agent that can run an account, and its models for it. */
@@ -17,7 +24,8 @@ interface Route {
 /** An enrolled account. One with no route cannot be used, and says why. */
 export interface Offer {
   label: string;
-  kind: string;
+  /** Left out when its saved file can't be used and doesn't say. */
+  kind?: string;
   routes: Route[];
   why?: string;
 }
@@ -25,13 +33,16 @@ export interface Offer {
 /** Every enrolled account once, in the kernel's order. */
 export function accountOffers(manifests: ManifestView[], accounts: AccountView[]): Offer[] {
   const harnesses = pickerChoices(manifests, accounts);
-  return accounts.map(({ label, kind }, i) => {
+  return accounts.map((account, i) => {
+    const { label, kind } = account;
+    // No agent can say what is wrong with one that may have no kind.
+    if (fileUnusable(account)) return { label, kind, routes: [], why: fileReason(account) };
     const routes = harnesses
       .filter((h) => h.accounts[i].usable)
       .map((h) => ({ harness: h.harness, models: h.accounts[i].models }));
     if (routes.length > 0) return { label, kind, routes };
     // An agent that takes its kind knows what is wrong with the account itself.
-    const at = manifests.findIndex((m) => m.accounts[kind] !== undefined);
+    const at = manifests.findIndex((m) => kind !== undefined && m.accounts[kind] !== undefined);
     const said = harnesses[at]?.accounts[i];
     const why = said
       ? [said.why, said.next].filter(Boolean).join(' ')
