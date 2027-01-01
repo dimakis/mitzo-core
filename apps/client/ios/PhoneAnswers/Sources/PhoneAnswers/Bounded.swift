@@ -21,6 +21,9 @@ public func bounded<Value: Sendable>(
 /// It gives its result once. A task group would not do: it waits for a child
 /// that ignores its cancellation.
 private final class Work<Value: Sendable>: @unchecked Sendable {
+    /// Its `withLock` does not need iOS 16: the SDK declares it for iOS 8 and
+    /// macOS 10.10 on, and compiles it into the app as `lock` and `unlock`.
+    /// The one that needs iOS 16 is `OSAllocatedUnfairLock`'s.
     private let lock = NSLock()
     private let grace: TimeInterval
     private let late: Value
