@@ -54,7 +54,11 @@ crate: nothing under `crates/` may depend on it.
   configuration has `provider.web`. Agents read one with `web_read`, which
   asks nobody in any mode. It is a provider of its own, `provider:web`, so a
   slow page holds up no other tool, and it needs no store. See "The web"
-  below. Searching the web is not built yet.
+  below.
+- **It searches the web for agents** (slice P3, `src/web/search.rs`), as the
+  same provider: `web_search` asks nobody either. Searches go to Brave Search,
+  or to Tavily if the owner chooses it, with the owner's own key there. See
+  "Searching the web" below.
 - **It keeps the session inbox** (slice 18, `src/inbox.rs`; `docs/app.md`
   section 5.1): the one queue of input for existing sessions that did not
   come from the owner. A creator hands a row over under a key of its own and
@@ -243,20 +247,79 @@ the kernel allows a read-only one in every mode.
 agent that a page has misled could put something it knows into an address. The
 list of sites under `only` is what narrows this.
 
+### Searching the web
+
+`web_search` takes a query of at most 400 characters and 75 words, and how many
+results to give: 5, or up to 10. Each result is a title, an address and a short
+text of at most 500 bytes, and the answer begins with the name of the source. It
+has the same form whichever source answered. A search that found nothing says
+so, and one that failed is an error that names the source and says what to do.
+
+**Which source** is the owner's choice, in the same file as above:
+
+| The file says | Searches go to |
+|---|---|
+| nothing of `search`, or no `setting_file` is configured | Brave Search (the default) |
+| `"search": "brave"` | Brave Search |
+| `"search": "tavily"` | Tavily |
+| `"search": "none"` | Nowhere: there are no searches |
+
+For example `{"pages": "any", "search": "tavily"}`. As with pages, a file
+that is configured and is missing, or does not fit, allows no search. Only the
+chosen source is ever contacted. If it fails, the other one is not asked in its
+place. `pages` and `never` do not change what is found, only what can then be
+read.
+
+**The key** for each source is in a file of its own, which
+`provider.web.search` names as `brave_key_file` and `tavily_key_file`. The file
+must be its owner's alone (`chmod 600`). It is read at each search, so a key
+can be added or replaced without a restart. Until the chosen source has one,
+`web_search` says that web search is not set up yet, and `web_read` works as
+before. With no file named there, agents are not offered `web_search` at all
+(see "Running"). A file that is there and cannot be used is a diagnostic too
+(`web_search_key_unusable`). The key goes to that source's one address, over
+HTTPS, in a header. It is in no answer, error or diagnostic.
+
+**What a search may cost**, as the sources' pages said on 2027-01-01:
+
+| Source | Price | Limit |
+|---|---|---|
+| Brave Search | $5 for 1,000 searches, and $5 of credit free each month ([pricing](https://api-dashboard.search.brave.com/documentation/pricing)) | 50 in a second ([limits](https://api-dashboard.search.brave.com/documentation/guides/rate-limiting)) |
+| Tavily | 1,000 credits free each month, then $0.008 for each if the owner turns on paying by use; a search here is one credit ([pricing](https://docs.tavily.com/documentation/api-credits)) | 100 in a minute on the free plan ([limits](https://docs.tavily.com/documentation/rate-limits)) |
+
+Nothing here counts searches or stops at a sum. A limit on what is spent is
+set at the source.
+
+**The risk that remains**: the source learns what is searched for, so an agent
+that a page has misled could put something it knows into a search. `"none"`
+ends that.
+
 ## Running
 
 ```text
 mitzo-services serve --config FILE
-mitzo-services tools
+mitzo-services check --config FILE
+mitzo-services tools [--config FILE]
 ```
 
 `tools` prints the tool table as `kerneld.json` takes it, for
-`launcher.harness.mitzo_tools`; `providers` there must name `mitzo`, and `web`
-if agents are to read the web. The kernel refuses a table with a provider that
-is not named there, so to do without the web, leave out the entries whose
-provider is `web`. Print it again after an update that changes a tool, and
-make no other edit by hand. Any change to it, a description included, changes
-the launch manifest's digest.
+`launcher.harness.mitzo_tools`. With `--config` it has only the tools that
+`FILE` sets up: no `knowledge_read` without `knowledge`, no `web_read` without
+`provider.web`, no `web_search` without a key file under `provider.web.search`,
+and none of those for work items without `provider.work_items`. So an agent is not told of a tool that could only say
+that it is not set up. `providers` in `kerneld.json` must name each provider
+in the table: the kernel refuses a table with one that is not named there.
+Print it again after an update that changes a tool, or a change to what
+`FILE` sets up, and make no other edit by hand. Any change to it, a
+description included, changes the launch manifest's digest.
+
+`check` prints the tools that `FILE` sets up, the knowledge's revision,
+whether a setting says how free the web is, and which source searches go to. It
+fails if the publication that `knowledge` names does not pass its checks, if the
+web setting cannot be read, or if `FILE` names a key file for searching and the
+chosen source's key cannot be read. `serve` starts all the same and says so at each call, so run `check`
+before a start with a new configuration. It reads files only: it does not say
+whether the store, the kernel or the work-item service answers.
 
 `FILE` (see the `config` module's docs for the full shape) names the
 loopback listener, the PostgreSQL connection (as `mitzo_services`, over a
@@ -269,7 +332,8 @@ the kernel's client socket and the file with the credential that
 this process's own credential there; without it those tools answer
 `unavailable`. To read the web, `provider.web` names the file with the
 credential that `mitzo-kerneld credential add provider:web` made and, if the
-owner wants one, the setting's file. For the gateway's channel
+owner wants one, the setting's file, and under `search` the files with the keys
+for the search sources. For the gateway's channel
 it names, under `gateway`, the socket to listen on (in a directory only its
 owner can open) and the file with the credential the gateway shows there;
 `gateway.json`'s `services` names the same two. SIGTERM, which launchd sends,
@@ -292,7 +356,8 @@ runs as the owner's operating-system account, and what that account can open
 feed-session and control-surface tests against an in-process transport
 server, runs the tools for the real daemon in this process, against a stub of
 the work-item service and a stub of the internet, and starts the built
-program to check what it inherits; no model is called and no page is read. The PostgreSQL
+program to check what it inherits; no model is called, no page is read and
+nothing is searched for. The PostgreSQL
 store and the role rights run
 with `MITZO_SERVICES_TEST_DATABASE` set to a connection string whose role
 may create roles and schemas:
