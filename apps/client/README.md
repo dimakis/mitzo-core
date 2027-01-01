@@ -363,6 +363,11 @@ reads it.
    | A file, in Ask mode | Approve, and look at the file |
    | Anything, then flight mode | Approve. It says that nothing was decided |
 
+8. **Check the keyboard.** Open a chat with more than a screen of messages and
+   tap the message field. The chat's title and the buttons beside it stay at
+   the top, also while you drag the messages. Close the keyboard: no gap is
+   left at the bottom.
+
 If you set the team or the bundle ID in Xcode before there was a
 `local.xcconfig`, undo that first: `git checkout ios/App/App.xcodeproj`.
 `npx cap sync ios` writes `ios/App/App/capacitor.config.json`
