@@ -1744,10 +1744,13 @@ reached one of two members says so.
 
 **The identifier of each member's message is made from the post's, in a form
 the gateway accepts for nothing else.** The kernel puts the identifier of
-the command on the turn it starts, or on the steer that became the turn, and
-services work out from it which place of the room the turn belongs to. So
-they can tell a post they have not recorded yet from a message in the
-member's own chat.
+the command on the first event of the turn it causes. That event is the
+turn's start or, when the session has to reopen first, the record that the
+turn waits; the start that follows then carries the turn's ID and no command.
+A turn that a steer became has the steer's ID, and the steer's own event
+carries the command. Services work out from these which place of the room the
+turn belongs to (the rooms design, section 3.8). So they can tell a post they
+have not recorded yet from a message in the member's own chat.
 
 The gateway works out a running turn's place the same way: from the messages
 it sent itself, and, for a turn that an agent's mention started, from the
