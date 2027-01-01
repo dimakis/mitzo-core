@@ -738,7 +738,7 @@ cmd_services() {
   services_config on "knowledge=$knowledge" "tree=$tree" "web=$web" \
     "work=$work" "work_credential=$work_credential" || rc=$?
   case "$rc" in
-    0) ok "the services' configuration is written; what a file said before is kept beside it, as .backup" ;;
+    0) ok "the services' configuration is written; each file it changed is kept as it was, as .backup-1, .backup-2 and so on" ;;
     3) ok "the services are already set up so; nothing changed" ;;
     *) die "services: failed (see above). Run services again once that is put right" ;;
   esac
@@ -832,11 +832,15 @@ changed = []
 
 
 def replace(path, config):
-    """PATH says CONFIG, whole or not at all; the old file is kept beside it."""
+    """PATH says CONFIG, whole or not at all. Every earlier file is kept beside
+    it, numbered, so the first is the one from before the services."""
     if os.path.exists(path):
         if read(path) == config:
             return
-        shutil.copy2(path, path + ".backup")
+        number = 1
+        while os.path.exists(f"{path}.backup-{number}"):
+            number += 1
+        shutil.copy2(path, f"{path}.backup-{number}")
     write(path + ".new", config)
     os.replace(path + ".new", path)
     changed.append(os.path.basename(path))

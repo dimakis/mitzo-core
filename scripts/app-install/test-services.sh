@@ -80,8 +80,9 @@ for name in ("mitzo_tools", "instructions_dir"):
 del kernel["providers"], gateway["services"]
 assert kernel == kernel_before and gateway == gateway_before
 PY
-cmp -s "$kj.backup" "$WORK/kj-before" && cmp -s "$gj.backup" "$WORK/gj-before" &&
+cmp -s "$kj.backup-1" "$WORK/kj-before" && cmp -s "$gj.backup-1" "$WORK/gj-before" &&
   pass "the old files are kept beside them" || fail "the backups"
+cp "$kj" "$WORK/kj-first"
 private=yes
 for f in "$sj" "$kj" "$gj" "$r/services/web.json" "$r"/secrets/*; do [ "$(mode_of "$f")" = 600 ] || private="$f"; done
 for f in "$r/services" "$r/secrets" "$r/instructions"; do [ "$(mode_of "$f")" = 700 ] || private="$f"; done
@@ -197,6 +198,9 @@ if [ "$(json_field "$kj" '"mitzo_tools" in d["launcher"]["harness"] or "provider
 else
   fail "off: $(cat "$kj" "$gj" "$h/calls")"
 fi
+cmp -s "$kj.backup-1" "$WORK/kj-before" && cmp -s "$kj.backup-2" "$WORK/kj-first" &&
+  cmp -s "$gj.backup-1" "$WORK/gj-before" && [ "$(mode_of "$kj.backup-2")" = 600 ] &&
+  pass "every earlier file is still there, the one from before the services first" || fail "backups: $(ls "$r/kerneld" "$r/gateway")"
 expect_ok "services --off again" run "$h" services --off
 [[ "$LAST" == *"nothing changed"* ]] && pass "changes nothing" || fail "off twice: $LAST"
 LOADED="postgres kerneld gateway" expect_ok "status without the services" run "$h" status

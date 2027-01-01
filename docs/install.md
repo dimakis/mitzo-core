@@ -273,7 +273,7 @@ tools: handover_read handover_write knowledge_read web_read
 knowledge: … documents, revision …
 web: the owner's setting can be read
      changed: services.json, kerneld.json, gateway.json
-ok   the services' configuration is written; what a file said before is kept beside it, as .backup
+ok   the services' configuration is written; each file it changed is kept as it was, as .backup-1, .backup-2 and so on
 left out: work items (today's app does not serve them yet; docs/install.md, step 7)
 to run it: … plists && … stop && … start
 a chat's running turn is cut off by the stop. Each chat goes on with the new tools from its next message
@@ -294,6 +294,7 @@ What it writes:
 | `services/services.json` | The services' own configuration |
 | `kerneld/kerneld.json` | `mitzo_tools`, the table of those tools, and `providers`, who serves them. `instructions_dir`, if it was missing |
 | `gateway/gateway.json` | `services`, the gateway's end of its channel to them |
+| `….json.backup-1`, `-2` and so on | Each of those three as it was before a change; 1 is the oldest. Nothing removes them |
 | `secrets/provider-mitzo`, `provider-web`, `services-channel` | Their credentials, made once, yours alone and never printed |
 
 ## 8. Start
