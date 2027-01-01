@@ -515,6 +515,8 @@ impl Mapper {
                 // Published as `session.served` events after the step's own
                 // (see `events`).
                 serves: _,
+                // The client protocol has no field for it yet.
+                network: _,
             } => {
                 let s = self.session(*session)?;
                 // The same on every instance: the record names it on the

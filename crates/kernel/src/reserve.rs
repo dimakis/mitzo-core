@@ -65,8 +65,9 @@ pub struct ReserveConfig {
     /// Further kernel starts the reserve always keeps room for.
     pub further_starts: u64,
     /// Profiles a launch's relay serves, each issued one credential block
-    /// recorded as `relay.credential_issued` (section 4.3). Version 1
-    /// launches serve one, `model`.
+    /// recorded as `relay.credential_issued` (section 4.3): `model`, and one
+    /// for each network profile. The kernel raises it at start to what its
+    /// admitted manifests name.
     pub relay_profiles: u64,
     /// Configured providers: one violation record each per start.
     pub providers: u64,
@@ -555,6 +556,7 @@ mod tests {
             config: None,
             launched: None,
             serves: Vec::new(),
+            network: None,
         }
     }
 
