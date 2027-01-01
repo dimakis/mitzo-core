@@ -351,7 +351,7 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" .github/scripts/check-status-writers.py .
           bash .github/scripts/test-check-status-writers.sh "$RUNNER_TEMP/venv/bin/python"
 
-      - name: macOS and the Judge run only for heads that can still merge
+      - name: macOS never runs on drafts, and the Judge runs only when CI passed
         run: |
           "$RUNNER_TEMP/venv/bin/python" .github/scripts/check-runner-economy.py .
           "$RUNNER_TEMP/venv/bin/python" .github/scripts/test-runner-economy.py

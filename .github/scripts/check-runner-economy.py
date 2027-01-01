@@ -3,9 +3,9 @@
 
 Usage: check-runner-economy.py [ROOT]   (needs PyYAML)
 
-macOS runners are scarce and every macOS build is cold, so the workflows spend
-none on drafts or on heads that a newer push replaced. This keeps them in that
-shape:
+macOS runners are scarce and every macOS build is cold, so macOS never runs on
+drafts and never outlasts a cancelled run. A head that fails on Linux still
+spends one (docs/merge-gate.md). This keeps the workflows in that shape:
 
 CI (ci.yml)
 1. Pull requests trigger on opened, synchronize, reopened and
