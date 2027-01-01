@@ -7,7 +7,7 @@
 //! builds it here, so that it names the same one:
 //!
 //! ```text
-//! FileConfig::read(data_dir)?.installed()?   // None: no launcher section
+//! FileConfig::read(data_dir)?.installed()?   // empty: no launcher section
 //! ```
 //!
 //! The functions [`installed`] puts together, and the types of the
@@ -105,13 +105,18 @@ impl FileConfig {
         configured_names("providers", &self.providers)
     }
 
-    /// What this installation's sessions run, or `None` without a `launcher`
-    /// section: nothing is launched then, and there is no manifest.
-    pub fn installed(&self) -> Result<Option<Installed>, String> {
+    /// What this installation's sessions run, one for each harness in the
+    /// file's order. None without a `launcher` section: nothing is launched
+    /// then, and there is no manifest.
+    pub fn installed(&self) -> Result<Vec<Installed>, String> {
         let Some(l) = &self.launcher else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
-        installed(&l.harness, &self.provider_names()?, PROVIDER_DEADLINE_MS).map(Some)
+        let providers = self.provider_names()?;
+        l.harnesses
+            .iter()
+            .map(|h| installed(h, &providers, PROVIDER_DEADLINE_MS))
+            .collect()
     }
 }
 
@@ -148,9 +153,17 @@ pub fn installed(
     providers: &BTreeSet<ProviderName>,
     provider_deadline_ms: u64,
 ) -> Result<Installed, String> {
+    build(h, providers, provider_deadline_ms).map_err(|e| h.fault(&e))
+}
+
+fn build(
+    h: &HarnessSection,
+    providers: &BTreeSet<ProviderName>,
+    provider_deadline_ms: u64,
+) -> Result<Installed, String> {
     session::check_mitzo_tools(&h.mitzo_tools, providers)?;
     if !h.program.is_absolute() {
-        return Err("launcher.harness.program must be absolute".into());
+        return Err("program must be absolute".into());
     }
     session::check_digest(&h.program, &h.digest)?;
     let plan = session::plan(h, provider_deadline_ms)?;
@@ -170,6 +183,18 @@ mod tests {
 
     fn file(json: &str) -> FileConfig {
         serde_json::from_str(json).unwrap()
+    }
+
+    /// Turns the `launcher` section `l`, with one `harness` and `relay`, into
+    /// the list that means the same.
+    fn listed(l: &mut Value) {
+        let mut entry = l["harness"].take();
+        entry["kind"] = json!("claude-code");
+        entry["relay"] = l["relay"].take();
+        let l = l.as_object_mut().unwrap();
+        l.remove("harness");
+        l.remove("relay");
+        l.insert("harnesses".into(), json!([entry]));
     }
 
     /// A data directory whose `kerneld.json` is the one the installer
@@ -225,7 +250,7 @@ mod tests {
                 c["launcher"]["harness"]["mitzo_tools"] = tools;
             });
             let config = FileConfig::read(data.path()).unwrap();
-            let built = config.installed().unwrap().unwrap();
+            let built = config.installed().unwrap().remove(0);
             let daemons = prepare(
                 config.launcher.as_ref().unwrap(),
                 data.path(),
@@ -247,25 +272,127 @@ mod tests {
     /// that fails this test changes the digest of every installation.
     #[test]
     fn a_known_installations_digest_does_not_change() {
-        let h: HarnessSection = serde_json::from_value(json!({
-            "program": "/opt/mitzo/claude",
-            "digest": format!("sha256:{}", "0".repeat(64)),
-            "model": "claude-opus-5-5",
-            "exec_roots": ["/bin", "/usr/bin"],
-            "tools": ["read", "write", "edit", "shell"],
-        }))
-        .unwrap();
-        let plan = session::plan(&h, PROVIDER_DEADLINE_MS).unwrap();
-        assert_eq!(
-            manifest_line(&session::manifest(&plan, &h).unwrap()),
-            "manifest claude-code sha256:e53c8fd08995e51ee9a49c598f6cd532249ab4f3ccdc009329f478db67b3a646"
-        );
+        let earlier = json!({
+            "root": "/mitzo-test-launcher",
+            "gate": "/nonexistent/gate",
+            "harness": {
+                "program": "/opt/mitzo/claude",
+                "digest": format!("sha256:{}", "0".repeat(64)),
+                "model": "claude-opus-5-5",
+                "exec_roots": ["/bin", "/usr/bin"],
+                "tools": ["read", "write", "edit", "shell"],
+            },
+            "relay": {"base_url": "https://api.anthropic.com"},
+        });
+        let mut list = earlier.clone();
+        listed(&mut list);
+        for section in [earlier, list] {
+            let l: LauncherSection = serde_json::from_value(section).unwrap();
+            let [h] = l.harnesses.as_slice() else {
+                panic!("not one harness: {l:?}");
+            };
+            let plan = session::plan(h, PROVIDER_DEADLINE_MS).unwrap();
+            assert_eq!(
+                manifest_line(&session::manifest(&plan, h).unwrap()),
+                "manifest claude-code sha256:e53c8fd08995e51ee9a49c598f6cd532249ab4f3ccdc009329f478db67b3a646"
+            );
+        }
+    }
+
+    /// A file with one `harness` and `relay` means what it did, as a list of
+    /// one: every setting of either is kept.
+    #[test]
+    fn a_file_of_an_earlier_build_is_a_list_of_one() {
+        let (earlier, _other) = installation(|c| {
+            c["providers"] = json!(["services"]);
+            let h = &mut c["launcher"]["harness"];
+            h["read_roots"] = json!(["/opt/read"]);
+            h["mitzo_tools"] = json!([work_update()]);
+            h["instructions"] = json!("Be brief.");
+            h["instructions_dir"] = json!("/opt/texts");
+            c["launcher"]["relay"] = json!({
+                "base_url": "https://example.com",
+                "ca_pem": "/opt/ca.pem",
+                "budget": 7,
+            });
+        });
+        let text = std::fs::read(earlier.path().join("kerneld.json")).unwrap();
+        let mut file: Value = serde_json::from_slice(&text).unwrap();
+        listed(&mut file["launcher"]);
+        let list: FileConfig = serde_json::from_value(file).unwrap();
+        let earlier = FileConfig::read(earlier.path()).unwrap();
+        assert_eq!(format!("{earlier:?}"), format!("{list:?}"));
+        let (a, b) = (earlier.installed().unwrap(), list.installed().unwrap());
+        assert_eq!((a.len(), b.len()), (1, 1));
+        assert_eq!(a[0].manifest, b[0].manifest);
+        assert_eq!(a[0].plan, b[0].plan);
+    }
+
+    /// A list that is not one of each kind this build runs, and a file that
+    /// is not one form or the other, stop the start.
+    #[test]
+    fn a_launcher_section_that_is_not_one_list_is_refused() {
+        type Change = fn(&mut Value);
+        fn entry(l: &mut Value) -> &mut serde_json::Map<String, Value> {
+            l["harnesses"][0].as_object_mut().unwrap()
+        }
+        let changes: [(&str, Change); 10] = [
+            ("is empty", |l| l["harnesses"] = json!([])),
+            ("claude-code is listed twice", |l| {
+                let one = l["harnesses"][0].clone();
+                l["harnesses"] = json!([one, one]);
+            }),
+            ("does not run codex", |l| {
+                entry(l).insert("kind".into(), json!("codex"));
+            }),
+            ("unknown variant `other`", |l| {
+                entry(l).insert("kind".into(), json!("other"));
+            }),
+            ("missing field `kind`", |l| {
+                entry(l).remove("kind");
+            }),
+            ("missing field `relay`", |l| {
+                entry(l).remove("relay");
+            }),
+            ("both forms", |l| {
+                l["relay"] = json!({"base_url": "https://api.anthropic.com"});
+            }),
+            ("both forms", |l| {
+                let mut one = l["harnesses"][0].clone();
+                one.as_object_mut()
+                    .unwrap()
+                    .retain(|k, _| k != "kind" && k != "relay");
+                l["harness"] = one;
+            }),
+            ("harnesses is missing", |l| {
+                l.as_object_mut().unwrap().remove("harnesses");
+            }),
+            // The earlier form has neither new field in its `harness`.
+            ("unknown field", |l| {
+                let one = l["harnesses"][0].take();
+                l.as_object_mut().unwrap().remove("harnesses");
+                l["harness"] = one;
+            }),
+        ];
+        for (why, change) in changes {
+            let (data, _other) = installation(|c| {
+                listed(&mut c["launcher"]);
+                change(&mut c["launcher"]);
+            });
+            let got = FileConfig::read(data.path()).unwrap_err();
+            assert!(got.contains(why), "{got}, not {why}");
+        }
+        let (data, _other) = installation(|c| {
+            c["launcher"].as_object_mut().unwrap().remove("relay");
+        });
+        let why = FileConfig::read(data.path()).unwrap_err();
+        assert!(why.contains("launcher.relay is missing"), "{why}");
     }
 
     #[test]
     fn without_a_launcher_section_nothing_is_installed() {
         let config = file(r#"{"owner":"o","capacity":1}"#);
-        assert!(config.installed().unwrap().is_none());
+        assert!(config.installed().unwrap().is_empty());
     }
 
     #[test]
@@ -292,8 +419,18 @@ mod tests {
     /// that asks for more must not start.
     #[test]
     fn an_unknown_key_is_refused_in_every_section() {
-        for at in ["", "/launcher", "/launcher/harness", "/launcher/relay"] {
+        for (list, at) in [
+            (false, ""),
+            (false, "/launcher"),
+            (false, "/launcher/harness"),
+            (false, "/launcher/relay"),
+            (true, "/launcher/harnesses/0"),
+            (true, "/launcher/harnesses/0/relay"),
+        ] {
             let (data, _other) = installation(|c| {
+                if list {
+                    listed(&mut c["launcher"]);
+                }
                 c.pointer_mut(at).unwrap()["network"] = json!({});
             });
             let why = FileConfig::read(data.path()).unwrap_err();

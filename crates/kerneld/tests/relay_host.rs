@@ -30,6 +30,7 @@ use mitzo_client_transport::wire::{
 };
 use mitzo_client_transport::{Client, ServerConfig};
 use mitzo_crypto_provider::digest::sha256;
+use mitzo_harness::HarnessKind;
 use mitzo_journal::FailStop;
 use mitzo_kernel::Config;
 use mitzo_kernel::fake::{FakeBackend, FakeRandom, FakeTransport};
@@ -247,24 +248,23 @@ fn rig(budget: u64) -> Rig {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let build = relay_setup(
-        &RelaySection {
+    let build = relay_setup(&HarnessSection {
+        kind: HarnessKind::ClaudeCode,
+        program,
+        digest: format!("sha256:{hex}"),
+        model: MODEL.into(),
+        exec_roots: Vec::new(),
+        read_roots: Vec::new(),
+        tools: Vec::new(),
+        mitzo_tools: Vec::new(),
+        instructions: None,
+        instructions_dir: None,
+        relay: RelaySection {
             base_url: format!("https://localhost:{}", stub.addr().port()),
             ca_pem: Some(ca),
             budget: None,
         },
-        &HarnessSection {
-            program,
-            digest: format!("sha256:{hex}"),
-            model: MODEL.into(),
-            exec_roots: Vec::new(),
-            read_roots: Vec::new(),
-            tools: Vec::new(),
-            mitzo_tools: Vec::new(),
-            instructions: None,
-            instructions_dir: None,
-        },
-    )
+    })
     .unwrap();
 
     let diags: Arc<Mutex<Vec<Diagnostic>>> = Arc::default();

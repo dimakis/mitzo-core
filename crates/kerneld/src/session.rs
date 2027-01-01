@@ -1,8 +1,29 @@
 //! Real sessions (step I4): the launcher, the Claude Code driver and the
 //! file custodian, wired into the daemon.
 //!
-//! `kerneld.json` may carry a `launcher` section ([`LauncherSection`]). With
-//! it, on macOS, the daemon's backend is [`mitzo_launcher::Launcher`] on
+//! `kerneld.json` may carry a `launcher` section ([`LauncherSection`]), which
+//! lists the harnesses sessions run:
+//!
+//! ```json
+//! "launcher": {
+//!   "root": "/…/launcher",
+//!   "gate": "/…/mitzo-containment-gate",
+//!   "harnesses": [{
+//!     "kind": "claude-code",
+//!     "program": "/…/claude", "digest": "sha256:…", "model": "…",
+//!     "exec_roots": ["/bin", "/usr/bin"],
+//!     "tools": ["read", "write", "edit", "shell"],
+//!     "relay": {"base_url": "https://api.anthropic.com"}
+//!   }]
+//! }
+//! ```
+//!
+//! A file with one `harness` and one `relay` in place of `harnesses`, as
+//! earlier builds wrote it, is read as a list with one `claude-code` entry:
+//! the same plan, and a manifest with the same digest. Claude Code is the
+//! only kind this build runs.
+//!
+//! With the section, on macOS, the daemon's backend is [`mitzo_launcher::Launcher`] on
 //! containment, its transport is the [`mitzo_claude_driver::Driver`], and
 //! its custodian is the [`FileCustodian`]. Without it the daemon keeps the
 //! [`nolauncher`](crate::nolauncher) effects: its self-test does not pass
@@ -55,8 +76,8 @@ use mitzo_admission::Timing;
 use mitzo_admission::claude::{ClaudeCode, DESCRIPTOR};
 use mitzo_crypto_provider::digest::sha256;
 use mitzo_harness::{
-    HarnessLauncher, InBandTool, LaunchInputs, LaunchPlan, LoginMode, RelayEndpoint, SessionDirs,
-    ToolFunction,
+    HarnessKind, HarnessLauncher, InBandTool, LaunchInputs, LaunchPlan, LoginMode, RelayEndpoint,
+    SessionDirs, ToolFunction,
 };
 use mitzo_kernel::ids::{ProviderName, ToolName};
 use mitzo_kernel::policy::{Mark, ToolSpec, ToolTable};
@@ -85,23 +106,82 @@ const PLACEHOLDER: &str = "/mitzo-kerneld-placeholder";
 
 /// `kerneld.json`'s `launcher` section.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "LauncherFile")]
 pub struct LauncherSection {
     /// The launcher's state directory. Must be outside the data directory,
     /// which every session profile protects.
     pub root: PathBuf,
     /// The containment gate binary (`mitzo-containment-gate`).
     pub gate: PathBuf,
-    /// The harness each session runs.
-    pub harness: HarnessSection,
-    /// Each session's relay.
-    pub relay: RelaySection,
+    /// The harnesses sessions run: at least one, and one of a kind at most.
+    pub harnesses: Vec<HarnessSection>,
     /// How long the gate may take to report ready, and to exec.
-    #[serde(default = "default_ready_timeout_ms")]
     pub ready_timeout_ms: u64,
     /// Bytes of each launch's standard error kept in its log.
-    #[serde(default = "default_stderr_limit")]
     pub stderr_limit: u64,
+}
+
+/// The section as `kerneld.json` has it: with `harnesses`, or with the one
+/// `harness` and `relay` of earlier builds.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LauncherFile {
+    root: PathBuf,
+    gate: PathBuf,
+    harnesses: Option<Vec<HarnessSection>>,
+    harness: Option<OneHarness>,
+    relay: Option<RelaySection>,
+    #[serde(default = "default_ready_timeout_ms")]
+    ready_timeout_ms: u64,
+    #[serde(default = "default_stderr_limit")]
+    stderr_limit: u64,
+}
+
+impl TryFrom<LauncherFile> for LauncherSection {
+    type Error = String;
+
+    fn try_from(f: LauncherFile) -> Result<Self, String> {
+        let harnesses = match (f.harnesses, f.harness, f.relay) {
+            (Some(all), None, None) => all,
+            (None, Some(one), Some(relay)) => vec![one.with(relay)],
+            (None, Some(_), None) => return Err("launcher.relay is missing".into()),
+            (None, None, _) => return Err("launcher.harnesses is missing".into()),
+            (Some(_), _, _) => {
+                return Err(
+                    "launcher has both forms: harnesses, and the earlier harness or relay".into(),
+                );
+            }
+        };
+        check_kinds(&harnesses)?;
+        Ok(LauncherSection {
+            root: f.root,
+            gate: f.gate,
+            harnesses,
+            ready_timeout_ms: f.ready_timeout_ms,
+            stderr_limit: f.stderr_limit,
+        })
+    }
+}
+
+/// An account's kind decides which harness a session runs, so no kind can
+/// be listed twice.
+fn check_kinds(harnesses: &[HarnessSection]) -> Result<(), String> {
+    if harnesses.is_empty() {
+        return Err("launcher.harnesses is empty".into());
+    }
+    let mut kinds = BTreeSet::new();
+    for h in harnesses {
+        if h.kind != HarnessKind::ClaudeCode {
+            return Err(format!(
+                "launcher.harnesses: this build does not run {}",
+                h.kind
+            ));
+        }
+        if !kinds.insert(h.kind) {
+            return Err(format!("launcher.harnesses: {} is listed twice", h.kind));
+        }
+    }
+    Ok(())
 }
 
 fn default_ready_timeout_ms() -> u64 {
@@ -112,10 +192,12 @@ fn default_stderr_limit() -> u64 {
     1 << 20
 }
 
-/// The harness: Claude Code at one build.
+/// One harness, at one build, and the relay of its sessions.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HarnessSection {
+    /// Which harness it is.
+    pub kind: HarnessKind,
     /// The binary, absolute.
     pub program: PathBuf,
     /// Its digest, `sha256:<hex>`, checked at start.
@@ -145,6 +227,56 @@ pub struct HarnessSection {
     /// neither where a text was read nor the text is part of the plan.
     #[serde(default)]
     pub instructions_dir: Option<PathBuf>,
+    /// Each of its sessions' relay.
+    pub relay: RelaySection,
+}
+
+impl HarnessSection {
+    /// `why`, for the operator, with the harness it is about.
+    pub(crate) fn fault(&self, why: &str) -> String {
+        format!("launcher harness {}: {why}", self.kind)
+    }
+}
+
+/// `launcher.harness` of earlier builds: Claude Code, with its relay beside
+/// it. What a harness can be configured with since is not added here.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OneHarness {
+    program: PathBuf,
+    digest: String,
+    model: String,
+    #[serde(default)]
+    exec_roots: Vec<PathBuf>,
+    #[serde(default)]
+    read_roots: Vec<PathBuf>,
+    #[serde(default)]
+    tools: Vec<ToolFunction>,
+    #[serde(default)]
+    mitzo_tools: Vec<MitzoTool>,
+    #[serde(default)]
+    instructions: Option<String>,
+    #[serde(default)]
+    instructions_dir: Option<PathBuf>,
+}
+
+impl OneHarness {
+    /// The same harness as an entry of `harnesses`.
+    fn with(self, relay: RelaySection) -> HarnessSection {
+        HarnessSection {
+            kind: HarnessKind::ClaudeCode,
+            program: self.program,
+            digest: self.digest,
+            model: self.model,
+            exec_roots: self.exec_roots,
+            read_roots: self.read_roots,
+            tools: self.tools,
+            mitzo_tools: self.mitzo_tools,
+            instructions: self.instructions,
+            instructions_dir: self.instructions_dir,
+            relay,
+        }
+    }
 }
 
 /// The one line a chat with a working copy has in its instructions (MVP 1
@@ -284,13 +416,13 @@ pub fn check_mitzo_tools(
             (!known).then(|| format!("provider {:?} is not one of `providers`", t.provider))
         });
         if let Some(why) = fault {
-            return Err(format!("launcher.harness.mitzo_tools: {:?}: {why}", t.name));
+            return Err(format!("mitzo_tools: {:?}: {why}", t.name));
         }
     }
     Ok(())
 }
 
-/// Each session's relay.
+/// The relay of each session of one harness.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RelaySection {
@@ -594,8 +726,8 @@ pub fn upstream(r: &RelaySection) -> Result<Upstream, String> {
     }
 }
 
-/// The relay setup: the issued model credential, the upstream and Claude
-/// Code's request policy for the installation's model. The caller names the
+/// The relay setup of one harness: the issued model credential, its upstream
+/// and Claude Code's request policy for its model. The caller names the
 /// host the relay asks: in the daemon, the kernel
 /// ([`relay_host`](crate::relay_host)).
 ///
@@ -605,8 +737,8 @@ pub fn upstream(r: &RelaySection) -> Result<Upstream, String> {
 /// reinstall) fails the launch instead of running under a manifest that
 /// names another build. A replacement between this check and the exec is
 /// not caught; that window is the launcher's to close.
-pub fn relay_setup(r: &RelaySection, h: &HarnessSection) -> Result<RelayBuild, String> {
-    let upstream = upstream(r)?;
+pub fn relay_setup(h: &HarnessSection) -> Result<RelayBuild, String> {
+    let upstream = upstream(&h.relay)?;
     let policy =
         RequestPolicy::new(&[h.model.as_str()]).apply(&mitzo_relay::policy::CLAUDE_CODE_2_1_322);
     let (program, digest) = (h.program.clone(), h.digest.clone());
@@ -661,11 +793,16 @@ pub fn prepare(
     providers: &BTreeSet<ProviderName>,
     provider_deadline_ms: u64,
 ) -> Result<Prepared, String> {
+    // The launcher runs one program for now, and `check_kinds` takes one
+    // kind, so the list has one entry.
+    let [h] = s.harnesses.as_slice() else {
+        return Err("launcher.harnesses: this build runs one harness".into());
+    };
     let Installed {
         plan,
         program,
         manifest,
-    } = installation::installed(&s.harness, providers, provider_deadline_ms)?;
+    } = installation::installed(h, providers, provider_deadline_ms)?;
     let data = std::fs::canonicalize(data_dir)
         .map_err(|e| format!("data directory {}: {e}", data_dir.display()))?;
     let root = resolve_existing(&s.root)?;
@@ -690,7 +827,7 @@ pub fn prepare(
         plan,
         program,
         manifest,
-        relay: relay_setup(&s.relay, &s.harness)?,
+        relay: relay_setup(h).map_err(|e| h.fault(&e))?,
     })
 }
 
@@ -853,6 +990,7 @@ mod tests {
 
     fn harness(program: &Path, digest: &str) -> HarnessSection {
         HarnessSection {
+            kind: HarnessKind::ClaudeCode,
             program: program.to_owned(),
             digest: digest.to_owned(),
             model: "claude-haiku-5-5".into(),
@@ -862,6 +1000,11 @@ mod tests {
             mitzo_tools: Vec::new(),
             instructions: None,
             instructions_dir: None,
+            relay: RelaySection {
+                base_url: "https://api.anthropic.com".into(),
+                ca_pem: None,
+                budget: None,
+            },
         }
     }
 
@@ -1269,12 +1412,7 @@ mod tests {
     #[test]
     fn a_binary_replaced_after_the_start_fails_each_later_launch() {
         let (_dir, p, d) = fake_program();
-        let relay = RelaySection {
-            base_url: "https://api.anthropic.com".into(),
-            ca_pem: None,
-            budget: None,
-        };
-        let setup = relay_setup(&relay, &harness(&p, &d)).unwrap();
+        let setup = relay_setup(&harness(&p, &d)).unwrap();
         let blocks = [block(CredentialProfile::Model, "anthropic-api-key", VALUE)];
         let stand_in = || mitzo_relay::StandIn::generate().unwrap();
         let host = || HostLink::embedded(Arc::new(LocalBudget::new(0)));
@@ -1345,12 +1483,7 @@ mod tests {
         let section = LauncherSection {
             root: data.path().join("launcher"),
             gate: PathBuf::from("/nonexistent/gate"),
-            harness: harness(&p, &d),
-            relay: RelaySection {
-                base_url: "https://api.anthropic.com".into(),
-                ca_pem: None,
-                budget: None,
-            },
+            harnesses: vec![harness(&p, &d)],
             ready_timeout_ms: 1,
             stderr_limit: 1,
         };
@@ -1367,7 +1500,7 @@ mod tests {
 
         // A Mitzo tool whose provider is not configured stops the start.
         let mut unprovided = section.clone();
-        unprovided.harness.mitzo_tools = vec![mitzo_tool()];
+        unprovided.harnesses[0].mitzo_tools = vec![mitzo_tool()];
         let refused = prepare(
             &unprovided,
             data.path(),
