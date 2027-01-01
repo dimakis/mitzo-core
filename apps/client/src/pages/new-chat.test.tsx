@@ -35,6 +35,7 @@ let manifests: unknown[];
 /** The kernel's count for the day, and its cap. */
 let day: Record<string, number>;
 let commandAnswer: () => Response | Promise<Response>;
+let repositoriesAnswer: () => Response;
 
 /** The gateway's outbox and holds. */
 let outbox: FakeOutbox;
@@ -44,6 +45,7 @@ beforeEach(() => {
   day = { day_count: 12 };
   manifests = [CLAUDE, CODEX];
   commandAnswer = () => opened('7');
+  repositoriesAnswer = () => json(200, { repositories: [{ name: 'project' }] });
   outbox = new FakeOutbox();
   vi.stubGlobal('EventSource', FakeSource);
   vi.stubGlobal(
@@ -63,7 +65,7 @@ beforeEach(() => {
         case '/api/accounts':
           return json(200, { result: { cursor: 'start', accounts: ACCOUNTS } });
         case '/api/repositories':
-          return json(200, { repositories: [{ name: 'project' }] });
+          return repositoriesAnswer();
         case '/api/working-copies':
           return json(200, { repository: 'project', path: `/copies/project--${String(body?.request)}` });
         case '/api/command':
@@ -200,10 +202,16 @@ describe('a new chat', () => {
 
   it('keeps the focus in the field as the chat opens, so a phone keeps its keyboard', async () => {
     await newChat();
+    const written = field() as HTMLTextAreaElement;
+    const lost = vi.fn();
+    written.addEventListener('blur', lost);
     await write('Hello');
     await vi.waitFor(() => expect(window.location.pathname).toBe('/chats/7'));
     await screen.findByRole('button', { name: 'Send message' });
-    expect(field()).toHaveFocus();
+    // The same field, never a new one given the focus: iOS opens no keyboard for that.
+    expect(field()).toBe(written);
+    expect(written).toHaveFocus();
+    expect(lost).not.toHaveBeenCalled();
   });
 
   it('shows the message while the chat opens, and opens one chat however often it is sent', async () => {
@@ -216,8 +224,16 @@ describe('a new chat', () => {
     expect(rail()).toHaveTextContent('Starting the chat…');
     await userEvent.type(field(), 'And this');
     expect(sendButton()).toBeDisabled();
+    const shown: string[] = [];
+    const stop = [useChat, useOpen].map((store) =>
+      (store as typeof useChat).subscribe(() =>
+        queueMicrotask(() => shown.push((field() as HTMLTextAreaElement).value)),
+      ),
+    );
     await act(async () => answer(opened('7')));
     await vi.waitFor(() => expect(window.location.pathname).toBe('/chats/7'));
+    stop.forEach((off) => off());
+    expect(new Set(shown)).toEqual(new Set(['And this']));
     expect(commands()).toHaveLength(1);
     // What was written meanwhile goes on in the chat, not in the next new one.
     await vi.waitFor(() => expect(field()).toHaveValue('And this'));
@@ -349,6 +365,43 @@ describe('a new chat’s settings', () => {
     await userEvent.click(screen.getByRole('link', { name: 'New chat' }));
     expect(await screen.findByText('work-key · model-small · Agent')).toBeVisible();
     expect(field()).toHaveValue('Half a thought');
+  });
+
+  /** A new chat with a repository picked, left and come back to. */
+  async function comeBackWithRepository() {
+    await newChat();
+    await settings('Repository');
+    await userEvent.click(screen.getByRole('button', { name: 'project' }));
+    await userEvent.click(screen.getByRole('link', { name: 'Back to chats' }));
+    await screen.findByRole('heading', { name: 'Chats' });
+    await userEvent.click(screen.getByRole('link', { name: 'New chat' }));
+    await screen.findByRole('heading', { name: 'New chat' });
+  }
+
+  it('do not open a chat on a picked repository the Mac no longer has', async () => {
+    await comeBackWithRepository();
+    repositoriesAnswer = () => json(200, { repositories: [] });
+    await act(() => useOpen.getState().load());
+    expect(rail()).toHaveTextContent('project is not set up on the Mac now.');
+    await userEvent.type(field(), 'Go');
+    expect(sendButton()).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Review' }));
+    expect(screen.getByRole('button', { name: /^project/ })).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: 'No repository' }));
+    await userEvent.click(sendButton());
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/chats/7'));
+    expect(calls.some((c) => c.url === '/api/working-copies')).toBe(false);
+  });
+
+  it('show a picked repository, and let it be taken back, when the list cannot be read', async () => {
+    await comeBackWithRepository();
+    repositoriesAnswer = () => json(503, { error: 'store_unavailable' });
+    await act(() => useOpen.getState().load());
+    const panel = await settings('Repository');
+    expect(panel.getByRole('button', { name: 'project' })).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(panel.getByRole('button', { name: 'No repository' }));
+    await back();
+    expect(panel.getByRole('button', { name: 'Repository, Unavailable' })).toBeVisible();
   });
 
   it('do not take a budget that is no number, and say so beside it', async () => {

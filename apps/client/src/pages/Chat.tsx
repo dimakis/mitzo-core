@@ -3,14 +3,15 @@
 // navigation and the chat list beside it there). Everything an open chat shows
 // comes from the one chat controller, data/chat/store.ts (FE-01, FE-20).
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { PendingApproval } from '../components/chat/ApprovalCard';
+import { ChatComposer } from '../components/chat/ChatComposer';
 import { ChatHeader } from '../components/chat/ChatHeader';
 import { ChatNeedsYou } from '../components/chat/ChatNeedsYou';
 import { ChatWelcome } from '../components/chat/ChatWelcome';
-import { Composer } from '../components/chat/Composer';
 import { FirstBubble, NewChat, type FirstMessage } from '../components/chat/NewChat';
+import type { SettingsPage } from '../components/chat/NewChatSettings';
 import { StopStatus } from '../components/chat/StopStatus';
 import { Transcript } from '../components/chat/Transcript';
 import { streamText } from '../data/chat/describe';
@@ -75,7 +76,6 @@ function OpenChat({ session, first }: { session: string; first: FirstMessage | n
         </p>
       )}
       {chat && <StopStatus session={session} />}
-      {(chat || justOpened) && <Composer session={session} />}
     </>
   );
 }
@@ -83,34 +83,29 @@ function OpenChat({ session, first }: { session: string; first: FirstMessage | n
 export function Chat() {
   const { session } = useParams();
   const navigate = useNavigate();
-  const page = useRef<HTMLDivElement>(null);
   const [first, setFirst] = useState<FirstMessage | null>(null);
 
-  // The same screen goes on when the new chat opens: a field that had the
-  // focus has it still, so a phone's keyboard stays up.
-  const typing = useRef(false);
+  const [settings, setSettings] = useState<SettingsPage | null>(null);
   const onOpened = useCallback(
-    (opened: string) => {
-      typing.current = document.activeElement?.matches('.chat-input-field') ?? false;
-      navigate(`/chats/${encodeURIComponent(opened)}`, { replace: true });
-    },
+    (opened: string) => navigate(`/chats/${encodeURIComponent(opened)}`, { replace: true }),
     [navigate],
   );
-  useLayoutEffect(() => {
-    if (!session || !typing.current) return;
-    typing.current = false;
-    page.current
-      ?.querySelector<HTMLTextAreaElement>('.chat-input-field')
-      ?.focus({ preventScroll: true });
-  }, [session]);
 
   return (
-    <div ref={page} className="chat-page workspace-chat">
+    <div className="chat-page workspace-chat">
       {session ? (
         <OpenChat session={session} first={first} />
       ) : (
-        <NewChat first={first} onFirst={setFirst} onOpened={onOpened} />
+        <NewChat
+          first={first}
+          onFirst={setFirst}
+          onOpened={onOpened}
+          page={settings}
+          onPage={setSettings}
+        />
       )}
+      {/* Here, not in either of them: the field stays as the new chat opens. */}
+      <ChatComposer session={session} onFirst={setFirst} onPage={setSettings} />
       <ChatWelcome active={!session && !first} />
     </div>
   );

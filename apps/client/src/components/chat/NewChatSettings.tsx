@@ -202,9 +202,11 @@ export function NewChatSettings({
         {row('account', account?.label ?? 'Choose account')}
         {row('model', model ?? 'Choose a model', { mark: model && <ModelMark model={model} /> })}
         {account && account.routes.length > 1 && row('software', route ? harnessName(route.harness) : 'Choose')}
-        {names.length === 0
-          ? row('repository', repositories.state === 'loading' ? 'Loading…' : 'Unavailable')
-          : row('repository', picks.repository || 'Add repository', { add: !picks.repository })}
+        {picks.repository
+          ? row('repository', picks.repository)
+          : names.length > 0
+            ? row('repository', 'Add repository', { add: true })
+            : row('repository', repositories.state === 'loading' ? 'Loading…' : 'Unavailable')}
         {row('more', 'Permissions & budget')}
       </>
     ),
@@ -251,11 +253,24 @@ export function NewChatSettings({
     ),
     repository: () => (
       <>
-        {names.length > 0 && (
+        {(names.length > 0 || picks.repository) && (
           <Choices
             title="Repository"
             value={picks.repository}
-            choices={[{ id: '', label: 'No repository' }, ...names.map((n) => ({ id: n, label: n }))]}
+            choices={[
+              { id: '', label: 'No repository' },
+              ...names.map((n) => ({ id: n, label: n })),
+              // The pick is always here, so it can be seen and taken back.
+              ...(picks.repository && !names.includes(picks.repository)
+                ? [
+                    {
+                      id: picks.repository,
+                      label: picks.repository,
+                      why: chosen.repository === undefined ? 'Not set up on the Mac now.' : undefined,
+                    },
+                  ]
+                : []),
+            ]}
             locked={locked}
             onChange={(repository) => pick({ repository })}
           />

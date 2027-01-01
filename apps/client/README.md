@@ -82,11 +82,13 @@ with the same ID, only when the owner asks ("Send again").
 repository, mode and budget have defaults, and are changed in the header's
 settings. The harness follows from the account; it is asked for only where two
 can run the account. An account that cannot be used is in the list, disabled,
-with its reason.
+with its reason. A repository that was picked is always shown, and no chat is
+opened on one the Mac no longer has.
 
 The first message opens the session and is then sent to it. `/new` and
-`/chats/ID` are one route element, so the screen stays mounted and a phone
-keeps its keyboard. If the chat does not open, the reason is shown and the
+`/chats/ID` are one route element with one message field
+(`src/components/chat/ChatComposer.tsx`): it stays as the chat opens, so a
+phone keeps its keyboard. If the chat does not open, the reason is shown and the
 message is back in the composer. If the answer was lost, "Try again" sends the
 same command, and nothing else can be sent until it is settled.
 
