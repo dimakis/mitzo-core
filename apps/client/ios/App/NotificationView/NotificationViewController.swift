@@ -108,7 +108,7 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
         chat.text = whole.chat
         expires.text = expiry(whole.expiresAt)
         request.show(whole.text)
-        show(only: carried.changed ? "The request has changed. Nothing was decided. This is the new one." : nil)
+        show(only: carried.again?.words)
         offer()
         view.setNeedsLayout()
     }

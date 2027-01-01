@@ -25,13 +25,13 @@ final class ShowingTests: XCTestCase {
             let c = try XCTUnwrap(Carried(userInfo: s.added), kind)
             XCTAssertEqual(c.whole, r, kind)
             XCTAssertTrue(c.matches(r), kind)
-            XCTAssertFalse(c.changed, kind)
+            XCTAssertNil(c.again, kind)
         }
     }
 
     func testALongTextIsLeftOutAndItsLengthIsInBytes() throws {
         let fits = try whole(String(repeating: "é", count: inlineText / 2))
-        XCTAssertNotNil(Carried(fits, changed: false).whole)
+        XCTAssertNotNil(Carried(fits).whole)
         let long = try whole(String(repeating: "é", count: inlineText / 2) + "x")
         let c = try XCTUnwrap(Carried(userInfo: try Shown(long, now: now).added))
         XCTAssertNil(c.whole)
@@ -52,9 +52,18 @@ final class ShowingTests: XCTestCase {
         let cut = opening(of: String(repeating: "a", count: 1_001))
         XCTAssertTrue(cut.hasPrefix(String(repeating: "a", count: 1_000) + "…"))
         XCTAssertTrue(cut.hasSuffix("This is only the start. Open it to see all of it."))
-        let s = try Shown(try whole("npm test"), changed: true, now: now)
-        XCTAssertTrue(s.body.hasPrefix("The request has changed. Nothing was decided."))
-        XCTAssertEqual(Carried(userInfo: s.added)?.changed, true)
+    }
+
+    /// A request that did not change is not said to have changed.
+    func testARequestShownAgainSaysWhy() throws {
+        for why in Again.allCases {
+            let s = try Shown(try whole("npm test"), again: why, now: now)
+            XCTAssertTrue(s.body.hasPrefix(why.words + "\n\nnpm test"))
+            XCTAssertEqual(Carried(userInfo: s.added)?.again, why)
+            XCTAssertTrue(why.words.contains("Nothing was decided."))
+            XCTAssertEqual(why.words.contains("changed"), why == .changed)
+        }
+        XCTAssertEqual(AnswerResult.allCases.filter { $0.again != nil }, [.changed, .unmatched])
     }
 
     func testEveryProblemHasItsWords() {

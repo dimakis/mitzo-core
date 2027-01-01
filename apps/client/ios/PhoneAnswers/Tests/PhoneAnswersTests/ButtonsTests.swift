@@ -6,7 +6,7 @@ import UserNotifications
 #endif
 
 final class ButtonsTests: XCTestCase {
-    private func carried(_ text: String) throws -> Carried { Carried(try whole(text), changed: false) }
+    private func carried(_ text: String) throws -> Carried { Carried(try whole(text)) }
 
     /// Two notifications can be open in one view, and iOS does not say which
     /// one a button is then for.
