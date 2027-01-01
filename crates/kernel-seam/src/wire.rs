@@ -2,12 +2,17 @@
 //!
 //! Each message names every member it has, and an unknown one is an error: a
 //! judge that sets something this kernel does not have must be told, and not
-//! run with a default it did not ask for.
+//! run with a default it did not ask for. So a member that may be null has to
+//! be there and say so.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use mitzo_journal::FlushStamp;
 use mitzo_kernel::ids::{InstanceNo, OwnerId, ProviderName, SessionId, ToolName, TurnId};
+use mitzo_kernel::network::{
+    AppId, CheckRecord, ConfiguredRepository, InstallationId, NetworkConfig, NetworkGrant,
+    NetworkProfile, Permission, RepositoryId,
+};
 use mitzo_kernel::op::{ConnectionId, OpId, QueryAnswer};
 use mitzo_kernel::policy::ToolTable;
 use mitzo_kernel::ports::{
@@ -99,6 +104,8 @@ pub struct Settings {
     capacity: u64,
     reserve: Reserve,
     manifests: BTreeMap<String, ManifestIn>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    network: Option<Network>,
     accounts: BTreeSet<String>,
     services: BTreeMap<ProviderName, BTreeSet<SessionId>>,
     max_served_names: usize,
@@ -144,6 +151,64 @@ struct ManifestIn {
     capabilities: Capabilities,
     tools: ToolTable,
     approval_hold_ms: u64,
+    network: BTreeSet<NetworkProfile>,
+}
+
+/// The repositories sessions may reach, and the App they reach them through.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Network {
+    label: String,
+    app: AppId,
+    installation: InstallationId,
+    repositories: Vec<Repository>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Repository {
+    owner: String,
+    name: String,
+    id: RepositoryId,
+    permission: Permission,
+    protected_refs: BTreeSet<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    check: Option<Check>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Check {
+    repository: RepositoryId,
+    app: AppId,
+    installation: InstallationId,
+    passed: bool,
+    checked_at: u64,
+}
+
+impl Network {
+    fn into_config(self) -> NetworkConfig {
+        let repository = |r: Repository| ConfiguredRepository {
+            owner: r.owner,
+            name: r.name,
+            id: r.id,
+            permission: r.permission,
+            protected_refs: r.protected_refs,
+            check: r.check.map(|c| CheckRecord {
+                repository: c.repository,
+                app: c.app,
+                installation: c.installation,
+                passed: c.passed,
+                checked_at: c.checked_at,
+            }),
+        };
+        NetworkConfig {
+            label: self.label,
+            app: self.app,
+            installation: self.installation,
+            repositories: self.repositories.into_iter().map(repository).collect(),
+        }
+    }
 }
 
 impl Settings {
@@ -179,9 +244,10 @@ impl Settings {
                         m.tools,
                         m.approval_hold_ms,
                     );
-                    (kind, manifest)
+                    (kind, manifest.with_network(m.network))
                 })
                 .collect(),
+            network: self.network.map(Network::into_config),
             accounts: self.accounts,
             services: self.services,
             max_served_names: self.max_served_names,
@@ -357,6 +423,7 @@ pub enum Message {
         answer: QueryAnswer,
     },
     Invalid {
+        #[serde(deserialize_with = "Option::deserialize")]
         op: Option<OpId>,
         detail: String,
     },
@@ -508,7 +575,7 @@ pub enum Ask<'a> {
         profile: CredentialProfile,
         session: SessionId,
         instance: InstanceNo,
-        scope: &'a BTreeSet<String>,
+        scope: Option<&'a NetworkGrant>,
     },
 }
 
@@ -638,6 +705,7 @@ impl Bytes {
 #[serde(deny_unknown_fields)]
 pub struct Stamp {
     flush_seq: u64,
+    #[serde(deserialize_with = "Option::deserialize")]
     dirty: Option<(u64, u64)>,
     digest: u32,
 }
@@ -675,8 +743,10 @@ pub enum Deliver {
 pub struct StatusAnswer {
     kind: String,
     state: AccountState,
+    #[serde(deserialize_with = "Option::deserialize")]
     expiry: Option<u64>,
     models: BTreeSet<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     added: Option<Added>,
 }
 
@@ -700,6 +770,7 @@ pub enum IssueAnswer {
     Block {
         profile: CredentialProfile,
         kind: String,
+        #[serde(deserialize_with = "Option::deserialize")]
         expiry: Option<u64>,
         metadata: BTreeMap<String, String>,
         value: String,
@@ -781,5 +852,29 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn a_member_that_may_be_null_has_to_be_there() {
+        let with = serde_json::from_str::<Stamp>(r#"{"flush_seq": 1, "digest": 2, "dirty": null}"#);
+        assert!(with.is_ok());
+        let without = serde_json::from_str::<Stamp>(r#"{"flush_seq": 1, "digest": 2}"#);
+        assert!(without.is_err());
+    }
+
+    #[test]
+    fn a_network_is_the_kernels_as_the_judge_gave_it() {
+        let given = json!({ "label": "app", "app": 1, "installation": 2, "repositories": [{
+            "owner": "o", "name": "n", "id": 3, "permission": "write",
+            "protected_refs": ["refs/heads/main"],
+            "check": { "repository": 3, "app": 1, "installation": 2, "passed": true,
+                "checked_at": 4 } }] });
+        let network: Network = serde_json::from_value(given).unwrap();
+        let grant = network.into_config().grant().unwrap();
+        assert!(grant.may_write(RepositoryId(3)));
+        assert_eq!(
+            (grant.app, grant.installation),
+            (AppId(1), InstallationId(2))
+        );
     }
 }

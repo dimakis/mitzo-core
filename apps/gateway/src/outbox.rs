@@ -270,6 +270,11 @@ pub struct Hold {
     /// gateway's local file, and the stop is incomplete until it is.
     #[serde(default)]
     pub recorded: bool,
+    /// Services have not confirmed the hold, so an input that is not the
+    /// owner's could still have been on its way when the stop was made. The
+    /// stop is incomplete until they do. Never set without services.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unconfirmed: bool,
 }
 
 /// A session number as the kernel's wire writes it: a decimal string.
@@ -890,12 +895,14 @@ mod pg_tests {
             placed_at_ms: 1,
             commands: vec![],
             recorded: false,
+            unconfirmed: true,
         };
         s.put_hold(&hold).await.unwrap();
         let (ms, hs) = s.load().await.unwrap();
         assert_eq!(ms, vec![waiting]);
         assert_eq!(hs.len(), 1);
         assert!(hs[0].recorded, "a hold read from the store is recorded");
+        assert!(hs[0].unconfirmed);
         assert_eq!(s.message("m2").await.unwrap(), Some(sent));
         s.remove_hold(7).await.unwrap();
         assert!(s.load().await.unwrap().1.is_empty());
