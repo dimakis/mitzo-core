@@ -48,7 +48,7 @@ fn contained(registry: Registry) -> Option<Session> {
     }
     if !matches!(self_is_sandboxed(), Ok(false)) {
         assert!(std::env::var_os("CI").is_none(), "CI cannot be contained");
-        println!("SKIP: a sandboxed process cannot apply a Seatbelt profile");
+        announce("SKIP: a sandboxed process cannot apply a Seatbelt profile");
         return None;
     }
     let mut s = Session::start(registry);

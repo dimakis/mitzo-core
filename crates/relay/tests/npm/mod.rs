@@ -27,6 +27,14 @@ pub const REGISTRY: &str = "registry.npmjs.org";
 pub const AUDIT: &str = "/-/npm/v1/security/advisories/bulk";
 pub const TOKEN: &str = "ghs_relaytestinstallationtokenDDDD";
 
+/// Write a line that shows in the log of a test that passes, as what `println`
+/// writes does not.
+pub fn announce(line: &str) {
+    std::io::stderr()
+        .write_all(format!("{line}\n").as_bytes())
+        .unwrap();
+}
+
 /// Whether the real `npm` can be run. CI's machines have it, so there it
 /// must be.
 pub fn npm_is_here() -> bool {
@@ -35,7 +43,7 @@ pub fn npm_is_here() -> bool {
         Ok(o) if o.status.success() => true,
         other => {
             assert!(std::env::var_os("CI").is_none(), "CI has no npm: {other:?}");
-            println!("SKIP: no npm on this machine");
+            announce("SKIP: no npm on this machine");
             false
         }
     }

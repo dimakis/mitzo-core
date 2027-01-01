@@ -7,8 +7,10 @@
 //! relay must forward every request. `tests/npm_profile.rs` checks the
 //! profile against the fixture.
 //!
-//! It uses the `npm` it finds. With another version than 11.21 it compares no
-//! requests, but the profile must still pass all of them. To record again:
+//! It uses the `npm` it finds, and compares whatever its version is: CI's
+//! machines choose theirs, and an `npm` that sends something else must fail
+//! here, not pass unseen. Then see what changed, decide whether the profile
+//! takes it, and record again:
 //!
 //! ```text
 //! MITZO_RELAY_CAPTURE_OUT=/some/dir \
@@ -172,14 +174,14 @@ fn capture_and_prove_the_npm_profile() {
         )
         .unwrap();
     }
-    if version.starts_with("11.21.") {
-        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
-        for part in ["header_names", "requests"] {
-            assert_eq!(report[part], fixture[part], "recorded:\n{report_text}");
-        }
-    } else {
-        println!("SKIP: npm {version} sends what it sends; the fixture is for 11.21");
+    let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+    for part in ["header_names", "requests"] {
+        assert_eq!(
+            report[part], fixture[part],
+            "npm {version} does not send what the fixture holds. It sent:\n{report_text}"
+        );
     }
+    announce(&format!("npm {version} sent what the fixture holds"));
 
     // Phase 2: through the relay, with the session's settings.
     assert_eq!(run(&s, &[]), before);
