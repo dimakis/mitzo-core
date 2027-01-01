@@ -43,7 +43,8 @@ use mitzo_client_events::{
 };
 use mitzo_client_transport::ids::GeneralId;
 use mitzo_client_transport::state::{
-    SessionsListParams, SessionsListResult, StateAnswer, StateRequest, StateResult, method,
+    PendingView, SessionView, SessionsListParams, SessionsListResult, StateAnswer, StateRequest,
+    StateResult, method,
 };
 use mitzo_client_transport::wire::{
     CallerName, CommandParams, CommandRefusal, CommandRefusalCode, CommandResult, ReadParams,
@@ -207,6 +208,58 @@ struct Caller {
     sessions: BTreeSet<SessionId>,
 }
 
+/// A session's state as a service may read it: the owner's view without the
+/// pending seed's text, which is content. Every field is named, with no `..`,
+/// so a field added to either view does not build until someone has decided
+/// here whether a service may see it.
+fn for_a_service(view: SessionView) -> SessionView {
+    let SessionView {
+        session,
+        state,
+        unavailable_reason,
+        session_revision,
+        instance,
+        turn,
+        steer_pending,
+        policy_revision,
+        mode,
+        budget,
+        spent,
+        powers,
+        pending:
+            PendingView {
+                start,
+                seed_set_by,
+                seed: _content,
+                account,
+            },
+        outcome_unknown,
+        awaiting_approval,
+    } = view;
+    SessionView {
+        session,
+        state,
+        unavailable_reason,
+        session_revision,
+        instance,
+        turn,
+        steer_pending,
+        policy_revision,
+        mode,
+        budget,
+        spent,
+        powers,
+        pending: PendingView {
+            start,
+            seed_set_by,
+            seed: None,
+            account,
+        },
+        outcome_unknown,
+        awaiting_approval,
+    }
+}
+
 /// The feed's callers: configured services only, and no commands.
 pub struct FeedCallers {
     services: BTreeMap<Name, Caller>,
@@ -320,15 +373,16 @@ impl Service for FeedCallers {
                 });
                 refusal
             })?;
-        let mut sessions = all.sessions;
-        sessions.retain(|s| {
-            known
-                .sessions
-                .contains(&SessionId::from_number(s.session.0))
-        });
-        for s in &mut sessions {
-            s.pending.seed = None;
-        }
+        let sessions = all
+            .sessions
+            .into_iter()
+            .filter(|s| {
+                known
+                    .sessions
+                    .contains(&SessionId::from_number(s.session.0))
+            })
+            .map(for_a_service)
+            .collect();
         Ok(StateResult {
             cursor: all.cursor,
             answer: StateAnswer::Sessions(sessions),
