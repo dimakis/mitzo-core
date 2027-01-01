@@ -95,6 +95,30 @@ pub struct BoundCommand {
     pub name: String,
 }
 
+impl BoundCommand {
+    fn is_tag(&self) -> bool {
+        self.name.starts_with("refs/tags/")
+    }
+
+    fn is_branch(&self) -> bool {
+        self.name.starts_with("refs/heads/")
+    }
+
+    fn deletes(&self) -> bool {
+        is_no_object(&self.new)
+    }
+
+    /// Whether it is one a push that the relay may hold can have: on a branch
+    /// or a tag, and from one object ID to another, of which one may be all
+    /// zeros.
+    fn is_consistent(&self) -> bool {
+        (self.is_branch() || self.is_tag())
+            && is_object_id(&self.old)
+            && is_object_id(&self.new)
+            && !(is_no_object(&self.old) && is_no_object(&self.new))
+    }
+}
+
 /// A target of an API write, as the relay resolved it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -194,8 +218,36 @@ impl WireBinding {
         self.commands.as_ref().map_or(0, Vec::len)
     }
 
+    /// The class of a push, by rule `GRAM-push-class` (section 4.7.2) over
+    /// its whole command list: a tag decides before a deletion. None for an
+    /// API write.
+    pub fn push_class(&self) -> Option<WriteClass> {
+        let commands = self.commands.as_ref()?;
+        Some(if commands.iter().any(BoundCommand::is_tag) {
+            WriteClass::PushTag
+        } else if commands.iter().any(BoundCommand::deletes) {
+            WriteClass::PushDelete
+        } else {
+            WriteClass::Push
+        })
+    }
+
+    /// Whether the relay may give this request `class`. A push has one class.
+    /// Of an API write's, only that it is no push's can be told here: the
+    /// rest follows from the write grammar and from who the agent principal
+    /// is, and a binding names neither.
+    pub fn allows(&self, class: WriteClass) -> bool {
+        match self.push_class() {
+            Some(own) => own == class,
+            None => !class.is_push(),
+        }
+    }
+
     fn is_consistent(&self) -> bool {
-        let push = self.commands.as_ref().is_some_and(|c| !c.is_empty());
+        let push = self
+            .commands
+            .as_ref()
+            .is_some_and(|c| !c.is_empty() && c.iter().all(BoundCommand::is_consistent));
         let api = self.operation.as_ref().is_some_and(|o| !o.is_empty());
         let either = match (&self.commands, &self.operation) {
             (Some(_), None) => push && self.document.is_none() && self.targets.is_none(),
@@ -209,23 +261,39 @@ impl WireBinding {
             self.repository,
             self.request,
         ];
-        let targets = self.targets.iter().flatten();
+        let mut targets = self.targets.iter().flatten();
         either
+            // One write reaches one repository, the one that is bound: its
+            // token is limited to it (`BIND-repo-fence`).
+            && targets.clone().all(|t| t.repository == self.repository)
             && self.request > 0
             && is_sha256(&self.body.sha256)
             && self.document.as_deref().is_none_or(is_sha256)
             // Names outside ASCII would sort in another order in UTF-16,
             // which RFC 8785 sorts by, than here.
             && self.headers.keys().all(|name| name.is_ascii())
-            && numbers
-                .into_iter()
-                .chain(targets.flat_map(|t| [t.number, t.repository]))
-                .all(|n| n <= LARGEST_INTEGER)
+            && numbers.into_iter().all(|n| n <= LARGEST_INTEGER)
+            && targets.all(|t| t.number <= LARGEST_INTEGER)
     }
 }
 
 fn is_sha256(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    text.len() == 64 && is_hex(text)
+}
+
+/// A Git object ID. The push grammar allows `object-format=sha1` only.
+fn is_object_id(text: &str) -> bool {
+    text.len() == 40 && is_hex(text)
+}
+
+/// The object ID that stands for none: a creation's old one, a deletion's
+/// new one.
+fn is_no_object(text: &str) -> bool {
+    text.bytes().all(|b| b == b'0')
+}
+
+fn is_hex(text: &str) -> bool {
+    text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The text of an API write, for the owner to read in full before answering.
@@ -392,7 +460,34 @@ mod tests {
 
     #[test]
     fn a_binding_that_contradicts_itself_is_refused() {
-        let broken: [fn(&mut WireBinding); 8] = [
+        type Change = fn(&mut WireBinding);
+        let command = |change: fn(&mut BoundCommand)| {
+            let mut binding = push();
+            change(&mut binding.commands.as_mut().unwrap()[0]);
+            binding
+        };
+        let mut elsewhere = comment();
+        elsewhere.targets.as_mut().unwrap()[0].repository += 1;
+        for (n, binding) in [
+            // Another kind of ref is refused, and so never held.
+            command(|c| c.name = "refs/notes/x".into()),
+            // Neither creates, updates nor deletes.
+            command(|c| c.new = c.old.clone()),
+            command(|c| c.new = "1".repeat(39)),
+            command(|c| c.new = String::new()),
+            // Its target is in another repository than the one it is bound to.
+            elsewhere,
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(
+                WireBinding::parse(&binding.canonical()),
+                Err(InvalidBinding::Inconsistent),
+                "binding {n}"
+            );
+        }
+        let broken: [Change; 8] = [
             |b| b.operation = Some("comment".into()),
             |b| b.commands = None,
             |b| b.commands = Some(Vec::new()),
@@ -412,6 +507,44 @@ mod tests {
                 Err(InvalidBinding::Inconsistent),
                 "change {n}"
             );
+        }
+    }
+
+    /// The judge's `pol-r-push*` scenarios, as far as they class a push.
+    #[test]
+    fn a_push_is_classed_by_its_whole_command_list() {
+        let (none, one, two) = ("0".repeat(40), "1".repeat(40), "2".repeat(40));
+        let command = |name: &str, old: &str, new: &str| BoundCommand {
+            new: new.into(),
+            old: old.into(),
+            name: name.into(),
+        };
+        let create = command("refs/heads/a", &none, &one);
+        let update = command("refs/heads/b", &one, &two);
+        let delete = command("refs/heads/c", &one, &none);
+        let tag = command("refs/tags/v1", &none, &one);
+        let tag_deleted = command("refs/tags/v0", &one, &none);
+        for (commands, class) in [
+            (vec![&create, &update], WriteClass::Push),
+            (vec![&update, &delete], WriteClass::PushDelete),
+            (vec![&update, &tag], WriteClass::PushTag),
+            (vec![&delete, &tag], WriteClass::PushTag),
+            (vec![&tag_deleted], WriteClass::PushTag),
+        ] {
+            let mut binding = push();
+            binding.commands = Some(commands.into_iter().cloned().collect());
+            assert_eq!(
+                WireBinding::parse(&binding.canonical()),
+                Ok(binding.clone())
+            );
+            assert_eq!(binding.push_class(), Some(class));
+            for other in WriteClass::ALL {
+                assert_eq!(binding.allows(other), other == class, "{other:?}");
+            }
+        }
+        assert_eq!(comment().push_class(), None);
+        for class in WriteClass::ALL {
+            assert_eq!(comment().allows(class), !class.is_push());
         }
     }
 

@@ -16,7 +16,7 @@ use common::{
 };
 use mitzo_journal::sim::SimStorage;
 use mitzo_kernel::ids::{InstanceNo, SessionId};
-use mitzo_kernel::network::RepositoryId;
+use mitzo_kernel::network::{DEFAULT_PROTECTED_REF, RepositoryId};
 use mitzo_kernel::op::{
     CancelCause, DenyReason, EffectClass, OpId, OpKind, OpState, TurnEndReason, TurnState,
 };
@@ -154,6 +154,9 @@ impl Relay {
     fn comment_in(&mut self, rig: &mut Rig, repository: RepositoryId) -> HoldAnswer {
         let mut binding = self.comment_binding(1);
         binding.repository = repository.0;
+        for target in binding.targets.iter_mut().flatten() {
+            target.repository = repository.0;
+        }
         self.hold(rig, &hold_of(WriteClass::PrWrite, &binding))
     }
 
@@ -721,7 +724,21 @@ fn w1a_a_relay_that_has_finished_holds_nothing() {
 #[test]
 fn a_hold_outside_the_protocol_stops_its_session() {
     type Break = fn(&mut Hold, WireBinding);
-    let broken: [(&str, Break); 6] = [
+    fn command(binding: &mut WireBinding) -> &mut BoundCommand {
+        &mut binding.commands.as_mut().expect("a push")[0]
+    }
+    fn comment_on(mut b: WireBinding, repository: RepositoryId) -> WireBinding {
+        b.commands = None;
+        b.operation = Some("comment".to_owned());
+        b.targets = Some(vec![BoundTarget {
+            author: Some("agent".to_owned()),
+            kind: "pull_request".to_owned(),
+            number: 9,
+            repository: repository.0,
+        }]);
+        b
+    }
+    let broken: [(&str, Break); 12] = [
         ("not JSON", |h, _| h.binding = "{".to_owned()),
         ("not canonical", |h, _| h.binding.push(' ')),
         ("another request", |h, _| h.id += 1),
@@ -735,6 +752,35 @@ fn a_hold_outside_the_protocol_stops_its_session() {
         ("a push of nothing", |h, mut b| {
             b.commands = Some(Vec::new());
             h.binding = b.canonical();
+        }),
+        // In Auto a plain push is not asked about and these always are, so
+        // the kernel takes a push's class from its commands.
+        ("a deletion called a push", |h, mut b| {
+            let c = command(&mut b);
+            (c.old, c.new) = ("1".repeat(40), "0".repeat(40));
+            h.binding = b.canonical();
+        }),
+        ("a tag called a push", |h, mut b| {
+            command(&mut b).name = "refs/tags/v1".to_owned();
+            h.binding = b.canonical();
+        }),
+        ("a tag called a deletion", |h, mut b| {
+            command(&mut b).name = "refs/tags/v1".to_owned();
+            h.binding = b.canonical();
+            h.class = WriteClass::PushDelete;
+        }),
+        ("a push to a protected ref", |h, mut b| {
+            command(&mut b).name = DEFAULT_PROTECTED_REF.to_owned();
+            h.binding = b.canonical();
+        }),
+        // Bound to the repository the grant writes, and aimed elsewhere.
+        ("a comment in a repository it reads", |h, b| {
+            h.binding = comment_on(b, REPO_READ).canonical();
+            h.class = WriteClass::PrWrite;
+        }),
+        ("a comment outside the grant", |h, b| {
+            h.binding = comment_on(b, RepositoryId(999)).canonical();
+            h.class = WriteClass::PrWrite;
         }),
     ];
     for (what, change) in broken {

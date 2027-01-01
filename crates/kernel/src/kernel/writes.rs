@@ -141,8 +141,12 @@ impl<S: Storage> Kernel<S> {
         if binding.request != hold.id || binding.launch != instance.0 {
             return Err("binding names another request");
         }
-        if binding.commands.is_some() != hold.class.is_push() {
+        // The policy reads the class, so a push's is not taken on trust.
+        if !binding.allows(hold.class) {
             return Err("class does not fit the binding");
+        }
+        if self.on_protected_ref(session, &binding) {
+            return Err("push to a protected ref");
         }
         if self
             .state
@@ -152,6 +156,21 @@ impl<S: Storage> Kernel<S> {
             return Err("request already held");
         }
         Ok(binding)
+    }
+
+    /// Whether a push has a command on a ref its grant protects. The relay
+    /// refuses such a push and never holds it (`GRAM-protected-ref`).
+    fn on_protected_ref(&self, session: SessionId, binding: &WireBinding) -> bool {
+        let granted = self
+            .state
+            .sessions
+            .get(&session)
+            .and_then(|s| s.network.as_ref())
+            .and_then(|grant| grant.repository(RepositoryId(binding.repository)));
+        granted.is_some_and(|r| {
+            let mut commands = binding.commands.iter().flatten();
+            commands.any(|c| r.protected_refs.contains(&c.name))
+        })
     }
 
     /// Row W1's record.
