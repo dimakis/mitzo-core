@@ -16,6 +16,8 @@ use axum::body::Bytes;
 use axum::http::{self, HeaderMap, StatusCode, header};
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
 use http_body_util::{BodyExt, Empty, LengthLimitError, Limited};
+use hyper::body::{Body, Incoming};
+use hyper::client::conn::http1::{SendRequest, handshake};
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
@@ -195,9 +197,24 @@ async fn checked(way: &dyn Way, host: &str) -> Result<Vec<IpAddr>, String> {
     Ok(found)
 }
 
-/// Asks for the page at `url`, which was checked as it is written.
-async fn request(way: &dyn Way, url: &Url) -> Result<Came, String> {
-    let host = url.host_str().unwrap_or_default();
+/// An answer whose body is still to be read.
+pub(super) struct Sent<B> {
+    pub(super) head: http::response::Parts,
+    body: Incoming,
+    /// The connection ends with it.
+    _sender: SendRequest<B>,
+}
+
+/// Sends `asked` to `host`, each of whose addresses is checked first. A
+/// redirect is an answer like any other here.
+pub(super) async fn send<B>(
+    way: &dyn Way,
+    host: &str,
+    asked: http::Request<B>,
+) -> Result<Sent<B>, String>
+where
+    B: Body<Data = Bytes, Error = std::convert::Infallible> + Send + 'static,
+{
     let mut stream = Err(NotOpened::Unreachable);
     for at in checked(way, host).await?.into_iter().take(ADDRESSES_MAX) {
         stream = way.open(host, at).await;
@@ -209,7 +226,43 @@ async fn request(way: &dyn Way, url: &Url) -> Result<Came, String> {
         NotOpened::Unreachable => format!("{host} could not be reached over HTTPS."),
         NotOpened::Untrusted => format!("The certificate that {host} shows is not valid."),
     })?;
-    let broke = |_| format!("{host} ended the connection without a whole answer.");
+    let broke = |_| broken_off(host);
+    let (mut sender, connection) = handshake(TokioIo::new(stream)).await.map_err(broke)?;
+    // It ends with `sender`, also if this future is dropped. What goes wrong
+    // on it is what the request below fails with.
+    tokio::spawn(connection);
+    let (head, body) = sender
+        .send_request(asked)
+        .await
+        .map_err(broke)?
+        .into_parts();
+    Ok(Sent {
+        head,
+        body,
+        _sender: sender,
+    })
+}
+
+fn broken_off(host: &str) -> String {
+    format!("{host} ended the connection without a whole answer.")
+}
+
+/// All of the body of `sent`, which came from `host`. `what` names it if it is
+/// too large.
+pub(super) async fn whole<B>(host: &str, what: &str, sent: Sent<B>) -> Result<Bytes, String> {
+    let Sent { body, _sender, .. } = sent;
+    match Limited::new(body, PAGE_MAX).collect().await {
+        Ok(body) => Ok(body.to_bytes()),
+        Err(e) if e.is::<LengthLimitError>() => {
+            Err(format!("{what} is larger than {} MiB.", PAGE_MAX >> 20))
+        }
+        Err(_) => Err(broken_off(host)),
+    }
+}
+
+/// Asks for the page at `url`, which was checked as it is written.
+async fn request(way: &dyn Way, url: &Url) -> Result<Came, String> {
+    let host = url.host_str().unwrap_or_default();
     let asked = http::Request::get(&url[url::Position::BeforePath..])
         .header(header::HOST, host)
         .header(header::USER_AGENT, "mitzo-services")
@@ -220,17 +273,8 @@ async fn request(way: &dyn Way, url: &Url) -> Result<Came, String> {
         .header(header::ACCEPT_ENCODING, "identity")
         .body(Empty::<Bytes>::new())
         .map_err(|_| "The URL has a character that cannot be asked for.".to_owned())?;
-    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-        .await
-        .map_err(broke)?;
-    // It ends with `sender`, also if this future is dropped. What goes wrong
-    // on it is what the request below fails with.
-    tokio::spawn(connection);
-    let (head, body) = sender
-        .send_request(asked)
-        .await
-        .map_err(broke)?
-        .into_parts();
+    let sent = send(way, host, asked).await?;
+    let head = &sent.head;
     if let Some(to) = moved(url, head.status, &head.headers)? {
         return Ok(Came::Moved(to));
     }
@@ -238,14 +282,7 @@ async fn request(way: &dyn Way, url: &Url) -> Result<Came, String> {
         return Err(refusal(host, head.status));
     }
     let form = Form::of(host, &head.headers)?;
-    let body = Limited::new(body, PAGE_MAX)
-        .collect()
-        .await
-        .map_err(|e| match e.downcast_ref::<LengthLimitError>() {
-            Some(_) => format!("The page is larger than {} MiB.", PAGE_MAX >> 20),
-            None => format!("{host} ended the connection without a whole answer."),
-        })?
-        .to_bytes();
+    let body = whole(host, "The page", sent).await?;
     let text = text_of(form, body, url.clone()).await?;
     if text.trim().is_empty() {
         return Err(format!(

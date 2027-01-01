@@ -18,7 +18,7 @@
 //! gives it back (application spec, section 4.6). `knowledge_read` is the one
 //! way a session reads what the owner has published, beyond what its
 //! instructions say ([`crate::knowledge`]; section 3.7). The tools for work
-//! items are in [`crate::work`], and `web_read` is in [`crate::web`].
+//! items are in [`crate::work`], and those for the web in [`crate::web`].
 //!
 //! **Loading on demand is not on.** Every tool is loaded up front until the
 //! launch plan offers a search (section 3.11). Each entry already says which
@@ -103,6 +103,9 @@ pub enum Needs {
     Knowledge,
     /// `provider.web`: the web provider.
     Web,
+    /// `provider.web.search`: the web provider, with a file for the key of at
+    /// least one search source.
+    WebSearch,
     /// `provider.work_items`: the work-item service.
     WorkItems,
 }
@@ -117,6 +120,7 @@ impl Needs {
             Needs::Nothing => true,
             Needs::Knowledge => config.knowledge.is_some(),
             Needs::Web => provider.web.is_some(),
+            Needs::WebSearch => provider.web.as_ref().is_some_and(|w| w.search.any()),
             Needs::WorkItems => provider.work_items.is_some(),
         }
     }
@@ -219,6 +223,8 @@ pub enum Action {
     ReadKnowledge(knowledge::Ask),
     /// Read a page of the public web.
     ReadWeb(web::Ask),
+    /// Search the public web.
+    SearchWeb(web::search::Ask),
     /// Ask the work-item service, which is outside the services' own store.
     Work(work::Ask),
 }
@@ -338,6 +344,7 @@ pub const TABLE: &[Tool] = &[
     },
     knowledge::READ,
     web::READ,
+    web::search::SEARCH,
     work::SEARCH,
     work::READ,
     work::UPDATE,
@@ -450,7 +457,7 @@ mod tests {
     /// The table's size in bytes, as the agent is told of it: what is loaded
     /// up front, and all of it. Pinned, so that a change to it shows in the
     /// diff.
-    const SIZE: (usize, usize) = (0, 4367);
+    const SIZE: (usize, usize) = (0, 4925);
 
     /// The bytes of the line before the text that the rules are checked with.
     const HEAD: usize = 100;
