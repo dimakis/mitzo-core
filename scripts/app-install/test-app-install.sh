@@ -440,6 +440,27 @@ called "a longer label is not taken for a shorter one" "account replace personal
 expect_ok "enrol an account saved before credentials had IDs" run_typed "$MARKED" "$h" enrol old
 called "it is named by none" "account replace old --credential none"
 
+# A device can add an account under any name the kernel takes, so each is
+# signed in again here, and none is taken for another.
+rule="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["$defs"]["account_label"]["pattern"])' \
+  "$HERE/../../schemas/client/v1/account-methods.schema.json")"
+[ "$(sed -n "s/^ACCOUNT_LABEL='\(.*\)'$/\1/p" "$HERE/app-install.sh")" = "$rule" ] &&
+  pass "the rule for a name is the schema's" || fail "the rule for a name is the schema's: $rule"
+long="$(printf 'L%.0s' {1..64})"
+names=(Work.Key_2 _x -x --x --data-dir --credential 9 1.0 1 1e0 "$long")
+for n in "${names[@]}"; do printf '%s\tanthropic-api-key\tExpired\tid-of-%s\n' "$n" "$n"; done >"$h/accounts"
+for n in "${names[@]}"; do
+  expect_ok "enrol again under the name $n" run_typed "$MARKED" "$h" enrol "$n" --kind anthropic-api-key
+  called "the account $n and no other" "account replace $n --credential id-of-$n"
+done
+expect_ok "a new name of that form" run_typed "$MARKED" "$h" enrol New.Key
+called "it is enrolled" "account enrol New.Key --kind anthropic-oauth"
+for n in .hidden 'a b' 'a/b' "${long}L" ''; do
+  expect_refused "enrol refuses the name '$n'" "needs a LABEL" run_typed "$MARKED" "$h" enrol "$n"
+done
+expect_refused "a missing name is not taken for one" "needs a LABEL" run_typed "$MARKED" "$h" enrol --kind
+printf 'personal\tanthropic-oauth\tExpired\tid-one\nbroken\tunreadable: no such kind\nearlier\tanthropic-oauth\tUsable\n' >"$h/accounts"
+
 expect_refused "an account keeps its kind" "an account keeps its kind" run_typed "$MARKED" "$h" enrol personal --kind anthropic-api-key
 expect_refused "enrol does not write over an account it cannot read" "unreadable: no such kind" run_typed "$MARKED" "$h" enrol broken
 expect_refused "and says where to read what to do" "An account file that cannot be used" run_typed "$MARKED" "$h" enrol broken

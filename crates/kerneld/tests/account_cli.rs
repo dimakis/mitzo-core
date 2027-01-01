@@ -114,7 +114,14 @@ fn an_account_is_replaced_and_removed_by_the_credential_the_list_shows() {
 fn an_account_a_device_added_is_changed_under_any_name() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
-    for label in ["Work.Key_2", "1.0", "-x", "--models", "--credential"] {
+    for label in [
+        "Work.Key_2",
+        "1.0",
+        "-x",
+        "--models",
+        "--credential",
+        "--data-dir",
+    ] {
         let key = Enrolment {
             kind: "anthropic-api-key".into(),
             models: BTreeSet::from(["m".to_owned()]),
