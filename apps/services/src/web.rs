@@ -129,6 +129,8 @@ pub struct Web {
     setting: Option<PathBuf>,
     /// The newest last.
     kept: Mutex<VecDeque<Kept>>,
+    /// What was last reported to be wrong with the setting, while it still is.
+    wrong: Mutex<Option<String>>,
     diag: DiagnosticSink,
 }
 
@@ -147,18 +149,28 @@ impl Web {
             way,
             setting,
             kept: Mutex::default(),
+            wrong: Mutex::default(),
             diag,
         }
     }
 
-    /// The owner's setting, as it is now.
+    /// The owner's setting, as it is now. What is wrong with it is reported
+    /// once, not at every call.
     fn setting(&self) -> Result<Setting, String> {
-        Setting::read(self.setting.as_deref()).map_err(|detail| {
-            (self.diag)(Diagnostic {
-                stage: "web",
-                code: "web_setting_unreadable",
-                detail,
-            });
+        let setting = Setting::read(self.setting.as_deref());
+        let wrong = setting.as_ref().err().cloned();
+        let mut reported = self.wrong.lock().unwrap_or_else(PoisonError::into_inner);
+        if *reported != wrong {
+            reported.clone_from(&wrong);
+            if let Some(detail) = wrong {
+                (self.diag)(Diagnostic {
+                    stage: "web",
+                    code: "web_setting_unreadable",
+                    detail,
+                });
+            }
+        }
+        setting.map_err(|_| {
             "The owner's setting for web access cannot be read, so no page is, until the owner \
              has mended it."
                 .to_owned()

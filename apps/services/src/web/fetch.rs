@@ -8,6 +8,8 @@
 
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -244,7 +246,7 @@ async fn request(way: &dyn Way, url: &Url) -> Result<Came, String> {
             None => format!("{host} ended the connection without a whole answer."),
         })?
         .to_bytes();
-    let text = form.text(&body, url);
+    let text = text_of(form, body, url.clone()).await?;
     if text.trim().is_empty() {
         return Err(format!(
             "The page at {url} has no text. It may be one that only shows with its scripts run, \
@@ -252,6 +254,26 @@ async fn request(way: &dyn Way, url: &Url) -> Result<Came, String> {
         ));
     }
     Ok(Came::Page(text))
+}
+
+/// Sets its flag when it is dropped.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The text of `body`. It is worked out on a thread of its own: a page may be
+/// made to take long, and nothing else is to wait for it. If this future is
+/// dropped, as when the read is given up, that ends soon too.
+async fn text_of(form: Form, body: Bytes, url: Url) -> Result<String, String> {
+    let stop = StopOnDrop(Arc::new(AtomicBool::new(false)));
+    let stopped = Arc::clone(&stop.0);
+    tokio::task::spawn_blocking(move || form.text(&body, &url, &stopped))
+        .await
+        .map_err(|_| "This tool failed on the page's text.".to_owned())
 }
 
 /// Where the answer sends the reader, if it does.
@@ -322,8 +344,9 @@ impl Form {
         })
     }
 
-    /// The text of `body`, which was read from `url`.
-    fn text(&self, body: &[u8], url: &Url) -> String {
+    /// The text of `body`, which was read from `url`. Once `stop` is set it
+    /// ends soon, with only a part.
+    fn text(&self, body: &[u8], url: &Url, stop: &AtomicBool) -> String {
         let encoding = self
             .encoding
             .or_else(|| self.html.then(|| declared_in(body)).flatten())
@@ -334,7 +357,7 @@ impl Form {
         // A byte-order mark in `body` goes before both.
         let (decoded, _, _) = encoding.decode(body);
         let text = if self.html {
-            text::of_html(&decoded, url)
+            text::of_html(&decoded, url, stop)
         } else {
             decoded.into_owned()
         };

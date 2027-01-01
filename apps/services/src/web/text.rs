@@ -4,8 +4,14 @@
 //!
 //! Nothing here runs or loads anything. The tokenizer is html5ever's, so the
 //! text is split from the markup where a browser would split it.
+//!
+//! **A page may be made to be slow.** What is done here takes time in
+//! proportion to the page. The tokenizer's does not always: it compares each
+//! attribute of a tag with every one before it. So it is given the page a
+//! little at a time, and stops when nobody waits for the text any more.
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::states::RawKind;
@@ -13,6 +19,8 @@ use html5ever::tokenizer::{
     BufferQueue, Tag, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
 };
 use url::Url;
+
+use super::address::URL_MAX;
 
 /// Elements whose content is not part of what a reader sees as the page.
 const LEFT_OUT: &[&str] = &[
@@ -61,11 +69,17 @@ const LINES: &[&str] = &[
 /// tracking, and the link keeps its text.
 const LINK_MAX: usize = 300;
 
+/// Past this much text, in bytes, links do not show their addresses. One can
+/// be far longer than what the page says of it, so they could fill the memory.
+const LINKED_MAX: usize = 4 << 20;
+
+/// How much of a page the tokenizer is given at a time, in bytes.
+const AT_A_TIME: usize = 4 << 10;
+
 /// The text of the HTML document `html`, which was read from `url`. Empty if
-/// it has none of its own, as when its scripts would fill it in.
-pub(super) fn of_html(html: &str, url: &Url) -> String {
-    let input = BufferQueue::default();
-    input.push_back(StrTendril::from(html));
+/// it has none of its own, as when its scripts would fill it in. Once `stop` is
+/// set it ends soon, with only a part.
+pub(super) fn of_html(html: &str, url: &Url, stop: &AtomicBool) -> String {
     let sink = Sink(RefCell::new(Page {
         base: url.clone(),
         url: url.clone(),
@@ -78,8 +92,15 @@ pub(super) fn of_html(html: &str, url: &Url) -> String {
         main: None,
     }));
     let tokenizer = Tokenizer::new(sink, TokenizerOpts::default());
-    // It stops before the end only for a script that is to run. None is.
-    let _done = tokenizer.feed(&input);
+    let input = BufferQueue::default();
+    let mut rest = html;
+    while !rest.is_empty() && !stop.load(Ordering::Relaxed) {
+        let (now, later) = rest.split_at(rest.floor_char_boundary(AT_A_TIME));
+        input.push_back(StrTendril::from(now));
+        // It stops before the end only for a script that is to run. None is.
+        let _done = tokenizer.feed(&input);
+        rest = later;
+    }
     tokenizer.end();
     let mut page = tokenizer.sink.0.into_inner();
     page.end_link();
@@ -124,7 +145,9 @@ impl Page {
         if self.text.is_empty() {
             return;
         }
-        let have = self.text.len() - self.text.trim_end_matches('\n').len();
+        // No more than matter: there may be very many, and a tag for each.
+        let last = self.text.bytes().rev().take(blank + 1);
+        let have = last.take_while(|b| *b == b'\n').count();
         for _ in have..=blank {
             self.text.push('\n');
         }
@@ -173,6 +196,9 @@ impl Page {
 
     fn begin_link(&mut self, tag: &Tag) {
         self.end_link();
+        if self.text.len() > LINKED_MAX {
+            return;
+        }
         let Some(Ok(to)) = attribute(tag, "href").map(|href| self.base.join(href)) else {
             return;
         };
@@ -250,7 +276,9 @@ impl Page {
                 self.text.push(' ');
             }
             "base" if start => {
-                if let Some(Ok(base)) = attribute(tag, "href").map(|href| self.url.join(href)) {
+                // Every link's address is made from it, so it is not long.
+                let href = attribute(tag, "href").filter(|href| href.len() <= URL_MAX);
+                if let Some(Ok(base)) = href.map(|href| self.url.join(href)) {
                     self.base = base;
                 }
             }
@@ -301,7 +329,51 @@ mod tests {
 
     fn text(html: &str) -> String {
         let url = Url::parse("https://docs.example.com/guide/start").expect("a URL");
-        of_html(html, &url)
+        of_html(html, &url, &AtomicBool::new(false))
+    }
+
+    /// Each of these takes minutes, or all the memory, if what is done for one
+    /// tag depends on the tags before it.
+    #[test]
+    fn a_page_made_to_be_slow_or_to_grow_is_read_all_the_same() {
+        let many = |part: &str, bytes: usize| part.repeat(bytes / part.len());
+        let (half, whole) = (1 << 20, 2 << 20);
+
+        let breaks = format!("a{}{}b", many("<br>", half), many("<p>", half));
+        let got = text(&breaks);
+        assert!(got.starts_with("a\n") && got.ends_with("\nb"));
+        let lines = format!("<pre>a{}</pre>{}b", many("\n", half), many("<p>", half));
+        assert!(text(&lines).ends_with("\nb"));
+
+        let base = format!("<base href='/{}/'>", "x".repeat(250));
+        let links = text(&(base + &many("<a href=y>z</a>", whole)));
+        assert!(
+            links.contains("x/y)"),
+            "the first ones show their addresses"
+        );
+        assert!(links.len() < LINKED_MAX + whole, "{}", links.len());
+
+        let base = format!("<base href='/{}/'>", "x".repeat(half));
+        let links = text(&(base + &many("<a href=y>z</a>", half)));
+        assert!(links.starts_with("[z](https://docs.example.com/guide/y)"));
+    }
+
+    #[test]
+    fn it_ends_when_nobody_waits() {
+        let url = Url::parse("https://docs.example.com/").expect("a URL");
+        assert_eq!(of_html("<p>text", &url, &AtomicBool::new(true)), "");
+    }
+
+    /// What lies across two of the parts the tokenizer is given is read whole.
+    #[test]
+    fn a_page_reads_the_same_wherever_it_is_split() {
+        let piece = "<p class='a'>\u{20ac}uro &amp; <a href=/b>b</a><script>x</script>";
+        for before in 0..piece.len() {
+            let filler = "x".repeat(AT_A_TIME - before);
+            let got = text(&format!("{filler}{piece}"));
+            let expected = format!("{filler}\n\n\u{20ac}uro & [b](https://docs.example.com/b)");
+            assert!(got == expected, "{before}: {}", &got[filler.len()..]);
+        }
     }
 
     #[test]

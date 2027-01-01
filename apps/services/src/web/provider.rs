@@ -19,7 +19,7 @@ use std::time::Duration;
 use mitzo_client_events::Name;
 use mitzo_client_transport::ids::OpId;
 use mitzo_client_transport::provider::{
-    Invoke, PROVIDER_QUEUE, ProviderQueryAnswer, ProviderRequest, ProviderResult, QueryAnswer,
+    Invoke, ProviderQueryAnswer, ProviderRequest, ProviderResult, QueryAnswer,
 };
 use tokio::task::{AbortHandle, JoinSet};
 
@@ -32,6 +32,13 @@ use crate::tools::{self, Action};
 
 /// How many reads run at once, over every session.
 pub(crate) const AT_ONCE: usize = 8;
+
+/// How many more may wait for one of those to end. One past that is refused at
+/// once: it would likely wait until its time ran out.
+pub(crate) const WAITING_MAX: usize = 64;
+
+/// What the agent is told of a read that is one too many.
+const TOO_MANY: &str = "Too many pages are being read at once. Try again in a little while.";
 
 /// How often a read that has ended is looked for.
 const TICK: Duration = Duration::from_millis(20);
@@ -102,7 +109,12 @@ struct Calls<'a> {
 impl Calls<'_> {
     fn take(&mut self, request: ProviderRequest) -> Result<(), ProviderFailure> {
         match request {
-            ProviderRequest::Invoke(i) => self.waiting.push_back(i),
+            ProviderRequest::Invoke(i) => {
+                if self.running.len() + self.waiting.len() >= AT_ONCE + WAITING_MAX {
+                    return self.give(i.op, Answer::refused(TOO_MANY));
+                }
+                self.waiting.push_back(i);
+            }
             ProviderRequest::Cancel(op) => {
                 let waited = self.waiting.len();
                 self.waiting.retain(|i| i.op != op);
@@ -200,16 +212,14 @@ pub fn run_session(
     while !stop.load(Ordering::Relaxed) {
         // Everything that has come is taken before the next read starts, so a
         // cancel reaches one that still waits.
-        let patience = if calls.running.is_empty() && calls.waiting.is_empty() {
-            provider.timing.recv_tick
-        } else if calls.running.is_empty() {
+        let patience = if !calls.waiting.is_empty() && calls.running.len() < AT_ONCE {
             Duration::ZERO
+        } else if calls.running.is_empty() {
+            provider.timing.recv_tick
         } else {
             TICK.min(provider.timing.recv_tick)
         };
-        if calls.waiting.len() < PROVIDER_QUEUE
-            && let Some(request) = next(&requests, patience)?
-        {
+        if let Some(request) = next(&requests, patience)? {
             calls.take(request)?;
             continue;
         }

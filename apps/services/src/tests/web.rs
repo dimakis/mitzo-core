@@ -369,6 +369,43 @@ async fn a_page_that_does_not_come_is_given_up() {
     assert!(why.contains("within 20 seconds"), "{why}");
 }
 
+/// The tokenizer needs minutes for this page. That holds up nothing else, and
+/// it stops when the read is given up: a runtime waits for what runs on it
+/// before it ends.
+#[test]
+fn a_page_made_to_be_slow_holds_up_nothing_and_ends_with_its_read() {
+    let stub = Arc::new(Stub::default());
+    let mut page = "<p ".to_owned();
+    for n in 0.. {
+        if page.len() > PAGE_MAX - 20 {
+            break;
+        }
+        page += &format!("a{n:x} ");
+    }
+    stub.site("slow.example.com", html(&page));
+    stub.site("docs.example.com", html("text"));
+    let web = free(&stub);
+    // With one thread, which the slow page must not keep.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let slow = told(&web, "https://slow.example.com/");
+        let other = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            told(&web, "https://docs.example.com/").await
+        };
+        tokio::select! {
+            read = slow => panic!("it was not slow: {read:?}"),
+            read = other => assert!(read.expect("read").ends_with("text")),
+        }
+    });
+    let given_up = Instant::now();
+    drop(runtime);
+    assert!(given_up.elapsed() < Duration::from_secs(10), "{given_up:?}");
+}
+
 #[tokio::test]
 async fn text_is_read_in_the_encoding_it_has() {
     let stub = Arc::new(Stub::default());
@@ -465,16 +502,25 @@ async fn the_owner_says_how_free_it_is() {
     let why = told(&web, docs).await.expect_err("there is no file");
     assert!(why.contains("cannot be read"), "{why}");
     assert!(!why.contains("web.json"), "{why}");
-    let codes: Vec<_> = reported
-        .lock()
-        .expect("reported")
-        .iter()
-        .map(|d| d.code)
-        .collect();
-    assert_eq!(codes, ["web_setting_unreadable"]);
+    told(&web, docs).await.expect_err("still");
+    let codes = || -> Vec<_> {
+        let reported = std::mem::take(&mut *reported.lock().expect("reported"));
+        reported.iter().map(|d| d.code).collect()
+    };
+    assert_eq!(codes(), ["web_setting_unreadable"], "once");
+    set("{");
+    told(&web, docs).await.expect_err("wrong in another way");
+    told(&web, docs).await.expect_err("still");
+    assert_eq!(codes(), ["web_setting_unreadable"]);
 
     set(r#"{"pages": "any"}"#);
     told(&web, docs).await.expect("read");
+    set("{");
+    told(&web, docs).await.expect_err("wrong again");
+    assert_eq!(codes(), ["web_setting_unreadable"]);
+    set(r#"{"pages": "any"}"#);
+    told(&web, docs).await.expect("read");
+    assert_eq!(codes(), Vec::<&str>::new());
     told(&web, old).await.expect("read");
 
     set(r#"{"pages": "any", "never": ["docs.example.com"]}"#);

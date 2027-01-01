@@ -4,7 +4,10 @@ use mitzo_client_transport::ids::TurnId as WireTurn;
 
 use super::*;
 use crate::tests::web::{Stub, answer};
-use crate::web::{self, provider::AT_ONCE};
+use crate::web::{
+    self,
+    provider::{AT_ONCE, WAITING_MAX},
+};
 
 /// The daemon, and both providers over a stub with one page and one site that
 /// never answers.
@@ -95,6 +98,26 @@ fn a_slow_page_holds_up_nothing_else() {
     let read = k.runs(a, "r1", "web_read", page());
     assert!(read.ends_with("the page"), "{read}");
     assert_eq!(k.runs(a, "h1", "handover_read", json!({})), NONE_SAVED);
+}
+
+/// With as many reads waiting as may, one more is refused at once, and the
+/// provider still takes what else it is told.
+#[test]
+fn one_read_too_many_is_refused_at_once() {
+    let (k, services) = rig();
+    start(&services);
+    let a = k.session("a");
+    once_connected(&k, a, "web_read", page());
+    // The kernel bounds what one session has open, so they come from several.
+    for s in 0..(AT_ONCE + WAITING_MAX) / AT_ONCE {
+        let session = k.session(&format!("s{s}"));
+        for n in 0..AT_ONCE {
+            k.call(session, &format!("slow-{s}-{n}"), "web_read", slow());
+        }
+    }
+    k.call(a, "more", "web_read", page());
+    let (ok, why) = k.told("more").expect("an answer");
+    assert!(!ok && why.contains("Too many pages"), "{why}");
 }
 
 /// A read that ends with its connection is reported as failed, so that its
