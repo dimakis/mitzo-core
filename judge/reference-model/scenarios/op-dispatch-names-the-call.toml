@@ -1,0 +1,35 @@
+format = 1
+id = "op-dispatch-names-the-call"
+row = "4"
+title = "The dispatch record names the operation and does not repeat its call, for a native tool and for a Mitzo tool"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit", size = 200000 }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.proposed c1 tool=Edit"], ["op.dispatching c1"]] }
+
+[[step]]
+action = "observe.call"
+input = { call = "c1" }
+expect = { recorded = "whole", copies = 1, results = 0 }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.search", via = "inband", size = 200000 }
+expect = { sent = ["mitzo invoke c2"] }
+
+[[step]]
+action = "observe.call"
+input = { call = "c2" }
+expect = { recorded = "whole", copies = 1, results = 0, invoked = "whole" }
