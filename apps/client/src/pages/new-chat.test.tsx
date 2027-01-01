@@ -1,4 +1,4 @@
-// Opening a chat end to end through the client (slice 13): the real app,
+// A new chat end to end through the client (slice 13): the real app,
 // stores and gateway client, with only the gateway's HTTP answers and its
 // event stream played by the test.
 
@@ -18,8 +18,9 @@ import {
   TURN_1,
   type Wire,
 } from '../data/chat/test-fixtures';
+import { forgetPicks } from '../components/chat/newChatChoices';
 import { MISSING_CAPABILITY } from '../data/open/picker';
-import { NO_INSTRUCTIONS, WORKING_COPY_INSTRUCTIONS, useOpen } from '../data/open/store';
+import { WORKING_COPY_INSTRUCTIONS, useOpen } from '../data/open/store';
 import { ACCOUNTS, CLAUDE, CODEX, json, opened } from '../data/open/test-fixtures';
 import { describeRefusal } from '../data/refusals';
 import { useSession } from '../data/store';
@@ -31,9 +32,11 @@ interface Call {
 
 let calls: Call[];
 let manifests: unknown[];
+let accounts: unknown[];
 /** The kernel's count for the day, and its cap. */
 let day: Record<string, number>;
-let commandAnswer: () => Response;
+let commandAnswer: () => Response | Promise<Response>;
+let repositoriesAnswer: () => Response;
 
 /** The gateway's outbox and holds. */
 let outbox: FakeOutbox;
@@ -42,7 +45,9 @@ beforeEach(() => {
   calls = [];
   day = { day_count: 12 };
   manifests = [CLAUDE, CODEX];
+  accounts = ACCOUNTS;
   commandAnswer = () => opened('7');
+  repositoriesAnswer = () => json(200, { repositories: [{ name: 'project' }] });
   outbox = new FakeOutbox();
   vi.stubGlobal('EventSource', FakeSource);
   vi.stubGlobal(
@@ -60,9 +65,9 @@ beforeEach(() => {
         case '/api/manifests':
           return json(200, { result: { cursor: 'start', manifests } });
         case '/api/accounts':
-          return json(200, { result: { cursor: 'start', accounts: ACCOUNTS } });
+          return json(200, { result: { cursor: 'start', accounts } });
         case '/api/repositories':
-          return json(200, { repositories: [{ name: 'project' }] });
+          return repositoriesAnswer();
         case '/api/working-copies':
           return json(200, { repository: 'project', path: `/copies/project--${String(body?.request)}` });
         case '/api/command':
@@ -88,7 +93,7 @@ beforeEach(() => {
 });
 
 beforeAll(async () => {
-  await Promise.all([import('./Chat'), import('./Chats'), import('./NewChat')]);
+  await Promise.all([import('./Chat'), import('./Chats')]);
 });
 
 afterEach(() => {
@@ -101,6 +106,7 @@ afterEach(() => {
     ...EMPTY_CHATS,
     ...CHAT_RESET,
   });
+  forgetPicks();
   useOpen.setState({
     manifests: { state: 'idle' },
     accounts: { state: 'idle' },
@@ -112,11 +118,35 @@ afterEach(() => {
   window.history.pushState({}, '', '/');
 });
 
-async function sheet() {
+const field = () => screen.getByRole('textbox', { name: 'Message Mitzo' });
+const sendButton = () => screen.getByRole('button', { name: 'Start session' });
+const rail = () => screen.getByRole('region', { name: 'Conversation status' });
+const commands = () => calls.filter((c) => c.url === '/api/command').map((c) => c.body);
+/** The messages posted to the gateway's outbox. */
+const posted = () => calls.filter((c) => c.url === '/api/messages' && c.body).map((c) => c.body);
+
+/** A new chat, its choices read. */
+async function newChat() {
   window.history.pushState({}, '', '/new');
   render(<App />);
-  return screen.findByRole('form', { name: 'New chat' });
+  await screen.findByRole('heading', { name: 'New chat' });
+  await vi.waitFor(() => expect(rail()).not.toHaveTextContent('Loading'));
 }
+
+async function write(text: string) {
+  await userEvent.type(field(), text);
+  await userEvent.click(sendButton());
+}
+
+/** The settings, open on their rows or on one row's page. */
+async function settings(row?: string) {
+  await userEvent.click(screen.getByRole('button', { name: 'Chat settings' }));
+  const panel = screen.getByRole('region', { name: 'Chat settings' });
+  if (row) await userEvent.click(within(panel).getByRole('button', { name: new RegExp(`^${row},`) }));
+  return within(panel);
+}
+
+const back = () => userEvent.click(screen.getByRole('button', { name: 'Back to chat settings' }));
 
 /** Sends events on the open chat's own stream when there is one, else on the list's. */
 async function stream(...events: Wire[]) {
@@ -129,113 +159,217 @@ async function stream(...events: Wire[]) {
   });
 }
 
-describe('the new-chat sheet', () => {
-  it('shows the day’s usage beside the budget, and says when the cap is reached', async () => {
-    day = { day_count: 12, daily_cap: 2000 };
-    const form = await sheet();
-    expect(within(form).getByLabelText('Model requests')).toHaveValue(1000);
-    expect(
-      await within(form).findByText(/Today: 12 model requests\. Daily cap: 2,000 model requests\./),
-    ).not.toHaveTextContent('The cap is reached');
-    expect(within(form).getByRole('link', { name: 'Accounts and usage' })).toHaveAttribute(
-      'href',
-      '/accounts',
-    );
-    cleanup();
-    FakeSource.opened = [];
-    day = { day_count: 2000, daily_cap: 2000 };
-    expect(await within(await sheet()).findByText(/The cap is reached/)).toBeVisible();
+describe('a new chat', () => {
+  it('is the chat screen, empty and ready to type, with nothing about limits or internals', async () => {
+    await newChat();
+    expect(screen.getByRole('button', { name: 'Replay Mitzo waterfall' })).toBeVisible();
+    expect(field()).toBeEnabled();
+    expect(rail()).toHaveTextContent('Ready');
+    expect(sendButton()).toBeDisabled();
+    expect(screen.queryByRole('form')).toBeNull();
+    expect(screen.queryByRole('note')).toBeNull();
+    const page = document.querySelector('.chat-page')?.textContent ?? '';
+    expect(page).toContain('work-key · model-large · Agent');
+    expect(page).not.toMatch(/harness|kernel|publication|instructions|sha256|cannot|claude-code/i);
   });
 
-  it('offers exactly the manifests’ choices, and an unusable account disabled with its reason', async () => {
-    const form = await sheet();
-    const harness = await within(form).findByRole('group', { name: 'Harness' });
-    expect(within(harness).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual([
-      'claude-code',
-      'codex',
+  it('the first Send opens the session with the defaults, then sends the message to it', async () => {
+    await newChat();
+    await write('Hello there');
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/chats/7'));
+    expect(commands()).toEqual([
+      expect.objectContaining({
+        owner: 'o1',
+        generation: 3,
+        command: {
+          method: 'session.open',
+          config: expect.objectContaining({
+            harness: 'claude-code',
+            account: 'work-key',
+            model: 'model-large',
+            mode: 'agent',
+            budget: 1000,
+          }),
+        },
+      }),
     ]);
-
-    const accounts = within(form).getByRole('group', { name: 'Account' });
-    const expired = within(accounts).getByRole('radio', { name: /subscription/ });
-    expect(expired).toBeDisabled();
-    expect(expired).toHaveAccessibleDescription(
-      'Claude subscription · Expired: its credential expired. Nothing renews it. Sign in again.',
+    await vi.waitFor(() =>
+      expect(posted()).toEqual([{ id: expect.any(String), session: '7', text: 'Hello there' }]),
     );
-    expect(within(accounts).getByRole('radio', { name: /old-key/ })).toBeDisabled();
-    expect(within(accounts).getByRole('radio', { name: /openai/ })).toHaveAccessibleDescription(
-      'OpenAI API key · claude-code does not take OpenAI API key accounts.',
-    );
-    expect(within(accounts).getByRole('radio', { name: /work-key/ })).toBeChecked();
+    // The message is on the screen before the chat's own events are, and the field is free.
+    expect(screen.getByText('Hello there')).toBeVisible();
+    expect(screen.queryByText(/it does not exist/)).toBeNull();
+    expect(field()).toHaveValue('');
+  });
 
-    // The models are the manifest's list for the account's kind, and only those.
-    const models = within(form).getByRole('group', { name: 'Model' });
-    expect(within(models).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual([
+  it('keeps the focus in the field as the chat opens, so a phone keeps its keyboard', async () => {
+    await newChat();
+    const written = field() as HTMLTextAreaElement;
+    const lost = vi.fn();
+    written.addEventListener('blur', lost);
+    await write('Hello');
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/chats/7'));
+    await screen.findByRole('button', { name: 'Send message' });
+    // The same field, never a new one given the focus: iOS opens no keyboard for that.
+    expect(field()).toBe(written);
+    expect(written).toHaveFocus();
+    expect(lost).not.toHaveBeenCalled();
+  });
+
+  it('shows the message while the chat opens, and opens one chat however often it is sent', async () => {
+    let answer: (r: Response) => void = () => {};
+    commandAnswer = () => new Promise((r) => (answer = r));
+    await newChat();
+    await write('Hello');
+    await vi.waitFor(() => expect(commands()).toHaveLength(1));
+    expect(screen.getByText('Hello', { selector: '.msg-bubble *' })).toBeVisible();
+    expect(rail()).toHaveTextContent('Starting the chat…');
+    await userEvent.type(field(), 'And this');
+    expect(sendButton()).toBeDisabled();
+    const shown: string[] = [];
+    const stop = [useChat, useOpen].map((store) =>
+      (store as typeof useChat).subscribe(() =>
+        queueMicrotask(() => shown.push((field() as HTMLTextAreaElement).value)),
+      ),
+    );
+    await act(async () => answer(opened('7')));
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/chats/7'));
+    stop.forEach((off) => off());
+    expect(new Set(shown)).toEqual(new Set(['And this']));
+    expect(commands()).toHaveLength(1);
+    // What was written meanwhile goes on in the chat, not in the next new one.
+    await vi.waitFor(() => expect(field()).toHaveValue('And this'));
+    expect(useChat.getState().drafts.new).toBe('');
+  });
+
+  it('goes to the chat when the owner left and came back while it was opening', async () => {
+    let answer: (r: Response) => void = () => {};
+    commandAnswer = () => new Promise((r) => (answer = r));
+    await newChat();
+    await write('Hello');
+    await vi.waitFor(() => expect(commands()).toHaveLength(1));
+    await userEvent.click(screen.getByRole('link', { name: 'Back to chats' }));
+    await screen.findByRole('heading', { name: 'Chats' });
+    await userEvent.click(screen.getByRole('link', { name: 'New chat' }));
+    await screen.findByRole('heading', { name: 'New chat' });
+    await act(async () => answer(opened('7')));
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/chats/7'));
+    await vi.waitFor(() => expect(posted()).toHaveLength(1));
+  });
+
+  it('the next one starts fresh', async () => {
+    await newChat();
+    await settings('Model');
+    await userEvent.click(screen.getByRole('button', { name: 'model-small' }));
+    await write('Hello');
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/chats/7'));
+    await userEvent.click(await screen.findByRole('link', { name: 'New chat' }));
+    await screen.findByRole('heading', { name: 'New chat' });
+    await vi.waitFor(() => expect(rail()).toHaveTextContent('Ready'));
+    expect(window.location.pathname).toBe('/new');
+    expect(screen.queryByText('Hello')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('work-key · model-large · Agent')).toBeVisible();
+  });
+});
+
+describe('a new chat’s settings', () => {
+  it('have every account, and one that cannot be used is disabled with its reason', async () => {
+    await newChat();
+    const panel = await settings('Account');
+    const choice = (name: RegExp) => panel.getByRole('button', { name });
+    expect(choice(/^work-key/)).toHaveAttribute('aria-pressed', 'true');
+    expect(choice(/^subscription/)).toBeDisabled();
+    expect(choice(/^subscription/)).toHaveTextContent(
+      'Claude subscription. Expired: its credential expired. Nothing renews it. Sign in again.',
+    );
+    expect(choice(/^old-key/)).toBeDisabled();
+    // Another agent runs this one, so it can be used, and its models are that agent's.
+    expect(choice(/^openai/)).toBeEnabled();
+    await userEvent.click(choice(/^openai/));
+    await back();
+    expect(panel.getByRole('button', { name: 'Model, model-o' })).toBeVisible();
+    await userEvent.click(panel.getByRole('button', { name: 'Done' }));
+    await write('Hi');
+    await vi.waitFor(() => expect(commands()).toHaveLength(1));
+    expect(commands()[0]).toMatchObject({
+      command: { config: { harness: 'codex', account: 'openai', model: 'model-o' } },
+    });
+  });
+
+  it('say why no agent here runs an account of that kind', async () => {
+    manifests = [CLAUDE];
+    await newChat();
+    const panel = await settings('Account');
+    expect(panel.getByRole('button', { name: /^openai/ })).toHaveTextContent(
+      'OpenAI API key. No agent on the Mac runs OpenAI API key accounts.',
+    );
+  });
+
+  it('say what is wrong with an account whose saved file can’t be used', async () => {
+    const broken = { renews: false, state: 'unreadable', credential: 'unreadable' };
+    accounts = [
+      { ...broken, label: 'cut-off', reason: 'damaged' },
+      { ...broken, label: 'open', reason: 'exposed', kind: 'anthropic-api-key' },
+      ...ACCOUNTS,
+    ];
+    await newChat();
+    // Neither is the account a chat starts on unasked.
+    expect(screen.getByText('work-key · model-large · Agent')).toBeVisible();
+    const panel = await settings('Account');
+    const choice = (name: RegExp) => panel.getByRole('button', { name });
+    expect(choice(/^cut-off/)).toBeDisabled();
+    expect(choice(/^cut-off/)).toHaveTextContent('Kind not known. Its saved file is damaged.');
+    expect(choice(/^open(?!ai)/)).toBeDisabled();
+    expect(choice(/^open(?!ai)/)).toHaveTextContent(
+      'Anthropic API key. Other users of the Mac can open its saved file. Treat the key as leaked.',
+    );
+  });
+
+  it('ask which agent software only where two run the account', async () => {
+    await newChat();
+    const panel = await settings();
+    expect(panel.queryByRole('button', { name: /^Agent software/ })).toBeNull();
+    cleanup();
+    manifests = [CLAUDE, { ...CODEX, accounts: { 'anthropic-api-key': ['model-x'] } }];
+    await newChat();
+    const two = await settings('Agent software');
+    await userEvent.click(two.getByRole('button', { name: 'Codex' }));
+    await back();
+    expect(two.getByRole('button', { name: 'Model, model-x' })).toBeVisible();
+  });
+
+  it('set the model, mode, budget and repository the chat opens with', async () => {
+    await newChat();
+    const panel = await settings('Model');
+    expect(panel.getAllByRole('button', { name: /^model-/ }).map((b) => b.textContent)).toEqual([
       'model-large',
       'model-small',
     ]);
+    await userEvent.click(panel.getByRole('button', { name: 'model-small' }));
+    await back();
+    await userEvent.click(panel.getByRole('button', { name: 'Repository, Add repository' }));
+    await userEvent.click(panel.getByRole('button', { name: 'project' }));
+    await back();
+    await userEvent.click(panel.getByRole('button', { name: /^More options/ }));
+    await userEvent.click(panel.getByRole('button', { name: 'Ask' }));
+    const budget = panel.getByLabelText('Model requests');
+    expect(budget).toHaveValue(1000);
+    await userEvent.clear(budget);
+    await userEvent.type(budget, '50');
+    await userEvent.click(panel.getByRole('button', { name: 'Done' }));
+    expect(screen.getByText('work-key · model-small · Ask')).toBeVisible();
 
-    // Another harness: its own accounts and models, and what it cannot do, said.
-    await userEvent.click(within(harness).getByRole('radio', { name: 'codex' }));
-    expect(within(form).getByRole('radio', { name: /openai/ })).toBeChecked();
-    expect(within(form).getByRole('radio', { name: /work-key/ })).toBeDisabled();
-    expect(
-      within(within(form).getByRole('group', { name: 'Model' }))
-        .getAllByRole('radio')
-        .map((r) => (r as HTMLInputElement).value),
-    ).toEqual(['model-o']);
-    const cannot = within(form).getByRole('list', { name: 'What this harness cannot do' });
-    expect(cannot).toHaveTextContent(MISSING_CAPABILITY.steering);
-    expect(cannot).toHaveTextContent(MISSING_CAPABILITY.interrupt_stops_tools);
-  });
-
-  it('shows names, and identifiers only under Details', async () => {
-    const form = await sheet();
-    await within(form).findByRole('group', { name: 'Harness' });
-    const digest = within(form).getByText(NO_INSTRUCTIONS);
-    const details = digest.closest('details');
-    expect(details).not.toBeNull();
-    expect(details).not.toHaveAttribute('open');
-    // Outside Details, no digest and no kernel identifier.
-    const outside = form.cloneNode(true) as HTMLElement;
-    outside.querySelector('details')?.remove();
-    expect(outside.textContent).not.toMatch(/sha256:|id-\d|\/copies\//);
-  });
-
-  it("says that a chat on a repository is told to read the repository's instructions", async () => {
-    const form = await sheet();
-    await within(form).findByRole('group', { name: 'Harness' });
-    expect(form).toHaveTextContent('this chat opens without standing instructions');
-    expect(within(form).queryByText(WORKING_COPY_INSTRUCTIONS.text)).toBeNull();
-
-    await userEvent.selectOptions(within(form).getByRole('combobox'), 'project');
-    expect(form).toHaveTextContent("told to read its repository's AGENTS.md and CLAUDE.md first");
-    expect(form).not.toHaveTextContent('opens without standing instructions');
-    const details = within(form).getByText(WORKING_COPY_INSTRUCTIONS.text).closest('details');
-    expect(details).toHaveTextContent(WORKING_COPY_INSTRUCTIONS.digest);
-    expect(details).not.toHaveTextContent(NO_INSTRUCTIONS);
-  });
-
-  it('opens a chat on a repository with its own working copy, and goes to it', async () => {
-    const form = await sheet();
-    await within(form).findByRole('group', { name: 'Harness' });
-    await userEvent.selectOptions(within(form).getByRole('combobox'), 'project');
-    await userEvent.click(within(form).getByRole('button', { name: 'Open chat' }));
-
+    await write('Go');
     await vi.waitFor(() => expect(window.location.pathname).toBe('/chats/7'));
     const copy = calls.find((c) => c.url === '/api/working-copies');
-    const command = calls.find((c) => c.url === '/api/command');
     expect(copy?.body).toMatchObject({ repository: 'project' });
-    expect(command?.body).toMatchObject({
-      owner: 'o1',
-      generation: 3,
+    expect(commands()[0]).toMatchObject({
       command: {
-        method: 'session.open',
         config: {
-          harness: 'claude-code',
-          account: 'work-key',
-          model: 'model-large',
-          mode: 'agent',
-          budget: 1000,
+          model: 'model-small',
+          mode: 'ask',
+          budget: 50,
           instructions: WORKING_COPY_INSTRUCTIONS.digest,
           write_roots: [`/copies/project--${String(copy?.body?.request)}`],
         },
@@ -243,76 +377,157 @@ describe('the new-chat sheet', () => {
     });
   });
 
-  it('after a lost answer, offers only Try again, which sends the same command', async () => {
-    commandAnswer = () => json(503, { gateway: { code: 'outcome_unknown' } });
-    const form = await sheet();
-    await within(form).findByRole('group', { name: 'Harness' });
-    await userEvent.selectOptions(within(form).getByRole('combobox'), 'project');
-    await userEvent.click(within(form).getByRole('button', { name: 'Open chat' }));
-    await within(form).findByRole('button', { name: 'Try again' });
-    // Open chat would make a second copy and a second command: not offered.
-    expect(within(form).getByRole('button', { name: 'Open chat' })).toBeDisabled();
-
-    commandAnswer = () => opened('7');
-    await userEvent.click(within(form).getByRole('button', { name: 'Try again' }));
-    await vi.waitFor(() => expect(window.location.pathname).toBe('/chats/7'));
-    const sent = calls.filter((c) => c.url === '/api/command').map((c) => c.body);
-    expect(sent).toHaveLength(2);
-    expect(sent[1]).toEqual(sent[0]);
-    expect(calls.filter((c) => c.url === '/api/working-copies')).toHaveLength(1);
-  });
-
-  it('shows a fresh sheet on the next visit, without the last chat’s identifiers', async () => {
-    const form = await sheet();
-    await within(form).findByRole('group', { name: 'Harness' });
-    await userEvent.click(within(form).getByRole('button', { name: 'Open chat' }));
-    await vi.waitFor(() => expect(window.location.pathname).toBe('/chats/7'));
-
-    // The URL changes before the screen does, and both links are on more than
-    // one screen: wait for each screen, so a click never lands on the last one.
-    await screen.findByRole('heading', { name: 'Conversation' });
+  it('keep the choices and the message while the owner looks at another screen', async () => {
+    await newChat();
+    await settings('Model');
+    await userEvent.click(screen.getByRole('button', { name: 'model-small' }));
+    await userEvent.type(field(), 'Half a thought');
     await userEvent.click(screen.getByRole('link', { name: 'Back to chats' }));
     await screen.findByRole('heading', { name: 'Chats' });
     await userEvent.click(screen.getByRole('link', { name: 'New chat' }));
-    const again = await screen.findByRole('form', { name: 'New chat' });
-    await within(again).findByRole('group', { name: 'Harness' });
-    expect(within(again).queryByText('Command ID')).toBeNull();
-    expect(within(again).queryByText('Session')).toBeNull();
-    expect(within(again).queryByRole('alert')).toBeNull();
-    expect(within(again).getByRole('button', { name: 'Open chat' })).toBeEnabled();
+    expect(await screen.findByText('work-key · model-small · Agent')).toBeVisible();
+    expect(field()).toHaveValue('Half a thought');
   });
 
-  it('shows the reason when the kernel refuses the open', async () => {
+  /** A new chat with a repository picked, left and come back to. */
+  async function comeBackWithRepository() {
+    await newChat();
+    await settings('Repository');
+    await userEvent.click(screen.getByRole('button', { name: 'project' }));
+    await userEvent.click(screen.getByRole('link', { name: 'Back to chats' }));
+    await screen.findByRole('heading', { name: 'Chats' });
+    await userEvent.click(screen.getByRole('link', { name: 'New chat' }));
+    await screen.findByRole('heading', { name: 'New chat' });
+  }
+
+  it('do not open a chat on a picked repository the Mac no longer has', async () => {
+    await comeBackWithRepository();
+    repositoriesAnswer = () => json(200, { repositories: [] });
+    await act(() => useOpen.getState().load());
+    expect(rail()).toHaveTextContent('project is not set up on the Mac now.');
+    await userEvent.type(field(), 'Go');
+    expect(sendButton()).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Review' }));
+    expect(screen.getByRole('button', { name: /^project/ })).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: 'No repository' }));
+    await userEvent.click(sendButton());
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/chats/7'));
+    expect(calls.some((c) => c.url === '/api/working-copies')).toBe(false);
+  });
+
+  it('show a picked repository, and let it be taken back, when the list cannot be read', async () => {
+    await comeBackWithRepository();
+    repositoriesAnswer = () => json(503, { error: 'store_unavailable' });
+    await act(() => useOpen.getState().load());
+    const panel = await settings('Repository');
+    expect(panel.getByRole('button', { name: 'project' })).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(panel.getByRole('button', { name: 'No repository' }));
+    await back();
+    expect(panel.getByRole('button', { name: 'Repository, Unavailable' })).toBeVisible();
+  });
+
+  it('do not take a budget that is no number, and say so beside it', async () => {
+    await newChat();
+    await userEvent.type(field(), 'Go');
+    const panel = await settings('More options');
+    await userEvent.clear(panel.getByLabelText('Model requests'));
+    expect(panel.getByRole('alert')).toHaveTextContent('above zero');
+    expect(sendButton()).toBeDisabled();
+    await userEvent.click(panel.getByRole('button', { name: 'Close chat settings' }));
+    await userEvent.click(within(rail()).getByRole('button', { name: 'Review' }));
+    expect(screen.getByLabelText('Model requests')).toBeVisible();
+  });
+
+  it('show the day’s usage beside the budget, and say when the cap is reached', async () => {
+    day = { day_count: 12, daily_cap: 2000 };
+    await newChat();
+    const panel = await settings('More options');
+    expect(
+      await panel.findByText(/Today: 12 model requests\. Daily cap: 2,000 model requests\./),
+    ).not.toHaveTextContent('The cap is reached');
+    expect(panel.getByRole('link', { name: 'Accounts and usage' })).toHaveAttribute('href', '/accounts');
+    cleanup();
+    day = { day_count: 2000, daily_cap: 2000 };
+    await newChat();
+    expect(await (await settings('More options')).findByText(/The cap is reached/)).toBeVisible();
+  });
+
+  it('Escape leaves a page for the rows with the focus on its row, then closes', async () => {
+    await newChat();
+    await settings('Model');
+    expect(screen.getByRole('button', { name: 'Back to chat settings' })).toHaveFocus();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.getByRole('button', { name: 'Model, model-large' })).toHaveFocus();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('region', { name: 'Chat settings' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Chat settings' })).toHaveFocus();
+  });
+});
+
+describe('a new chat that does not open', () => {
+  it('says why, and the message is back in the field', async () => {
     commandAnswer = () => json(409, { refused: { code: 'account_expired' } });
-    const form = await sheet();
-    await within(form).findByRole('group', { name: 'Harness' });
-    await userEvent.click(within(form).getByRole('button', { name: 'Open chat' }));
-    const alert = await within(form).findByRole('alert');
+    await newChat();
+    await write('Hello');
     const d = describeRefusal({ source: 'command', code: 'account_expired' });
-    expect(alert).toHaveTextContent(`The chat did not open. ${d.text} ${d.next}`);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      `The chat did not open. ${d.text} ${d.next}`,
+    );
+    expect(field()).toHaveValue('Hello');
+    expect(screen.queryByText('Hello', { selector: '.msg-bubble *' })).toBeNull();
+    expect(posted()).toEqual([]);
     expect(window.location.pathname).toBe('/new');
+    expect(sendButton()).toBeEnabled();
   });
 
-  it('says which source it could not check, and never shows an empty picker as if nothing existed', async () => {
-    vi.mocked(fetch).mockImplementation(async (url) =>
-      String(url) === '/api/me'
-        ? json(200, {
-            device: 'iPhone',
-            expires_at: 1_900_000_000_000,
-            kernel: { state: 'connected', owner: 'o1', generation: 3 },
-          })
-        : String(url) === '/api/manifests'
-          ? json(503, { refused: { code: 'read_failed' } })
-          : String(url).startsWith('/api/needs-you')
-            ? json(200, { needs_you: { sources: [], items: [] } })
-            : String(url) === '/api/sessions'
-              ? json(200, { result: { cursor: 'start', sessions: [] } })
-              : json(200, { result: { cursor: 'start', accounts: ACCOUNTS }, repositories: [] }),
+  it('after a lost answer offers only Try again, which sends the same command and then the message', async () => {
+    commandAnswer = () => json(503, { gateway: { code: 'outcome_unknown' } });
+    await newChat();
+    const panel = await settings('Repository');
+    await userEvent.click(panel.getByRole('button', { name: 'project' }));
+    await write('Hello');
+    await screen.findByRole('button', { name: 'Try again' });
+    // Sending would make a second copy and a second command, and the choices are made.
+    expect(field()).toHaveValue('Hello');
+    expect(sendButton()).toBeDisabled();
+    const locked = await settings('Model');
+    expect(locked.getByRole('button', { name: 'model-small' })).toBeDisabled();
+    expect(locked.getByText('This setting is locked for this chat.')).toBeVisible();
+
+    commandAnswer = () => opened('7');
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/chats/7'));
+    expect(commands()).toHaveLength(2);
+    expect(commands()[1]).toEqual(commands()[0]);
+    expect(calls.filter((c) => c.url === '/api/working-copies')).toHaveLength(1);
+    await vi.waitFor(() =>
+      expect(posted()).toEqual([{ id: expect.any(String), session: '7', text: 'Hello' }]),
     );
-    const form = await sheet();
-    const alert = await within(form).findByRole('alert');
-    expect(alert).toHaveTextContent('Couldn’t check the harnesses.');
-    expect(within(form).getByRole('button', { name: 'Open chat' })).toBeDisabled();
+  });
+
+  it('says what it could not read, and reads it again when asked', async () => {
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    let broken = true;
+    vi.mocked(fetch).mockImplementation(async (url, init) =>
+      broken && String(url) === '/api/manifests'
+        ? json(503, { refused: { code: 'read_failed' } })
+        : answer(url, init),
+    );
+    await newChat();
+    expect(rail()).toHaveTextContent('Couldn’t read your accounts.');
+    await userEvent.type(field(), 'Hello');
+    expect(sendButton()).toBeDisabled();
+    broken = false;
+    await userEvent.click(within(rail()).getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(sendButton()).toBeEnabled());
+  });
+
+  it('without an account that can be used, points at the reasons', async () => {
+    manifests = [{ ...CODEX, accounts: { 'anthropic-oauth': ['model-large'] } }];
+    await newChat();
+    expect(rail()).toHaveTextContent('No account can be used.');
+    await userEvent.click(within(rail()).getByRole('button', { name: 'Review' }));
+    expect(screen.getByRole('button', { name: /^subscription/ })).toHaveTextContent('Sign in again.');
   });
 });
 
