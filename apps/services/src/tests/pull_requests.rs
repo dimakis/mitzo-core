@@ -16,6 +16,8 @@ use crate::pull_requests::{
     exchange, limited_until,
 };
 
+pub(super) mod watch;
+
 /// Answers with what it was given, in order, and keeps what it was asked.
 #[derive(Default)]
 struct Stub {

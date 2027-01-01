@@ -1351,6 +1351,7 @@ async fn health_is_unavailable_while_the_store_is() {
 /// recreates its fixtures and holds one lock throughout.
 mod pg_tests {
     use super::*;
+    use pull_requests::watch;
     use tokio_postgres::NoTls;
 
     /// One test at a time: each recreates the roles and schemas.
@@ -1553,6 +1554,18 @@ mod pg_tests {
         every_state_replaces_what_was_known
         a_change_is_applied_once
         a_hand_over_needs_a_session_that_can_take_it
+    }
+
+    rules! {
+        watch:
+        one_change_makes_one_wake
+        a_repository_is_watched_while_a_session_has_a_copy
+        the_last_reading_stays_with_its_age
+        a_limit_pauses_every_read_and_is_shown
+        a_lost_answer_makes_no_second_wake
+        a_wake_that_waits_takes_in_what_is_new
+        an_ended_pull_request_is_told_and_dropped
+        a_pull_request_is_of_the_session_that_pushed_it
     }
 
     /// A hand-over whose transaction is still open when its key is cancelled.
