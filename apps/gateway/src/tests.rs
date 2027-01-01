@@ -1098,6 +1098,10 @@ mod working_copies;
 
 mod needs_you;
 
+// ----- The owner's reactions (slice 39) -----
+
+mod reactions;
+
 // ----- The real kernel (docs/app.md section 9, slice 12) -----
 
 mod accounts;

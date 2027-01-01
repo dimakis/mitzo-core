@@ -28,6 +28,9 @@
 //! - **An API key passes through, once.** The owner adds one from a signed-in
 //!   device; the gateway hands it to the kernel, keeps none of it, and
 //!   records the try ([`add_key`], [`key_tries`]).
+//! - **The owner's reactions stay here.** What he thinks of an agent's
+//!   message is kept in the gateway's store for him to read back, and is
+//!   never sent to the kernel, to services or to an agent ([`reactions`]).
 //! - **Working copies are made before an open.** For a chat on one of the
 //!   repositories the owner configured, a new clone the session will own
 //!   ([`working_copies`]). The device names it in the open it makes; the
@@ -56,6 +59,7 @@ pub mod outbox;
 pub mod passphrase;
 pub mod pg;
 pub mod push;
+pub mod reactions;
 pub mod service_feed;
 pub mod services;
 pub mod work_items;

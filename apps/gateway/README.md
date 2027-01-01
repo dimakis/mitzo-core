@@ -40,6 +40,11 @@ Its PostgreSQL tables (application spec, section 3.5):
   under the ID of the device's request, and what services answered. One
   without an answer is pending and is sent until it has one. An answered one
   is kept for a week. Nothing makes one yet.
+- `gateway.message_reactions` and `gateway.chat_models`
+  (`migrations/0011_message_reactions.sql`), **owned**: every change the
+  owner made to a reaction to an agent's message, in rows that are only
+  added, with when it was written and the account and model that wrote it;
+  and the model each chat was opened with.
 
 And one small file, `holds.json` in `state_dir`: a stop's hold that the
 database could not take, until it can. If that file exists and cannot be
@@ -70,6 +75,10 @@ content.
   the session's: the gateway never reads, fetches, cleans or removes it, so
   a hook an agent writes there never runs with the owner's rights. Removing
   copies of closed chats is not done here yet.
+
+- Send the owner's reactions anywhere. They are for the owner to read back:
+  the kernel, services and agents are never told of one (the `reactions`
+  module, and the tests named there).
 
 ## Interface
 
@@ -106,6 +115,10 @@ takes only a submit from this origin's own page with a one-use token
 `POST /api/accounts/key-tries/seen` notes that the owner has seen some on this
 device. The other devices' event streams get an `accounts` event, and those
 with push a notification.
+`GET /api/reactions?session=ID` and `POST /api/reactions` are the owner's
+reactions to agents' messages (the `reactions` module): one for each message,
+changed or removed from any device. A message is named by its session, its
+turn and its event's cursor.
 The owner's messages and stops: `POST /api/messages`, `GET /api/messages`,
 `POST /api/messages/ID/take-back`, `POST /api/messages/ID/send`,
 `POST /api/stop` and `POST /api/holds/ID/lift`; their changes arrive on the

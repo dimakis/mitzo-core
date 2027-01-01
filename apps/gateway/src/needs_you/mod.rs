@@ -167,7 +167,10 @@ pub use fold::{Fold, Item, ItemGroup, ItemKind, Resolve};
 /// is read again from the start, its chats carried over.
 /// 6: each session also carries its model account; an older index is read
 /// again from the start, its chats carried over.
-pub const FORMAT: i32 = 6;
+/// 8: each chat also carries which account wrote from where; an older index
+/// is read again from the start, its chats carried over. 7 is a change made
+/// beside this one.
+pub const FORMAT: i32 = 8;
 
 /// The kernel source's code before the index's first read.
 pub const NOT_STARTED: &str = "not_started";
