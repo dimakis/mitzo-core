@@ -238,7 +238,8 @@ jobs:
       # (apps/, which no kernel crate may depend on) are excluded here and
       # built and tested on Linux, so application code never fails a kernel
       # pull request's macOS job (check-app-excludes.py keeps the excludes
-      # complete). A pull request that changes only files under apps/
+      # complete; services-macos.yml tests the services process on macOS).
+      # A pull request that changes only files under apps/
       # therefore needs nothing here. The job still runs and succeeds, so the
       # required check is reported; only its build steps are skipped.
       # ci-scope.sh fails closed: a push to main, any path outside apps/
