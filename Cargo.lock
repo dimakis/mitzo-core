@@ -1075,6 +1075,10 @@ name = "mitzo-services"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "base64",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "libc",
  "mitzo-client-events",
  "mitzo-client-transport",

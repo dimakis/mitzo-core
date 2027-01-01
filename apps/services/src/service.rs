@@ -249,6 +249,8 @@ impl Registry {
                 credential: p.credential.clone(),
                 timing,
                 connect: kernel,
+                work_items: p.work_items.clone(),
+                diag: Arc::clone(&diag),
             };
             entries.insert(name, Entry::new(Work::Tools(provider)));
         }
@@ -319,9 +321,10 @@ impl Registry {
     }
 
     /// Stops one named service and waits for its thread to end: at most one
-    /// tick for a call to the feed, and one `call_timeout` for a write to
-    /// the store. It blocks, so an async caller runs it on a blocking
-    /// thread. A service that is not running is a no-op.
+    /// tick for a call to the feed, one `call_timeout` for a write to the
+    /// store, and two requests to the work-item service. It blocks, so an
+    /// async caller runs it on a blocking thread. A service that is not
+    /// running is a no-op.
     pub fn stop(&self, name: &Name) -> Result<(), ServiceError> {
         let entry = self.entry(name)?;
         let mut run = lock(&entry.run);

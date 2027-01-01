@@ -213,6 +213,44 @@ fn a_provider_is_configured_with_the_kernels_socket_and_its_credential() {
     assert!(err.contains("the tool provider's name"), "{err}");
 }
 
+/// The work-item service is named by a loopback URL with a credential of its
+/// own. There is no way to name its store.
+#[test]
+fn the_work_item_service_is_configured_by_its_address_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secret = secret_file(dir.path(), "provider", "provider-secret");
+    let own = secret_file(dir.path(), "work", "work-secret");
+    let load = |work_items: serde_json::Value| {
+        let mut file: serde_json::Value =
+            serde_json::from_str(&config_json(Path::new("/tmp/feed.sock"), &[])).expect("JSON");
+        file["provider"] = serde_json::json!({
+            "kernel_socket": "/tmp/kernel.sock", "credential_file": secret,
+            "work_items": work_items,
+        });
+        load_config(dir.path(), &file.to_string())
+    };
+    let url = "http://127.0.0.1:3103/work-items";
+    let cfg = load(serde_json::json!({"url": url, "credential_file": own})).expect("loads");
+    let shown = format!("{cfg:?}");
+    assert!(shown.contains("127.0.0.1:3103"), "{shown}");
+    assert!(!shown.contains("work-secret"), "{shown}");
+
+    for (work_items, why) in [
+        (serde_json::json!({"url": url}), "credential_file"),
+        (
+            serde_json::json!({"url": "/tmp/work.db", "credential_file": own}),
+            "http://",
+        ),
+        (
+            serde_json::json!({"url": url, "credential_file": own, "store": "/tmp/work.db"}),
+            "unknown field `store`",
+        ),
+    ] {
+        let err = load(work_items).expect_err("refused");
+        assert!(err.contains(why), "{err}");
+    }
+}
+
 /// A credential file readable by others is refused.
 #[test]
 fn a_credential_readable_by_others_is_refused() {
@@ -1311,6 +1349,14 @@ mod pg_tests {
 
     #[tokio::test]
     #[ignore = "needs MITZO_SERVICES_TEST_DATABASE"]
+    async fn a_call_outside_is_recorded_before_it_is_made() {
+        let _one = serial().lock().await;
+        let (store, _) = fresh().await;
+        provider::work::a_call_outside_is_recorded_before_it_is_made(store).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs MITZO_SERVICES_TEST_DATABASE"]
     async fn a_long_handover_is_read_in_parts() {
         let _one = serial().lock().await;
         let (store, _) = fresh().await;
@@ -1358,6 +1404,7 @@ mod pg_tests {
             }
             drop(dying);
             let answer = asked.await.expect("ran").expect("the store answers");
+            let answer = provider::answered(answer);
             assert_eq!(answer.ok, commits, "{answer:?}");
             let kept = watch
                 .query(
