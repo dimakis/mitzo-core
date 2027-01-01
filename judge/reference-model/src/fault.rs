@@ -941,4 +941,113 @@ faults! {
     BlockPassedBeforeRecord,
     /// ENROL: the custodian issues a credential that has expired.
     ExpiredCredentialIssued,
+    /// LIM-call-size: a call of any size is admitted.
+    CallLimitIgnored,
+    /// LIM-call-size: a call of exactly the call limit is refused.
+    CallLimitOffByOne,
+    /// LIM-call-size: the limit is the one it starts with, whatever is set.
+    CallLimitNotASetting,
+    /// LIM-call-size: only native calls are held to the limit.
+    CallLimitOnlyForNative,
+    /// LIM-call-size: only Mitzo tools' calls are held to the limit.
+    CallLimitOnlyForMitzo,
+    /// LIM-call-size: a call over the limit is cut to fit.
+    TooLargeCallIsCut,
+    /// Row 1a: a call over the limit is denied `limit`.
+    TooLargeIsLimit,
+    /// Row 1a: the answer `too_large` does not say how large.
+    TooLargeSaysNoSizes,
+    /// Row 1a: `limit` and `capacity` come before `too_large`.
+    TooLargeAfterLimit,
+    /// Row 1a: `too_large` comes before `unknown_tool`.
+    TooLargeBeforeUnknownTool,
+    /// LIM-call-size: a call denied `too_large` is recorded.
+    TooLargeIsRecorded,
+    /// LIM-call-size: a call denied `too_large` ends its turn.
+    TooLargeEndsTurn,
+    /// LIM-call-size: a tool-call ID of any length is admitted.
+    LongCallIdAccepted,
+    /// LIM-call-size: a call that opens a session may be as large as any
+    /// other.
+    OpeningCallHasWholeLimit,
+    /// LIM-call-size: a start applies the call limit to what is recorded.
+    ReplayAppliesCallLimit,
+    /// LIM-call-size: the kernel starts with a bound that cannot carry a call
+    /// at the call limit.
+    SmallBoundStarts,
+    /// CALL-whole: the proposal holds a large call cut.
+    ProposalCut,
+    /// CALL-whole: the proposal holds only the digest of a large call.
+    LargeCallRecordedAsDigest,
+    /// CALL-whole: an invoke carries a large call cut.
+    InvokeCarriesCutArguments,
+    /// Row 1b: two reports of one size are taken for the same call.
+    RepeatComparedInPart,
+    /// Section 3.10: a proposal whose write was torn is kept.
+    TornCallIsKept,
+    /// CALL-whole: a large call is dropped when its operation ends.
+    ArgumentsDroppedAtEnd,
+    /// LIM-tool-content: there is no tool limit.
+    ToolLimitIgnored,
+    /// LIM-tool-content: calls and results count against the content limit.
+    CallsCountAsContent,
+    /// LIM-tool-content: the model's output counts against the tool limit.
+    ContentCountsAsTools,
+    /// Row T4: a turn past its tool limit is cancelled `content_limit`.
+    ToolLimitNamesContentLimit,
+    /// LIM-tool-content: a turn past its tool limit ends `cancelled`.
+    ToolLimitEndsCancelled,
+    /// LIM-tool-content: one turn's calls count against the next turn's limit.
+    ToolLimitPerSession,
+    /// LIM-tool-content: the call that passes the limit is decided.
+    CallPastToolLimitIsDecided,
+    /// LIM-tool-content: the call that passes the limit is refused instead.
+    CallPastToolLimitNotRecorded,
+    /// LIM-tool-content: that call is cancelled in a write of its own, before
+    /// its turn.
+    ToolLimitTakesTwoWrites,
+    /// LIM-tool-content: a refused call counts against the limit.
+    RefusedCallCounts,
+    /// LIM-tool-content: results do not count against the limit.
+    ResultsNotCounted,
+    /// LIM-tool-content: a result that is stored cut counts with its full
+    /// length.
+    ResultCountedWhole,
+    /// Row 12: the result that passes the limit does not reach the harness.
+    ResultPastLimitNotDelivered,
+    /// LIM-tool-content: a result past the limit cancels a turn that is
+    /// already `cancelling`.
+    ResultPastLimitCancelsAgain,
+    /// CALL-one-copy: a call in the harness's stream is recorded as content.
+    EchoedCallIsContent,
+    /// CALL-one-copy: a result in the harness's stream is recorded as content.
+    EchoedResultIsContent,
+    /// Row 4: the dispatch record repeats the operation.
+    DispatchRepeatsCall,
+    /// Section 3.10: a proposal is paid for as a control record, whatever its
+    /// size.
+    LargeCallChargedAsRecord,
+    /// Section 3.10: a proposal is paid for at the call limit, not at its real
+    /// size.
+    SmallCallNeedsCallLimit,
+    /// STO-call: an operation sets a call at the limit aside.
+    OperationReservesCallLimit,
+    /// STO-call: a turn sets a call at the limit aside.
+    TurnReservesCallLimit,
+    /// STO-call: a launch sets a call at the limit aside.
+    LaunchReservesCallLimit,
+    /// STO-call: a steer sets a call at the limit aside.
+    SteerReservesCallLimit,
+    /// EV-call-whole: the owner is shown a large call cut.
+    EventArgumentsCut,
+    /// EV-slow-subscriber: a subscriber's buffer is bounded in events only.
+    BufferBytesUnbounded,
+    /// EV-read: a page of events is bounded in events only.
+    PageBytesUnbounded,
+    /// EV-read: a page that its bytes ended says that nothing follows it.
+    EarlyPageEndIsTheEnd,
+    /// EV-read: a page's cursor is past the event that did not fit in it.
+    PageSkipsWhatDidNotFit,
+    /// EV-subscribe: a delivery is bounded in events only.
+    DeliveryBytesUnbounded,
 }

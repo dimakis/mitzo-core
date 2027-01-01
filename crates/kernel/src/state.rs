@@ -137,6 +137,8 @@ pub struct Session {
     /// expires, as the kernel last issued it. None if the launch was given
     /// none.
     pub github_expiry: Option<u64>,
+    /// How many times the current launch's GitHub tokens were renewed.
+    pub reenrolments: u64,
 }
 
 impl Session {
@@ -171,6 +173,8 @@ impl Session {
             grant_expiry: None,
             write_roots: BTreeSet::new(),
             network: None,
+            github_expiry: None,
+            reenrolments: 0,
             released_up_to: None,
             budget: 0,
             count_written: 0,
@@ -197,7 +201,6 @@ impl Session {
             manifest: Digest([0; 32]),
             instructions: Digest([0; 32]),
             served: BTreeMap::new(),
-            github_expiry: None,
         }
     }
 
@@ -703,6 +706,7 @@ impl State {
                     s.launch = launch.clone();
                     s.cleaned = false;
                     s.github_expiry = None;
+                    s.reenrolments = 0;
                     s.restart_requested = false;
                     // Rule `START-kind`: every launch empties the pending
                     // launch configuration, and records what it was given.
@@ -771,6 +775,7 @@ impl State {
                                 .collect(),
                             network: network.as_deref().cloned(),
                             github_expiry: None,
+                            reenrolments: 0,
                         },
                     );
                 }
@@ -1288,13 +1293,15 @@ impl State {
             StoreRotated { .. } => self.rotated = true,
             ServeListConverted {} => self.serve_list_converted = true,
             // Section 4.3: a record of what was handed to a launch's relay.
-            // Row W1a and check one read when the GitHub one expires. The
-            // reserve's ledger charges it above.
+            // Row W1a and check one read when the GitHub one expires, and
+            // rule `RENEW` that and how often it was renewed. The reserve's
+            // ledger charges it above.
             CredentialIssued {
                 session,
                 instance,
                 profile,
                 expiry,
+                reenrolment,
                 ..
             } => {
                 if let Some(s) = self.sessions.get_mut(session)
@@ -1302,6 +1309,7 @@ impl State {
                     && *profile == crate::ports::CredentialProfile::Github
                 {
                     s.github_expiry = *expiry;
+                    s.reenrolments += u64::from(*reenrolment);
                 }
             }
             CarriedEpoch {

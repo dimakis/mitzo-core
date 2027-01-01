@@ -242,6 +242,14 @@ impl Backend for PipeBackend {
         })
     }
 
+    fn reenrol(&mut self, session: SessionId, instance: InstanceNo, block: &CredentialBlock) {
+        self.pipe.ask(&Ask::Reenrol {
+            session,
+            instance,
+            credential: credential(block),
+        })
+    }
+
     fn stop(&mut self, session: SessionId, instance: InstanceNo) {
         self.pipe.ask(&Ask::Stop { session, instance })
     }

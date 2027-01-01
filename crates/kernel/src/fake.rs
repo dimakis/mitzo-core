@@ -28,6 +28,8 @@ pub enum BackendCall {
     Unreserve(Option<String>),
     /// `launch`.
     Launch(SessionId, InstanceNo),
+    /// `reenrol`.
+    Reenrol(SessionId, InstanceNo),
     /// The custodian's `credential.issue` (section 4.3).
     Issue(SessionId, InstanceNo, CredentialProfile),
     /// `stop`.
@@ -102,6 +104,7 @@ struct Inner {
     next_port: u32,
     handed: Vec<(SessionId, InstanceNo, Vec<CredentialBlock>)>,
     issues: Vec<IssueRequest>,
+    reenrolled: Vec<(SessionId, InstanceNo, CredentialBlock)>,
     roots: Vec<(SessionId, InstanceNo, BTreeSet<String>)>,
     instructions: Vec<(SessionId, InstanceNo, Digest)>,
     before_issue: IssueHook,
@@ -149,6 +152,11 @@ impl FakeHandle {
     /// Every `credential.issue` in full, in order.
     pub fn issues(&self) -> Vec<IssueRequest> {
         self.inner().issues.clone()
+    }
+
+    /// The blocks handed to running launches (`reenrol`), in order.
+    pub fn reenrolled(&self) -> Vec<(SessionId, InstanceNo, CredentialBlock)> {
+        self.inner().reenrolled.clone()
     }
 
     /// The credential blocks handed to each launch, in order.
@@ -342,6 +350,12 @@ impl Backend for FakeBackend {
         i.handed.push((session, instance, credentials.to_vec()));
         i.roots.push((session, instance, write_roots.clone()));
         i.instructions.push((session, instance, instructions));
+    }
+
+    fn reenrol(&mut self, session: SessionId, instance: InstanceNo, block: &CredentialBlock) {
+        let mut i = self.0.inner();
+        i.calls.push(BackendCall::Reenrol(session, instance));
+        i.reenrolled.push((session, instance, block.clone()));
     }
 
     fn stop(&mut self, session: SessionId, instance: InstanceNo) {

@@ -61,7 +61,7 @@ impl<S: Storage> Kernel<S> {
         now: u64,
     ) -> Result<(), HoldRefusal> {
         // Rule `CLOCK-first`. A kernel that is failing takes nothing.
-        if self.live().is_err() || self.clock(now).is_err() {
+        if self.live().is_err() || self.clock_for_relay(now).is_err() {
             return Err(HoldRefusal::GateClosed);
         }
         if !self.current_launch(session, instance, "hold") || !self.launch_live(session, "hold") {

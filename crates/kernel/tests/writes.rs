@@ -16,7 +16,7 @@ use common::{
 };
 use mitzo_journal::sim::SimStorage;
 use mitzo_kernel::ids::{InstanceNo, SessionId};
-use mitzo_kernel::network::{DEFAULT_PROTECTED_REF, RepositoryId};
+use mitzo_kernel::network::{DEFAULT_PROTECTED_REF, Renewal, RepositoryId};
 use mitzo_kernel::op::{
     CancelCause, DenyReason, EffectClass, OpId, OpKind, OpState, TurnEndReason, TurnState,
 };
@@ -585,6 +585,21 @@ fn w1a_a_write_is_refused_from_a_minute_before_the_credential_expires() {
     let before = mark(&rig);
     assert_eq!(relay.push(&mut rig, 1), no(HoldRefusal::CredentialExpired));
     assert!(since(&rig, before).is_empty());
+}
+
+/// A relay waits on the answer to a hold, so a renewal of its tokens that is
+/// due waits for the next tick, as for its other calls (`tests/renewal.rs`).
+#[test]
+fn a_renewal_that_is_due_does_not_run_inside_a_hold() {
+    let mut rig = rig(Mode::Auto, |_| {});
+    let s = start(&mut rig);
+    let mut relay = Relay::of(&rig, s);
+    let due = HOUR - Renewal::default().lead_ms;
+    rig.now = due;
+    assert_eq!(relay.push(&mut rig, 1), HELD);
+    assert!(rig.backend.reenrolled().is_empty());
+    rig.at(due);
+    assert_eq!(rig.backend.reenrolled().len(), 1);
 }
 
 /// A session with no network grant was issued no GitHub credential, so its

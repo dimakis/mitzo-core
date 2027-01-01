@@ -967,6 +967,12 @@ impl Backend for Launcher {
         });
     }
 
+    /// This launcher starts no network relay yet, so there is none to hand
+    /// the block to, and it is dropped. The kernel renews only for a launch
+    /// it issued a GitHub block, and no installed manifest names that
+    /// profile.
+    fn reenrol(&mut self, _session: SessionId, _instance: InstanceNo, _block: &CredentialBlock) {}
+
     fn stop(&mut self, session: SessionId, instance: InstanceNo) {
         let inner = &self.inner;
         let key = (session, instance);
