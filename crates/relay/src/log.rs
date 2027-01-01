@@ -112,6 +112,9 @@ pub struct AccessRecord {
     pub request_bytes: u64,
     pub response_bytes: u64,
     pub outcome: Outcome,
+    /// The client sent an `authorization` header to a host the relay has no
+    /// credential for, and the relay dropped it (kernel note §4.7.6, rule 3).
+    pub authorization_dropped: bool,
 }
 
 impl AccessRecord {
@@ -128,6 +131,7 @@ impl AccessRecord {
             request_bytes: 0,
             response_bytes: 0,
             outcome: Outcome::ClientError,
+            authorization_dropped: false,
         }
     }
 
@@ -143,6 +147,7 @@ impl AccessRecord {
             "request_bytes": self.request_bytes,
             "response_bytes": self.response_bytes,
             "outcome": self.outcome.code(),
+            "authorization_dropped": self.authorization_dropped,
         })
     }
 }
