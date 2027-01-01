@@ -1099,6 +1099,10 @@ mod outbox;
 
 mod working_copies;
 
+// ----- What a chat is told when it opens (slice 17) -----
+
+mod instructions;
+
 // ----- Needs you -----
 
 mod needs_you;
