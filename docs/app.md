@@ -989,7 +989,7 @@ in the notification on the device.
 |---|---|---|
 | A request that can be shown whole | The whole request, and when it expires | Reject, Review, and Approve once it has been shown to the end |
 | A longer one | A summary, marked as one: for a long file, its name and size, and that the content is not shown | Approve, Reject, Review (the owner's choice, 2027-01-01). **Waiting for a revision of the kernel note**, which today has the owner answer only where the whole request is shown. Until the owner accepts it: Review only |
-| One whose target or warnings do not fit | That it is too long to show | Review |
+| One whose target or warnings are long | All of it, in the phone app's own view, by scrolling or paging. Nothing in it is shortened | Reject, Review, and Approve once it has been shown to the end |
 | Nothing: the gateway could not be reached | The item's kind and its chat, as the push carries them | Review |
 
 - **Approve** allows it once, **Reject** is the card's, and **Review** opens
@@ -1001,7 +1001,10 @@ in the notification on the device.
   Reject once it holds the whole request, and Approve once the end of the text
   has been on the screen, after scrolling or paging if the text is long. If
   the view does not load, there is only Review. A shell command is never
-  shortened.
+  shortened. Where the text is too long to come with the notification, the
+  view fetches the rest with the reading secret, and there is no answer until
+  it has all of it. Apple advises against fetching there, so this is **to be
+  tried** on the owner's iPhone.
 - **The gateway writes the text, by fixed rules** over the operation's own
   fields; never a model, and never a description the session wrote. A
   summary never shortens or leaves out the kind of action, its target, or a
@@ -1009,7 +1012,7 @@ in the notification on the device.
   A character that would hide or reorder text is shown as its code.
 - **The phone holds two secrets of its own for this, and not its login.** It
   makes them, and registers only their digests, signed in. One can read a
-  waiting approval and do nothing else; the extension has it. The other can
+  waiting approval and do nothing else; the app's two extensions have it. The other can
   approve once or reject a waiting approval and do nothing else; only the
   app has it. Both end with the device's login: when it expires, is signed
   out or is removed.
@@ -1034,13 +1037,15 @@ in the notification on the device.
   exist there, so nothing can tell whether the Watch cut the text. A rejection
   is an answer too, and the kernel note has the owner answer from a card that
   shows all of the request. So **without an app there, the Watch offers Review
-  only**. Answers come with **a small Watch app** (the owner's choice,
-  2027-01-01), built after the iPhone part: its own view of the notification
-  shows the whole request and adds the answers by the same rules. The answer
-  still runs on the iPhone, so the Watch holds no login and no secret. **Not
-  verified**, and to be tried on the owner's devices: that the Watch uses that
-  view for a notification sent on by the iPhone, that it gets the text the
-  extension fetched, and what the unlock rule does there.
+  only**. **A small Watch app is a required part of this** (the owner,
+  2027-01-01: every type can be approved or rejected from either), built after
+  the iPhone part. Its own view of the notification offers Approve and Reject
+  for every kind of approval, by the same rules as on the iPhone. The answer
+  still runs on the iPhone, and the iPhone gives the view any text it lacks,
+  so the Watch holds no login and no secret. **Not verified**, and to be tried
+  on the owner's devices: that the Watch uses that view for a notification
+  sent on by the iPhone, that it gets the whole text, and what the unlock rule
+  does there.
 
 **A question** is a tool call that does not wait. The agent calls it, gets
 "asked" at once and goes on or ends its turn. The question is an owned row:
@@ -2305,7 +2310,7 @@ the kernel's contract starts with a revision of the kernel design note.
 | 61 | **Agent tasks**: a list of tasks, approval of a breakdown, and a loop with a goal | 71 | To be written once the flow runner's picker (`docs/flows.md`, slice 9a) exists, for what it does not cover. | The flow runner |
 | 62 | **The watch app** | 77 | It shows the same Needs-you list and count as the phone. It answers an approval by the rules of section 4.3 for a notification. | A native application; a login it can hold. The small Watch app of slice 64 only shows a notification, and needs no login |
 | 63 | **An item's chats**: its lead and worker, opening and choosing them, and holding an item's work | 36 | An item names the chats assigned to it, and each chat its item. Choosing another chat is refused on a stale revision. A hold names every chat it reached and every chat it did not. | Slices 16, 21 and 22; the work-item service's interface |
-| 64 | **Answering from a notification** (asked for by the owner, 2027-01-01) | 75 | The push carries no content. The reading secret cannot answer, the answering secret can only approve once or reject, and both end with the login. An answer is refused, and the phone says why, when the request expired, was answered already, or is not the one that was shown. The same answer delivered twice has one effect. With the gateway out of reach the phone says that nothing was decided; with a lost reply, that it is not known. Approve is not there before the end of the request has been on the screen. Where the app's own view did not load, and on a Watch without the small Watch app, there is neither Approve nor Reject. The small Watch app, built after the iPhone part, passes the same tests. A request that cannot be shown whole offers Review only until the kernel note allows a summary. | The gateway; the native shell. For a summary, a revision of the kernel note |
+| 64 | **Answering from a notification** (asked for by the owner, 2027-01-01) | 75 | The push carries no content. The reading secret cannot answer, the answering secret can only approve once or reject, and both end with the login. An answer is refused, and the phone says why, when the request expired, was answered already, or is not the one that was shown. The same answer delivered twice has one effect. With the gateway out of reach the phone says that nothing was decided; with a lost reply, that it is not known. Approve is not there before the end of the request has been on the screen. Where the app's own view did not load, and on a Watch without the small Watch app, there is neither Approve nor Reject. The small Watch app is part of this slice, built after the iPhone part, and passes the same tests. Each kind of approval the kernel can raise is approved once and rejected once from the iPhone, and approved once and rejected once from the Watch app. A request shown as a summary offers Review only until the kernel note allows an answer from one. | The gateway; the native shell. For a summary, a revision of the kernel note. For a push or another write to GitHub, a form of it in the client schema, which has none yet |
 
 Rooms are not sliced here.
 
