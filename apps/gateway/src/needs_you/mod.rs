@@ -152,7 +152,7 @@ use crate::pg::Lazy;
 use crate::push::{Notice, Push};
 use crate::{Diagnostic, DiagnosticSink};
 
-pub use fold::{Fold, Item, ItemGroup, ItemKind, Resolve};
+pub use fold::{Asked, Earlier, Fold, Item, ItemGroup, ItemKind, Resolve};
 
 /// The stored fold's format. A stored index in another format is dropped
 /// and rebuilt, its chats carried over ([`IndexStore::carried_chats`]).
@@ -167,7 +167,10 @@ pub use fold::{Fold, Item, ItemGroup, ItemKind, Resolve};
 /// is read again from the start, its chats carried over.
 /// 6: each session also carries its model account; an older index is read
 /// again from the start, its chats carried over.
-pub const FORMAT: i32 = 6;
+/// 7: each operation also carries where its proposal is, which a phone's
+/// notification reads; an older index is read again from the start, its
+/// chats carried over.
+pub const FORMAT: i32 = 7;
 
 /// The kernel source's code before the index's first read.
 pub const NOT_STARTED: &str = "not_started";

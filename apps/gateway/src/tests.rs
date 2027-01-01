@@ -1098,6 +1098,10 @@ mod working_copies;
 
 mod needs_you;
 
+// ----- Answering from the phone's notification -----
+
+mod phone_answers;
+
 // ----- The real kernel (docs/app.md section 9, slice 12) -----
 
 mod accounts;
@@ -1141,7 +1145,10 @@ async fn devices_are_listed_and_removing_one_ends_only_its_login() {
     let phone = rig.sign_in().await;
     let laptop = rig.sign_in().await;
     let (phone_id, laptop_id) = (rig.login_of(&phone).id, rig.login_of(&laptop).id);
-    assert!(rig.memory().register_push(laptop_id, &"e5".repeat(32)));
+    assert!(
+        rig.memory()
+            .register_push(laptop_id, &"e5".repeat(32), None)
+    );
 
     let (s, _, b) = rig.call(get_devices(Some(&phone))).await;
     assert_eq!(s, StatusCode::OK, "{b}");

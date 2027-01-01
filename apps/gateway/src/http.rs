@@ -25,15 +25,18 @@
 //! | `POST /api/holds/ID/lift` | Lifts session `ID`'s hold |
 //! | `GET /api/repositories` | `{repositories: [{name}]}`: the repositories a chat can have a working copy of |
 //! | `POST /api/working-copies` `{repository, request}` | A new working copy of `repository` for one open, `{repository, path}`; the same `request` again gets the same copy ([`crate::working_copies`]) |
-//! | `POST /api/push/device` `{token}` | This device's APNs token: notifications go to it until it signs out |
-//! | `DELETE /api/push/device` | Ends this device's push. Its login is unchanged. |
+//! | `POST /api/push/device` `{token, reads_sha256?, answers_sha256?}` | This device's APNs token: notifications go to it until it signs out. With it, both or neither, the SHA-256 (64 hexadecimal digits) of its two notification secrets; registering without them ends them |
+//! | `DELETE /api/push/device` | Ends this device's push, and its notification secrets. Its login is unchanged. |
+//! | `POST /api/phone/request` `{item, from?}` | A waiting approval whole, for the phone's notification ([`crate::phone_answers`]). Takes the phone's reading secret, and no login |
+//! | `POST /api/phone/answer` `{request, answer}` | Approves it once or rejects it: `{"outcome": …}`. Takes the phone's answering secret, and no login |
 //! | `GET /api/devices` | Every device's login, live or expired: `{"devices": [{id, device, expires_at, state, push, this}]}`, oldest first, `this` marking the asking device |
 //! | `POST /api/devices/remove` `{id}` | Ends that device's login and its push, and no other. Once gone, removing it again changes nothing. Removing the asking device signs it out |
 //! | `POST /api/devices/renew` `{passphrase}` | The asking device's live login lasts the configured hours from now, same token; the passphrase is checked under the sign-in throttle. An expired login signs in again |
 //! | `GET /api/needs-you?after=CURSOR` | The Needs-you list (`needs_you` module): `{"needs_you": {sources, items}}`. With `after`, it answers once the kernel source has read past `CURSOR` (or cannot be read), waiting [`NEEDS_YOU_WAIT`] at most |
 //! | `POST /api/needs-you/dismiss` `{id}` | "Not needed": dismisses a finished item for every device, once |
 //!
-//! Every request but sign-in needs a live login. Answers:
+//! Every request but sign-in needs a live login; the two `phone` requests
+//! need a secret that lasts as long as one. Answers:
 //!
 //! - `200 {"result": …}`: the kernel's command result, or its current-state
 //!   read's result (`{cursor, …}`), in its own shape.
@@ -96,10 +99,11 @@ use crate::add_key::{self, AddKeys};
 use crate::client_files::{ClientFiles, security_headers};
 use crate::deliver::{Deliverer, Update, reserved_command_id};
 use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, code_str};
-use crate::logins::{Check, DEVICE_MAX, Login, Logins, is_push_token};
+use crate::logins::{Check, DEVICE_MAX, Login, Logins, PhoneDigests, is_push_token};
 use crate::needs_you::{DismissStore, Dismissable, NeedsYou};
 use crate::outbox::decimal;
 use crate::passphrase::PassphraseHash;
+use crate::phone_answers;
 use crate::work_items::{self, WorkItems};
 use crate::working_copies::{CopyError, WorkingCopies};
 use crate::{Diagnostic, DiagnosticSink};
@@ -238,6 +242,8 @@ pub fn router(app: Arc<App>) -> Router {
             "/api/push/device",
             post(push_register).delete(push_unregister),
         )
+        .route("/api/phone/request", post(phone_answers::request))
+        .route("/api/phone/answer", post(phone_answers::answer))
         .route("/api/devices", get(devices_list))
         .route("/api/devices/remove", post(device_remove))
         .route("/api/devices/renew", post(device_renew))
@@ -522,6 +528,45 @@ async fn sign_out(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap) -> 
 #[serde(deny_unknown_fields)]
 struct PushDeviceBody {
     token: String,
+    #[serde(default)]
+    reads_sha256: Option<String>,
+    #[serde(default)]
+    answers_sha256: Option<String>,
+}
+
+impl PushDeviceBody {
+    /// The digests of the phone's notification secrets, if it sent them:
+    /// both or neither, and not the same one twice.
+    fn secrets(&self) -> Result<Option<PhoneDigests>, GatewayCode> {
+        let (reads, answers) = match (&self.reads_sha256, &self.answers_sha256) {
+            (None, None) => return Ok(None),
+            (Some(r), Some(a)) => (sha256_hex(r), sha256_hex(a)),
+            _ => return Err(GatewayCode::BadRequest),
+        };
+        match (reads, answers) {
+            (Some(reads), Some(answers)) if reads != answers => {
+                Ok(Some(PhoneDigests { reads, answers }))
+            }
+            _ => Err(GatewayCode::BadRequest),
+        }
+    }
+}
+
+/// A SHA-256 digest from its 64 lowercase hexadecimal digits.
+fn sha256_hex(s: &str) -> Option<[u8; 32]> {
+    let digit = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    };
+    let mut out = [0; 32];
+    if s.len() != 2 * out.len() {
+        return None;
+    }
+    for (o, pair) in out.iter_mut().zip(s.as_bytes().chunks_exact(2)) {
+        *o = (digit(pair[0])? << 4) | digit(pair[1])?;
+    }
+    Some(out)
 }
 
 async fn push_register(
@@ -544,7 +589,11 @@ async fn push_register(
     if !is_push_token(&token) {
         return refusal(GatewayCode::BadRequest);
     }
-    match app.logins.register_push(login.id, &token).await {
+    let secrets = match req.secrets() {
+        Ok(s) => s,
+        Err(code) => return refusal(code),
+    };
+    match app.logins.register_push(login.id, &token, secrets).await {
         Ok(true) => json_response(StatusCode::OK, json!({})),
         // Signed out between the login check and the store.
         Ok(false) => refusal(GatewayCode::NotSignedIn),
@@ -727,8 +776,8 @@ async fn command(
     let Some(params) = json_body::<CommandParams>(&headers, &body) else {
         return refusal(GatewayCode::BadRequest);
     };
-    // The gateway's own message commands use a reserved prefix, so a
-    // device's command can never share an ID with one of them.
+    // The gateway's own commands use reserved prefixes, so a device's
+    // command can never share an ID with one of them.
     if reserved_command_id(&params.id) {
         return refusal(GatewayCode::BadRequest);
     }
