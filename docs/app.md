@@ -30,13 +30,14 @@ of the design as section 4.
 2e4f6ef0, which this document was written against; and revision 21,
 accepted on 2026-12-14 and amended on 2026-12-17, which replaces it. The
 note is kept in the owner's private workspace, and its public copy is
-`docs/kernel.md`, now of revision 26. Revision 22 added the
+`docs/kernel.md`, now of revision 27. Revision 22 added the
 network writes, revision 23 changed what a revocation and a change of
 mode name, revision 24 gave tool calls a size limit of their own and
-lets an API key be added from any device, and revision 26 lets one be
-replaced or removed from any device. A
+lets an API key be added from any device, revision 26 lets one be
+replaced or removed from any device, and revision 27 lets an account whose
+file is damaged be seen and removed from any device. A
 citation here by section number is to that copy: the revisions
-number their sections alike, and where revisions 21 to 26 changed a rule the
+number their sections alike, and where revisions 21 to 27 changed a rule the
 copy marks it with that revision and governs (section 13). Where this document
 says what the kernel does, the note governs. The orchestration
 proposal (`docs/orchestration.md`, pull request 28). Three studies of the
@@ -1302,6 +1303,9 @@ reported it, and where the proposal changes, this section changes with it.
   application shows: a confirm button, the chats that use the key, and a
   notice on every other signed-in device that cannot be switched off. It
   is not built; until it is, both are done at the machine.
+  **An account whose saved file is damaged** is shown as that on every
+  device, and can be removed from any of them (revision 27; the same
+  section 5.8). That is not built either.
 - **For a chat, the harness, the account and the model are chosen when it
   is opened.** Version 1 of the kernel does not change the model
   mid-session.
@@ -2332,7 +2336,7 @@ says where this document follows it.
      by revision and commit, and by section where it needs one, until the
      public copy of the note exists. That copy has landed (pull request
      58, `docs/kernel.md`), and it is now the copy
-     of revision 26, which this document cites by section.
+     of revision 27, which this document cites by section.
 
   Three more were decided in revision 20 of the kernel design note:
 
@@ -2378,7 +2382,9 @@ says where this document follows it.
   change of mode name. Revision 24, accepted the same day, gives tool calls
   and their results limits of their own and lets an API key be added from
   any device. Revision 26, accepted on 2026-12-31, lets one be replaced or
-  removed from any device, and `docs/kernel.md` is now its reviewed copy.
+  removed from any device. Revision 27, accepted on 2027-01-01, lets an
+  account whose file is damaged be removed from any device too, and
+  `docs/kernel.md` is now its reviewed copy.
   Revision 25 is proposed and not in the copy. The decision
   on the knowledge store's upkeep (section 12.2) is one of its options.
   This document was written against revision 20. Its citations by
@@ -2390,8 +2396,8 @@ says where this document follows it.
   revisions 21 and 22 has not been made. For revision 23, only the
   passages that say what a command names were checked (section 3.2). For
   revision 24, only the passages on approval cards (section 4.3) and on
-  adding an API key (section 4.9) were. For revision 26, only the passage
-  on replacing and removing one (section 4.9) was.
+  adding an API key (section 4.9) were. For revisions 26 and 27,
+  only the passage on replacing and removing one (section 4.9) was.
 - **That a seat's decisions and incidents become updates on its work item**
   is this document's reading of "the ledgers must work". The owner asked
   that they work, not how they are stored.
