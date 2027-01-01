@@ -52,6 +52,13 @@ crate: nothing under `crates/` may depend on it.
   known, is refused; the second is not final, because a session that was just
   opened may not have been forwarded yet. **Only the queue is built.** Nothing hands a row over
   yet, and nothing delivers one.
+- **It can read pull requests from GitHub** (slice 25,
+  `src/pull_requests.rs`; `docs/app.md` section 5.2): a repository's open
+  ones with a conditional read, and what each is like, several in one query.
+  It can send only a `GET` or a query, and it refuses a credential that
+  GitHub says can write. What could not be read whole is an error and never an
+  empty answer. **Only the reader is built.** Nothing calls it yet, and the
+  configuration has no field for its credential.
 - **It takes from the gateway what only the gateway knows** (slice 18,
   `src/channel.rs`; `docs/app.md` section 3.4), over one local socket on
   which it accepts no other caller: the owner's holds, his changes to what

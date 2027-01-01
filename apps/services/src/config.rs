@@ -239,7 +239,7 @@ const SECRET_LIMIT: u64 = 4096;
 /// checked on the open file, and not on the path a second time. A file whose
 /// mode gives no one else a right, and that this process could open, is its
 /// own user's.
-fn read_secret(path: &Path) -> Result<String, String> {
+pub(crate) fn read_secret(path: &Path) -> Result<String, String> {
     if !path.is_absolute() {
         return Err(format!(
             "credential_file {} must be an absolute path",

@@ -39,6 +39,7 @@ use crate::store::Store;
 mod channel;
 mod inbox;
 mod provider;
+mod pull_requests;
 
 /// A connection that no test here needs.
 fn nowhere() -> crate::feed::Connect {
