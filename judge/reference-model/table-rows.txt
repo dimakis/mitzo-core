@@ -8,8 +8,8 @@
 # amendment of 2026-12-17; the public copy is docs/kernel.md), section 3,
 # the relay's write rows of section 4.7.1, the rules of sections 4.7.2 to
 # 4.7.7 that revision 22 (accepted 2026-12-26) added, the rows that revisions
-# 24 and 26 added, and the rows of sections 4.3 and 5 that section 3 depends
-# on. Rows with a number or a
+# 24, 26 and 33 added, and the rows of sections 4.3 and 5 that section 3
+# depends on. Rows with a number or a
 # letter-and-number ID in the note keep that ID. Every rule without a row
 # number has the identifier that section 3.13 gives it, listed under its
 # section below.
@@ -209,6 +209,7 @@ POL-N-subagent
 POL-K-read-only
 POL-K-effectful
 POL-K-always-asks
+POL-K-asks-until-allowed
 POL-override
 
 # 3.12 Events, clients, and what needs the owner

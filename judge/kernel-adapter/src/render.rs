@@ -109,6 +109,11 @@ fn shown(world: &World, kind: &str, r: &Value) -> Option<String> {
         "session.quiesced" | "session.closed" | "session.close_requested" => {
             format!("{kind} {}", session())
         }
+        "session.overrides_changed" => {
+            let tools = r["tools"].as_array()?.iter().map(word);
+            let tools: Vec<String> = tools.collect();
+            format!("{kind} {} tools={}", session(), tools.join(","))
+        }
         "session.cleanup" => format!("session.cleaned_up {}", session()),
         "session.unavailable" => format!("{kind} {} reason={}", session(), reason()),
         "grant.revoked" => {

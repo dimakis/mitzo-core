@@ -102,6 +102,12 @@ faults! {
     AskAllowsEdit,
     /// Section 3.11: a named-tool override may name an "always asks" tool.
     OverrideAcceptsAlwaysAsks,
+    /// Section 3.11: Auto allows a tool marked "asks until allowed" before
+    /// the owner has named it.
+    AutoAllowsAsksUntilAllowed,
+    /// Section 3.11: a tool marked "asks until allowed" cannot be named, as
+    /// if it were marked "always asks".
+    OverrideRefusesAsksUntilAllowed,
     /// Row T5: a cancel the instance answers in time still stops the session
     /// (revision 17's rule, superseded on Claude Code 2.1.322).
     CancelStopsSession,

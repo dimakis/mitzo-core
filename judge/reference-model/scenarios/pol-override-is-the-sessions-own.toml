@@ -1,0 +1,27 @@
+format = 1
+id = "pol-override-is-the-sessions-own"
+row = "POL-override"
+title = "An open can name a tool marked asks until allowed, and that allows it in no other session"
+
+[[step]]
+action = "start"
+input = { mode = "auto", overrides = ["mitzo.mail"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.mail", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "start"
+input = { session = "s2", turn = "t2", mode = "auto" }
+
+[[step]]
+action = "harness.report"
+input = { session = "s2", call = "c2", tool = "mitzo.mail", via = "inband" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c2" }
+expect = { state = "awaiting_approval" }

@@ -63,8 +63,10 @@ const ACTIONS: &[(&str, &[&str])] = &[
     ("provider.violation", &["provider", "call"]),
     ("relay.fail", &["session"]),
     ("session.close", &["session"]),
-    ("session.open", &["session", "mode"]),
-    ("start", &["session", "mode", "turn"]),
+    ("session.mode", &["session", "mode"]),
+    ("session.open", &["session", "mode", "overrides"]),
+    ("session.overrides", &["session", "tools"]),
+    ("start", &["session", "mode", "overrides", "turn"]),
     ("turn.cancel", &["session", "turn"]),
     ("turn.submit", &["session", "turn"]),
 ];
@@ -234,6 +236,7 @@ fn defaults() -> Value {
                 "mitzo.search": mitzo("mitzo_read_only"),
                 "mitzo.note": marked("none"),
                 "mitzo.post": marked("always_asks"),
+                "mitzo.mail": marked("asks_until_allowed"),
                 "mitzo.open_session": marked("opens_session"),
             },
             "approval_hold_ms": 150_000,
@@ -281,6 +284,15 @@ fn text<'a>(step: &'a Step, key: &str, default: Option<&'a str>) -> Result<&'a s
         Some(value) => value
             .as_str()
             .ok_or_else(|| failed(step, &format!("'{key}' is a text"))),
+    }
+}
+
+/// A list of tools: empty if the step gives none.
+fn tools(step: &Step, key: &str) -> Result<Value, AdapterError> {
+    match step.input.get(key) {
+        None => Ok(json!([])),
+        Some(value) if value.is_array() => to_json(step, value),
+        Some(_) => Err(failed(step, &format!("'{key}' is a list"))),
     }
 }
 
@@ -470,6 +482,20 @@ impl Run {
                 let command = json!({ "method": "session.close", "session": id, "expect": expect });
                 self.command(command).map(Some).map_err(fail)
             }
+            // A change of the policy names the policy revision it changes.
+            "session.mode" | "session.overrides" => {
+                let seen = self.call(json!({ "call": "session", "session": id }));
+                let mut command = json!({ "session": id,
+                    "expect_policy": seen.map_err(fail)?["policy"].take() });
+                if action == "session.mode" {
+                    command["method"] = json!("session.set_mode");
+                    command["mode"] = json!(text(step, "mode", None)?);
+                } else {
+                    command["method"] = json!("session.set_overrides");
+                    command["tools"] = tools(step, "tools")?;
+                }
+                self.command(command).map(Some).map_err(fail)
+            }
             "grant.revoke" => {
                 let command = json!({ "method": "session.revoke", "session": id });
                 self.command(command).map(Some).map_err(fail)
@@ -569,7 +595,7 @@ impl Run {
             "model": MODEL,
             "instructions": "0".repeat(64),
             "mode": text(step, "mode", Some("agent"))?,
-            "overrides": [],
+            "overrides": tools(step, "overrides")?,
             "budget": 1_000_000,
             "grant_expiry": null,
             "write_roots": ["/work"],

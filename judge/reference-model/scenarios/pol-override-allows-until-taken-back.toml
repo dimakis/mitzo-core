@@ -1,0 +1,81 @@
+format = 1
+id = "pol-override-allows-until-taken-back"
+row = "POL-override"
+title = "A tool marked asks until allowed runs unasked in every mode while the owner names it, and asks once it is taken back"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.mail", via = "inband" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "awaiting_approval" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.overrides"
+input = { tools = ["mitzo.mail"] }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["session.overrides_changed s1 tools=mitzo.mail"]] }
+
+# The change answers no approval that was already waiting.
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "awaiting_approval" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.mail", via = "inband" }
+expect = { sent = ["mitzo invoke c2"] }
+
+[[step]]
+action = "session.mode"
+input = { mode = "agent" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "mitzo.mail", via = "inband" }
+expect = { sent = ["mitzo invoke c3"] }
+
+[[step]]
+action = "session.mode"
+input = { mode = "ask" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c4", tool = "mitzo.mail", via = "inband" }
+expect = { sent = ["mitzo invoke c4"] }
+
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.overrides"
+input = { tools = [] }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c5", tool = "mitzo.mail", via = "inband" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c5" }
+expect = { state = "awaiting_approval" }

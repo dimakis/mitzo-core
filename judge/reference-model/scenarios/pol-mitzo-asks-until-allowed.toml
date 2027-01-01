@@ -1,0 +1,63 @@
+format = 1
+id = "pol-mitzo-asks-until-allowed"
+row = "POL-K-asks-until-allowed"
+title = "A Mitzo tool marked asks until allowed asks in every mode, and an approval allows its one call"
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.mail", via = "inband" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "awaiting_approval" }
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.mail", via = "inband" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c2" }
+expect = { state = "awaiting_approval" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "agent" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "mitzo.mail", via = "inband" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c3" }
+expect = { state = "awaiting_approval" }
+
+[[step]]
+action = "session.mode"
+input = { mode = "ask" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c4", tool = "mitzo.mail", via = "inband" }
+expect = {}
+
+[[step]]
+action = "observe.op"
+input = { call = "c4" }
+expect = { state = "awaiting_approval" }

@@ -1,0 +1,47 @@
+format = 1
+id = "op-hold-asks-for-an-allowed-tool"
+row = "3a"
+title = "After a call whose outcome is unknown, a tool the owner allowed in the session asks again, showing that call"
+
+[[step]]
+action = "config"
+input = { provider_deadline = 1000 }
+
+[[step]]
+action = "start"
+input = { mode = "auto", overrides = ["mitzo.mail"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.mail", via = "inband" }
+expect = { sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 1000 }
+expect = { sent = ["harness unknown c1"] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c1" }
+expect = { state = "outcome_unknown" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.mail", via = "inband" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed c2 tool=mitzo.mail"],
+  ["op.awaiting_approval c2 shown=c1"],
+] }
+
+[[step]]
+action = "observe.op"
+input = { call = "c2" }
+expect = { state = "awaiting_approval" }

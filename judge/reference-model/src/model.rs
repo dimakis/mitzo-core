@@ -1506,6 +1506,7 @@ impl Model {
         if named && !tool.always_asks {
             return Policy::Allow;
         }
+        let until_allowed = tool.asks_until_allowed && !self.has(Fault::AutoAllowsAsksUntilAllowed);
         match o.class {
             Class::Read | Class::Subagent | Class::ReadOnly => Policy::Allow,
             Class::Edit if o.outside => Policy::Deny,
@@ -1513,7 +1514,9 @@ impl Model {
             Class::Edit => Policy::Allow,
             Class::Shell if mode == Mode::Auto && !self.has(Fault::AutoAsksShell) => Policy::Allow,
             Class::Shell => Policy::Ask,
-            Class::Effectful if tool.always_asks || mode != Mode::Auto => Policy::Ask,
+            Class::Effectful if tool.always_asks || until_allowed || mode != Mode::Auto => {
+                Policy::Ask
+            }
             Class::Effectful | Class::Write(_) => Policy::Allow,
         }
     }
@@ -1597,13 +1600,17 @@ impl Model {
     }
 
     /// Named-tool overrides may name only Mitzo tools in the manifest that
-    /// are not marked "always asks" (section 3.11).
+    /// are not marked "always asks" (section 3.11). One marked "asks until
+    /// allowed" is there to be named.
     pub fn overrides_valid(&self, tools: &[String]) -> bool {
         tools.iter().all(|name| {
             if name.starts_with("R-") && self.has(Fault::OverrideNamesWriteClass) {
                 return true;
             }
             self.cfg.tools.get(name).is_some_and(|t| {
+                if t.asks_until_allowed && self.has(Fault::OverrideRefusesAsksUntilAllowed) {
+                    return false;
+                }
                 t.kind == Kind::K && (!t.always_asks || self.has(Fault::OverrideAcceptsAlwaysAsks))
             })
         })

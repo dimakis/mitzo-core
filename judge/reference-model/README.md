@@ -48,7 +48,7 @@ with `T9b`, `S1` to `S11`, `F1` to `F8`, `B1` to `B5`, and the relay's write
 rows `W1` to `W8` with `W1a`, `W2a`, `W2b`, `W6a` and `W6b`). Every rule
 without a row number has the identifier section 3.13 gives it. Revision 20
 adopted the IDs this model had derived and added new ones, and revisions 21,
-22, 24 and 26 added more; the prefix names the rule's section: `CMD-` and
+22, 24, 26 and 33 added more; the prefix names the rule's section: `CMD-` and
 `ROLE-` for the command and role tables, `CALL-whole` (3.2), `OPEN-`, `ORIGIN`,
 `INPUT-ID`, `STEER-`, `START-kind`, `SERVE` and `GRANT-ALL` (3.5), `ADM-` for
 admission (3.6), `UNK-` (3.7), `LIM-` (3.8), `GATE-`, `MODE-` and `CLOCK-`
@@ -579,7 +579,7 @@ diagnostics at the end of every scenario.
 
 Revisions 20 and 21 settled the questions this model had left open against
 revision 19. The model follows the contract as it stood at revision 23, for
-every part it has, and of revisions 24 and 26 what is said
+every part it has, and of revisions 24, 26 and 33 what is said
 below. Revision 22 changed only the relay: its writes (kind R),
 of which the model has the part said under "Row IDs", and the renewal of its
 credentials, which the relay's and the kernel's own tests cover (`RENEW`).
@@ -633,6 +633,13 @@ once are taken one after the other; and that a crash in the middle of a rename
 leaves one of the two files. Of `ENROL-notice` the model has the two signs that
 the kernel gives, the accounts read and the chat's log; the notice on the
 owner's other devices is the application's.
+
+Of revision 33 the model has the mark "asks until allowed", on `mitzo.mail`. It
+asks in every mode (`pol-mitzo-asks-until-allowed`) until the owner names it on
+the session's grant, and again once it is taken back
+(`pol-override-allows-until-taken-back`). A session opened later starts without
+it (`pol-override-is-the-sessions-own`). A call whose outcome is unknown makes
+the next one ask all the same (`op-hold-asks-for-an-allowed-tool`).
 
 What revisions 20 and 21 settled:
 

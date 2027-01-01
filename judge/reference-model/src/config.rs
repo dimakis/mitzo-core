@@ -117,6 +117,9 @@ pub struct Tool {
     pub class: Class,
     /// Marked "always asks" (K only).
     pub always_asks: bool,
+    /// Marked "asks until allowed" (K only): it asks in every mode, and an
+    /// override can name it. Never with `always_asks`.
+    pub asks_until_allowed: bool,
     /// Opens a session (K only). Always marked "always asks".
     pub opens_session: bool,
     /// The provider that runs it (K only).
@@ -260,6 +263,7 @@ impl Default for Config {
                     kind,
                     class,
                     always_asks: always_asks || opens_session,
+                    asks_until_allowed: name == "mitzo.mail",
                     opens_session,
                     provider: if kind == Kind::K {
                         "mitzo".to_owned()
@@ -276,6 +280,7 @@ impl Default for Config {
         add("mitzo.search", Kind::K, Class::ReadOnly, false, false);
         add("mitzo.note", Kind::K, Class::Effectful, false, false);
         add("mitzo.post", Kind::K, Class::Effectful, true, false);
+        add("mitzo.mail", Kind::K, Class::Effectful, false, false);
         add("mitzo.open_session", Kind::K, Class::Effectful, true, true);
         Self {
             providers: vec!["mitzo".to_owned()],

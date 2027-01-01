@@ -1,0 +1,26 @@
+format = 1
+id = "auto-allows-unasked"
+title = "Auto allows a tool marked asks until allowed before the owner has (POL-K-asks-until-allowed)"
+file = "crates/kernel/src/policy.rs"
+find = """
+                mark: Mark::AsksUntilAllowed,
+                ..
+            },
+            _,
+        ) => ask("POL-K-asks-until-allowed"),
+"""
+replace = """
+                mark: Mark::AsksUntilAllowed,
+                ..
+            },
+            Ask | Agent,
+        ) => ask("POL-K-asks-until-allowed"),
+        (
+            ToolSpec::MitzoEffectful {
+                mark: Mark::AsksUntilAllowed,
+                ..
+            },
+            Auto,
+        ) => allow("POL-K-asks-until-allowed"),
+"""
+caught_by = ["pol-mitzo-asks-until-allowed", "pol-override-allows-until-taken-back"]

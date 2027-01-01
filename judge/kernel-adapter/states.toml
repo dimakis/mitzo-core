@@ -16,6 +16,10 @@
 title = "Operations (rows 1 to 30)"
 prefixes = ["op"]
 
+[[family]]
+title = "Policy and overrides"
+prefixes = ["pol"]
+
 # ---- Families the kernel does not have yet ----
 
 [[family]]
@@ -56,9 +60,9 @@ prefixes = ["open", "one", "origin", "provider"]
 not_run = { state = "not_driven", why = "needs an open that carries a provider's arguments" }
 
 [[family]]
-title = "Policy, modes and overrides"
-prefixes = ["pol", "mode"]
-not_run = { state = "not_driven", why = "needs changing the mode and the overrides; the scenarios about writes over the network also wait for the kernel" }
+title = "Changes of mode"
+prefixes = ["mode"]
+not_run = { state = "not_driven", why = "needs a change that names the policy revision of an earlier read" }
 
 [[family]]
 title = "Time"
@@ -175,3 +179,57 @@ id = "op-too-large-in-row-1as-order"
 state = "not_driven"
 step = 4
 why = "the adapter cannot fill the store to an exact amount yet"
+
+[[scenario]]
+id = "pol-change-names-the-policy-revision"
+state = "not_driven"
+step = 3
+why = "the adapter cannot read the events and name the policy revision of that read yet"
+
+[[scenario]]
+id = "pol-override-names-no-write"
+state = "not_built"
+step = 1
+why = "it is about a write over the network"
+
+[[scenario]]
+id = "pol-r-push"
+state = "not_built"
+step = 1
+why = "it is about a write over the network"
+
+[[scenario]]
+id = "pol-r-push-delete"
+state = "not_built"
+step = 1
+why = "it is about a write over the network"
+
+[[scenario]]
+id = "pol-r-push-tag"
+state = "not_built"
+step = 1
+why = "it is about a write over the network"
+
+[[scenario]]
+id = "pol-r-pr-open"
+state = "not_built"
+step = 1
+why = "it is about a write over the network"
+
+[[scenario]]
+id = "pol-r-pr-write"
+state = "not_built"
+step = 1
+why = "it is about a write over the network"
+
+[[scenario]]
+id = "pol-r-pr-review"
+state = "not_built"
+step = 1
+why = "it is about a write over the network"
+
+[[scenario]]
+id = "pol-r-pr-other"
+state = "not_built"
+step = 1
+why = "it is about a write over the network"
