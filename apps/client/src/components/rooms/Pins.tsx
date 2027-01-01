@@ -2,7 +2,7 @@
 // members, and the sheet it opens with every version and verdict.
 
 import { useState } from 'react';
-import { objectText, pinLabel, publishersText } from '../../data/rooms/describe';
+import { objectText, pinLabel, publishersText, shortHash } from '../../data/rooms/describe';
 import type { Verdict } from '../../data/rooms/entries';
 import { currentPins, isStale, stageOf, type Pin, type Room } from '../../data/rooms/room';
 import { Icon } from '../chat/Icon';
@@ -20,7 +20,12 @@ export function VerdictPill({ verdict }: { verdict: Verdict }) {
 export function staleText(room: Room, pin: Pin): string | null {
   if (!isStale(room, pin)) return null;
   const by = pin.supersededBy === undefined ? undefined : room.pins.get(pin.supersededBy);
-  return by ? `stale · ${pinLabel(by.entry)} supersedes` : 'stale · its head has moved';
+  if (!by) return 'stale · its head has moved';
+  // Every pin of a pull request has the same label; its head tells them apart.
+  const { object } = by.entry;
+  return object.type === 'pr'
+    ? `stale · pinned again at head ${shortHash(object.head)}`
+    : `stale · ${pinLabel(by.entry)} supersedes`;
 }
 
 function Version({ room, pin }: { room: Room; pin: Pin }) {

@@ -22,6 +22,8 @@ export interface PendingPost {
   mentions: string[];
   /** The message it points at ("Mention with this"). */
   link?: number;
+  /** The gateway has it; only its entry in the log is still to come. */
+  accepted?: boolean;
 }
 
 /** What the composer holds for a room, until it is posted. */
@@ -84,15 +86,24 @@ export function createRoomsStore(deps: RoomsDeps = {}) {
   const path = (room: string, act: string) => `/api/rooms/${encodeURIComponent(room)}/${act}`;
 
   /** Sends one act of the owner's under `key`, with its own request ID, so a retry has one effect. */
-  const act = (key: string, room: string, what: string, body: Record<string, unknown>) => {
+  const act = (
+    key: string,
+    room: string,
+    what: string,
+    body: Record<string, unknown>,
+    /** Called once the gateway accepts it, also when that is a retry. */
+    onAccepted?: () => void,
+  ) => {
     const init: RequestInit = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id: newId(), ...body }),
     };
-    return useChat
-      .getState()
-      .perform(key, () => callGateway(path(room, what), init, { fetchImpl: deps.fetchImpl }));
+    return useChat.getState().perform(key, async () => {
+      const answer = await callGateway(path(room, what), init, { fetchImpl: deps.fetchImpl });
+      if (answer.ok) onAccepted?.();
+      return answer;
+    });
   };
 
   return create<RoomsState>()((set, get) => {
@@ -149,7 +160,10 @@ export function createRoomsStore(deps: RoomsDeps = {}) {
       async post(room, { text, mentions, link }) {
         const id = newId();
         set((s) => ({ posts: { ...s.posts, [id]: { id, room, text, mentions, link } } }));
-        return act(roomKey.post(id), room, 'posts', { id, text, mentions, link });
+        return act(roomKey.post(id), room, 'posts', { id, text, mentions, link }, () =>
+          // Its entry can come before this answer, and then it is settled already.
+          set((s) => (s.posts[id] ? { posts: { ...s.posts, [id]: { ...s.posts[id], accepted: true } } } : s)),
+        );
       },
 
       takeBack(id) {

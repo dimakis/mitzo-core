@@ -105,7 +105,7 @@ export const VERDICT_LABELS: Record<Verdict, string> = {
   incomplete: 'could not finish the review',
 };
 
-const shortHash = (h: string) => h.slice(0, 7);
+export const shortHash = (h: string) => h.slice(0, 7);
 
 /** An object in a few words: "Plan r2", "Fix the parser · 1a2b3c4", "PR 31". */
 export function pinLabel(pin: { object: RoomObject; title: string }): string {

@@ -15,6 +15,7 @@ import {
   publishersText,
   pullRequestState,
   receiptText,
+  shortHash,
   statusDetail,
   statusText,
 } from '../../data/rooms/describe';
@@ -147,22 +148,27 @@ function EventRow({
   );
 }
 
-/** A pull request as the room's log last recorded it. */
+/** A pull request at the head that was pinned, and its state as the room's log last recorded it. */
 function PullRequestCard({ room, entry }: { room: Room; entry: EntryOf<'pin'> }) {
   if (entry.object.type !== 'pr') return null;
+  const pin = room.pins.get(entry.seq);
+  const stale = pin ? staleText(room, pin) : null;
   const live = room.pullRequests.get(pullRequestKey(entry.object));
-  const { repository, number, head } = live ?? entry.object;
+  const { repository, number, head } = entry.object;
   const merged = live?.state === 'merged';
+  // The recorded state is of the head it was recorded for.
+  const moved = live && live.head !== head ? `Now at head ${shortHash(live.head)} · ` : '';
   return (
     <section className="room-card" aria-label={`Pull request ${number}`}>
       <p className="room-kicker">
         <Icon name="pullRequest" size={16} />
-        {repository} #{number} · head {head.slice(0, 7)}
+        {repository} #{number} · head {shortHash(head)}
+        {stale && <span className="room-tag room-tag--warning">{stale}</span>}
       </p>
       <h2>{entry.title}</h2>
       <p className="room-card-result">
         {merged ? <Icon name="check" size={16} /> : <i className="room-dot" aria-hidden="true" />}
-        {live ? pullRequestState(live) : 'Its state is not in the log yet'}
+        {live ? moved + pullRequestState(live) : 'Its state is not in the log yet'}
       </p>
       {!merged && live?.state !== 'closed' && (
         <p className="room-card-note">Merging is your own act; no agent can merge.</p>
@@ -195,9 +201,11 @@ function PinRow({ room, entry }: { room: Room; entry: EntryOf<'pin'> }) {
 /** Struck through once it says nothing about the current version, or its reviewer has said something newer. */
 function VerdictRow({ room, entry }: { room: Room; entry: EntryOf<'verdict'> }) {
   const pin = room.pins.get(entry.pin);
-  const stale =
-    (pin && staleText(room, pin)) ??
-    (pin?.latest.get(entry.author)?.seq === entry.seq ? null : 'replaced by a later verdict');
+  // Nothing is known of a pin the log does not have; the title says it is missing.
+  const stale = pin
+    ? (staleText(room, pin) ??
+      (pin.latest.get(entry.author)?.seq === entry.seq ? null : 'replaced by a later verdict'))
+    : null;
   const model = room.members.get(entry.author)?.model;
   return (
     <EventRow
@@ -273,7 +281,7 @@ function PendingRow({ post }: { post: PendingPost }) {
     <UserBubble text={post.text} origin="owner" at={0}>
       {!known && (
         <div className="chat-command-meta" role="status">
-          Sending
+          {post.accepted ? 'Sent, not in the room yet' : 'Sending'}
         </div>
       )}
       <ActionOutcome actionKey={key} className="chat-command-meta" />

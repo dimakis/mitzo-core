@@ -24,7 +24,7 @@ import type { NeedsYouItem } from '../data/gateway';
 import { useNeedsYou } from '../data/needs-you/store';
 import { approvalItem, recoveryHoldItem } from '../data/needs-you/test-fixtures';
 import { useRooms } from '../data/rooms/store';
-import { cycle, recorder, SESSIONS, type WireEntry } from '../data/rooms/test-fixtures';
+import { cycle, recorder, SESSIONS, SHA_2, type WireEntry } from '../data/rooms/test-fixtures';
 import { useSession } from '../data/store';
 
 type Body = Record<string, unknown>;
@@ -178,6 +178,17 @@ describe('what a room shows', () => {
     expect(row('@reviewer on Plan r2').dataset.stale).toBe('false');
     expect(row('@reviewer on Plan r2').textContent).toContain('approve');
     expect(row('@reviewer on Plan r2').textContent).toContain('publisher @planner (claude) · independent: not known');
+  });
+
+  it('a verdict on something not in the log says that, and not that it was replaced', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { entries } = cycle('stop');
+    const r = after(entries);
+    r.add('reviewer', 'verdict', { pin: 999, verdict: 'approve', family: 'gpt', independent: { answer: 'unknown' } });
+    await open([...entries, ...r.entries]);
+    const row = screen.getByText('@reviewer on something not in the log').closest('[role="note"]') as HTMLElement;
+    expect(row.dataset.stale).toBe('false');
+    expect(row.textContent).not.toContain('replaced');
   });
 
   it('a reconnecting client shows the same room from its cursor', async () => {
@@ -345,6 +356,18 @@ describe('writing to the room', () => {
     expect(screen.getByText('To @planner')).toBeTruthy();
   });
 
+  it('a message the gateway has accepted does not go back to Sending while the log has no entry of it', async () => {
+    await open(cycle().entries);
+    await userEvent.type(composer(), 'Go on');
+    await press('Send message');
+    expect(await screen.findByText('Sent, not in the room yet')).toBeTruthy();
+    expect(screen.queryByText('Sending')).toBeNull();
+    const r = after(cycle().entries);
+    r.say('owner', 'Go on', undefined, { post: room('posts')[0].id });
+    await log(r.entries);
+    expect(screen.queryByText('Sent, not in the room yet')).toBeNull();
+  });
+
   it('a closed room takes no message', async () => {
     const { entries } = cycle();
     const r = after(entries);
@@ -484,6 +507,39 @@ it('decision 16: a pull request has a line in the header and an entry for each c
   expect(card.textContent).toContain('Add the retry rule');
   expect(card.textContent).toContain('merged');
   expect(card.textContent).not.toContain('changes requested');
+});
+
+it('the card of an older pull request pin keeps its own head, and says it is stale', async () => {
+  const { entries } = cycle();
+  await open(entries);
+  const cards = () => screen.getAllByRole('region', { name: 'Pull request 31' }).map((c) => c.textContent);
+  expect(cards()[0]).toContain('head 1a2b3c4');
+  expect(cards()[0]).not.toContain('stale');
+
+  // Its head moves: what the gate says now is of the new head.
+  const r = after(entries);
+  const pinned = entries.filter((e) => e.kind === 'pin').at(-1)!;
+  const { repository } = entries.at(-1)!;
+  r.status('pull_request', { repository, number: 31, head: SHA_2, state: 'open', gate: 'checks green' });
+  await log(r.entries);
+  expect(cards()[0]).toContain('head 1a2b3c4');
+  expect(cards()[0]).toContain('stale · its head has moved');
+  expect(cards()[0]).toContain('Now at head 9f8e7d6 · checks green');
+
+  // The new head is pinned: each card is of its own.
+  const again = after(r.entries);
+  again.add('builder', 'pin', {
+    object: { type: 'pr', repository, number: 31, head: SHA_2 },
+    title: 'Add the retry rule',
+    supersedes: pinned.seq,
+    publishers: [],
+  });
+  await log(again.entries);
+  const [old, current] = cards();
+  expect(old).toContain('stale · pinned again at head 9f8e7d6');
+  expect(current).toContain('head 9f8e7d6');
+  expect(current).not.toContain('stale');
+  expect(current).not.toContain('Now at');
 });
 
 it('the pins line opens every version, with what was said of each', async () => {
