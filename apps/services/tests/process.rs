@@ -118,6 +118,31 @@ fn the_tool_table_is_printed_with_no_configuration() {
     assert_eq!(table, mitzo_services::tools::configured());
 }
 
+/// With a configuration it has only what that sets up: here no tool, as the
+/// file names no provider. `check` says so. Both fail on a file that they
+/// cannot read, with nothing on standard output for the installer to take.
+#[test]
+fn the_tools_and_the_check_follow_a_configuration() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let silent = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let file = config(dir.path(), &silent);
+    let run = |command: &str, file: &Path| {
+        let ran = Command::new(PROGRAM)
+            .args([command, "--config"])
+            .arg(file)
+            .output()
+            .expect("runs");
+        let said = String::from_utf8(ran.stdout).expect("text");
+        (ran.status.success(), said)
+    };
+    assert_eq!(run("tools", &file), (true, "[]\n".to_owned()));
+    assert_eq!(run("check", &file), (true, "tools: none\n".to_owned()));
+    let missing = dir.path().join("missing.json");
+    for command in ["tools", "check"] {
+        assert_eq!(run(command, &missing), (false, String::new()), "{command}");
+    }
+}
+
 /// The variables that a refusal to start names. It may name descriptors too: a
 /// CI runner leaves some of its own open in what it starts.
 fn variables(said: &str) -> Option<&str> {

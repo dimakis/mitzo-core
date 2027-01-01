@@ -38,6 +38,7 @@ use crate::service::{Registry, Timing};
 use crate::store::Store;
 
 mod channel;
+mod check;
 mod inbox;
 mod knowledge;
 mod provider;
@@ -74,6 +75,31 @@ fn test_config(socket: &Path, services: &[(&str, &str)]) -> Config {
         knowledge: None,
         gateway: None,
     }
+}
+
+/// A configuration file that sets up every tool, over files in `dir`. Its
+/// knowledge is at `knowledge`.
+fn whole_config(dir: &Path, knowledge: &crate::knowledge::Source) -> serde_json::Value {
+    let secret = secret_file(dir, "credential", "secret\n");
+    let setting = dir.join("web.json");
+    std::fs::write(&setting, r#"{"pages": "any"}"#).expect("write");
+    serde_json::json!({
+        "listen": "127.0.0.1:8444",
+        "database": "host=/run/postgresql dbname=mitzo user=mitzo_services",
+        "feed_socket": dir.join("feed.sock"),
+        "services": [],
+        "provider": {
+            "kernel_socket": dir.join("kernel.sock"),
+            "credential_file": secret,
+            "work_items": {"url": "http://127.0.0.1:1/work-items", "credential_file": secret},
+            "web": {
+                "credential_file": secret,
+                "setting_file": setting,
+                "search": {"brave_key_file": secret, "tavily_key_file": secret},
+            },
+        },
+        "knowledge": {"publications": knowledge.publications, "tree": knowledge.tree},
+    })
 }
 
 /// Writes `text` to a file only its owner may read.
@@ -281,6 +307,35 @@ fn the_web_is_configured_with_its_own_credential_and_setting() {
     assert!(shown.contains("/tmp/web.json"), "{shown}");
     assert!(!shown.contains("web-secret"), "{shown}");
     load(serde_json::json!({"credential_file": own}), &[]).expect("no setting is needed");
+
+    // A key for searches need not be there yet. Only its place is shown.
+    let searching = |search: serde_json::Value| {
+        load(
+            serde_json::json!({"credential_file": own, "search": search}),
+            &[],
+        )
+    };
+    let key = secret_file(dir.path(), "brave", "brave-secret");
+    let cfg = searching(serde_json::json!({
+        "brave_key_file": key, "tavily_key_file": "/nonexistent/tavily",
+    }));
+    let shown = format!("{:?}", cfg.expect("loads"));
+    assert!(shown.contains("/nonexistent/tavily"), "{shown}");
+    assert!(!shown.contains("brave-secret"), "{shown}");
+    for (bad, why) in [
+        (
+            serde_json::json!({"tavily_key_file": "tavily"}),
+            "an absolute path",
+        ),
+        (
+            serde_json::json!({"google_key_file": "/a"}),
+            "unknown field",
+        ),
+        (serde_json::json!({"brave_key": "x"}), "unknown field"),
+    ] {
+        let err = searching(bad).expect_err("refused");
+        assert!(err.contains(why), "{err}");
+    }
 
     let err = load(web("web.json"), &[]).expect_err("a relative path");
     assert!(
