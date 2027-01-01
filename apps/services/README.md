@@ -44,6 +44,12 @@ crate: nothing under `crates/` may depend on it.
   again has one effect. While this process, the provider or the store is
   down, the kernel denies a call as `provider_unavailable` and the turn goes
   on.
+- **It keeps the session inbox** (slice 18, `src/inbox.rs`; `docs/app.md`
+  section 5.1): the one queue of input for existing sessions that did not
+  come from the owner. A creator hands a row over under a key of its own and
+  in a group, and can read it, list what is undelivered, cancel the key and
+  remove the group. **Only the queue is built.** Nothing hands a row over
+  yet, and nothing delivers one.
 - **It holds the table of those tools** (`src/tools.rs`; `docs/app.md`
   section 3.11): each tool's name, class, description, arguments, result
   limit, and whether it is to be loaded up front. Nothing passes that last
@@ -60,9 +66,9 @@ keeps its cursor, and shows `feed_history_rotated` in health until it does.
 The same goes for a service that has no cursor yet, if the log has already
 been rotated when it first starts.
 
-Nothing here sends a command to the kernel, in any name: that begins with
-the inbox (slice 18). Stopping this process, or any named service in it,
-stops no turn.
+Nothing here sends a command to the kernel, in any name: that begins when
+the inbox delivers (slice 18). Stopping this process, or any named service
+in it, stops no turn.
 
 ## What it keeps
 
@@ -81,6 +87,10 @@ Its PostgreSQL tables (`migrations/`):
 - `services.kernel_store` (the same file), **owned**: which kernel data
   directory the last two are about, as the digest of the provider credential
   they were first used with.
+- `services.inbox_groups`, `services.inbox_rows` and `services.inbox_cancels`
+  (`0003_inbox.sql`), **owned**: the session inbox. Rows stay after they are
+  delivered, and cancelled keys stay: they are what makes a repeated
+  hand-over or cancel give the same answer. Nothing prunes them yet.
 
 `provision.sql` creates the role and the schema, and grants the gateway's
 role read access to the tables this role later creates. Run it once, as a

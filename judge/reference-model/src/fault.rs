@@ -776,4 +776,169 @@ faults! {
     NotSentNamesOneCause,
     /// W4: a write the relay did not send is released again.
     NotSentIsReleasedAgain,
+    /// W5: a push of which one ref was refused is `failed`.
+    PartialPushFails,
+    /// W5: the refs' results are left out of the operation's.
+    RefResultsNotRecorded,
+    /// W5: a GraphQL answer with a result and an error is `failed`.
+    PartialErrorFails,
+    /// W5: a GraphQL answer without a result is `completed`, since its HTTP
+    /// status is 200.
+    HttpStatusDecides,
+    /// W5: a write answered with a redirect is `completed`.
+    RedirectCompletes,
+    /// W5: an answer whose status is a refusal makes the outcome unknown.
+    RefusalIsNoAnswer,
+    /// W5: an answer is dropped when its client has gone.
+    AnswerNeedsItsClient,
+    /// W5: an answer is dropped when no turn is running.
+    AnswerNeedsARunningTurn,
+    /// W5: a write is `completed` when the relay begins to send it.
+    BegunWriteIsCompleted,
+    /// W5-not-applied: a push of which every ref was refused does not say
+    /// that nothing was applied.
+    RefusedPushMayHaveApplied,
+    /// W5-not-applied: an error while the mutation ran says that nothing was
+    /// applied.
+    ExecutionErrorIsNotApplied,
+    /// W5-not-applied: so does an answer whose data is null.
+    NullDataIsNotApplied,
+    /// W5-not-applied: so does one without data, whatever its error's code.
+    UnlistedCodeIsNotApplied,
+    /// W5-not-applied: so does a REST status that refuses.
+    RefusedStatusIsNotApplied,
+    /// W5-not-applied: a failed write never holds the session.
+    FailedWriteIsNoRisk,
+    /// W5-not-applied: a failed write holds the session only if its turn
+    /// ended badly, as a tool call does.
+    FailedWriteGoesByItsTurn,
+    /// W5-not-applied: a failure that applied nothing holds the session.
+    NotAppliedIsAtRisk,
+    /// W5-not-applied: recovery loses that a failure applied nothing.
+    NotAppliedForgottenAtRestart,
+    /// W6: a write without an answer is `failed`.
+    NoAnswerIsAFailure,
+    /// W6: a write waits for its answer for ever.
+    UpstreamDeadlineIgnored,
+    /// W6: a push has the deadline of an API write.
+    PushHasApiDeadline,
+    /// W6: an API write has the deadline of a push.
+    ApiWriteHasPushDeadline,
+    /// W6: a write without an answer is released again.
+    UnansweredWriteIsReleasedAgain,
+    /// W6: a provider that connects is asked about it.
+    UnknownWriteIsQueried,
+    /// W6a: an answer that comes late is dropped.
+    LateAnswerDropped,
+    /// W6a: it is recorded as a first result, not as a reconciliation.
+    LateAnswerIsAFirstResult,
+    /// W6a: it does not say that nothing was applied.
+    LateAnswerLosesNotApplied,
+    /// W6b: the same answer again is a violation.
+    RepeatedAnswerIsViolation,
+    /// W6b: another answer is dropped and counted like the same one.
+    OtherAnswerOnlyCounted,
+    /// W6b: another answer takes the first one's place.
+    SecondAnswerReplacesTheFirst,
+    /// W6b: the relay's contradiction is recorded against the harness.
+    RelayViolationIsTheHarness,
+    /// W7: the owner cannot acknowledge a write.
+    UnknownWriteNotAcknowledged,
+    /// W7: an answer reconciles a write that was acknowledged.
+    AnswerUndoesAcknowledgement,
+    /// W7: a write that was acknowledged no longer holds the session.
+    AcknowledgedWriteIsNoRisk,
+    /// W8: recovery calls a released write not sent, since the relay had not
+    /// said that it had begun.
+    RecoveryTrustsTheRelay,
+    /// W8: the body of a write that recovery called unknown goes on being
+    /// held.
+    HeldBodyOutlivesRestart,
+    /// ENROL-key: a key added under a label in use replaces the one there.
+    AddReplaces,
+    /// ENROL-key: a key that the kernel can not use yet is said to be ready.
+    UnusableKeySaidReady,
+    /// ENROL-key: the accounts read shows the kernel's view and does not ask
+    /// the custodian first.
+    AccountsReadAsksNobody,
+    /// Section 3.12: any caller may read the accounts.
+    AccountsReadByAnyCaller,
+    /// ENROL-key and ENROL-change: any caller may change a key.
+    KeyChangeFromAnyCaller,
+    /// ENROL-key and ENROL-change: a value whose prefix shows another kind is
+    /// taken.
+    ContradictingPrefixAccepted,
+    /// ENROL-change: a replacement is made whatever credential it names.
+    StaleReplacementAccepted,
+    /// ENROL-change: a removal is made whatever credential it names.
+    StaleRemovalAccepted,
+    /// ENROL-change: a credential's ID is made from its value.
+    CredentialIdFromValue,
+    /// ENROL-change: a credential's ID is the account's count of credentials,
+    /// which starts again after a removal.
+    CredentialIdCountsForAccount,
+    /// ENROL-change: `none` names any credential, not only one without an ID.
+    NoneNamesAny,
+    /// ENROL-change: a replacement adds an account that is not there.
+    ReplacementAddsMissing,
+    /// ENROL-change: a device may change a subscription's token.
+    DeviceChangesAnyKind,
+    /// ENROL-change: a replacement that names no models drops the account's.
+    ReplacementDropsModels,
+    /// ENROL-change: the time and way stay those of the earlier credential.
+    ReplacementKeepsOldTrace,
+    /// ENROL-change: the old credential is removed before the new one is
+    /// written, so a write that fails leaves neither.
+    ReplacementRemovesFirst,
+    /// ENROL-change: a removal is answered before it is on the disk.
+    RemovalNotFlushed,
+    /// ENROL-change: a write nobody knows the outcome of is said to have
+    /// failed.
+    UnknownWriteSaidFailed,
+    /// ENROL-change: a view that can not be refreshed turns a change that was
+    /// made into a refusal.
+    ViewFailureRefusesChange,
+    /// ENROL-change: a change of a key needs free space in the log's store.
+    KeyChangeNeedsSpace,
+    /// ENROL-change: a change of a key is recorded.
+    KeyChangeIsRecorded,
+    /// ENROL-change: enrolling at the Mac under a label in use replaces.
+    MacEnrolReplaces,
+    /// ENROL-change: the Mac's commands change an account whatever credential
+    /// they name.
+    MacChangeNamesNothing,
+    /// ENROL-in-use: a replacement reaches the relay of a running launch.
+    ReplacementReachesRunningRelay,
+    /// ENROL-in-use: a replacement stops the sessions on the account.
+    ReplacementStopsSessions,
+    /// ENROL-in-use: a removal stops the sessions on the account.
+    RemovalStopsSessions,
+    /// ENROL-in-use: after a replacement the next launch starts `fresh`.
+    ReplacementStartsFresh,
+    /// ENROL-in-use: a session goes on with the credential of its first
+    /// launch.
+    SessionKeepsFirstCredential,
+    /// ENROL-in-use: a launch takes its credential from the kernel's view.
+    LaunchUsesTheView,
+    /// ENROL-in-use: a launch takes the credential that was there at its
+    /// opening, though another one was by the time it was issued.
+    LaunchUsesCredentialAtOpening,
+    /// ENROL-in-use: a launch on a removed account gets the credential the
+    /// session had last.
+    RemovedCredentialStillIssued,
+    /// ENROL-in-use: a launch with no credential to issue goes on.
+    LaunchGoesOnWithoutCredential,
+    /// ENROL-in-use and row S3: such a launch stops as `launch_failed`.
+    NoCredentialIsLaunchFailed,
+    /// ENROL-in-use: the record names the credential the kernel's view has.
+    IssueRecordsTheView,
+    /// ENROL-in-use: an open or a restart may name an account that is not
+    /// there.
+    MissingAccountAdmitted,
+    /// ENROL-in-use and section 3.5: a launch under another account resumes.
+    AccountChangeResumes,
+    /// ENROL: the relay gets its credential before the issue is recorded.
+    BlockPassedBeforeRecord,
+    /// ENROL: the custodian issues a credential that has expired.
+    ExpiredCredentialIssued,
 }

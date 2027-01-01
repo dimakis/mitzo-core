@@ -673,6 +673,129 @@ fn a_relays_report_is_about_a_write_it_holds() {
     );
 }
 
+/// The relay says that it sends a write once, and only then how it ended.
+#[test]
+fn a_write_is_answered_after_it_is_sent() {
+    let mut adapter = ModelAdapter::new();
+    let start = "mode = \"auto\"\ngrant = { app = \"write\" }";
+    step(&mut adapter, "start", start).expect("the session starts");
+    let sent = "call = \"w1\"";
+    let updated = "call = \"w1\"\nrefs = { \"refs/heads/a\" = \"ok\" }";
+    let reports = [
+        ("relay.sent", sent),
+        ("relay.answer", updated),
+        ("relay.upstream_lost", sent),
+    ];
+    for (action, input) in reports {
+        refused(
+            step(&mut adapter, action, input),
+            "no write the relay holds",
+        );
+    }
+    step(&mut adapter, "relay.reading", "reading = false").expect("it stops reading");
+    let push = "call = \"w1\"\npush = [\"create refs/heads/a\"]";
+    step(&mut adapter, "relay.write", push).expect("the write is held");
+    // Its release has not left the gate.
+    refused(step(&mut adapter, "relay.sent", sent), "still to be sent");
+    step(&mut adapter, "relay.reading", "reading = true").expect("it reads");
+    refused(
+        step(&mut adapter, "relay.answer", updated),
+        "has not begun to send it",
+    );
+    refused(
+        step(&mut adapter, "relay.upstream_lost", sent),
+        "not a write that is being sent",
+    );
+    step(&mut adapter, "relay.sent", sent).expect("it begins to send");
+    let gone = "call = \"w1\"\ncause = \"client_gone\"";
+    for (action, input) in [("relay.sent", sent), ("relay.not_sent", gone)] {
+        refused(step(&mut adapter, action, input), "still to be sent");
+    }
+    step(&mut adapter, "relay.answer", updated).expect("it is answered");
+    refused(
+        step(&mut adapter, "relay.upstream_lost", sent),
+        "not a write that is being sent",
+    );
+    // Once its launch has ended nothing arrives from that relay.
+    step(&mut adapter, "harness.exit", "").expect("the session stops");
+    refused(step(&mut adapter, "relay.answer", updated), "runs no more");
+}
+
+/// An answer is of a kind that the provider can give to that write.
+#[test]
+fn an_answer_fits_its_write() {
+    let mut adapter = ModelAdapter::new();
+    let start = "mode = \"auto\"\ngrant = { app = \"write\" }";
+    step(&mut adapter, "start", start).expect("the session starts");
+    for (call, what) in [
+        (
+            "push",
+            "push = [\"create refs/heads/a\", \"create refs/heads/b\"]",
+        ),
+        ("rest", "operation = \"reply\""),
+        ("graphql", "operation = \"open\""),
+        ("either", "operation = \"comment\""),
+    ] {
+        let input = format!("call = \"{call}\"\n{what}");
+        step(&mut adapter, "relay.write", &input).expect("the write is released");
+        let input = format!("call = \"{call}\"");
+        step(&mut adapter, "relay.sent", &input).expect("it begins to send");
+    }
+    let one_of = "one of 'refs', 'data' or 'status'";
+    let final_status = "a final HTTP status";
+    let each_ref = "git reports on each ref";
+    for (call, answer, why) in [
+        ("push", "", one_of),
+        ("rest", "status = 201\ndata = \"result\"", one_of),
+        (
+            "rest",
+            "status = 201\nerrors = [\"INTERNAL\"]",
+            "goes with 'data'",
+        ),
+        ("rest", "status = 201\nbody = \"x\"", "no input 'body'"),
+        ("rest", "status = 100", final_status),
+        ("rest", "status = 600", final_status),
+        ("rest", "status = 70000", final_status),
+        ("rest", "data = \"result\"", "by GraphQL only"),
+        (
+            "rest",
+            "refs = { \"refs/heads/a\" = \"ok\" }",
+            "answers a push",
+        ),
+        ("push", "refs = \"ok\"", "must be a table"),
+        ("push", "refs = { \"refs/heads/a\" = \"ok\" }", each_ref),
+        (
+            "push",
+            "refs = { \"refs/heads/a\" = \"ok\", \"refs/heads/c\" = \"ok\" }",
+            "'refs/heads/b' needs a result",
+        ),
+        (
+            "push",
+            "refs = { \"refs/heads/a\" = \"ok\", \"refs/heads/b\" = \"no\" }",
+            "'refs/heads/b' needs a result",
+        ),
+        ("push", "status = 200", "by REST only"),
+        ("push", "data = \"result\"", "by GraphQL only"),
+        ("graphql", "status = 200", "by REST only"),
+        ("graphql", "data = \"none\"", "'data' is"),
+        ("graphql", "data = \"null\"", "has an error"),
+        ("graphql", "data = \"absent\"", "has an error"),
+        (
+            "graphql",
+            "data = \"absent\"\nerrors = [\"listed\"]",
+            "no error 'listed'",
+        ),
+        // GitHub has a route of each kind for these.
+        ("either", "status = 200", "by REST only"),
+        ("either", "data = \"result\"", "by GraphQL only"),
+    ] {
+        let input = format!("call = \"{call}\"\n{answer}");
+        refused(step(&mut adapter, "relay.answer", &input), why);
+    }
+    let refusal = "call = \"either\"\nstatus = 403";
+    step(&mut adapter, "relay.answer", refusal).expect("any API write can be refused");
+}
+
 /// The configuration names check records, and a grant is the owner's.
 #[test]
 fn a_network_grant_is_the_owners() {
@@ -695,4 +818,134 @@ fn a_network_grant_is_the_owners() {
         ),
         "only the owner's open",
     );
+}
+
+/// A step about the accounts says only what it can, names a credential that
+/// was made, and gives each one it makes a label of its own.
+#[test]
+fn account_steps_are_checked() {
+    let mut adapter = ModelAdapter::new();
+    step(&mut adapter, "account.add_key", "makes = \"k1\"").expect("the key is added");
+    for input in [
+        "label = \"plan\"\nmakes = \"p1\"\nkind = \"anthropic-oauth\"\nexpires = 60000",
+        "label = \"old\"\nmakes = \"o1\"\nwithout_id = true",
+    ] {
+        step(&mut adapter, "account.enrol", input).expect("the account is added");
+    }
+    let replace = "credential = \"k1\"\nmakes = \"k2\"";
+    for (action, input, why) in [
+        ("account.add_key", "", "makes"),
+        ("account.add_key", "makes = \"none\"", "without an ID"),
+        (
+            "account.add_key",
+            "label = \"other\"\nmakes = \"k1\"",
+            "'k1' is already in use",
+        ),
+        (
+            "account.add_key",
+            "makes = \"k9\"\nkind = \"anthropic-oauth\"",
+            "is not a kind for",
+        ),
+        (
+            "account.add_key",
+            "makes = \"k9\"\ncredential = \"k1\"",
+            "no input 'credential'",
+        ),
+        ("account.add_key", "makes = \"k9\"\nid = \"m1\"", "'id'"),
+        (
+            "account.enrol",
+            "makes = \"k9\"\nkind = \"anthropic-oauth\"",
+            "a subscription has an expiry",
+        ),
+        (
+            "account.replace",
+            "label = \"plan\"\ncredential = \"p1\"\nmakes = \"k9\"",
+            "a subscription has an expiry",
+        ),
+        (
+            "account.replace",
+            "credential = \"k1\"\nmakes = \"k9\"\nexpires = 60000",
+            "a subscription has an expiry",
+        ),
+        (
+            "account.replace",
+            "label = \"old\"\ncredential = \"none\"\nmakes = \"k9\"\nexpires = 60000",
+            "a subscription has an expiry",
+        ),
+        ("account.replace_key", "makes = \"k9\"", "credential"),
+        (
+            "account.remove_key",
+            "credential = \"k7\"",
+            "no credential was made as 'k7'",
+        ),
+        (
+            "account.remove",
+            "credential = \"k1\"\ncaller = \"service:mitzo\"",
+            "no input 'caller'",
+        ),
+        (
+            "account.remove_key",
+            "credential = \"k1\"\nat_issue = true\nmalformed = true",
+            "no answer to refuse with",
+        ),
+        ("accounts.list", "label = \"main\"", "no input 'label'"),
+        (
+            "custodian.fail_write",
+            "says = \"maybe\"",
+            "failed or nothing",
+        ),
+        (
+            "custodian.fail_write",
+            "says = \"failed\"\nwrote = true",
+            "only if it wrote nothing",
+        ),
+        ("observe.relay", "label = \"main\"", "no input 'label'"),
+        (
+            "session.open",
+            "caller = \"provider:mitzo\"\naccount = \"main\"",
+            "only the owner's open takes an 'account'",
+        ),
+        (
+            "start",
+            "account = \"gone\"",
+            "the open was not admitted: account_missing",
+        ),
+    ] {
+        refused(step(&mut adapter, action, input), why);
+    }
+    step(&mut adapter, "session.open", "account = \"main\"").expect("the session opens");
+    refused(
+        step(
+            &mut adapter,
+            "turn.submit",
+            "turn = \"t1\"\naccount = \"main\"",
+        ),
+        "only an open or a restart",
+    );
+    // None of them changed anything, or took a label.
+    let answer = step(&mut adapter, "account.replace_key", replace).expect("it is replaced");
+    assert_eq!(reply(&answer), "replaced");
+    // The same step sent again is the same message.
+    let answer = step(&mut adapter, "account.replace_key", replace).expect("it is a repeat");
+    assert_eq!(reply(&answer), "stale");
+    // A late replacement is still of the kind it names, whatever is there now.
+    let gone = "label = \"plan\"\ncredential = \"p1\"";
+    let answer = step(&mut adapter, "account.remove", gone).expect("it is removed");
+    assert_eq!(reply(&answer), "removed");
+    step(
+        &mut adapter,
+        "account.add_key",
+        "label = \"plan\"\nmakes = \"k3\"",
+    )
+    .expect("a key is added");
+    let late = format!("{gone}\nmakes = \"p2\"");
+    refused(
+        step(&mut adapter, "account.replace", &late),
+        "a subscription has an expiry",
+    );
+    let late = format!("{late}\nexpires = 60000");
+    let answer = step(&mut adapter, "account.replace", &late).expect("it is late");
+    assert_eq!(reply(&answer), "stale");
+    step(&mut adapter, "clock.advance", "ms = 1\ntimers_late = true").expect("time passes");
+    refused(step(&mut adapter, "accounts.list", ""), "timers are late");
 }

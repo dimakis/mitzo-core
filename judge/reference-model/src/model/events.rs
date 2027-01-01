@@ -805,6 +805,8 @@ struct Told {
     session: String,
     turn: String,
     effectful: bool,
+    /// It is a relay's write, which is its session's and not a turn's.
+    write: bool,
     /// The type of the last event that changed its state, and its position.
     state: String,
     at: usize,
@@ -852,6 +854,7 @@ impl Waiting {
                     session: event.session.clone().unwrap_or_default(),
                     turn: turn.clone(),
                     effectful: *effectful,
+                    write: event.write,
                     state: String::new(),
                     at,
                     not_applied: false,
@@ -930,6 +933,7 @@ impl Waiting {
         let ended = self.ended.get(&op.turn);
         match op.state.as_str() {
             "op.interrupted" | "op.outcome_unknown" | "op.unknown_acknowledged" => Some(op.at),
+            "op.failed" if op.write => Some(op.at),
             "op.failed" => ended
                 .filter(|(reason, _)| reason != "completed")
                 .map(|(_, end)| op.at.max(*end)),
@@ -1123,6 +1127,7 @@ const LISTS: &[(&str, &str, &[&str])] = &[
             "limit_reached",
         ],
     ),
+    ("relay.credential_issued", "profile", &["model", "github"]),
     ("session.opening", "mode", MODES),
     ("session.mode_changed", "mode", MODES),
     ("session.opening", "start", STARTS),
@@ -1131,7 +1136,7 @@ const LISTS: &[(&str, &str, &[&str])] = &[
     ("budget.cap", "unit", &["requests"]),
 ];
 
-/// What a refused or cancelled write may say (rows 2 to 10 and W2 to W4). A
+/// What a refused or cancelled write may say (rows 2 to 10, W2 to W4 and W8). A
 /// tool call has none of the values that section 3.12 gives to kind R only,
 /// and a write none that name a turn, a withdrawal or a provider.
 const WRITE_LISTS: &[(&str, &str, &[&str])] = &[
@@ -1191,7 +1196,10 @@ const UNKNOWN: &[(&str, &[&str])] = &[
         ],
     ),
     // Kind R (rows W6 and W8).
-    ("remote", &["session_stopped", "kernel_restart"]),
+    (
+        "remote",
+        &["relay_no_answer", "session_stopped", "kernel_restart"],
+    ),
 ];
 
 /// Whether an event's type and its values are all on the closed lists.
@@ -1320,6 +1328,7 @@ mod tests {
             "op.cancelled w1 reason=not_sent cause=out_of_scope",
             "op.cancelled w1 reason=not_sent cause=credential_expired",
             "op.outcome_unknown w1 reason=kernel_restart scope=remote",
+            "op.outcome_unknown w1 reason=relay_no_answer scope=remote",
         ] {
             assert!(on_the_lists(text, true), "{text}");
             assert!(!on_the_lists(text, false), "{text}");

@@ -46,7 +46,8 @@
   font-size: var(--text-sm);
 }
 
-.accounts-cap input {
+.accounts-cap input,
+.accounts-cap select {
   min-height: var(--control-height);
   padding: 0 var(--space-2);
   border: 1px solid var(--workspace-line);
@@ -54,6 +55,31 @@
   background: var(--color-bg);
   color: var(--color-text);
   font: inherit;
+}
+
+/* Safari zooms into a field whose text is smaller than this. */
+.accounts-item.accounts-cap input,
+.accounts-item.accounts-cap select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  font-size: 16px;
+}
+
+.accounts-list + .accounts-actions,
+.accounts-list + .accounts-item {
+  margin-top: var(--space-2);
+}
+
+.accounts-tries {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.accounts-tries > div {
+  display: grid;
+  gap: var(--space-1);
+  overflow-wrap: anywhere;
 }
 
 .accounts-actions {
