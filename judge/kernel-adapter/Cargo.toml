@@ -1,0 +1,29 @@
+# The judge's adapter for the real kernel. It is a member of the judge runner's
+# workspace, so CI's judge runner step formats, lints and tests it. It starts
+# the kernel as another process and never links a line of it: everything it
+# depends on is the judge's own or from crates.io.
+[package]
+name = "mitzo-judge-kernel"
+description = "Drives the real kernel through the judge's Adapter trait, holding its storage, its clock and every scripted party"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/dimakis/mitzo-core"
+publish = false
+workspace = "../runner"
+
+[dependencies]
+mitzo-judge-runner = { path = "../runner" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

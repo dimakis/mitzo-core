@@ -1,0 +1,32 @@
+format = 1
+id = "lim-tool-refused-call-does-not-count"
+row = "LIM-tool-content"
+title = "Only what is recorded counts against the tool limit: a call denied too_large does not"
+
+[[step]]
+action = "config"
+input = { tool_limit = 400000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit", size = 300000 }
+expect = { sent = ["harness deny c1 hook too_large size=300000 limit=262144"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Edit", size = 300000 }
+expect = { sent = ["harness deny c2 hook too_large size=300000 limit=262144"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Edit", size = 250000 }
+expect = { sent = ["harness allow c3 hook"] }
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "running" }

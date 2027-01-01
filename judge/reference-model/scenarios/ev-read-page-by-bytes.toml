@@ -1,0 +1,48 @@
+format = 1
+id = "ev-read-page-by-bytes"
+row = "EV-read"
+title = "A page of events is bounded in bytes too: it ends before the call that no longer fits, and the next one goes on with that call, whole"
+
+[[step]]
+action = "config"
+input = { page_bytes = 500000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "event.read"
+input = { after = "head", keep = "before" }
+expect = { events = [] }
+
+# A page has room for one call at the call limit, and not for two.
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit", size = 262144 }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Edit", size = 262144 }
+expect = { sent = ["harness allow c2 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Edit", size = 262144 }
+expect = { sent = ["harness allow c3 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c4", tool = "Edit" }
+expect = { sent = ["harness allow c4 hook"] }
+
+# A page ends where the next event does not fit, and nowhere else.
+[[step]]
+action = "event.read"
+input = { after = "before", pages = true, show = ["arguments"] }
+expect = { pages = [
+  ["op.proposed c1 tool=Edit arguments=whole", "op.dispatching c1"],
+  ["op.proposed c2 tool=Edit arguments=whole", "op.dispatching c2"],
+  ["op.proposed c3 tool=Edit arguments=whole", "op.dispatching c3", "op.proposed c4 tool=Edit arguments=whole", "op.dispatching c4"],
+] }

@@ -1,7 +1,7 @@
 format = 1
 id = "sto-reserve-operation"
 row = "STO-reserve"
-title = "An operation is admitted when exactly its allowance is free, and refused when one unit less is"
+title = "An operation is admitted when its allowance and its proposal have room, and refused when only its allowance has"
 
 [[step]]
 action = "config"
@@ -15,13 +15,14 @@ input = { mode = "agent" }
 [[step]]
 action = "observe.log"
 
-# Records: the proposal, its decision, one approval answer, its dispatch,
-# its cancellation, its unknown outcome, two query answers, one
-# reconciliation, one acknowledgement and one hold release. Receipts: the
-# approval's and the acknowledgement's. And its result at the result bound.
+# Records: its decision, one approval answer, its dispatch, its
+# cancellation, its unknown outcome, two query answers, one reconciliation,
+# one acknowledgement and one hold release. Receipts: the approval's and the
+# acknowledgement's. And its result at the result bound. The proposal is paid
+# from free space at its real size, so here there is no room for it.
 [[step]]
 action = "storage.fill"
-input = { leave = { records = 11, receipts = 2, results = 1 }, short = 1 }
+input = { leave = { records = 10, receipts = 2, results = 1 } }
 expect = {}
 
 [[step]]
@@ -33,6 +34,7 @@ expect = { sent = ["harness deny c1 hook capacity"] }
 action = "observe.log"
 expect = { steps = [] }
 
+# One record more: a proposal is never larger, for a small call.
 [[step]]
 action = "storage.fill"
 input = { leave = { records = 11, receipts = 2, results = 1 } }

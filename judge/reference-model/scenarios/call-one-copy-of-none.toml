@@ -1,0 +1,50 @@
+format = 1
+id = "call-one-copy-of-none"
+row = "CALL-one-copy"
+title = "A call denied too_large or capacity is not in the log as content either"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.echo"
+input = { call = "c1", size = 262145 }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit", size = 262145 }
+expect = { sent = ["harness deny c1 hook too_large size=262145 limit=262144"] }
+
+[[step]]
+action = "storage.fill"
+input = { leave = { records = 20, receipts = 2, results = 1 } }
+expect = {}
+
+[[step]]
+action = "harness.echo"
+input = { call = "c2", size = 200000 }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Edit", size = 200000 }
+expect = { sent = ["harness deny c2 hook capacity"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.call"
+input = { call = "c1" }
+expect = { recorded = "none", copies = 0, results = 0 }
+
+[[step]]
+action = "observe.call"
+input = { call = "c2" }
+expect = { recorded = "none", copies = 0, results = 0 }

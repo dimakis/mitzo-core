@@ -1,0 +1,57 @@
+format = 1
+id = "lim-tool-crash-after-the-call"
+row = "LIM-tool-content"
+title = "A crash between the call that passes the tool limit and its turn's cancel leaves a proposal with no decision, which the restart denies"
+
+[[step]]
+action = "config"
+input = { tool_limit = 400000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit", size = 250000 }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "absent", after = 1 }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Edit", size = 250000 }
+expect = { reply = "storage_failed" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "op.denied c2 reason=kernel_restart", "op.proposed c2 tool=Edit", "session.cleaned_up s1", "session.quiesced s1", "turn.ended t1 reason=kernel_restart"] }
+
+# The limit is not carried over.
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "launch.ready"
+expect = { sent = ["harness prompt t2"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Edit", size = 250000 }
+expect = { sent = ["harness allow c3 hook"] }
