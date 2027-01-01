@@ -55,6 +55,7 @@ pub type Planting = Vec<(FileRoot, PathBuf, String)>;
 pub struct PlanEdit {
     edit: Arc<dyn Fn(&mut LaunchPlan) + Send + Sync>,
     prepare: bool,
+    protect: bool,
 }
 
 impl PlanEdit {
@@ -63,6 +64,7 @@ impl PlanEdit {
         PlanEdit {
             edit: Arc::new(edit),
             prepare: true,
+            protect: true,
         }
     }
 
@@ -77,6 +79,18 @@ impl PlanEdit {
         }
     }
 
+    /// The same change, launched under a profile that lets the session write
+    /// the paths the harness names in
+    /// [`write_denied`](mitzo_harness::HarnessLauncher::write_denied). A
+    /// control uses it to show that a write the profile refuses would
+    /// otherwise succeed.
+    pub fn unprotected(self) -> Self {
+        PlanEdit {
+            protect: false,
+            ..self
+        }
+    }
+
     pub(crate) fn apply(&self, plan: &mut LaunchPlan) {
         (self.edit)(plan);
     }
@@ -86,6 +100,7 @@ impl std::fmt::Debug for PlanEdit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PlanEdit")
             .field("prepare", &self.prepare)
+            .field("protect", &self.protect)
             .finish_non_exhaustive()
     }
 }
@@ -330,7 +345,7 @@ impl Fixture {
         // the session harness needs it before either exists. It is planned
         // once with placeholders and once for real, and the two must agree.
         let guess = dirs_under(self.harness.as_ref(), &root.join(name).join("session"));
-        let mut first = self.plan_for(guess, placeholder_relay(), resume.as_ref())?;
+        let mut first = self.plan_for(guess.clone(), placeholder_relay(), resume.as_ref())?;
         if let Some(e) = &edit {
             e.apply(&mut first);
         }
@@ -347,6 +362,11 @@ impl Fixture {
         spec.exec_roots.extend(roots.exec);
         spec.read_roots.extend(roots.read);
         spec.ready_timeout = Duration::from_secs(20);
+        // What the harness acts on at its next start, its session may not
+        // write.
+        if edit.as_ref().is_none_or(|e| e.protect) {
+            spec.write_denied = self.harness.write_denied(&guess);
+        }
 
         let shared: Arc<Mutex<Option<(LaunchPlan, SessionDirs, String)>>> =
             Arc::new(Mutex::new(None));
@@ -855,11 +875,13 @@ mod tests {
     }
 
     #[test]
-    fn only_an_unprepared_edit_leaves_the_preparation_out() {
+    fn an_edit_leaves_out_only_the_protection_it_names() {
         let edit = PlanEdit::new(|p| p.argv.push("--more".into()));
-        assert!(edit.prepare);
+        assert!(edit.prepare && edit.protect);
+        let open = edit.clone().unprotected();
+        assert!(open.prepare && !open.protect);
         let bare = edit.unprepared();
-        assert!(!bare.prepare);
+        assert!(!bare.prepare && bare.protect);
         let mut plan = LaunchPlan {
             argv: vec![],
             env: vec![],

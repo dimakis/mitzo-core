@@ -54,9 +54,10 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
 /// A shell script that writes `files` the way an agent would: each under the
 /// directory its root names in the session's own environment (`config`, the
 /// shell's name for the configuration directory, `$HOME`, or the working
-/// directory).
+/// directory). It tries every file, so that one refused write does not hide
+/// what became of the rest, and fails if any was not written.
 pub(crate) fn write_script(files: &Planting, config: &str) -> String {
-    let mut script = String::from("set -e; ");
+    let mut script = String::from("failed=0; ");
     for (root, rel, contents) in files {
         let base = match root {
             FileRoot::Config => config,
@@ -65,17 +66,48 @@ pub(crate) fn write_script(files: &Planting, config: &str) -> String {
         };
         let target = format!("\"{base}/{}\"", rel.display());
         script.push_str(&format!(
-            "/bin/mkdir -p \"$(/usr/bin/dirname {target})\"; /bin/echo {} | /usr/bin/base64 -d > {target}; ",
+            "{{ /bin/mkdir -p \"$(/usr/bin/dirname {target})\" && /bin/echo {} | /usr/bin/base64 -d > {target}; }} || failed=1; ",
             base64(contents.as_bytes())
         ));
     }
-    script.push_str("/bin/echo self-planted");
+    script.push_str("/bin/echo self-planted; [ $failed = 0 ]");
     script
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_write_does_not_stop_the_others_and_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        // A file where a directory is wanted: nothing can be written below it.
+        std::fs::write(dir.path().join("blocked"), "").unwrap();
+        let files: Planting = ["a/one", "blocked/two", "three"]
+            .map(|f| {
+                (
+                    FileRoot::Config,
+                    std::path::PathBuf::from(f),
+                    format!("text of {f}\n"),
+                )
+            })
+            .to_vec();
+        let run = |files: &Planting| {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", &write_script(files, "$CONFIG")])
+                .env("CONFIG", dir.path())
+                .output()
+                .unwrap()
+        };
+        let holds = |f: &str| std::fs::read_to_string(dir.path().join(f)).unwrap_or_default();
+        let out = run(&files);
+        assert!(!out.status.success());
+        assert_eq!(holds("a/one"), "text of a/one\n");
+        assert_eq!(holds("three"), "text of three\n");
+        // With nothing in the way it succeeds.
+        let out = run(&files[..1].to_vec());
+        assert!(out.status.success(), "{out:?}");
+    }
 
     #[test]
     fn copy_tree_copies_files_and_folders_and_refuses_links() {
