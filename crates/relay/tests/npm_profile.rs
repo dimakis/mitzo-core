@@ -344,7 +344,13 @@ fn a_token_is_dropped_the_drop_is_logged_and_the_request_passes() {
     assert_eq!(relay.stub.seen().len(), 1);
 
     relay.send("GET", "/plain", ACCEPT, b"");
-    assert!(!relay.last_of(2).authorization_dropped);
+    let rec = relay.last_of(2);
+    assert!(!rec.authorization_dropped);
+    assert!(
+        rec.to_json("npm-test")
+            .get("authorization_dropped")
+            .is_none()
+    );
 }
 
 #[test]
