@@ -249,6 +249,7 @@ impl Custodian for FakeCustodian {
                 CredentialProfile::Github => i.script.token_expiry,
             }),
             metadata: BTreeMap::new(),
+            credential: a.credential,
             value: Secret::new(format!("fake-value-{}", request.label)),
         })
     }

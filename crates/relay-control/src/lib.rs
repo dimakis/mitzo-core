@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
 pub mod wire;
+pub mod write;
 
 /// What a budget is counted in. Every record on the channel names its unit.
 /// Version 1 counts requests; tokens and money come later, on the report.

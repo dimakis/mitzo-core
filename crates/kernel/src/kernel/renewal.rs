@@ -106,6 +106,7 @@ impl<S: Storage> Kernel<S> {
             profile: block.profile,
             expiry: block.expiry,
             reenrolment: true,
+            credential: block.credential,
         };
         // Durable before the block is passed. Paid from free space (section
         // 3.10), so a full store ends here, with the old tokens in use.

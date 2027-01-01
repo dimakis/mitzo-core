@@ -308,10 +308,19 @@ async fn a_key_is_added_and_the_other_devices_are_told() {
     on_laptop.next().await.unwrap();
 
     let (s, b) = rig.add(&phone, key_form("work", &made_up_key())).await;
-    assert_eq!((s, b), (StatusCode::OK, json!({"result": {"ready": true}})));
     assert_eq!(rig.wire.sent(), 1);
     let (_, l) = rig.get(&laptop, "/api/accounts").await;
     let a = &l["result"]["accounts"][0];
+    // The answer names the credential that the accounts read shows.
+    let id = &a["credential"];
+    assert!(id.is_string(), "{a}");
+    assert_eq!(
+        (s, b),
+        (
+            StatusCode::OK,
+            json!({"result": {"ready": true, "credential": id}})
+        )
+    );
     assert_eq!(
         (&a["label"], &a["kind"], &a["state"], &a["added_by"]),
         (
@@ -647,10 +656,8 @@ async fn a_saved_key_that_is_not_ready_is_said_to_be_saved() {
     });
     let phone = rig.sign_in().await;
     let (s, b) = rig.add(&phone, key_form("work", &made_up_key())).await;
-    assert_eq!(
-        (s, b),
-        (StatusCode::OK, json!({"result": {"ready": false}}))
-    );
+    assert_eq!((s, &b["result"]["ready"]), (StatusCode::OK, &json!(false)));
+    assert!(b["result"]["credential"].is_string(), "{b}");
     assert_eq!(rig.answers(&phone).await, ["added_not_ready"]);
 }
 

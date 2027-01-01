@@ -87,6 +87,7 @@ impl Custodian for OneAccount {
 
     fn issue(&mut self, request: &IssueRequest) -> Result<CredentialBlock, IssueError> {
         Ok(CredentialBlock {
+            credential: mitzo_kernel::ids::CredentialRef::None,
             profile: request.profile,
             kind: KIND.into(),
             expiry: None,
@@ -201,6 +202,7 @@ fn config() -> Config {
         steer_deadline_ms: 600_000,
         budget_interval: 2,
         utc_offset_minutes: 0,
+        writes: Default::default(),
     }
 }
 

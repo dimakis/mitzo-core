@@ -53,7 +53,7 @@ describe('a listing and the events that arrive while it is out', () => {
       have,
       {
         messages: [],
-        holds: [{ session: '1', stop: 's1', placedAt: 1, commands: [], recorded: true }],
+        holds: [{ session: '1', stop: 's1', placedAt: 1, commands: [], recorded: true, unconfirmed: false }],
       },
       { messages: new Set(), holds: new Set(['1']) },
     );
