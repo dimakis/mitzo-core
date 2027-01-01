@@ -584,6 +584,7 @@ fn conditionally_required(data: &Value, t: &str, member: &str) -> bool {
         ("op.cancelled", "reason" | "cause") => true,
         ("op.proposed", "turn" | "tool_call_id") => data["kind"] != json!("relay"),
         ("op.proposed", "binding_digest") => data["kind"] == json!("relay"),
+        ("op.dispatching", "deadline") => data["target"].get("relay").is_some(),
         _ => false,
     }
 }

@@ -1223,7 +1223,7 @@ pub struct OpDispatching {
     )]
     pub approval: Option<ApprovalId>,
     /// When the kernel stops waiting for a Mitzo tool's or a write's answer,
-    /// in milliseconds since the Unix epoch.
+    /// in milliseconds since the Unix epoch. A write always has one.
     #[serde(
         default,
         deserialize_with = "present",
@@ -1769,6 +1769,9 @@ impl Event {
                  kernel_restart; local takes the others, session_stopped or kernel_restart",
             ),
             Event::OpProposed(d) => d.broken(),
+            Event::OpDispatching(d) => (matches!(d.target, DispatchTarget::Relay(_))
+                && d.deadline.is_none())
+            .then_some("a write's dispatch has a deadline"),
             Event::OpReconciled(d) => (d.not_applied && d.outcome != Outcome::Failed)
                 .then_some("not_applied is true only with outcome failed"),
             Event::RelayUpstreamRefused(d) => (d.resets_at.is_some()

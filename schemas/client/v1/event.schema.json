@@ -1650,6 +1650,24 @@
               "op",
               "policy_revision",
               "target"
+            ],
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "target": {
+                      "required": [
+                        "relay"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "deadline"
+                  ]
+                }
+              }
             ]
           }
         },

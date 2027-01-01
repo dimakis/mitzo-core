@@ -19,7 +19,7 @@ background services (timers, pull-request triggers, pipelines).
 | `account-methods.schema.json` | `account.add_key`, `account.replace_key` and `account.remove_key`: params, results and refusals |
 | `command.schema.json` | `command`: the envelope and the closed list of seventeen commands, the result (a receipt or `no_effect`), and the closed list of refusal codes |
 | `provider-methods.schema.json` | What a provider's connection carries besides commands: the notifications `provider.invoke`, `provider.cancel` and `provider.query`, and the requests `provider.result` and `provider.query_answer` |
-| `examples/` | Accepted and refused samples of every command (`commands.json`), of `caller.authenticate` (`caller.json`), of read refusals (`read-refusals.json`), of the provider methods (`provider.json`) of the account methods (`accounts.json`) and of an operation's events (`operations.json`), each refused one with its reason |
+| `examples/` | Accepted and refused samples of every command (`commands.json`), of `caller.authenticate` (`caller.json`), of read refusals (`read-refusals.json`), of the provider methods (`provider.json`), of the account methods (`accounts.json`) and of an operation's events (`operations.json`), each refused one with its reason |
 
 **What implements this, and what checks it.** The Rust crate
 `crates/client-events` implements the event half; its `tests/schema.rs`
@@ -102,6 +102,7 @@ those too:
   `cause` (row 29) when it is true.
 - An `op.outcome_unknown` reason matches its `locality`: `external` for a
   Mitzo tool, `local` for a native one, `remote` for a write to GitHub.
+- An `op.dispatching` to a relay has a `deadline`.
 - An `op.proposed` of kind `relay` has the members of a write, and no other
   kind has them ("A write to GitHub", below).
 - `op.reconciled` has `not_applied` only with `failed`.
@@ -636,13 +637,13 @@ and `credential` on `relay.credential_issued`, on an account and in the result
 of `account.add_key`. Names the note leaves to this schema: the form of an
 identifier, and the second refusal's `member`.
 
-Revision 21 also adds writes to GitHub (section 4.7), which this schema did
-not have a form for until now: the operation kind `relay` and the seven
-`write_class`es; the deny reason `credential_expired`; the cancel reasons
-`client_gone` and `authority_changed`; the not-sent causes `client_gone`,
-`binding_mismatch`, `out_of_scope` and `credential_expired`; the unknown
-reason `relay_no_answer`; and the locality `remote`. Names the note leaves to
-this schema: `binding_digest`, the members of `content.write`, the dispatch
+Writes to GitHub (section 4.7) had no form in this schema until now. Revision
+21 adds the operation kind `relay` and its classes (`write_class`),
+`client_gone` as a cancel reason and as a not-sent cause, the unknown reason
+`relay_no_answer` and the locality `remote`. Revision 22 adds the deny reason
+`credential_expired`, the cancel reason `authority_changed` and the not-sent
+causes `binding_mismatch`, `out_of_scope` and `credential_expired`. Names the
+note leaves to this schema: `binding_digest`, the members of `content.write`, the dispatch
 target `relay`, and the form of a result's text.
 
 The command lists follow kernel note revision 20, which spells them out: the
@@ -697,7 +698,7 @@ an event or an account without it is read as `none`. The kernel sends it from
 the change that serves the two new methods.
 
 **Writes to GitHub add to version 1**, by the same exception: the accepted
-contract has had them in version 1's own closed lists since revision 21, and
+contract has had them in version 1's own closed lists since revision 22, and
 every reader is in this repository and changes with the schema. `turn` and
 `tool_call_id` on `op.proposed` are now optional in form, but every tool call
 still has both. A client from before this change refuses the events of a

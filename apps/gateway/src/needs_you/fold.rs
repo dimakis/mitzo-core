@@ -229,8 +229,9 @@ impl OpFold {
         self.kind == OpKind::Relay
     }
 
-    /// Its at-risk position (section 5), computed as the kernel computes
-    /// it (`crates/kernel`, `at_risk`), from what the log shows.
+    /// Its at-risk position (section 5), from what the log shows. For a tool
+    /// call it is computed as the kernel computes it (`crates/kernel`,
+    /// `at_risk`).
     ///
     /// - (a) interrupted, outcome unknown or acknowledged: that record;
     /// - (b) failed, and its turn ended in any way but `completed`: the later
@@ -243,7 +244,10 @@ impl OpFold {
     ///   is not counted here.
     ///
     /// A write belongs to no turn, so (c) and (d) never apply to it, and (b)
-    /// applies whenever it failed (section 4.7.1).
+    /// applies whenever it failed (section 4.7.1). The kernel's `at_risk`
+    /// still reads the turn of a write that has one. It has to follow this
+    /// rule from the change that lets it dispatch a write; before that, no
+    /// write can be at risk.
     fn at_risk(&self) -> Option<Mark> {
         if !self.held || self.not_applied {
             return None;

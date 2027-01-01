@@ -384,16 +384,13 @@
         "policy_revision": 1,
         "arguments_digest": "$DIGEST",
         "content": {
-          "arguments": {"body": null, "title": null},
+          "arguments": {"body": "All of it.", "title": null},
           "write": {
             "repository": {"id": 101, "owner": "octo", "name": "app"},
             "body_bytes": 512,
-            "request": {
-              "push": {"commands": [{"ref": "refs/heads/a", "old": "$OLD", "new": "$NEW"}]}
-            }
+            "request": {"api": {"operation": "comment", "targets": []}}
           }
-        },
-        "binding_digest": "$DIGEST"
+        }
       }
     },
     {
@@ -771,12 +768,17 @@
       }
     },
     {
+      "why": "a write's dispatch has a deadline",
+      "type": "op.dispatching",
+      "data": {"op": "g1.1", "policy_revision": 1, "target": {"relay": 2}}
+    },
+    {
       "why": "a dispatch is to one",
       "type": "op.dispatching",
       "data": {
         "op": "g1.1",
         "policy_revision": 1,
-        "target": {"relay": 1, "instance": 1}
+        "target": {"relay": 1, "instance": 1}, "deadline": 9000
       }
     },
     {
@@ -785,9 +787,9 @@
       "data": {"op": "g1.1", "reason": "relay_no_answer", "locality": "local"}
     },
     {
-      "why": "a provider's loss is not a write's",
+      "why": "only a native tool call ends with no result",
       "type": "op.outcome_unknown",
-      "data": {"op": "g1.1", "reason": "provider_lost", "locality": "remote"}
+      "data": {"op": "g1.1", "reason": "no_result", "locality": "remote"}
     }
   ]
 }
