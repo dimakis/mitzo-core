@@ -127,6 +127,11 @@ impl NetworkGrant {
         Digest::of(&self.encode())
     }
 
+    /// The length of its encoding, in bytes, as `session.opening` holds it.
+    pub(crate) fn encoded_len(&self) -> u64 {
+        self.encode().len() as u64
+    }
+
     fn encode(&self) -> Vec<u8> {
         serde_json::to_vec(self).unwrap_or_else(|e| unreachable!("a grant encodes: {e}"))
     }
@@ -253,7 +258,7 @@ impl NetworkConfig {
                 return Err(format!("{shown} needs protected refs under refs/heads/"));
             }
         }
-        let size = self.grant().map_or(0, |g| g.encode().len() as u64);
+        let size = self.grant().map_or(0, |g| g.encoded_len());
         if size > bound {
             return Err(format!(
                 "the network grant takes {size} bytes of session.opening, and {bound} are allowed"

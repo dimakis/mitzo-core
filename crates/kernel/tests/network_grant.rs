@@ -7,8 +7,8 @@
 mod common;
 
 use common::{
-    ACCOUNT, ACCOUNT_KIND, APP, APP_LABEL, INSTALLATION, REPO_READ, REPO_REDUCED, REPO_WRITE,
-    ROOMY, Rig, config, network, open_config, provider, receipt, with_network,
+    ACCOUNT, ACCOUNT_KIND, APP, APP_LABEL, INSTALLATION, PROVIDER, REPO_READ, REPO_REDUCED,
+    REPO_WRITE, ROOMY, Rig, SERVICE, config, network, open_config, provider, receipt, with_network,
 };
 use mitzo_journal::FailStop;
 use mitzo_journal::sim::SimStorage;
@@ -20,8 +20,9 @@ use mitzo_kernel::log::DataDirLock;
 use mitzo_kernel::network::{AppId, GITHUB_APP_TOKEN, NetworkGrant, Permission, RepositoryId};
 use mitzo_kernel::ports::{Account, ContainOutcome, CredentialProfile, HarnessEvent};
 use mitzo_kernel::record::{Admitted, StopCause};
+use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kernel::state::SessionState;
-use mitzo_kernel::{Caller, Config, Kernel, Ports, Record, StartError};
+use mitzo_kernel::{Caller, Config, Kernel, OPEN_CHOICES_ROOM, Ports, Record, Refusal, StartError};
 use serde_json::json;
 
 fn records(rig: &Rig) -> Vec<Record> {
@@ -301,6 +302,86 @@ fn a_github_block_that_fails_stops_the_launch_and_passes_neither_block() {
 }
 
 // ---- A configuration that cannot be used --------------------------------------
+
+/// The test network with one protected ref of `len` more bytes, so that the
+/// grant takes as many bytes as a test wants.
+fn padded(c: &mut Config, len: usize) {
+    with_network(c);
+    if let Some(n) = &mut c.network {
+        n.repositories.truncate(1);
+        n.repositories[0]
+            .protected_refs
+            .insert(format!("refs/heads/{}", "p".repeat(len)));
+    }
+}
+
+/// The largest grant a start accepts still leaves room for an owner's open
+/// that uses everything the configuration allows it and all the room kept
+/// for what it chooses.
+#[test]
+fn the_largest_grant_a_start_accepts_still_opens_a_session() {
+    let accepted = |len: usize| start(|c| padded(c, len)).is_ok();
+    let largest = (1..=ReserveConfig::default().record_bound as usize)
+        .collect::<Vec<_>>()
+        .partition_point(|len| accepted(*len));
+    assert!(largest > 0, "no grant of this shape is accepted");
+    assert!(!accepted(largest + 1));
+    let mut rig = Rig::start_with_config(SimStorage::new(), |c| padded(c, largest));
+    rig.backend.script(|s| {
+        s.accounts
+            .insert(APP_LABEL.to_owned(), Account::usable("github-app"));
+    });
+    let mut config = open_config();
+    config["mode"] = json!("agent");
+    config["budget"] = json!(u64::MAX);
+    config["grant_expiry"] = json!(u64::MAX);
+    // The member's name, its brackets and the path's quotes are paid from
+    // the same room as the account's label.
+    let taken = ACCOUNT.len() + r#","write_roots":[""]"#.len();
+    let root = OPEN_CHOICES_ROOM as usize - taken;
+    config["write_roots"] = json!([format!("/{}", "w".repeat(root - 1))]);
+    let serves: Vec<_> = [SERVICE, PROVIDER]
+        .iter()
+        .map(|name| json!({"name": name, "deliver": false, "restart": false}))
+        .collect();
+    let opened = receipt(rig.send(json!({
+        "method": "session.open", "config": config, "serves": serves
+    })));
+    let Admitted::Opened { session: s } = opened.admitted else {
+        panic!("expected an open, got {opened:?}")
+    };
+    assert!(rig.session(s).network.is_some());
+    assert_eq!(scopes(&rig).len(), 1);
+    assert_eq!(rig.kernel.state().ledger.overdrawn(), 0);
+}
+
+/// An opening over its bound is refused before a port is reserved for it:
+/// each write root from far too long down to the first that fits.
+#[test]
+fn an_open_that_passes_the_records_bound_reserves_nothing() {
+    let mut rig = Rig::with_network();
+    let mut refused = 0;
+    for len in (1..=ReserveConfig::default().record_bound as usize).rev() {
+        let mut config = open_config();
+        config["write_roots"] = json!([format!("/{}", "w".repeat(len))]);
+        match rig.send(json!({"method": "session.open", "config": config})) {
+            Err(Refusal::Invalid) => refused += 1,
+            Ok(_) => break,
+            other => panic!("{len}: {other:?}"),
+        }
+    }
+    assert!(refused > 0);
+    let reservations: Vec<_> = rig
+        .backend
+        .calls()
+        .into_iter()
+        .filter(|c| matches!(c, BackendCall::Reserve(..) | BackendCall::Unreserve(_)))
+        .collect();
+    assert!(
+        matches!(reservations[..], [BackendCall::Reserve(..)]),
+        "{reservations:?}"
+    );
+}
 
 /// Start a kernel with the test network, changed by `f`.
 fn start(f: impl FnOnce(&mut Config)) -> Result<(), StartError> {
