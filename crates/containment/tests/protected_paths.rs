@@ -575,6 +575,29 @@ const AFTER: &[Probe] = &[
     ),
 ];
 
+/// The directory the trees are made in, removed when the test ends, a panic
+/// included. A tree that cannot be removed fails the test, or is reported
+/// when the test is failing already.
+struct Base(PathBuf);
+
+impl Drop for Base {
+    fn drop(&mut self) {
+        match fs::remove_dir_all(&self.0) {
+            Ok(()) => {}
+            // No tree was made.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                let left = format!("{} was not removed: {e}", self.0.display());
+                if std::thread::panicking() {
+                    eprintln!("{left}");
+                } else {
+                    panic!("{left}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_path_kept_from_writing_holds_against_every_way_round() {
     match self_is_sandboxed() {
@@ -588,16 +611,18 @@ fn a_path_kept_from_writing_holds_against_every_way_round() {
             return;
         }
     }
-    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("protected-{}", std::process::id()));
+    let base = Base(
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("protected-{}", std::process::id())),
+    );
     let mut table = String::new();
     let mut wrong = 0;
     let none: Steps = &[];
     let probes = PROBES.iter().map(|p| (none, p));
     let probes = probes.chain(AFTER.iter().map(|p| (LEFT, p)));
     for (i, (left, (name, steps, want))) in probes.enumerate() {
-        let control = run(&base.join(format!("{i}c")), left, steps, false);
-        let real = run(&base.join(format!("{i}d")), left, steps, true);
+        let control = run(&base.0.join(format!("{i}c")), left, steps, false);
+        let real = run(&base.0.join(format!("{i}d")), left, steps, true);
         // EPERM is Seatbelt's answer.
         let refused = real.ends_with(&format!("errno {}", libc::EPERM));
         let ok = control == "ok"
@@ -612,7 +637,6 @@ fn a_path_kept_from_writing_holds_against_every_way_round() {
             if ok { "ok  " } else { "BAD " }
         ));
     }
-    let _ = fs::remove_dir_all(&base);
     println!("{table}");
     assert!(wrong == 0, "{wrong} probes differ:\n{table}");
 }
