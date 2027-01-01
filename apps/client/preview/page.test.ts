@@ -137,6 +137,28 @@ describe.skipIf(!CHROME)('in a browser (skipped without one: see PREVIEW_BROWSER
     }
   });
 
+  // The app puts `window.webkit` in every frame, and no page can redefine it.
+  // Last, as the script stays with the page that the tests share.
+  it('opens in Mitzo’s own iPhone app, and does not think that it is the app', { timeout: 60_000 }, async () => {
+    try {
+      await page.addInitScript(() => {
+        Object.defineProperty(window, 'webkit', { value: { messageHandlers: { bridge: {} } } });
+      });
+      const { shell, app, wrong } = await openIt({ width: 358, height: 565 });
+      await app.getByRole('navigation', { name: 'Main navigation' }).waitFor();
+      expect(await shell.getByLabel('Example').locator('option').count()).toBe(STATES.length);
+      expect(await shell.getByRole('alert').isVisible()).toBe(false);
+      const seen = await app.locator('html').evaluate(() => {
+        const w = window as unknown as { webkit?: object; Capacitor: { getPlatform(): string } };
+        return { bridge: !!w.webkit, platform: w.Capacitor.getPlatform() };
+      });
+      expect(seen).toEqual({ bridge: true, platform: 'web' });
+      expect(wrong).toEqual([]);
+    } catch (e) {
+      throw withLog(e);
+    }
+  });
+
   const withLog = (e: unknown) => {
     const why = e instanceof Error ? e.message : String(e);
     return new Error(`${why}\nChrome ${browser.version()}:\n${log()}`, { cause: e });
