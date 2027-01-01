@@ -229,7 +229,9 @@ still starting.
 `serve` runs itself again before it opens anything, under the same process
 ID, with only `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `LOGNAME`, `PATH`,
 `RUST_BACKTRACE`, `TMPDIR`, `TZ` and `USER` from its environment, and with
-only its standard streams open. A `GH_TOKEN` in the shell that starts it
+only its standard streams open. macOS adds one variable of its own,
+`__CF_USER_TEXT_ENCODING`, which is accepted there with the kind of value
+macOS gives it and no other. A `GH_TOKEN` in the shell that starts it
 does not reach it. This guards against a mistake, not a hostile program: it
 runs as the owner's operating-system account, and what that account can open
 (files, the keychain) it can open.

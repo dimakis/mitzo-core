@@ -12,7 +12,9 @@
 //!
 //! [`MARK`] tells the second run from the first. A process started with the
 //! mark already set gets no second run, so one that also holds a variable
-//! that is not allowed, or any other descriptor, refuses to start.
+//! that is not allowed, or any other descriptor, refuses to start. The one
+//! exception is the variable that macOS itself adds to a process
+//! ([`set_by_macos`]).
 //!
 //! This guards against a mistake, not a hostile program (application spec,
 //! section 3.4): the process runs as the owner's operating-system account,
@@ -43,6 +45,32 @@ pub const ALLOWED: &[&str] = &[
 /// Set in the second run.
 pub const MARK: &str = "MITZO_SERVICES_CLEAN_START";
 
+/// The variable that macOS's CoreFoundation, which this program is linked with,
+/// sets in every process it is loaded into that lacks it, before `main`.
+const TEXT_ENCODING: &str = "__CF_USER_TEXT_ENCODING";
+
+/// Whether `value` is what macOS gives [`TEXT_ENCODING`]: the user's ID, a text
+/// encoding and a region, such as `0x1F5:0x0:0x6C`.
+fn is_text_encoding(value: &OsStr) -> bool {
+    let is_number = |part: &str| {
+        part.strip_prefix("0x").is_some_and(|digits| {
+            (1..=8).contains(&digits.len())
+                && digits
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'F'))
+        })
+    };
+    value
+        .to_str()
+        .is_some_and(|value| value.split(':').count() == 3 && value.split(':').all(is_number))
+}
+
+/// Whether macOS set this variable, and not whoever started the process. On
+/// any other system nothing does.
+fn set_by_macos(name: &OsStr, value: &OsStr) -> bool {
+    cfg!(target_os = "macos") && name == OsStr::new(TEXT_ENCODING) && is_text_encoding(value)
+}
+
 fn is_one_of(name: &OsStr, names: &[&str]) -> bool {
     names.iter().any(|n| name == OsStr::new(n))
 }
@@ -51,11 +79,12 @@ fn is_one_of(name: &OsStr, names: &[&str]) -> bool {
 /// it runs this program again, and returns only if that fails. Call it
 /// before anything is opened or any thread is started.
 pub fn enter() -> Result<(), String> {
-    let (kept, dropped): (Vec<_>, Vec<_>) = std::env::vars_os()
+    let (kept, mut dropped): (Vec<_>, Vec<_>) = std::env::vars_os()
         .filter(|(name, _)| name != OsStr::new(MARK))
         .partition(|(name, _)| is_one_of(name, ALLOWED));
     let inherited = inherited().map_err(|e| format!("list the inherited descriptors: {e}"))?;
     if std::env::var_os(MARK).is_some() {
+        dropped.retain(|(name, value)| !set_by_macos(name, value));
         return refuse(&dropped, &inherited);
     }
     close_on_exec(&inherited).map_err(|e| format!("close the inherited descriptors: {e}"))?;
@@ -131,4 +160,40 @@ fn close_on_exec(open: &[libc::c_int]) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_variable_that_macos_sets_is_taken_for_its_own() {
+        let taken = |name: &str, value: &str| set_by_macos(OsStr::new(name), OsStr::new(value));
+        let macos = cfg!(target_os = "macos");
+        for value in ["0x1F5:0x0:0x6C", "0x0:0x0:0x0", "0xFFFFFFFE:0x8000100:0x2"] {
+            assert_eq!(taken(TEXT_ENCODING, value), macos, "{value}");
+        }
+        for value in [
+            "",
+            "sentinel-owner-credential",
+            "0x1F5",
+            "0x1F5:0x0",
+            "0x1F5:0x0:0x6C:0x0",
+            "0x1F5:0x0:",
+            "0x1F5:0x0:0x",
+            "0x1F5:0x0:0x6G",
+            "0x1F5:0x0:0x6c",
+            "0x1F5:0x0:0x123456789",
+            "0x1F5:0x0:6C",
+            "0x1F5:0x0:0x+6",
+            "0x1F5:0x0:0x6C ",
+            " 0x1F5:0x0:0x6C",
+            "0x1F5:0x0:0x6C\n",
+        ] {
+            assert!(!taken(TEXT_ENCODING, value), "{value:?}");
+        }
+        for name in ["GH_TOKEN", "__CF_USER_TEXT_ENCODING_", "__CF_OTHER"] {
+            assert!(!taken(name, "0x1F5:0x0:0x6C"), "{name}");
+        }
+    }
 }
