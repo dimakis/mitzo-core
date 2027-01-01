@@ -21,15 +21,19 @@
 //! that used it. A caller is `owner`, `service:<name>` or `provider:<name>`.
 //!
 //! `account` is the owner's local enrolment interface for model credentials
-//! (section 4.3): `enrol` reads the value from standard input, refuses one
-//! the relay would refuse at launch (a shape that contradicts its kind, a
-//! bad length, an expiry already passed), and stores it under
-//! `DIR/accounts`, readable by the owner alone; a running daemon
-//! refreshes its view of that label (R6). Kinds are the relay's spellings:
-//! `anthropic-api-key`, `anthropic-oauth`, `openai-api-key`. A running daemon
-//! also adds an API key that the owner sends over a client connection
-//! (`account.add_key`); replacing and removing are done here. No command
-//! ever writes a core dump.
+//! (section 4.3): `enrol` and `replace` read the value from standard input,
+//! refuse one the relay would refuse at launch (a shape that contradicts its
+//! kind, a bad length, an expiry already passed), and store it under
+//! `DIR/accounts`, readable by the owner alone; a running daemon refreshes
+//! its view of that label (R6). Kinds are the relay's spellings:
+//! `anthropic-api-key`, `anthropic-oauth`, `openai-api-key`. `enrol` never
+//! replaces anything. `replace` and `remove` name the credential they change,
+//! which `list` shows; if the account holds another by then, nothing is
+//! changed. `replace` keeps the account's kind, and its models unless new
+//! ones are given. A running daemon also adds, replaces and removes an API
+//! key for the owner on a client connection (`account.add_key`,
+//! `account.replace_key`, `account.remove_key`). No command ever writes a
+//! core dump.
 //!
 //! With a `launcher` section in `kerneld.json` (macOS), `serve` runs real
 //! sessions: see `mitzo_kerneld::session`.
@@ -50,17 +54,21 @@ use mitzo_client_transport::ServerConfig;
 use mitzo_client_transport::account::KeyValue;
 use mitzo_journal::FailStop;
 use mitzo_kernel::Config;
-use mitzo_kernel::ids::{OwnerId, ProviderName, SessionId, ToolName};
+use mitzo_kernel::ids::{CredentialRef, OwnerId, ProviderName, SessionId, ToolName};
+use mitzo_kernel::ports::{AccountState, AddedBy};
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kerneld::admin::{Rotated, rotate};
 use mitzo_kerneld::credentials::Store;
-use mitzo_kerneld::custodian::{AccountError, AccountStore, Enrolment, MODEL_KINDS};
+use mitzo_kerneld::custodian::{
+    AccountError, AccountStore, ChangeError, Enrolment, MODEL_KINDS, Replacement,
+};
 use mitzo_kerneld::daemon::{
     Daemon, Diagnostic, DiagnosticSink, EffectsFactory, Options, system_clock,
 };
 use mitzo_kerneld::nolauncher;
 use mitzo_kerneld::session::{self, LauncherSection};
 use serde::Deserialize;
+use zeroize::Zeroizing;
 
 const USAGE: &str = "usage:
   mitzo-kerneld serve --data-dir DIR
@@ -69,8 +77,9 @@ const USAGE: &str = "usage:
   mitzo-kerneld credential remove ID --data-dir DIR
   mitzo-kerneld store rotate --data-dir DIR
   mitzo-kerneld account enrol LABEL --kind KIND [--models M1,M2] [--expiry MS] --data-dir DIR  (value on stdin)
-  mitzo-kerneld account list --data-dir DIR
-  mitzo-kerneld account remove LABEL --data-dir DIR";
+  mitzo-kerneld account list --data-dir DIR  (label, kind, state, credential)
+  mitzo-kerneld account replace LABEL --credential ID [--models M1,M2] [--expiry MS] --data-dir DIR  (value on stdin)
+  mitzo-kerneld account remove LABEL --credential ID --data-dir DIR";
 
 /// `DIR/kerneld.json`.
 #[derive(Debug, Deserialize)]
@@ -370,7 +379,8 @@ fn credential(args: &[String], dir: PathBuf) -> Result<(), String> {
     }
 }
 
-/// The longest credential value `account enrol` reads, with its line end.
+/// The longest credential value an `account` command reads, with its line
+/// end.
 const VALUE_MAX: u64 = 8192;
 
 /// The value of `--NAME`, if given.
@@ -392,7 +402,80 @@ fn check_model_value(kind: &str, value: &str, expiry_ms: Option<u64>) -> Result<
     }
     session::model_value(kind, value, expiry_ms, std::time::SystemTime::now())
         .map(drop)
-        .map_err(|e| format!("the value is refused ({}); nothing was enrolled", e.code()))
+        .map_err(|e| format!("the value is refused ({}); nothing was saved", e.code()))
+}
+
+/// The value, from standard input only, never the command line, where other
+/// processes could read it. One byte past the bound is read, so a longer
+/// value is refused rather than cut short and saved.
+fn read_value() -> Result<KeyValue, String> {
+    let mut value = Zeroizing::new(String::new());
+    std::io::stdin()
+        .take(VALUE_MAX + 1)
+        .read_to_string(&mut value)
+        .map_err(|e| format!("reading the value from standard input: {e}"))?;
+    if value.len() as u64 > VALUE_MAX {
+        return Err(format!(
+            "the value on standard input is longer than {VALUE_MAX} bytes; nothing was saved"
+        ));
+    }
+    let line = value.strip_suffix('\n').unwrap_or(&value);
+    Ok(KeyValue::new(line.strip_suffix('\r').unwrap_or(line)))
+}
+
+/// `--models M1,M2`, if given.
+fn models(args: &[String]) -> Option<BTreeSet<String>> {
+    let named = flag(args, "--models")?.split(',');
+    Some(named.filter(|s| !s.is_empty()).map(str::to_owned).collect())
+}
+
+/// `--expiry MS`, if given.
+fn expiry(args: &[String]) -> Result<Option<u64>, String> {
+    flag(args, "--expiry")
+        .map(|e| {
+            e.parse::<u64>()
+                .map_err(|_| "--expiry is milliseconds".to_owned())
+        })
+        .transpose()
+}
+
+/// The LABEL and the credential that `replace` and `remove` name, and the
+/// flags. The LABEL comes first whatever it looks like: a client can add a
+/// key under a name that starts with `--`.
+fn named(args: &[String]) -> Result<(&str, CredentialRef, &[String]), String> {
+    let [_, label, flags @ ..] = args else {
+        return Err("name the account's LABEL".into());
+    };
+    let credential = flag(flags, "--credential").ok_or_else(|| {
+        format!("--credential says which credential of {label} is meant; `account list` shows it")
+    })?;
+    Ok((label, credential.parse()?, flags))
+}
+
+/// An error of the store, for the person at the Mac. Nothing here writes
+/// over or removes a file that cannot be used, because its key may be good
+/// (after a rollback, say), so it says where to read what to do.
+fn store_error(e: &AccountError) -> String {
+    match e {
+        AccountError::Corrupt(_) | AccountError::Io("read", _) => format!(
+            "{e}. Nothing was changed. What to do is in docs/install.md, under \"An account file \
+             that cannot be used\""
+        ),
+        _ => e.to_string(),
+    }
+}
+
+/// A change that was not made, for the person at the Mac.
+fn not_changed(label: &str, e: &ChangeError) -> String {
+    match e {
+        ChangeError::NotChanged(e) => format!("{label}: {}", store_error(e)),
+        ChangeError::Stale(now) => format!(
+            "{label} is unchanged: it now holds credential {now}, not the one named. \
+             Someone changed it since. Look at `account list` before you try again"
+        ),
+        ChangeError::Unknown(_) => format!("{label} was changed, but {e}"),
+        _ => format!("{label}: {e}"),
+    }
 }
 
 fn account(args: &[String], dir: &Path) -> Result<(), String> {
@@ -407,59 +490,66 @@ fn account(args: &[String], dir: &Path) -> Result<(), String> {
                 .filter(|a| !a.starts_with("--"))
                 .ok_or("account enrol LABEL --kind KIND")?;
             let kind = flag(args, "--kind").ok_or("account enrol needs --kind")?;
-            let models = flag(args, "--models")
-                .map(|m| {
-                    m.split(',')
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let expiry_ms = flag(args, "--expiry")
-                .map(|e| e.parse::<u64>().map_err(|_| "--expiry is milliseconds"))
-                .transpose()?;
-            // The value comes from standard input only, never the command
-            // line, where other processes could read it.
-            // One byte past the bound is read, so a longer value is refused
-            // rather than cut short and enrolled.
-            let mut value = String::new();
-            std::io::stdin()
-                .take(VALUE_MAX + 1)
-                .read_to_string(&mut value)
-                .map_err(|e| format!("reading the value from standard input: {e}"))?;
-            if value.len() as u64 > VALUE_MAX {
-                return Err(format!(
-                    "the value on standard input is longer than {VALUE_MAX} bytes; nothing was enrolled"
-                ));
-            }
-            let value = value.strip_suffix('\n').unwrap_or(&value);
-            let value = value.strip_suffix('\r').unwrap_or(value);
-            check_model_value(kind, value, expiry_ms)?;
+            let models = models(args).unwrap_or_default();
+            let expiry_ms = expiry(args)?;
+            let value = read_value()?;
+            check_model_value(kind, value.expose(), expiry_ms)?;
             let enrolment = Enrolment {
                 kind: kind.to_owned(),
                 models,
                 expiry_ms,
-                value: KeyValue::new(value),
+                value,
             };
             store
                 .enrol(label, &enrolment, (system_clock())())
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| match &e {
+                    AccountError::InUse(_, credential) => format!(
+                        "{e}; nothing was enrolled. To put a new value in its place: account \
+                         replace {label} --credential {credential}. To remove it: account remove \
+                         {label} --credential {credential}"
+                    ),
+                    _ => store_error(&e),
+                })?;
             println!("enrolled {label} ({kind})");
+            Ok(())
+        }
+        Some("replace") => {
+            let (label, credential, flags) = named(args)?;
+            let expiry_ms = expiry(flags)?;
+            let value = read_value()?;
+            // Told apart here from an account that is not there; the store
+            // looks again, under its lock.
+            let now = (system_clock())();
+            let there = store.status(label, now).map_err(|e| store_error(&e))?;
+            if there.state != AccountState::NotEnrolled {
+                check_model_value(&there.kind, value.expose(), expiry_ms)?;
+            }
+            let new = Replacement {
+                models: models(flags),
+                expiry_ms,
+                value,
+            };
+            let made = store
+                .replace(label, credential, new, now, AddedBy::Mac)
+                .map_err(|e| not_changed(label, &e))?;
+            println!("replaced {label} ({}), now credential {made}", there.kind);
             Ok(())
         }
         Some("list") => {
             let now = (system_clock())();
             for label in store.labels().map_err(|e| e.to_string())? {
                 match store.status(&label, now) {
-                    Ok(a) => println!("{label}\t{}\t{:?}", a.kind, a.state),
+                    Ok(a) => println!("{label}\t{}\t{:?}\t{}", a.kind, a.state, a.credential),
                     Err(e) => println!("{label}\tunreadable: {e}"),
                 }
             }
             Ok(())
         }
         Some("remove") => {
-            let label = args.get(1).ok_or("account remove LABEL")?;
-            store.remove(label).map_err(|e| e.to_string())?;
+            let (label, credential, _) = named(args)?;
+            store
+                .remove(label, credential, AddedBy::Mac)
+                .map_err(|e| not_changed(label, &e))?;
             println!("removed {label}");
             Ok(())
         }

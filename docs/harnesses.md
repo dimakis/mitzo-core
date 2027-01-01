@@ -156,7 +156,7 @@ variables, and the relay has its Responses provider.
 | `start_session`, `Plumbing`, the stub model | `crates/session-harness` [src] | Stub provider, relay, gated launch, always-quiesced end | Neutral, except `RESERVED_ENV` (`lib.rs` lines 80 to 82) and `client_env` (lines 422 to 429), which still name `ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY` (slice S6) |
 | `mitzo-harness` | `crates/harness`, pull request 39 [src] | `adapter`, `frame`, `kind` (`HarnessKind::{ClaudeCode, Codex}`; `ModelApi` with `OpenAiResponses`), `launch`, `wire`. `Announced` and `announced()` came with pull request 49, `Announced.permission_mode` with pull request 104. | Neutral |
 | The relay, its `Provider`, `Profile`, `CredentialKind` | `crates/relay` (pull requests 33, 37 and 47) [src] | Section 5. `Provider` is `AnthropicMessages` and `OpenAiChat` only (`provider.rs` lines 14 to 19): there is no Responses provider (slice R2). `CredentialKind` is `AnthropicApiKey`, `AnthropicOauth`, `OpenAiApiKey` and `GithubAppToken`, the last from the network proxy of pull request 47 (`credential.rs` lines 28 to 42); there is no `chatgpt-oauth`. | Neutral by design; the renames of section 5.6 are made |
-| The custodian | `crates/kerneld/src/custodian.rs`, pull request 92 [src] | `account enrol`, `list` and `remove`, with expiry | Neutral. Part of slices K1 and K2. |
+| The custodian | `crates/kerneld/src/custodian.rs`, pull requests 92, 224 and 242 [src] | `account enrol`, `list`, `replace` and `remove`, with expiry; an ID for each credential; an API key added, replaced or removed from a client | Neutral. Part of slices K1 and K2. |
 | The judge's statement of the neutral vocabulary | `schemas/` | Not there: `schemas/` holds only `client/v1` (section 3.2) | |
 
 So the seam is not invented here. It is the kernel's two enums, the
@@ -1384,7 +1384,7 @@ above.
 
 | Need | Answer |
 |---|---|
-| A list of accounts | A read of the custodian's records: label, kind, the kind's family for display (Anthropic or OpenAI), state, expiry if any, and whether it renews itself (never, in version 1); from revision 24, when and by which way (at the Mac or from a client) it was added; and from revision 26 the credential's ID, which a replacement or a removal names (section 5.8; not built). Never the secret. State is one of `usable`, `expired`, `refused`, `not_enrolled`, with a reason from a closed list: `credential_expired`, `credential_refused`, `permission_refused`, `limit_reached`. `refused` and `limit_reached` are the last thing a relay reported for that credential, and are cleared by a new enrolment, a replacement or a later success. |
+| A list of accounts | A read of the custodian's records: label, kind, the kind's family for display (Anthropic or OpenAI), state, expiry if any, and whether it renews itself (never, in version 1); from revision 24, when and by which way (at the Mac or from a client) it was added; and from revision 26 the credential's ID, which a replacement or a removal names (section 5.8). Never the secret. State is one of `usable`, `expired`, `refused`, `not_enrolled`, with a reason from a closed list: `credential_expired`, `credential_refused`, `permission_refused`, `limit_reached`. `refused` and `limit_reached` are the last thing a relay reported for that credential, and are cleared by a new enrolment, a replacement or a later success. |
 | The kinds to show | The four of section 5.3. A Claude credential through a cloud provider is a fifth kind, `google-oauth`, and is not offered in version 1 (section 5.4). |
 | Which choices are valid, before an open | A read of the admitted manifests: for each, its harness kind, its capabilities, and the credential kinds it may be opened with, each with its model list. Joined with the account list, that is every valid choice of harness, account and model. The application hard-codes none of it. The model list is the manifest's, not a live call to a provider. |
 | What an open names | The session's configuration at open names the **harness kind**, the **account** by its label, and the **model**. The harness kind selects the admitted manifest. All three are recorded in `session.opening`. A choice that is not valid is refused before anything is launched, with a typed reason. |
@@ -1407,10 +1407,12 @@ item 7), in two steps:
    the gateway.
 2. **Replacing and removing** are in revision 26, accepted on 2026-12-31:
    `account.replace_key` and `account.remove_key`, section 4.3, rules
-   `ENROL-change`, `ENROL-in-use` and `ENROL-notice`. None of it is built.
-   Until it is, both are done at the Mac, and the application does not
-   offer them. "Replacing and removing", at the end of this section, says
-   what they ask of the application.
+   `ENROL-change`, `ENROL-in-use` and `ENROL-notice`. The daemon's and the
+   custodian's side is built (pull request 242). The gateway's route, the
+   application's screens and the notice are not. Until they are, both are
+   done at the Mac, and the application does not offer them. "Replacing
+   and removing", at the end of this section, says what they ask of the
+   application.
 
 Of the first step, the daemon's and the custodian's side is built (pull
 request 224): `mitzo-kerneld` serves `account.add_key` on its client
@@ -1494,8 +1496,8 @@ code. It is not part of the contract. A backup of the Mac copies the
 custodian's store, as it does for an account enrolled there. Removing an
 account never cancels its key at the provider; the owner does that there.
 
-**Replacing and removing** (revision 26; not built). Everything above about
-the value and about who may act holds for these two calls too. The contract
+**Replacing and removing** (revision 26; the application's and the
+gateway's side is not built). Everything above about the value and about who may act holds for these two calls too. The contract
 is kernel 4.3. What it leaves to the application and the gateway:
 
 | Where | What the application does |
@@ -1685,7 +1687,7 @@ listed; live runs are L1 and L2 only. The State column is as of
 | K3 | The `chatgpt-oauth` kind, by the route section 5.3 settles on | At the stub: the bearer and the account-ID header from metadata, nothing from the agent; expiry enforced; then L2 only after the owner approves it | R2, K1 | Relay builder; the owner for L2 |
 | K4 | The enrolment run for a personal account (section 5.7): the vendor's sign-in driven by the custodian, reported as steps | With a scripted stand-in for the vendor's sign-in: the four steps are reported in order; a failed or abandoned sign-in stores nothing; the stored record has the declared kind and expiry; the secret is in no event | K2; for `chatgpt-oauth`, K3 | The backend's builder; the application's designer |
 | K5 | Adding an API key from the application (section 5.8): `account.add_key` on the client wire, the gateway's own route, and the custodian's side. The contract is accepted (kernel note, revision 24), and the client schema with its types in the client transport has landed (pull request 221). The daemon's and the custodian's side is built (pull request 224). The gateway's route and the application's screen are built: a new account only. | The marked-value test of section 5.8: found in the custodian's store and nowhere else, whether the request was answered, refused or lost its answer; a label in use is refused and its key stays; a caller without the owner's role, and a request that names a provider address, are refused | K2 | The backend's builder; the application's designer |
-| K6 | Replacing and removing an API key from the application (section 5.8): `account.replace_key` and `account.remove_key`, an ID for each credential, one lock for every change, the Mac's own commands included, the notice, and the line in the chat. The contract is accepted (kernel note, revision 26). Not built | Through the real daemon with a stub harness and a stub provider: a key replaced, and one removed, while a chat runs, then its next launch; a delayed or repeated change is `stale`, also after a removal and a new add; of two devices at once one is `stale`; a crash before and after the write; a marked value found nowhere but in the custodian's store | K5 | The backend's builder; the application's designer |
+| K6 | Replacing and removing an API key from the application (section 5.8): `account.replace_key` and `account.remove_key`, an ID for each credential, one lock for every change, the Mac's own commands included, the notice, and the line in the chat. The contract is accepted (kernel note, revision 26). The client schema with its types (pull request 241), the daemon's and the custodian's side and the Mac's commands (pull request 242) are built. The gateway's route, the screens, the notice and the line in the chat are not | Through the real daemon with a stub harness and a stub provider: a key replaced, and one removed, while a chat runs, then its next launch; a delayed or repeated change is `stale`, also after a removal and a new add; of two devices at once one is `stale`; a crash before and after the write; a marked value found nowhere but in the custodian's store | K5 | The backend's builder; the application's designer |
 
 Order. S1, S2, S3, S6, R1, R2, C1 and C3 are merged, and S4 and S5 are
 done or superseded. C2, the first decision point, is passed: Codex needs
