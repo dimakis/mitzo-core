@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""The application's crates are built and tested on Linux, never on macOS.
+"""CI builds and tests the application's crates on Linux, never on macOS.
 
 The workspace holds the kernel's crates (crates/) and the application's
 (apps/). The macOS job builds the kernel only, so that application code can
 never fail a kernel pull request's macOS job and an apps-only pull request
-can skip macOS safely (see ci-scope.sh). The Linux job covers everything.
+can skip macOS safely (see ci-scope.sh). The Linux job covers everything. The
+services process's tests also run on macOS in a workflow of their own, which is
+not a required check (services-macos.yml).
 
 Checks, for every workspace member under apps/:
 - each `cargo clippy` and `cargo test` step of `Rust (macos-latest)` has
