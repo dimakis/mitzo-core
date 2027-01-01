@@ -295,6 +295,11 @@ impl Rig {
     /// The kernel goes away and starts again. A stop writes nothing, so from
     /// the log's side it is a crash.
     fn restart(&mut self) {
+        self.restart_as(start);
+    }
+
+    /// The same, started by `start`.
+    fn restart_as(&mut self, start: impl FnOnce(&Path, &Time) -> Run) {
         self.watchdog.at("the daemon was told to stop");
         drop(self.run.take());
         self.watchdog.at("the daemon was started again");
@@ -406,9 +411,14 @@ impl Rig {
     }
 
     fn harness(&self, sid: SessionId, events: Vec<HarnessEvent>) {
+        self.instance(sid, 1, events);
+    }
+
+    /// What the session's instance `no` reports.
+    fn instance(&self, sid: SessionId, no: u64, events: Vec<HarnessEvent>) {
         self.drive(move |k, now| {
             for e in events {
-                k.harness(sid, InstanceNo(1), e, now).expect("taken");
+                k.harness(sid, InstanceNo(no), e, now).expect("taken");
             }
         });
     }
@@ -448,10 +458,17 @@ impl Rig {
     }
 
     /// Every operation event in the log, as `(type, data)`.
+    fn op_events(&self) -> Vec<(String, Value)> {
+        let of = |v: Value| (v["type"].as_str().unwrap().to_owned(), v["data"].clone());
+        let all = self.events().into_iter().map(of);
+        all.filter(|(kind, _)| kind.starts_with("op.")).collect()
+    }
+
+    /// Every event in the log.
     /// The kernel sends an invoke or a result before its publisher has made
     /// that step's events readable, so this first waits for the publisher: a
     /// drive returns once it has every step noted before.
-    fn op_events(&self) -> Vec<(String, Value)> {
+    fn events(&self) -> Vec<Value> {
         self.drive(|_, _| ());
         self.watchdog.at("a read of the events began");
         let c = self.connect();
@@ -467,13 +484,7 @@ impl Rig {
                     limit: None,
                 })
                 .unwrap();
-            for e in &page.events {
-                let v = serde_json::to_value(e).unwrap();
-                let kind = v["type"].as_str().unwrap().to_owned();
-                if kind.starts_with("op.") {
-                    out.push((kind, v["data"].clone()));
-                }
-            }
+            out.extend(page.events.iter().map(|e| serde_json::to_value(e).unwrap()));
             if page.next == page.head {
                 return out;
             }
@@ -1109,6 +1120,93 @@ fn harness_section() -> HarnessSection {
         }],
     }))
     .unwrap()
+}
+
+/// The daemon of an installation whose `launcher.harness` is `h`.
+fn installed(h: &HarnessSection) -> impl FnOnce(&Path, &Time) -> Run {
+    let plan = session::plan(h, 60_000).unwrap();
+    let mut kernel = config();
+    let manifest = session::manifest(&plan, h).unwrap();
+    kernel
+        .manifests
+        .insert(session::HARNESS.to_owned(), manifest);
+    |dir, time| {
+        let (transport, harness) = FakeTransport::new();
+        start_with(dir, time, kernel, harness, |_| Box::new(transport))
+    }
+}
+
+/// An update that gives an installation Mitzo tools changes its launch
+/// manifest, and an open chat was launched under the old one. Its record is
+/// kept and nothing is launched by the restart. Its next message starts its
+/// agent again, from where it was, under the new manifest and with the new
+/// tools. So it is for a chat that was idle and for one that was cut off in a
+/// turn, and again when the tools are taken away.
+#[test]
+fn an_open_chat_goes_on_under_a_changed_tool_table() {
+    let with_tools = harness_section();
+    let without = HarnessSection {
+        mitzo_tools: Vec::new(),
+        ..harness_section()
+    };
+    let digest = |h: &HarnessSection| {
+        let plan = session::plan(h, 60_000).unwrap();
+        session::manifest(&plan, h).unwrap().digest()
+    };
+    assert_ne!(digest(&with_tools), digest(&without));
+
+    let mut rig = Rig::started(TICK, installed(&without));
+    let (idle, busy) = (rig.session("idle"), rig.session("busy"));
+    let input = rig.drive(move |k, _| k.state().sessions[&idle].turn.expect("a turn"));
+    let is_error = false;
+    rig.harness(idle, vec![HarnessEvent::TurnResult { input, is_error }]);
+    assert!(!rig.turn_runs(idle) && rig.turn_runs(busy));
+    rig.call(busy, "before", "work_update");
+    let unknown = |call: &str| HarnessAction::InBandNotRun {
+        call: call.into(),
+        reason: DenyCode::UnknownTool,
+    };
+    assert_eq!(rig.told(), [unknown("before")]);
+
+    for (no, h) in [(2, &with_tools), (3, &without)] {
+        let before = rig.events();
+        rig.restart_as(installed(h));
+        let started = rig.events();
+        assert_eq!(started[..before.len()], before, "the record is kept");
+        let (provider, requests) = rig.provider();
+        for (name, sid) in [("idle", idle), ("busy", busy)] {
+            let (state, instance) = rig.drive(move |k, _| {
+                let s = &k.state().sessions[&sid];
+                (s.state.clone(), s.instance)
+            });
+            assert_eq!(state, SessionState::Quiesced, "{name}");
+            assert_eq!(instance, InstanceNo(no - 1), "{name}: nothing is launched");
+
+            rig.submit(&format!("{name}-{no}"), sid);
+            let of = rig.events().into_iter().rev();
+            let mut openings = of.filter(|e| e["type"] == "session.opening");
+            let opening = openings.next().expect("launched")["data"].clone();
+            let wire = Digest(digest(h).0);
+            assert_eq!(opening["instance"], json!(no), "{name}");
+            assert_eq!(opening["manifest_digest"], json!(wire), "{name}");
+            assert_eq!(opening["start_kind"], json!("resume"), "{name}");
+            rig.instance(sid, no, vec![HarnessEvent::Ready]);
+            assert!(rig.turn_runs(sid), "{name}");
+
+            let call = format!("{name}-{no}");
+            let asked = vec![in_band(&call, "work_update", json!({"note": name}))];
+            rig.instance(sid, no, asked);
+            if h.mitzo_tools.is_empty() {
+                assert_eq!(rig.told().pop(), Some(unknown(&call)));
+                assert_eq!(requests.recv_timeout(QUIET), None);
+            } else {
+                let i = next_invoke(&requests);
+                assert_eq!(i.tool.as_str(), "work_update");
+                provider.provider_result(&done(i.op)).unwrap();
+                assert!(rig.events_of(i.op).contains(&"op.completed".to_owned()));
+            }
+        }
+    }
 }
 
 /// Claude Code's side of one session's channel.
