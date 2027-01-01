@@ -262,6 +262,10 @@ fn a_publication_that_is_not_what_was_published_is_not_served() {
             std::fs::remove_file(&notes).expect("removed");
             std::os::unix::fs::symlink(p.tree('a').join("notes.md"), notes).expect("linked");
         }),
+        ("not a directory", |p| {
+            std::fs::remove_dir_all(p.tree('b')).expect("removed");
+            std::os::unix::fs::symlink(p.tree('a'), p.tree('b')).expect("linked");
+        }),
         ("baseline.json is not the one published", |p| {
             let empty = json!({"startingCommit": revision('b'), "files": {}});
             let at = p.version('b').join("baseline.json");

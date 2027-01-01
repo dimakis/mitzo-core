@@ -187,10 +187,17 @@ fn files_under(tree: &Path, owner: u32) -> Result<BTreeSet<String>, Unverified> 
     let mut found = BTreeSet::new();
     let mut waiting = vec![String::new()];
     while let Some(at) = waiting.pop() {
-        let dir = tree.join(&at);
+        // Joined with nothing, the path would end in a slash, and a link there
+        // would be followed.
+        let dir = if at.is_empty() {
+            tree.to_owned()
+        } else {
+            tree.join(&at)
+        };
         let meta = std::fs::symlink_metadata(&dir).map_err(|e| unreadable(&dir, &e))?;
         if !meta.is_dir() {
-            return Err(unreadable(&dir, &"not a directory"));
+            let why = format!("{}: not a directory", dir.display());
+            return Err(Unverified::Broken(why));
         }
         owners_alone(&dir, &meta, owner)?;
         let entries = std::fs::read_dir(&dir).map_err(|e| unreadable(&dir, &e))?;
