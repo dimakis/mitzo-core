@@ -1,0 +1,79 @@
+format = 1
+id = "lim-tool-call-passes"
+row = "LIM-tool-content"
+title = "The call that takes its turn past the tool limit is recorded whole and never decided: the turn is cancelled in the next write, and ends limit"
+
+[[step]]
+action = "config"
+input = { tool_limit = 900000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit", size = 250000 }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Edit", size = 250000 }
+expect = { sent = ["harness allow c2 hook"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c2" }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Edit", size = 250000 }
+expect = { sent = ["harness allow c3 hook"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c3" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c4", tool = "Edit", size = 250000 }
+expect = { sent = ["harness deny c4 hook cancelled", "harness interrupt t1"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.proposed c4 tool=Edit"], ["op.cancelled c4 reason=turn_cancelled", "turn.cancelling t1 cause=tool_limit"]] }
+
+[[step]]
+action = "observe.call"
+input = { call = "c4" }
+expect = { recorded = "whole", copies = 1, results = 0 }
+
+[[step]]
+action = "harness.turn_result"
+input = { error = true }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["turn.ended t1 reason=limit"]] }
+
+# The next turn has the whole limit.
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok", sent = ["harness prompt t2"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c5", tool = "Edit", size = 250000 }
+expect = { sent = ["harness allow c5 hook"] }

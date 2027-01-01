@@ -34,6 +34,8 @@ pub struct Event {
     proposes: Option<(String, bool)>,
     /// It is about a relay's write.
     write: bool,
+    /// The bytes of the tool call it carries.
+    bytes: u64,
     /// Kernel-internal: no client is shown it.
     internal: bool,
 }
@@ -51,6 +53,12 @@ impl Event {
 
     fn field(&self, key: &str) -> Option<&str> {
         field(&self.text, key)
+    }
+
+    /// The bytes of the tool call it carries: 0 for any other event, which
+    /// is small beside one.
+    pub(super) fn bytes(&self) -> u64 {
+        self.bytes
     }
 
     /// The session it is about, with the session's revision after its step.
@@ -333,6 +341,7 @@ impl Model {
                 .filter(|_| kind == "op.proposed")
                 .map(|i| (self.ops[i].turn.clone(), self.ops[i].effectful())),
             write: op.is_some_and(|i| self.ops[i].held_write.is_some()),
+            bytes: self.event_bytes(kind, op),
             internal: kind == "budget.day_count" || kind.starts_with("store.carried"),
         }
     }
@@ -478,7 +487,8 @@ impl Model {
     }
 
     /// An event as the reader sees it. `show` names the members to render
-    /// beside its record: `epoch`, `at`, `command`, `content` and `launch`.
+    /// beside its record: `epoch`, `at`, `command`, `content`, `arguments`
+    /// and `launch`.
     pub fn render_event(&self, event: &Event, reader: &Caller, show: &[String]) -> String {
         let shows = |member: &str| show.iter().any(|x| x == member);
         let owner = *reader == Caller::Owner;
@@ -511,6 +521,11 @@ impl Model {
             && (owner || self.has(Fault::ServiceReadsContent))
         {
             out.push_str(&format!(" content={content}"));
+        }
+        if event.kind() == "op.proposed" && !event.write && shows("arguments") {
+            let content = owner || self.has(Fault::ServiceReadsContent);
+            let held = self.arguments_shown(event.subject(), content);
+            out.push_str(&format!(" arguments={held}"));
         }
         if event.kind() == "session.opening" && shows("launch") {
             let whole = owner || self.has(Fault::ServiceReadsLaunchParameters);
@@ -602,7 +617,9 @@ impl Model {
                 }
                 if sub.reading {
                     sub.delivered.push(event.clone());
-                } else if sub.buffer.len() < self.cfg.subscriber_buffer {
+                } else if sub.buffer.len() < self.cfg.subscriber_buffer
+                    && self.buffer_holds(&sub.buffer, event)
+                {
                     sub.buffer.push_back((at, event.clone()));
                 } else if self.has(Fault::FullBufferSkips) {
                     continue;
@@ -1068,7 +1085,14 @@ const LISTS: &[(&str, &str, &[&str])] = &[
     (
         "turn.cancelling",
         "cause",
-        &["owner", "close", "restart", "op_deadline", "content_limit"],
+        &[
+            "owner",
+            "close",
+            "restart",
+            "op_deadline",
+            "content_limit",
+            "tool_limit",
+        ],
     ),
     (
         "turn.ended",

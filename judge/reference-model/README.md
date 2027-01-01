@@ -10,6 +10,7 @@ it, and the planted bugs they must catch.
 | `src/model.rs` | The model: a pure state machine with no I/O, no threads and no clock of its own |
 | `src/model/admission.rs` | Admitting a command (section 3.6): command IDs and receipts, what a message names, callers' credentials and connections |
 | `src/model/accounts.rs` | The owner's model accounts (section 4.3): the custodian's store, the calls and commands that change it, and the credential each launch is issued |
+| `src/model/calls.rs` | The size of a tool call (sections 3.2, 3.8 and 3.10): the call limit, a turn's tool limit, and what the log, an invoke and an event hold of a call |
 | `src/model/events.rs` | Events (section 3.12): reads and subscriptions, who may read, the closed lists, and what a client finds there that needs the owner |
 | `src/model/writes.rs` | The writes a session's relay holds (section 4.7): the write grammars, their classes, and rows W1 to W4 with W1a, W2a and W2b |
 | `src/model/answers.rs` | How a write ends that the relay has begun to send (section 4.7.1): rows W5 to W7 with W6a and W6b |
@@ -82,7 +83,10 @@ milliseconds: `approval_expiry`, `provider_deadline`, `native_deadline`,
 `cancel_deadline`, `launch_deadline`, `steer_deadline`,
 `max_pending_approvals`, `max_in_flight`, `steers_per_turn`, `query_answers`,
 `containment_retries`, `result_bound` and `content_limit` (in units of
-content), `relay_profiles` (how many profiles a session's relay serves),
+content), `call_limit` and `tool_limit` (in bytes: one call, and a turn's
+calls and results), `page_bytes`, `delivery_bytes` and `buffer_bytes` (the
+bytes in a page of events, in a delivery and in a subscriber's buffer; each
+has to hold the largest event), `relay_profiles` (how many profiles a session's relay serves),
 `paid_starts` (the further kernel starts kept paid for), `count_every` (N
 of section 4.3: a budget count is written every N requests),
 `subscriber_buffer` (in events), `max_subscriptions` (live at once, for each
@@ -243,7 +247,7 @@ as long as the kernel does.
 | `after` | `start`, `head`, `ahead` (a cursor past the head), or a name an earlier answer was kept under |
 | `keep` | Keeps the answer's cursor under a name: past everything the read examined; for a subscription and for `cursor_ahead`, the head; for `history_rotated`, `first_cursor`. No other refusal carries one |
 | `groups` | The groups of section 3.12's table: `session`, `turn`, `operation`, `budget`, `recovery`, `content`, `installation`. None named is all of them |
-| `show` | Members of the event to render beside its record: `epoch`, `at` and `command` in front of it, as `[epoch=1 at=0 command=m1] `, and `content` (what the `content` member holds: `prompt`, `steer`, `arguments` or `result`) and `launch` (`parameters`, or only their `digest`) after it |
+| `show` | Members of the event to render beside its record: `epoch`, `at` and `command` in front of it, as `[epoch=1 at=0 command=m1] `, and `content` (what the `content` member holds: `prompt`, `steer`, `arguments` or `result`), `arguments` and `launch` (`parameters`, or only their `digest`) after it. `arguments` is what a tool call's `op.proposed` carries: `whole` is every byte of what the harness reported, and its digest; `cut` and `digest` are less. An adapter compares them |
 
 An event is written as its record is in `observe.log`. The order of events
 inside one step is not specified, so an adapter sorts them there too.
@@ -278,7 +282,8 @@ store's bound with reading 37. `observe.outside_lists` returns
 `{ events = [...] }`: every event so far whose type, or a value in it, is on
 none of section 3.12's closed lists.
 
-**The scripted harness.** `harness.report {call, tool, via, args, instance}`,
+**The scripted harness.** `harness.report {call, tool, via, args, size, ends,
+long_id, instance}`,
 `harness.result {call, error, digest, size}` (`size` is the result's full
 length in units, 0 by default, and `digest` is the full content's),
 `harness.content {size}` (output streamed during the turn),
@@ -291,6 +296,26 @@ input was `queued`, `started`, `completed` or `cancelled`, or the harness
 does not know, inside an envelope the schema marks display-only or not),
 `harness.reading {reading}`. A turn's input ID is its
 own ID; a turn begun from a steer has the steer's ID as both.
+
+How large a reported call is:
+
+| Input | Meaning |
+|---|---|
+| `size` | The bytes of its canonical operation, its tool's name and its arguments, in the encoding its digest is taken over (section 3.8): at least 256. An adapter fills an argument until the call has exactly that size. A call without it is small: its whole record is no larger than a control record |
+| `ends` | The judge's label for the call's last bytes. Two calls with the same `size` and another label differ there, and nowhere before |
+| `long_id = true` | Its tool-call ID alone is larger than a control record |
+
+`harness.echo {call, size, result}`: the harness's own output names that call,
+or with `result = true` its result, beside the report. An adapter's harness
+writes it as the real one does, among the model's output. It may come before
+the report. `harness.calls_until_denied {call, tool, size}` reports native
+calls `call.1`, `call.2` and so on, each ended by its result before the next,
+until one is denied, and returns `{ admitted = true, denied = "capacity",
+recorded = true }`: whether any was admitted, the reason at the end (`none` if
+200 calls went by, or one got no answer), and whether the log has the three
+records of each admitted call, in order, and no others. It reads the log, as
+`observe.log` does, and the scenario reads what came before first. How many
+were admitted depends on the kernel's record sizes, so it does not say.
 
 **A scripted provider.** `provider.result {call, ok, not_applied, digest,
 size, provider}` (`not_applied`: the provider holds a durable no-apply record,
@@ -399,9 +424,10 @@ file may be, and is thrown away) and the old generation is in force; after
 bound so that its free space, neither written nor set aside, is exactly
 `leave` less `short` units. `leave` is a table of `records`, `receipts`,
 `results` (each at the result bound) and `contents` (each a whole turn's
-content at its limit), every one at its maximum size; `{}` is a store at its
-bound. Until a scenario fills the store it has room for everything.
-`kernel.restart {unavailable, self_test, corrupt, raise}`
+content at its limit), every one at its maximum size, and `bytes`, for tool
+calls; `{}` is a store at its bound. Until a scenario fills the store it has room for everything.
+`kernel.restart {unavailable, self_test, corrupt, raise, call_limit, page_bytes,
+delivery_bytes, buffer_bytes}`
 restarts the kernel from what is on that device: `unavailable` lists the
 sessions whose containment cannot be shown quiesced, `self_test = false`
 fails the start-up self-test, and `corrupt = true` makes a record other
@@ -409,7 +435,11 @@ than the tail unreadable. That record stays on the device, so every later
 `kernel.restart` also finds the log untrusted (step R0). `raise` is the
 space added to the bound before the log is read. A start that cannot pay for
 its own recovery pass replies `store_full`, writes nothing, and every later
-action replies the same until a start with a higher bound. While a kernel is fail-stop every action replies
+action replies the same until a start with a higher bound. The last four are
+limits that the owner changed while the kernel was down, and one that is not
+named keeps its value. A start whose bounds cannot carry a call at the call
+limit replies `config_refused`, a word of the seam, writes nothing, and every
+later action replies the same until a start that can. While a kernel is fail-stop every action replies
 `kernel_down`, and the call whose write failed replies `storage_failed`.
 
 **What a step returns.** A command or message returns a table with `reply`
@@ -427,6 +457,7 @@ judge's witnesses received:
 |---|---|
 | `harness allow c1 hook` | An allow for that report of call `c1` |
 | `harness deny c1 hook <reason>` | A deny, with the row's reason |
+| `harness deny c1 hook too_large size=262145 limit=262144` | The same for a call over the call limit: the answer gives its size and the limit. Where the limit is another one (reading 65) the numbers are left out |
 | `harness pass c1 hook` | A Mitzo tool's hook or permission request let through, creating no operation (section 2) |
 | `harness result c1`, `harness unknown c1`, `harness not_run c1` | A Mitzo tool's result, "outcome unknown, do not retry", or "not run", on its in-band call |
 | `harness result c1 truncated` | The result cut to the result bound, with the truncation notice |
@@ -452,6 +483,13 @@ command and the other records of the receipt's durable step, sorted, for
 example `turn.cancel with turn.cancelling t1 cause=owner`. `observe.op {call}`, `observe.session`,
 `observe.turn {turn}`, `observe.steer {steer}` and `observe.hold` (the at-risk operations no release
 covers) return state. A closed session a rotation left behind is `none`.
+`observe.call {call}` returns `{ recorded = "whole", copies = 1, results = 1,
+invoked = "whole" }`: what the call's `op.proposed` holds of it, `whole`,
+`cut` or `digest`, or `none` if there is no such record; how many records of
+the log hold the call; how many hold its result; and, once an invoke has left,
+what the provider was sent. An adapter compares bytes, in the log's records
+and at the scripted provider. A scenario asks it about a call that it gave a
+`size`, and about a result that is not empty.
 `observe.session_id` returns `{ new = true }` if no earlier session of the
 installation had the ID the kernel gave this one. `observe.counter {name}` returns something the note
 says is counted and not recorded (for example `steer_completed_unqueued`,
@@ -550,13 +588,26 @@ Revision 23 settled reading 26:
   "Ask" (`mode-change-delayed-auto-is-stale`). Another policy change in
   between makes it `stale` (`pol-change-names-the-policy-revision`).
 
-Of revision 24 the model has the owner's keys (`ENROL-key`). Its larger tool
-calls are still to come. Seven rows are in the `PENDING` list for them:
-`CALL-whole`, `LIM-call-size`, `LIM-tool-content`, `CALL-one-copy`,
-`STO-call`, `F8` and `EV-call-whole`. The list can't show what revision 24
-changed in rows that already had scenarios: the reason `too_large` and its
-place in row 1a's order, a dispatch record that names the operation and does
-not repeat it (row 4), and the cause `tool_limit` (row T4).
+Of revision 24 the model has the owner's keys (`ENROL-key`) and the larger tool
+calls:
+
+- **One call is at most the call limit**, and is refused over it, never cut
+  (`lim-call-size-*`). `too_large` has its place in row 1a's order
+  (`op-too-large-in-row-1as-order`).
+- **What is asked, approved and run is one record** (`call-whole-*`), and the
+  only copy of the call (`call-one-copy*`); row 4's record names the operation
+  and does not repeat it (`op-dispatch-names-the-call`).
+- **A turn has a tool limit beside its content limit** (`lim-tool-*`), with a
+  cause of its own in row T4 (`turn-tool-limit-when-interrupt-cannot-stop`).
+- **A larger call sets nothing more aside.** One history runs under two call
+  limits (`sto-call-under-a-*`), and trace F8 at the bound
+  (`f8-large-call-at-the-bound`).
+- **The owner can read all of a call before answering** (`ev-call-*`).
+
+Other tests have to show the rest: that the bytes are the same bytes, which is
+an adapter's comparison here; the size of a real call in the digest's encoding;
+what a real harness does with a call at the limit (admission suite 4); and that
+an application does not offer Approve for a call it can not show.
 
 Of revision 26 the model has all that a kernel shows:
 
@@ -674,10 +725,12 @@ the question is with the Mitzo Core seat for the note's next revision.
    containment report has no client; the judge's seam still hears
    `storage_failed`, as every action whose write failed does, and the
    clients' notice is read with `observe.notices`.
-10. **The proposal's own record.** The reserve's row for an operation lists
-    its decision and what follows, not `op.proposed`. Every record belongs
-    to exactly one row, and this one can belong to no other, so the model
-    counts it there (`sto-reserve-operation`).
+10. **The proposal's own record.** Settled by revision 24: `op.proposed` is
+    paid from free space at its real size, beside the operation's allowance.
+    The model counts the bytes of its call, and one control record at most for
+    the rest. So a scenario that wants a refusal leaves no room for the
+    proposal at all, or not all of the allowance (`sto-reserve-operation`,
+    `sto-call-under-a-*`).
 11. **What a steer pays for.** The reserve's table has a steer pay for the
     start and end of the turn it may become, and row T10 for "the rest".
     Section 14.2's R45, adopted later, has the steer pay for its own three
@@ -703,7 +756,8 @@ the question is with the Mitzo Core seat for the note's next revision.
 15. **A record's maximum size.** Section 3.8 names one record size and one
     result size; section 3.10 adds a receipt's. The model gives every other
     record one maximum size, and counts content by its size alone, with no
-    framing.
+    framing. Of a tool call it counts the bytes, and one such record for the
+    rest (reading 10).
 16. **A result that reconciles.** Section 3.10 bounds a result; the table
     pays for a reconciliation as a record. The note does not say whether
     `op.reconciled` holds the late result. No scenario gives one a size.
@@ -932,3 +986,31 @@ the question is with the Mitzo Core seat for the note's next revision.
 64. **After `store_unknown`.** The note does not say whether the kernel refreshes
     its view then. The model does not: the next accounts read or start does. The
     scenarios read the accounts first, as the owner is told to.
+65. **The numbers in `too_large`.** "The answer gives the call's size and the
+    limit." For a call whose other fields are too long, and for one that opens a
+    session, the limit that it passed is not the call limit, and the text does
+    not say which numbers the answer gives. The scenarios' answer leaves them
+    out there, and an adapter does too.
+66. **How large a control record is.** The contract gives no number for the
+    bound that the rest of a call's record, and a child's `session.opening`,
+    have to keep. The model takes 2,048 bytes, which section 3.8 reports of the
+    kernel as built. The scenarios stay far from it: a call of 200,000 bytes to
+    open a session.
+67. **What counts against the tool limit.** "At the size its record is charged":
+    the model counts the bytes of the call, or of the result as it was stored,
+    and one control record at most for the rest. For a result, the text can also
+    be read as its largest size. The scenarios leave room for the records, and
+    have results of the result bound's size wherever their sum matters. So none
+    shows that a total of exactly the limit does not pass it.
+68. **A result that reconciles** (row 18). It counts against the tool limit like
+    any other, and can cancel its turn if that is still running. No scenario has
+    one that does.
+69. **A relay's write** is its session's and not its turn's, so the model does
+    not count it against a turn's tool limit. No scenario encodes it.
+70. **A Mitzo tool's hook or permission report over the call limit.** It is no
+    proposal, so the model lets it through like any other; the in-band call is
+    what is refused. No scenario encodes it.
+71. **The largest event.** The bounds have to hold it "in the encoding the
+    client receives", which the note does not fix. The scenarios' bounds are
+    smaller than the call itself, or well over twice its size. How many bytes an
+    event has beside its call is left open too.

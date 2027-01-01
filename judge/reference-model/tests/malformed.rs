@@ -69,6 +69,75 @@ fn storage_and_content_steps_are_checked() {
     );
 }
 
+/// The size of a call, and the limits that go with it.
+#[test]
+fn the_size_of_a_call_is_checked() {
+    let mut adapter = ModelAdapter::new();
+    for bounds in [
+        "buffer_bytes = 200000",
+        "delivery_bytes = 200000",
+        "page_bytes = 200000",
+        "call_limit = 16000000",
+    ] {
+        refused(
+            step(&mut adapter, "config", bounds),
+            "must each hold the largest event",
+        );
+        // A configuration is never half taken over.
+        adapter = ModelAdapter::new();
+    }
+    step(&mut adapter, "start", "").expect("the preamble");
+    let call = "call = \"c1\"\ntool = \"Edit\"\n";
+    for (action, more, why) in [
+        ("harness.report", "size = 255", "at least 256"),
+        ("harness.report", "size = -1", "non-negative"),
+        ("harness.report", "ends = \"a\"", "goes with a size"),
+        ("harness.report", "long_id = 1", "true or false"),
+        ("harness.calls_until_denied", "size = 255", "at least 256"),
+        ("harness.calls_until_denied", "", "non-negative"),
+        (
+            "harness.calls_until_denied",
+            "size = 512\nargs = {}",
+            "no 'args'",
+        ),
+        // The preamble's records have not been read.
+        (
+            "harness.calls_until_denied",
+            "size = 512",
+            "read the log first",
+        ),
+        ("harness.echo", "", "non-negative"),
+    ] {
+        refused(step(&mut adapter, action, &format!("{call}{more}")), why);
+    }
+    refused(
+        step(&mut adapter, "kernel.restart", "call_limit = \"large\""),
+        "non-negative",
+    );
+    step(&mut adapter, "harness.turn_result", "").expect("the turn ends");
+    refused(
+        step(&mut adapter, "harness.echo", "call = \"c1\"\nsize = 512"),
+        "there is none",
+    );
+}
+
+/// A start that refuses its configuration answers nothing, until one that
+/// can carry every call.
+#[test]
+fn a_refused_configuration_stays_refused() {
+    let mut adapter = ModelAdapter::new();
+    step(&mut adapter, "start", "").expect("the preamble");
+    for (action, input, answer) in [
+        ("kernel.restart", "buffer_bytes = 200000", "config_refused"),
+        ("turn.submit", "turn = \"t2\"", "config_refused"),
+        ("kernel.restart", "", "config_refused"),
+        ("kernel.restart", "buffer_bytes = 8000000", "ok"),
+    ] {
+        let observation = step(&mut adapter, action, input).expect(action);
+        assert_eq!(reply(&observation), answer, "{action} {input}");
+    }
+}
+
 /// Labels of an earlier generation: what a scenario may not reuse, and that
 /// nothing about a session left behind by a rotation panics.
 #[test]

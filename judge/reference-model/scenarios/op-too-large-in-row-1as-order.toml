@@ -1,0 +1,81 @@
+format = 1
+id = "op-too-large-in-row-1as-order"
+row = "1a"
+title = "too_large comes after stale_instance, no_running_turn and unknown_tool, and before limit and capacity"
+
+[[step]]
+action = "config"
+input = { max_in_flight = 1 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+# One operation is in flight, the most there may be, and the store is full.
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Edit", size = 262145 }
+expect = { sent = ["harness deny c2 hook too_large size=262145 limit=262144"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Edit", size = 1000 }
+expect = { sent = ["harness deny c3 hook limit"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c4", tool = "NoSuchTool", size = 262145 }
+expect = { sent = ["harness deny c4 hook unknown_tool"] }
+
+# An in-band call that names a native tool.
+[[step]]
+action = "harness.report"
+input = { call = "c5", tool = "Edit", size = 262145, via = "inband" }
+expect = { sent = ["harness deny c5 inband unknown_tool"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c6", tool = "Edit", size = 262145, instance = 7 }
+expect = { sent = ["harness deny c6 hook stale_instance"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "storage.fill"
+input = { leave = {} }
+expect = {}
+
+# Under the limit of operations again, and the store is still full.
+[[step]]
+action = "harness.report"
+input = { call = "c7", tool = "Edit", size = 262145 }
+expect = { sent = ["harness deny c7 hook too_large size=262145 limit=262144"] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c8", tool = "Edit", size = 262145 }
+expect = { sent = ["harness deny c8 hook no_running_turn"] }
