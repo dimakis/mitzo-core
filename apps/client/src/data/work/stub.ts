@@ -230,6 +230,7 @@ export function createWorkStub(seed: { items?: StubItem[]; artifacts?: StubArtif
       const wanted = { active: 'active', archive: 'archived', trash: 'trashed' }[
         view as 'active' | 'archive' | 'trash'
       ];
+      const listed = (r: Row) => view === 'all' || r.disposition === wanted;
       const selected = [...rows.values()]
         .sort((a, c) => (a.id < c.id ? -1 : 1))
         .filter(
@@ -241,7 +242,7 @@ export function createWorkStub(seed: { items?: StubItem[]; artifacts?: StubArtif
               )) &&
             (b.status === undefined || r.status === b.status) &&
             (!('parentId' in b) || r.parentId === b.parentId) &&
-            (view === 'all' || r.disposition === wanted),
+            listed(r),
         );
       const items: ListItem[] = selected.slice(0, limit).map((r) => ({
         id: r.id,
@@ -251,6 +252,8 @@ export function createWorkStub(seed: { items?: StubItem[]; artifacts?: StubArtif
         parentId: r.parentId,
         updatedAt: r.updatedAt,
         effectiveDisposition: r.disposition,
+        workLevel: r.workLevel,
+        childCount: children(r.id).filter(listed).length,
       }));
       return {
         status: 200,

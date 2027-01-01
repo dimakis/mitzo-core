@@ -97,6 +97,90 @@ describe('the tree', () => {
   });
 });
 
+describe('the rows', () => {
+  it('say the level and the number of children, with an arrow only where there are some', async () => {
+    renderAt(seed(), '/work');
+    const row = (await screen.findByRole('link', { name: 'Ship the new application' })).closest('li')!;
+    expect(row).toHaveTextContent('Outcome');
+    expect(row).toHaveTextContent('1 child');
+    const leaf = screen.getByRole('link', { name: 'Garden shed' }).closest('li')!;
+    expect(leaf).toHaveTextContent('Unclassified');
+    expect(within(leaf).queryByRole('button')).toBeNull();
+  });
+
+  it('are the same in the search, and open there', async () => {
+    const stub = seed();
+    const user = userEvent.setup();
+    renderAt(stub, '/work');
+    await user.type(await screen.findByRole('searchbox', { name: 'Search work items' }), 'port it');
+    const results = await screen.findByRole('region', { name: 'Search results' });
+    await user.click(await within(results).findByRole('button', { name: 'Expand Work tab' }));
+    expect(await within(results).findByRole('link', { name: 'Tree and search' })).toBeInTheDocument();
+    // What is open under a result is read again with it.
+    stub.write.edit('s1', { summary: 'Tree, renamed' });
+    await act(async () => {
+      fireEvent(window, new Event('focus'));
+    });
+    expect(await within(results).findByRole('link', { name: 'Tree, renamed' })).toBeInTheDocument();
+  });
+
+  it('close together, and the list is read again on request', async () => {
+    const stub = seed();
+    const user = userEvent.setup();
+    renderAt(stub, '/work');
+    await user.click(await screen.findByRole('button', { name: 'Expand Ship the new application' }));
+    await user.click(await screen.findByRole('button', { name: 'Expand Work tab' }));
+    await screen.findByRole('link', { name: 'Tree and search' });
+    stub.write.edit('s1', { summary: 'Tree, renamed' });
+    await user.click(screen.getByRole('button', { name: 'Refresh work' }));
+    expect(await screen.findByRole('link', { name: 'Tree, renamed' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Collapse all' }));
+    expect(screen.queryByRole('link', { name: 'Work tab' })).toBeNull();
+    // The row under it closed too.
+    await user.click(screen.getByRole('button', { name: 'Expand Ship the new application' }));
+    expect(screen.getByRole('button', { name: 'Expand Work tab' })).toBeInTheDocument();
+  });
+});
+
+describe('the way back', () => {
+  it('goes through the items passed, not to the parent', async () => {
+    const user = userEvent.setup();
+    renderAt(seed(), '/work');
+    const at = (name: string) => screen.findByRole('heading', { level: 1, name });
+    await user.click(await screen.findByRole('link', { name: 'Ship the new application' }));
+    await at('Ship the new application');
+    await user.click(await screen.findByRole('link', { name: 'Work tab' }));
+    await at('Work tab');
+    await user.click(await screen.findByRole('link', { name: 'Tree and search' }));
+    await at('Tree and search');
+    // The parent's link is a step onwards: Back undoes it.
+    await user.click(screen.getByRole('link', { name: 'Work tab' }));
+    await at('Work tab');
+    for (const name of ['Tree and search', 'Work tab', 'Ship the new application', 'Work']) {
+      await user.click(screen.getByRole('link', { name: 'Back' }));
+      await at(name);
+    }
+  });
+
+  it('is the tree for an item opened by its address, and the tree has what changed', async () => {
+    const stub = seed();
+    const user = userEvent.setup();
+    renderAt(stub, '/work');
+    await user.click(await screen.findByRole('button', { name: 'Expand Ship the new application' }));
+    await user.click(await screen.findByRole('link', { name: 'Work tab' }));
+    await screen.findByRole('heading', { level: 1, name: 'Work tab' });
+    stub.write.edit('f1', { summary: 'Work page' });
+    await user.click(screen.getByRole('link', { name: 'Back' }));
+    expect(await screen.findByRole('link', { name: 'Work page' })).toBeInTheDocument();
+  });
+
+  it('is there while an item cannot be read', async () => {
+    renderAt(seed(), '/work/gone');
+    expect(await screen.findByText(/That work item does not exist/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back' })).toHaveAttribute('href', '/work');
+  });
+});
+
 describe('search', () => {
   it('asks the service and shows only what matches', async () => {
     const stub = seed();
@@ -120,7 +204,7 @@ describe('search', () => {
     const user = userEvent.setup();
     renderAt(stub, '/work');
     await user.type(screen.getByRole('searchbox', { name: 'Search work items' }), 'nothing like this');
-    expect(await screen.findByText('No matching work items.')).toBeInTheDocument();
+    expect(await screen.findByText('No matching outcomes')).toBeInTheDocument();
   });
 });
 
@@ -131,9 +215,8 @@ describe("an item's page", () => {
     renderAt(stub, '/work/f1');
     expect(await screen.findByRole('heading', { level: 1, name: 'Work tab' })).toBeInTheDocument();
     expect(screen.getByText('Port it.')).toBeInTheDocument();
-    expect(screen.getByText('Feature')).toBeInTheDocument();
-    expect(screen.getAllByText('active').length).toBeGreaterThan(0);
-    expect(screen.getByRole('link', { name: 'Tree and search' })).toBeInTheDocument();
+    expect(screen.getByText('Feature · active')).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'Tree and search' })).toBeInTheDocument();
     expect(within(screen.getByRole('list', { name: 'Updates' })).getByText('Started the port')).toBeInTheDocument();
 
     renderAt(stub, '/work/s1');
@@ -194,6 +277,58 @@ describe("an item's page", () => {
     expect(stub.read('f1').status).toBe('active');
     // The draft is still there to send later.
     expect(within(form).getByLabelText('Update')).toHaveValue('Done?');
+  });
+});
+
+describe("an item's views", () => {
+  it('are kept for each item, and a slice with no children has no Work view', async () => {
+    const user = userEvent.setup();
+    renderAt(seed(), '/work/f1');
+    const views = await screen.findByRole('navigation', { name: 'Item views' });
+    expect(within(views).getAllByRole('button').map((b) => b.textContent)).toEqual([
+      'Overview',
+      'Work',
+      'Materials',
+    ]);
+    await user.click(within(views).getByRole('button', { name: 'Work' }));
+    expect(screen.queryByRole('region', { name: 'Outputs' })).toBeNull();
+    await user.click(await screen.findByRole('link', { name: 'Tree and search' }));
+
+    await screen.findByRole('heading', { level: 1, name: 'Tree and search' });
+    const slice = screen.getByRole('navigation', { name: 'Item views' });
+    expect(within(slice).queryByRole('button', { name: 'Work' })).toBeNull();
+    expect(within(slice).getByRole('button', { name: 'Overview' })).toHaveAttribute('aria-pressed', 'true');
+
+    await user.click(screen.getByRole('link', { name: 'Back' }));
+    await screen.findByRole('heading', { level: 1, name: 'Work tab' });
+    expect(screen.getByRole('button', { name: 'Work' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('show a brief as formatted text, and a long one by its start', async () => {
+    const long = `**Port** the page. ${'Every rule is compared. '.repeat(20)}\n\n- the last point`;
+    const stub = createWorkStub({
+      items: [
+        { id: 'short', summary: 'Short', intent: 'Port **every** rule.' },
+        { id: 'long', summary: 'Long', intent: long },
+      ],
+    });
+    renderAt(stub, '/work/short');
+    expect((await screen.findByText('every')).tagName).toBe('STRONG');
+
+    renderAt(stub, '/work/long');
+    const full = (await screen.findByText('Full brief')).closest('details')!;
+    expect(screen.queryByText('the last point')).toBeNull();
+    full.open = true;
+    fireEvent(full, new Event('toggle'));
+    expect((await screen.findByText('the last point')).tagName).toBe('LI');
+  });
+
+  it('list a document with its file, revision and size', async () => {
+    renderAt(seed(), '/work/s1');
+    const outputs = await screen.findByRole('region', { name: 'Outputs' });
+    expect(await within(outputs).findByText('1 saved file')).toBeInTheDocument();
+    expect(within(outputs).getByText('plan.md')).toBeInTheDocument();
+    expect(within(outputs).getByText('Revision 1 · 13 bytes')).toBeInTheDocument();
   });
 });
 
@@ -443,7 +578,7 @@ describe('reads and writes in order (review fixes)', () => {
 });
 
 describe('what a return to the page reads (review fixes)', () => {
-  it("an item's page reads only that item and its documents", async () => {
+  it("an item's page reads only that item, its documents and its child work", async () => {
     const stub = seed();
     const user = userEvent.setup();
     renderAt(stub, '/work');
@@ -462,7 +597,9 @@ describe('what a return to the page reads (review fixes)', () => {
     ).toEqual([
       ['items/get', 'o1'],
       ['artifacts/find', 'o1'],
+      ['items/list', undefined],
     ]);
+    expect(stub.calls.at(-1)?.body).toEqual({ parentId: 'o1', limit: 100 });
   });
 
   it('the tree reads only the levels on screen', async () => {
@@ -508,7 +645,7 @@ describe('what a return to the page reads (review fixes)', () => {
   it("a document another writer saves appears on the item's page", async () => {
     const stub = seed();
     renderAt(stub, '/work/o2');
-    expect(await screen.findByText('No saved documents.')).toBeInTheDocument();
+    expect(await screen.findByText('No saved outputs yet.')).toBeInTheDocument();
     stub.write.saveArtifact({
       id: 'c'.repeat(32),
       itemId: 'o2',

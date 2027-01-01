@@ -1230,6 +1230,10 @@ owner edits, adds an update, changes state, opens an artifact, and opens a
 session for a slice. Opening a session here is the owner's own command, so
 it needs no approval.
 
+An item's page has today's views: Overview, Work (for an item that is made of
+child work) and Materials, with why it matters and when it is done under
+"Details & context".
+
 ### 4.8 Pipelines
 
 As the orchestration proposal specifies in its section 7, and built once,

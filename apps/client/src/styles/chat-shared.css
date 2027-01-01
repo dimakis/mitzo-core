@@ -121,6 +121,54 @@ button:active:not(:disabled) {
   font-size: var(--text-xs);
 }
 
+/* Copying */
+.copy-btn {
+  padding: var(--space-1);
+  border-radius: 4px;
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+  line-height: 1;
+}
+
+.copy-btn:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--color-text) 6%, transparent);
+}
+
+.copy-btn--copied {
+  color: var(--success);
+}
+
+.copy-btn--failed {
+  color: var(--color-danger);
+}
+
+/* A code block in markdown */
+.code-block-wrapper {
+  position: relative;
+}
+
+.code-block-copy {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  z-index: 1;
+  font-size: var(--text-xs);
+  opacity: 0;
+  transition: opacity var(--motion-duration-fast) var(--motion-ease);
+}
+
+.code-block-wrapper:hover .code-block-copy,
+.code-block-copy:is(:focus-visible, .copy-btn--copied, .copy-btn--failed) {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .code-block-copy {
+    opacity: 0.5;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
