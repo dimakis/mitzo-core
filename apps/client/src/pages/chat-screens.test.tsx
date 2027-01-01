@@ -31,6 +31,8 @@ import {
   unknownItem,
 } from '../data/needs-you/test-fixtures';
 import { useNeedsYou } from '../data/needs-you/store';
+import { EARLIER_DIGEST, EARLIER_REVISION, told } from '../data/open/test-fixtures';
+import { useOpen } from '../data/open/store';
 import { useSession } from '../data/store';
 
 interface Envelope {
@@ -60,6 +62,8 @@ let turnStarts: Record<string, { at: string; after: string; turn: string }[]>;
 let outbox: FakeOutbox;
 /** What the gateway's Needs-you list holds. */
 let needsItems: NeedsYouItem[];
+/** The gateway cannot say what a chat was told. */
+let toldFails: boolean;
 
 beforeEach(() => {
   commands = [];
@@ -69,6 +73,8 @@ beforeEach(() => {
   listCursor = 'start';
   outbox = new FakeOutbox();
   needsItems = [];
+  toldFails = false;
+  useOpen.setState({ toldOf: {} });
   vi.stubGlobal('EventSource', FakeSource);
   vi.stubGlobal(
     'fetch',
@@ -79,6 +85,12 @@ beforeEach(() => {
           expires_at: 1_900_000_000_000,
           kernel: { state: 'connected', owner: 'o1', generation: 3 },
         });
+      }
+      if (url === `/api/instructions/${encodeURIComponent(EARLIER_DIGEST)}`) {
+        const ask = { working_copy: true, knowledge: 'latest' };
+        return toldFails
+          ? json(503, { gateway: { code: 'store_unavailable' } })
+          : json(200, await told(ask, EARLIER_REVISION));
       }
       if (url === '/api/command') {
         const e = JSON.parse(String(init?.body)) as Envelope;
@@ -680,11 +692,13 @@ describe("the chat's mode, in its header", () => {
     expect(commands.map((c) => c.command.mode)).toEqual(['ask', 'auto']);
   });
 
-  it('a closed chat shows its mode and offers no change', async () => {
+  it('a closed chat shows its mode and offers no change of it', async () => {
     const s = script();
     await open('/chats/1', [s.ev('session.opening', opening('ask')), s.ev('session.closed', {})]);
     expect(await screen.findByText('Closed · Ask')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Chat settings' })).toBeNull();
+    if (!settings()) await openSettings();
+    expect(within(settings()!).queryByRole('group', { name: 'Mode' })).toBeNull();
+    expect(within(settings()!).queryByRole('button', { name: 'Close chat' })).toBeNull();
   });
 
   it('settings close on Escape, giving focus back, and on a tap outside them', async () => {
@@ -738,7 +752,9 @@ describe('closing a chat from its screen', () => {
     const heading = screen.getByText('Closed · Agent', { selector: '.workspace-controls-context > span' });
     expect(heading).toBeInTheDocument();
     expect(screen.getByLabelText('Message Mitzo')).toBeDisabled();
-    expect(screen.queryByRole('button', { name: 'Chat settings' })).toBeNull();
+    if (!settings()) await openSettings();
+    expect(within(settings()!).queryByRole('group', { name: 'Mode' })).toBeNull();
+    expect(within(settings()!).queryByRole('button', { name: 'Close chat' })).toBeNull();
   });
 
   it('"Keep it" sends nothing', async () => {
@@ -809,7 +825,39 @@ describe('closing a chat from its screen', () => {
     const s = script();
     await open('/chats/1', [s.ev('session.opening', opening()), s.ev('session.closed', {})]);
     expect(await screen.findByLabelText('Message Mitzo')).toBeDisabled();
-    expect(screen.queryByRole('button', { name: 'Chat settings' })).toBeNull();
+    await openSettings();
+    expect(within(settings()!).queryByRole('button', { name: 'Close chat' })).toBeNull();
+  });
+});
+
+describe('what a chat started with, in its settings', () => {
+  const chat = (digest?: string, type: 'session.open' | 'session.closed' = 'session.open') => {
+    const s = script();
+    return open('/chats/1', [s.ev('session.opening', opening('agent', digest)), s.ev(type, { instance: 1 })]);
+  };
+
+  it.each(['session.open', 'session.closed'] as const)('is its knowledge’s revision (%s)', async (type) => {
+    await chat(EARLIER_DIGEST, type);
+    await openSettings();
+    expect(await within(settings()!).findByText(new RegExp(`revision ${EARLIER_REVISION}`))).toBeVisible();
+  });
+
+  it('is not recorded for an older chat', async () => {
+    await chat();
+    await openSettings();
+    expect(await within(settings()!).findByText(/^Not recorded\./)).toBeVisible();
+  });
+
+  it('that cannot be read says why, and is read again when asked', async () => {
+    toldFails = true;
+    await chat(EARLIER_DIGEST);
+    await openSettings();
+    expect(await within(settings()!).findByRole('alert')).toHaveTextContent(
+      'Couldn’t read what this chat started with. The gateway cannot reach its database.',
+    );
+    toldFails = false;
+    await userEvent.click(within(settings()!).getByRole('button', { name: 'Try again' }));
+    expect(await within(settings()!).findByText(new RegExp(EARLIER_REVISION))).toBeVisible();
   });
 });
 

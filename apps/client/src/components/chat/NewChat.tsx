@@ -36,7 +36,7 @@ export function NewChat({
   page: SettingsPage | null;
   onPage: (page: SettingsPage | null) => void;
 }) {
-  const { picks, offers, chosen, loading, read, repositories } = useNewChat();
+  const { picks, offers, chosen, loading, read, repositories, knowledge } = useNewChat();
   const attempt = useOpen((s) => s.attempt);
   const load = useOpen((s) => s.load);
   const onOpen = useCallback((open: boolean) => onPage(open ? 'main' : null), [onPage]);
@@ -80,6 +80,7 @@ export function NewChat({
             chosen={chosen}
             accounts={read}
             repositories={repositories}
+            knowledge={knowledge}
             locked={attempt?.state === 'sending' || attempt?.state === 'uncertain'}
           />
         )}

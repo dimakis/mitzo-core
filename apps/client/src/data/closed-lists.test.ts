@@ -11,6 +11,7 @@ import {
   CALLER_REFUSALS,
   COMMAND_REFUSALS,
   GATEWAY_REFUSALS,
+  KNOWLEDGE_REASONS,
   READ_REFUSALS,
   describeRefusal,
 } from './refusals';
@@ -46,6 +47,18 @@ describe('closed lists', () => {
     expect(Object.keys(GATEWAY_REFUSALS).sort()).toEqual([...codes].sort());
   });
 
+  it('every reason for no knowledge has text, and no text is for a reason that is not', () => {
+    const found = ['apps/services/src/knowledge.rs', 'apps/services/src/knowledge/part.rs'].flatMap((path) => {
+      const source = read(path);
+      const at = source.indexOf('pub fn code(&self)');
+      return [...source.slice(at, source.indexOf('\n}\n', at)).matchAll(/=> "([a-z_]+)"/g)];
+    });
+    const gateway = /const NOT_CHECKED: &str = "([a-z_]+)"/.exec(read('apps/gateway/src/instructions.rs'));
+    const codes = [...found, gateway!].map((m) => m[1]);
+    expect(codes.length).toBeGreaterThan(5);
+    expect(Object.keys(KNOWLEDGE_REASONS).sort()).toEqual([...codes].sort());
+  });
+
   it("the known event types are the kernel's list", () => {
     const types: string[] = schema('event.schema.json').properties.type.enum;
     expect([...KNOWN_EVENT_TYPES].sort()).toEqual([...types].sort());
@@ -57,5 +70,7 @@ describe('closed lists', () => {
     expect(describeRefusal({ source: 'gateway', code: 'constructor' }).text).toContain(
       'constructor',
     );
+    const why = 'from_newer_services';
+    expect(describeRefusal({ source: 'gateway', code: 'knowledge_unavailable', why }).text).toContain(why);
   });
 });

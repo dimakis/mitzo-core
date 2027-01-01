@@ -83,6 +83,9 @@ describe('every example state', () => {
       everyday: 'Speed up the importer',
       empty: 'Your conversations will appear here.',
       inbox: 'Storage nearly full',
+      'new-chat': /with your knowledge, 5e1f7ab/,
+      'no-knowledge': /It can’t start with your knowledge/,
+      'told-changed': /with your knowledge, 5e1f7ab/,
       unreachable: /cannot reach the kernel/,
       'key-added': /API key added/,
       'signed-out': 'Sign in',
@@ -122,6 +125,55 @@ describe('what the owner does', () => {
     );
     await tab(/^Chats/);
     expect(await screen.findByText('What can you do?', undefined, SLOW)).toBeInTheDocument();
+    expect(said).toEqual([]);
+  });
+
+  const begin = async () => {
+    await userEvent.type(await screen.findByRole('textbox', { name: /message/i }, SLOW), 'Hello');
+    const start = screen.getByRole('button', { name: 'Start session' });
+    await waitFor(() => expect(start).toBeEnabled(), SLOW);
+    await userEvent.click(start);
+  };
+  const knowledge = async () => {
+    await userEvent.click(await screen.findByRole('button', { name: 'Chat settings' }, SLOW));
+    const settings = await screen.findByRole('region', { name: 'Chat settings' });
+    return within(settings).findByText(/This chat started with|Not recorded/, undefined, SLOW);
+  };
+
+  it('a new chat names the knowledge it started with', async () => {
+    await open('/new');
+    await begin();
+    expect(await screen.findByText(/no agent runs in the preview/, undefined, SLOW)).toBeVisible();
+    expect(await knowledge()).toHaveTextContent(`revision ${'5e1f7ab2'.repeat(5)}.`);
+    expect(said).toEqual([]);
+  });
+
+  it('a new chat starts without knowledge once the owner says so', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await open(undefined, 'no-knowledge');
+    await userEvent.click(await screen.findByRole('button', { name: 'Start without it' }, SLOW));
+    await begin();
+    expect(await screen.findByText(/no agent runs in the preview/, undefined, SLOW)).toBeVisible();
+    expect(await knowledge()).toHaveTextContent('This chat started without your knowledge.');
+    expect(said).toEqual([]);
+  });
+
+  it('a new chat whose text arrives changed does not open', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await open(undefined, 'told-changed');
+    await begin();
+    expect(await screen.findByText(/changed on its way from the Mac/, undefined, SLOW)).toBeVisible();
+    expect(window.location.pathname).toBe('/new');
+    expect(said).toEqual([]);
+  });
+
+  it.each([
+    ['1', `revision ${'c40d93e6'.repeat(5)}.`],
+    ['2', 'without your knowledge'],
+    ['3', 'Not recorded'],
+  ])('chat %s says what it started with', async (chat, says) => {
+    await open(`/chats/${chat}`);
+    expect(await knowledge()).toHaveTextContent(says);
     expect(said).toEqual([]);
   });
 

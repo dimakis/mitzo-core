@@ -1,5 +1,6 @@
 // The chats and background runs of the preview. Everything here is made up.
 
+import { EARLIER_DIGEST, NOTHING_DIGEST } from '../../src/data/open/test-fixtures';
 import { DAY, HOUR, MINUTE, Story, type Step } from '../story';
 
 export interface PreviewChat {
@@ -52,7 +53,7 @@ const importer = (now: number): PreviewChat => ({
   name: 'Speed up the importer',
   steps: new Story('1', now)
     .ago(52 * MINUTE)
-    .open('agent', 200)
+    .open('agent', 200, EARLIER_DIGEST)
     .ask('The importer takes four minutes on a big folder. Can you find out why?')
     .say('I’ll read the import loop and time it on the sample folder.')
     .tool('Read', { file_path: 'src/import/run.ts' }, LOOP)
@@ -113,7 +114,7 @@ const GARDEN: readonly (readonly [ask: string, say: string])[] = [
 
 /** Long enough to open at its end, with earlier messages to read. */
 function garden(now: number): PreviewChat {
-  const story = new Story('2', now).ago(3 * DAY).open('ask', 60);
+  const story = new Story('2', now).ago(3 * DAY).open('ask', 60, NOTHING_DIGEST);
   GARDEN.forEach(([ask, say], i) =>
     story.ago(3 * DAY - (i + 1) * 20 * MINUTE).ask(ask).say(say).end(),
   );

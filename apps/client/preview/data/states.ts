@@ -9,7 +9,7 @@ import type { KeyTry } from '../../src/data/accounts/tries';
 import type { Device, KernelStatus, NeedsYouItem } from '../../src/data/gateway';
 import { recoveryHoldItem, refusedItem, storageItem } from '../../src/data/needs-you/test-fixtures';
 import type { AccountView, ManifestView } from '../../src/data/open/picker';
-import { ACCOUNTS, CLAUDE, CODEX } from '../../src/data/open/test-fixtures';
+import { ACCOUNTS, CLAUDE, CODEX, REVISION } from '../../src/data/open/test-fixtures';
 import type { WorkStub } from '../../src/data/work/stub';
 import { DAY, HOUR, MINUTE, turnId } from '../story';
 import { everydayChats, troubledChats, type PreviewChat } from './chats';
@@ -27,6 +27,10 @@ export interface World {
   manifests: ManifestView[];
   accounts: AccountView[];
   repositories: string[];
+  /** The knowledge a new chat starts with, or the gateway's code for why there is none. */
+  knowledge: { revision: string } | { why: string };
+  /** What a new chat is told arrives changed. */
+  toldChanged?: boolean;
   keyTries: KeyTry[];
   devices: Device[];
   work: WorkStub;
@@ -57,6 +61,7 @@ const everyday = (now: number): World => ({
   manifests: [CLAUDE, CODEX],
   accounts: ACCOUNTS,
   repositories: ['garden-planner', 'photo-importer'],
+  knowledge: { revision: REVISION },
   keyTries: [],
   devices: devices(now),
   work: everydayWork(),
@@ -122,6 +127,25 @@ export const STATES: [PreviewState, ...PreviewState[]] = [
       needs: everyKind(now),
       day: { count: 500, cap: 500 },
     }),
+  },
+  {
+    id: 'new-chat',
+    label: 'New chat: with your knowledge',
+    world: (now) => ({ ...everyday(now), path: '/new' }),
+  },
+  {
+    id: 'no-knowledge',
+    label: 'New chat: no knowledge',
+    world: (now) => ({
+      ...everyday(now),
+      path: '/new',
+      knowledge: { why: 'publication_broken' },
+    }),
+  },
+  {
+    id: 'told-changed',
+    label: 'New chat: the text arrives changed',
+    world: (now) => ({ ...everyday(now), path: '/new', toldChanged: true }),
   },
   {
     id: 'unreachable',

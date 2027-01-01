@@ -3,7 +3,10 @@
 // gateway's configured repositories, and makes one `session.open` on this
 // device: the gateway forwards it as made (rule 5).
 //
-// For a chat on a repository the gateway first makes a working copy for it,
+// The gateway first gives the text the chat is told and its digest, and this
+// device checks the one against the other (`instructions.ts`).
+//
+// For a chat on a repository the gateway then makes a working copy for it,
 // a new clone the session will own, and this device names the copy's path in
 // the open's `write_roots`. One open attempt has one request identifier for
 // its copy and one command ID: after a lost answer the same ones are sent
@@ -11,36 +14,10 @@
 
 import { create } from 'zustand';
 import { callGateway, type KernelStatus, type Refusal, type Result } from '../gateway';
+import type { EventSourceFactory } from '../events';
 import { useSession } from '../store';
+import { checkTold, readOpening, type Knowledge, type Told } from './instructions';
 import type { AccountView, Capability, ManifestView } from './picker';
-
-/**
- * The digest of empty session instructions. Knowledge (section 3.7, slice
- * 17) is not attached yet, so a chat without a working copy opens without
- * instructions.
- */
-export const NO_INSTRUCTIONS =
-  'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
-
-/**
- * What a chat with a working copy is told: one fixed line, so that it
- * follows its repository's instructions (docs/mvp.md line 3.3c). The open
- * carries the digest only. The daemon has the text
- * (crates/kerneld/src/working-copy-instructions.txt) and gives it to the
- * harness; a test compares the two, and the digest with the text.
- */
-export const WORKING_COPY_INSTRUCTIONS = {
-  text:
-    'Before anything else, read AGENTS.md at the root of your working copy, the directory you ' +
-    'start in, and CLAUDE.md beside it if there is one, and follow what they say about working ' +
-    'in this repository.',
-  digest: 'sha256:df0f9bc4dfe9d1f9868e61e9ad1adc63a9a6633586a3bc5e497ada1fa50ba057',
-} as const;
-
-/** The digest of the instructions a chat opens with, with or without a working copy. */
-export function instructionsDigest(workingCopy: boolean): string {
-  return workingCopy ? WORKING_COPY_INSTRUCTIONS.digest : NO_INSTRUCTIONS;
-}
 
 /** The budget a new chat is offered, in requests. The owner changes it on the sheet. */
 export const DEFAULT_BUDGET = 1000;
@@ -54,6 +31,8 @@ export interface OpenChoice {
   model: string;
   mode: Mode;
   budget: number;
+  /** Whether it starts with the owner's published knowledge. */
+  knowledge: Knowledge;
   /** A configured repository's name, for a chat with a working copy. */
   repository?: string;
 }
@@ -83,18 +62,22 @@ export interface OpenEnvelope {
   };
 }
 
+type Stage = 'instructions' | 'working_copy' | 'open';
+
 /** One attempt to open a chat, and what became of it. */
 export interface Attempt {
   choice: OpenChoice;
   /** The working-copy request's identifier: the same again gets the same copy. */
   request: string;
+  /** What the chat is told, once the gateway gave it and this device checked it. */
+  told?: Told;
   /** The working copy, once the gateway made it. */
   copy?: { repository: string; path: string };
   /** The command, once made: sent again unchanged after a lost answer. */
   envelope?: OpenEnvelope;
   state: 'sending' | 'refused' | 'uncertain' | 'opened';
   /** Which step did not succeed. */
-  stage?: 'working_copy' | 'open';
+  stage?: Stage;
   refusal?: Refusal;
   /** The new session, once opened. */
   session?: string;
@@ -104,6 +87,10 @@ export interface OpenState {
   manifests: Source<ManifestView[]>;
   accounts: Source<AccountView[]>;
   repositories: Source<string[]>;
+  /** The revision of the owner's knowledge a chat opened now starts with, or why there is none. */
+  knowledge: Source<string>;
+  /** What an open chat was told, by session, once asked for; null if its opening does not say. */
+  toldOf: Record<string, Source<Told | null>>;
   /**
    * The harness of each chat opened from this device, by `harnessKey`: the
    * kernel's owner and the session, since session numbers start again in a
@@ -111,8 +98,13 @@ export interface OpenState {
    */
   harnessOf: Record<string, string>;
   attempt: Attempt | null;
-  /** Reads the manifests, accounts and repositories again. */
+  /** Reads the manifests, accounts, repositories and knowledge again. */
   load(): Promise<void>;
+  /**
+   * Reads what `session` was told. `digest` is its opening's, null if that
+   * had none, and undefined if the opening has not been read here.
+   */
+  readTold(session: string, digest: string | null | undefined): Promise<void>;
   /** Opens a chat. The new session's ID once the kernel admitted it, otherwise null. */
   open(choice: OpenChoice): Promise<string | null>;
   /** Sends an uncertain attempt again, with the same copy request and command. */
@@ -128,6 +120,7 @@ export interface OpenState {
 
 export interface OpenDeps {
   fetchImpl?: typeof fetch;
+  factory?: EventSourceFactory;
   newId?: () => string;
   storage?: Pick<Storage, 'getItem' | 'setItem'> | null;
 }
@@ -219,6 +212,33 @@ export function createOpenStore(deps: OpenDeps = {}) {
       : { ok: false, refusal: unexpected };
   }
 
+  async function knowledge(): Promise<Result<string>> {
+    const r = await read('/api/knowledge');
+    if (!r.ok) {
+      console.warn('[mitzo] no knowledge for new chats', { stage: 'knowledge_read', ...r.refusal });
+      return r;
+    }
+    const revision = isObject(r.value) ? r.value.revision : undefined;
+    return typeof revision === 'string'
+      ? { ok: true, value: revision }
+      : { ok: false, refusal: unexpected };
+  }
+
+  /** The text for a chat as `choice` describes it, checked. */
+  async function prepare(choice: OpenChoice): Promise<Result<Told>> {
+    const r = await post('/api/instructions', {
+      working_copy: choice.repository !== undefined,
+      knowledge: choice.knowledge,
+    });
+    if (!r.ok) return r;
+    const told = await checkTold(r.value);
+    // With knowledge if the owner asked for it, and only then.
+    if (told.ok && (told.value.revision !== undefined) !== (choice.knowledge === 'latest')) {
+      return { ok: false, refusal: unexpected };
+    }
+    return told;
+  }
+
   return create<OpenState>()((set, get) => {
     const source = <T>(r: Result<T>): Source<T> =>
       r.ok ? { state: 'loaded', value: r.value } : { state: 'failed', refusal: r.refusal };
@@ -246,7 +266,13 @@ export function createOpenStore(deps: OpenDeps = {}) {
       }
     }
 
-    function failed(stage: 'working_copy' | 'open', refusal: Refusal): null {
+    function loginMayHaveEnded(refusal: Refusal) {
+      if (refusal.source === 'gateway' && (refusal.code === 'not_signed_in' || refusal.code === 'login_expired')) {
+        useSession.getState().loginEnded(refusal);
+      }
+    }
+
+    function failed(stage: Stage, refusal: Refusal): null {
       const a = get().attempt;
       console.warn('[mitzo] chat not opened', {
         stage,
@@ -254,18 +280,40 @@ export function createOpenStore(deps: OpenDeps = {}) {
         code: refusal.code,
         commandId: a?.envelope?.id,
       });
-      if (refusal.source === 'gateway' && (refusal.code === 'not_signed_in' || refusal.code === 'login_expired')) {
-        useSession.getState().loginEnded(refusal);
-      }
-      update({ state: uncertain(refusal) ? 'uncertain' : 'refused', stage, refusal });
+      loginMayHaveEnded(refusal);
+      // Asking for the text opens nothing, so a lost answer leaves no doubt.
+      const lost = stage !== 'instructions' && uncertain(refusal);
+      update({ state: lost ? 'uncertain' : 'refused', stage, refusal });
       return null;
     }
+
+    function connectedKernel() {
+      const kernel = useSession.getState().kernel;
+      return kernel?.state === 'connected' ? kernel : null;
+    }
+    const noKernel: Refusal = { source: 'gateway', code: 'kernel_unreachable' };
 
     /** Runs the current attempt from where it stands. */
     async function proceed(): Promise<string | null> {
       const a = get().attempt;
       if (!a) return null;
       update({ state: 'sending', stage: undefined, refusal: undefined });
+      if (!a.envelope && !connectedKernel()) return failed('open', noKernel);
+
+      // First, so that a chat with nothing to be told leaves no working copy.
+      let told = a.told;
+      if (!told) {
+        const r = await prepare(a.choice);
+        // What New chat says of the knowledge follows what was just found.
+        if (r.ok && r.value.revision !== undefined) {
+          set({ knowledge: { state: 'loaded', value: r.value.revision } });
+        } else if (!r.ok && r.refusal.source === 'gateway' && r.refusal.code === 'knowledge_unavailable') {
+          set({ knowledge: { state: 'failed', refusal: r.refusal } });
+        }
+        if (!r.ok) return failed('instructions', r.refusal);
+        told = r.value;
+        update({ told });
+      }
 
       let copy = a.copy;
       if (a.choice.repository && !copy) {
@@ -284,10 +332,8 @@ export function createOpenStore(deps: OpenDeps = {}) {
 
       let envelope = a.envelope;
       if (!envelope) {
-        const kernel = useSession.getState().kernel;
-        if (kernel?.state !== 'connected') {
-          return failed('open', { source: 'gateway', code: 'kernel_unreachable' });
-        }
+        const kernel = connectedKernel();
+        if (!kernel) return failed('open', noKernel);
         const c = a.choice;
         envelope = {
           // A bare UUID, as every command of this client has: the gateway
@@ -302,7 +348,7 @@ export function createOpenStore(deps: OpenDeps = {}) {
               harness: c.harness,
               account: c.account,
               model: c.model,
-              instructions: instructionsDigest(copy !== undefined),
+              instructions: told.digest,
               mode: c.mode,
               budget: c.budget,
               ...(copy ? { write_roots: [copy.path] } : {}),
@@ -331,6 +377,8 @@ export function createOpenStore(deps: OpenDeps = {}) {
       manifests: { state: 'idle' },
       accounts: { state: 'idle' },
       repositories: { state: 'idle' },
+      knowledge: { state: 'idle' },
+      toldOf: {},
       harnessOf: readHarnesses(storage),
       attempt: null,
 
@@ -339,13 +387,51 @@ export function createOpenStore(deps: OpenDeps = {}) {
           manifests: { state: 'loading' },
           accounts: { state: 'loading' },
           repositories: { state: 'loading' },
+          knowledge: { state: 'loading' },
         });
-        const [m, a, r] = await Promise.all([
+        const [m, a, r, k] = await Promise.all([
           list<ManifestView>('/api/manifests', 'manifests'),
           list<AccountView>('/api/accounts', 'accounts'),
           repositories(),
+          knowledge(),
         ]);
-        set({ manifests: source(m), accounts: source(a), repositories: source(r) });
+        set({
+          manifests: source(m),
+          accounts: source(a),
+          repositories: source(r),
+          knowledge: source(k),
+        });
+      },
+
+      async readTold(session, digest) {
+        // What a chat was told never changes, so one read is enough.
+        const known = get().toldOf[session]?.state;
+        if (known === 'loading' || known === 'loaded') return;
+        const keep = (to: Source<Told | null>) =>
+          set((s) => ({ toldOf: { ...s.toldOf, [session]: to } }));
+        keep({ state: 'loading' });
+        const named: Result<string | null> =
+          digest === undefined
+            ? await readOpening(session, (k) => useSession.getState().setKernel(k), deps.factory)
+            : { ok: true, value: digest };
+        let told: Result<Told | null>;
+        if (!named.ok) told = named;
+        else if (named.value === null) told = { ok: true, value: null };
+        else {
+          const r = await read(`/api/instructions/${encodeURIComponent(named.value)}`);
+          told = r.ok ? await checkTold(r.value) : r;
+          if (told.ok && told.value?.digest !== named.value) told = { ok: false, refusal: unexpected };
+        }
+        if (!told.ok) {
+          console.warn('[mitzo] could not read what a chat was told', {
+            stage: 'instructions_read',
+            source: told.refusal.source,
+            code: told.refusal.code,
+            session,
+          });
+          loginMayHaveEnded(told.refusal);
+        }
+        keep(source(told));
       },
 
       async open(choice) {

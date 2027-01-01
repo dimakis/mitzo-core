@@ -1,6 +1,7 @@
 // An open chat's header: its name with its state and mode under it,
 // "Settings", and a new chat. Settings hold what the kernel lets the owner
-// change in a chat: its mode and closing it. The account and model are chosen
+// change in a chat, its mode and closing it, and what it was told when it
+// opened (ChatKnowledge.tsx). The account and model are chosen
 // when a chat is opened (NewChat.tsx); the kernel does not change them after.
 
 import { useCallback, useState } from 'react';
@@ -9,7 +10,8 @@ import { chatStateText } from '../../data/chat/describe';
 import type { ChatSession } from '../../data/chat/model';
 import { actionKey } from '../../data/chat/store';
 import { ActionOutcome } from './ActionOutcome';
-import { CloseChat, takesClose } from './CloseChat';
+import { ChatKnowledge } from './ChatKnowledge';
+import { CloseChat } from './CloseChat';
 import { Icon } from './Icon';
 import { MODE_NAMES, ModeControl, takesModeChange } from './ModeControl';
 import { SettingsHeader, SettingsPanelHead } from './SettingsHeader';
@@ -27,9 +29,6 @@ export function ChatHeader({
   // route moves to another chat, which must not inherit an open question.
   const [openFor, setOpenFor] = useState<string | null>(null);
   const onOpen = useCallback((open: boolean) => setOpenFor(open ? session : null), [session]);
-  const state = chat?.view.state;
-  // A closed chat can change nothing, so it offers nothing.
-  const hasSettings = state !== undefined && (takesModeChange(state) || takesClose(state));
 
   // What became of a change: in the settings while they are open, else under the header.
   const outcomes = (
@@ -44,18 +43,22 @@ export function ChatHeader({
       heading="Conversation"
       title={name}
       detail={chat && `${chatStateText(chat)} · ${MODE_NAMES[chat.view.mode]}`}
-      open={hasSettings && openFor === session}
+      open={chat !== undefined && openFor === session}
       onOpen={onOpen}
       settings={
-        chat && hasSettings
+        chat
           ? (close) => (
               <>
                 <SettingsPanelHead title="Chat settings" onClose={close} />
                 <div className="workspace-controls-content">
-                  <section className="chat-settings-group">
-                    <h3>Permission mode</h3>
-                    <ModeControl session={session} mode={chat.view.mode} />
-                  </section>
+                  {/* A closed chat can change nothing. */}
+                  {takesModeChange(chat.view.state) && (
+                    <section className="chat-settings-group">
+                      <h3>Permission mode</h3>
+                      <ModeControl session={session} mode={chat.view.mode} />
+                    </section>
+                  )}
+                  <ChatKnowledge session={session} digest={chat.instructions} />
                   <CloseChat session={session} state={chat.view.state} />
                   {outcomes}
                 </div>

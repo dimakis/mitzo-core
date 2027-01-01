@@ -1,6 +1,3 @@
-import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSession } from '../store';
 import {
@@ -9,11 +6,22 @@ import {
   HARNESS_CACHE_MAX,
   harnessKey,
   lacks,
-  NO_INSTRUCTIONS,
-  WORKING_COPY_INSTRUCTIONS,
   type OpenChoice,
 } from './store';
-import { ACCOUNTS, CLAUDE, CODEX, json, opened } from './test-fixtures';
+import { FakeSource, opening, prompt, script, TURN_1, type Wire } from '../chat/test-fixtures';
+import {
+  ACCOUNTS,
+  CLAUDE,
+  CODEX,
+  EARLIER_DIGEST,
+  EARLIER_REVISION,
+  json,
+  NOTHING_DIGEST,
+  opened,
+  REVISION,
+  told,
+  type Ask,
+} from './test-fixtures';
 
 interface Call {
   url: string;
@@ -21,7 +29,7 @@ interface Call {
 }
 
 let calls: Call[];
-let answers: Record<string, (body: Record<string, unknown> | undefined, n: number) => Response>;
+let answers: Record<string, (body: Record<string, unknown> | undefined, n: number) => Response | Promise<Response>>;
 let copies: number;
 
 function fetchImpl(url: string, init?: RequestInit): Promise<Response> {
@@ -37,6 +45,7 @@ function store() {
   return createOpenStore({
     fetchImpl: fetchImpl as typeof fetch,
     newId: () => `id-${++id}`,
+    factory: (url) => new FakeSource(url),
     storage: null,
   });
 }
@@ -47,7 +56,11 @@ const CHOICE: OpenChoice = {
   model: 'model-large',
   mode: 'agent',
   budget: 50,
+  knowledge: 'latest',
 };
+
+const commands = () => calls.filter((c) => c.url === '/api/command');
+const without = (why: string) => json(409, { gateway: { code: 'knowledge_unavailable', why } });
 
 beforeEach(() => {
   calls = [];
@@ -55,6 +68,8 @@ beforeEach(() => {
   answers = {
     '/api/manifests': () => json(200, { result: { cursor: 'start', manifests: [CLAUDE, CODEX] } }),
     '/api/accounts': () => json(200, { result: { cursor: 'start', accounts: ACCOUNTS } }),
+    '/api/knowledge': () => json(200, { revision: REVISION }),
+    '/api/instructions': async (b) => json(200, await told(b as unknown as Ask)),
     '/api/repositories': () => json(200, { repositories: [{ name: 'project' }] }),
     // Each request identifier gets its own copy; the same one again, the same copy.
     '/api/working-copies': (b) => {
@@ -72,12 +87,13 @@ afterEach(() => {
 });
 
 describe('opening a chat', () => {
-  it('reads the manifests, the accounts and the repositories', async () => {
+  it('reads the manifests, the accounts, the repositories and the knowledge', async () => {
     const s = store();
     await s.getState().load();
     expect(s.getState().manifests).toEqual({ state: 'loaded', value: [CLAUDE, CODEX] });
     expect(s.getState().accounts).toEqual({ state: 'loaded', value: ACCOUNTS });
     expect(s.getState().repositories).toEqual({ state: 'loaded', value: ['project'] });
+    expect(s.getState().knowledge).toEqual({ state: 'loaded', value: REVISION });
   });
 
   it('names a source that could not be read, with the kernel’s read refusal', async () => {
@@ -96,14 +112,16 @@ describe('opening a chat', () => {
     // empty chat a service writes in first would be listed as its run.
     const s = createOpenStore({ fetchImpl: fetchImpl as typeof fetch, storage: null });
     await s.getState().open(CHOICE);
-    expect(calls[0].body?.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(commands()[0].body?.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
   });
 
   it('opens with the choices as made, and no working copy without a repository', async () => {
     const s = store();
     expect(await s.getState().open(CHOICE)).toBe('7');
-    expect(calls.map((c) => c.url)).toEqual(['/api/command']);
-    expect(calls[0].body).toEqual({
+    expect(calls.map((c) => c.url)).toEqual(['/api/instructions', '/api/command']);
+    const ask = { working_copy: false, knowledge: 'latest' };
+    expect(calls[0].body).toEqual(ask);
+    expect(calls[1].body).toEqual({
       id: 'id-2',
       owner: 'o1',
       generation: 3,
@@ -113,7 +131,7 @@ describe('opening a chat', () => {
           harness: 'claude-code',
           account: 'work-key',
           model: 'model-large',
-          instructions: NO_INSTRUCTIONS,
+          instructions: (await told(ask)).digest,
           mode: 'agent',
           budget: 50,
         },
@@ -142,10 +160,8 @@ describe('opening a chat', () => {
       [`/copies/project--id-3`],
     ]);
     // Each is told to read its repository's instructions (mvp.md line 3.3c).
-    expect(configs.map((c) => c.instructions)).toEqual([
-      WORKING_COPY_INSTRUCTIONS.digest,
-      WORKING_COPY_INSTRUCTIONS.digest,
-    ]);
+    const { digest } = await told({ working_copy: true, knowledge: 'latest' });
+    expect(configs.map((c) => c.instructions)).toEqual([digest, digest]);
     expect(configs[0].write_roots).not.toEqual(configs[1].write_roots);
   });
 
@@ -186,6 +202,7 @@ describe('opening a chat', () => {
     expect(commands[1].body).toEqual(commands[0].body);
     // The copy was made once and not asked for again.
     expect(copies).toBe(1);
+    expect(calls.filter((c) => c.url === '/api/instructions')).toHaveLength(1);
   });
 
   it('uses the copy of a refused open again for the next open on that repository', async () => {
@@ -313,17 +330,157 @@ describe('an attempt’s lifetime', () => {
   });
 });
 
-describe('the working-copy instructions', () => {
-  // Tests run from apps/client (the vitest root); the repository is two up.
-  const daemon = readFileSync(
-    resolve(process.cwd(), '../../crates/kerneld/src/working-copy-instructions.txt'),
-    'utf8',
-  ).trimEnd();
-  const sha256 = (text: string) => `sha256:${createHash('sha256').update(text).digest('hex')}`;
+describe('what a chat is told', () => {
+  let warned: unknown[][];
+  beforeEach(() => {
+    warned = [];
+    vi.spyOn(console, 'warn').mockImplementation((...a) => void warned.push(a));
+    FakeSource.opened = [];
+  });
+  afterEach(() => void vi.restoreAllMocks());
 
-  it("are the daemon's text, under the digest the daemon knows it by", () => {
-    expect(WORKING_COPY_INSTRUCTIONS.text).toBe(daemon);
-    expect(WORKING_COPY_INSTRUCTIONS.digest).toBe(sha256(daemon));
-    expect(NO_INSTRUCTIONS).toBe(sha256(''));
+  /** What the attempt came to, when nothing after the text was asked for. */
+  async function notOpened(choice: Partial<OpenChoice> = {}) {
+    const s = store();
+    expect(await s.getState().open({ ...CHOICE, repository: 'project', ...choice })).toBeNull();
+    expect(calls.map((c) => c.url)).toEqual(['/api/instructions']);
+    expect(s.getState().attempt).toMatchObject({ state: 'refused', stage: 'instructions' });
+    return s;
+  }
+
+  it('opens nothing with a text that does not have its digest, and records both digests', async () => {
+    const made = await told({ working_copy: true, knowledge: 'latest' });
+    answers['/api/instructions'] = () => json(200, { ...made, text: `${made.text}.` });
+    const s = await notOpened();
+    expect(s.getState().attempt?.refusal).toEqual({ source: 'device', code: 'digest_mismatch' });
+    const found = expect.stringMatching(/^sha256:[0-9a-f]{64}$/);
+    expect(warned[0][1]).toEqual({
+      stage: 'instructions',
+      code: 'digest_mismatch',
+      digest: made.digest,
+      found,
+    });
+    expect((warned[0][1] as { found: string }).found).not.toBe(made.digest);
+  });
+
+  it('opens nothing when this device cannot hash the text', async () => {
+    vi.spyOn(crypto.subtle, 'digest').mockRejectedValue(new Error('not here'));
+    answers['/api/instructions'] = () => json(200, { digest: NOTHING_DIGEST, text: '', parts: [] });
+    const s = await notOpened({ knowledge: 'none' });
+    expect(s.getState().attempt?.refusal).toEqual({ source: 'device', code: 'digest_unchecked' });
+  });
+
+  it('with no knowledge opens nothing, says why, and opens once the owner goes without', async () => {
+    answers['/api/instructions'] = async (b) =>
+      b?.knowledge === 'latest'
+        ? without('publication_broken')
+        : json(200, await told(b as unknown as Ask));
+    const s = await notOpened();
+    const refusal = { source: 'gateway', code: 'knowledge_unavailable', why: 'publication_broken' };
+    expect(s.getState().attempt?.refusal).toEqual(refusal);
+    expect(s.getState().knowledge).toEqual({ state: 'failed', refusal });
+    expect(await s.getState().open({ ...CHOICE, knowledge: 'none' })).toBe('7');
+    expect(commands()[0].body).toMatchObject({
+      command: { config: { instructions: NOTHING_DIGEST } },
+    });
+  });
+
+  it.each([
+    ['latest', 'none'],
+    ['none', 'latest'],
+  ] as const)('opens nothing when it asked for %s and was given %s', async (asked, given) => {
+    answers['/api/instructions'] = async () =>
+      json(200, await told({ working_copy: true, knowledge: given }));
+    const s = await notOpened({ knowledge: asked });
+    expect(s.getState().attempt?.refusal).toEqual({ source: 'network', code: 'unexpected_answer' });
+  });
+
+  it('a lost answer about the text leaves no doubt: nothing was opened', async () => {
+    answers['/api/instructions'] = () => json(503, { gateway: { code: 'outcome_unknown' } });
+    await notOpened();
+  });
+
+  it('a newer publication than the one shown is the one it starts with, and is shown', async () => {
+    const s = store();
+    await s.getState().load();
+    const newer = 'f00d1234'.repeat(5);
+    answers['/api/instructions'] = async (b) => json(200, await told(b as unknown as Ask, newer));
+    expect(await s.getState().open(CHOICE)).toBe('7');
+    expect(s.getState().attempt?.told?.revision).toBe(newer);
+    expect(s.getState().knowledge).toEqual({ state: 'loaded', value: newer });
+  });
+
+  describe('of an open chat', () => {
+    const PATH = `/api/instructions/${encodeURIComponent(EARLIER_DIGEST)}`;
+    beforeEach(() => {
+      const ask = { working_copy: true, knowledge: 'latest' };
+      answers[PATH] = async () => json(200, await told(ask, EARLIER_REVISION));
+    });
+    const read = async (digest: string | null | undefined, ...log: Wire[]) => {
+      const s = store();
+      const done = s.getState().readTold('1', digest);
+      FakeSource.opened[0]?.send(...log);
+      await done;
+      return s.getState().toldOf['1'];
+    };
+    const TOLD = { state: 'loaded', value: { digest: EARLIER_DIGEST, revision: EARLIER_REVISION } };
+
+    it('is read by the digest of its opening', async () => {
+      expect(await read(EARLIER_DIGEST)).toEqual(TOLD);
+      expect(FakeSource.opened).toHaveLength(0);
+    });
+
+    it('is not recorded for a chat whose opening has no digest', async () => {
+      expect(await read(null)).toEqual({ state: 'loaded', value: null });
+      expect(calls).toEqual([]);
+    });
+
+    it('is found from the start of the log for a long chat', async () => {
+      const { ev } = script();
+      expect(await read(undefined, ev('session.opening', opening('agent', EARLIER_DIGEST)))).toEqual(TOLD);
+      expect(FakeSource.opened.map((o) => [o.url, o.readyState])).toEqual([
+        ['/api/events?after=start&session=1', 2],
+      ]);
+      FakeSource.opened = [];
+      expect(await read(undefined, script().ev('session.opening', opening()))).toEqual({
+        state: 'loaded',
+        value: null,
+      });
+    });
+
+    it('says so when the log no longer has its opening', async () => {
+      expect(await read(undefined, script().ev('turn.started', prompt(TURN_1, 'Hello')))).toEqual({
+        state: 'failed',
+        refusal: { source: 'device', code: 'opening_not_kept' },
+      });
+    });
+
+    it('names a part of a kind this client does not know', async () => {
+      const made = await told({ working_copy: true, knowledge: 'latest' }, EARLIER_REVISION);
+      const parts = [...made.parts, { kind: 'profile', id: 'p', revision: 2 }];
+      answers[PATH] = () => json(200, { ...made, parts });
+      expect(await read(EARLIER_DIGEST)).toMatchObject({ value: { others: ['profile'] } });
+    });
+
+    it('is not shown from a text that does not have its digest, or has another', async () => {
+      const made = await told({ working_copy: true, knowledge: 'latest' }, EARLIER_REVISION);
+      answers[PATH] = () => json(200, { ...made, text: 'Another.' });
+      expect(await read(EARLIER_DIGEST)).toMatchObject({ refusal: { code: 'digest_mismatch' } });
+      answers[PATH] = async () => json(200, await told({ working_copy: true, knowledge: 'latest' }));
+      expect(await read(EARLIER_DIGEST)).toMatchObject({ refusal: { code: 'unexpected_answer' } });
+    });
+
+    it('can be asked for again after a failure, and is read once', async () => {
+      const s = store();
+      const answer = answers[PATH];
+      answers[PATH] = () => json(503, { gateway: { code: 'store_unavailable' } });
+      await s.getState().readTold('1', EARLIER_DIGEST);
+      expect(s.getState().toldOf['1']).toMatchObject({ state: 'failed' });
+      expect(warned).toHaveLength(1);
+      answers[PATH] = answer;
+      for (let i = 0; i < 2; i += 1) await s.getState().readTold('1', EARLIER_DIGEST);
+      expect(s.getState().toldOf['1']).toEqual(TOLD);
+      expect(calls).toHaveLength(2);
+    });
   });
 });
