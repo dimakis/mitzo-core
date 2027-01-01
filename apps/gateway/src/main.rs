@@ -254,14 +254,18 @@ async fn serve(cfg: Config) -> Result<(), String> {
     // Before any chat opens again: what it was told is where the daemon
     // looks. Without it that chat's launch fails and says so, and no other.
     let texts = Texts::postgres(store.connection(), cfg.instructions_dir);
-    match texts.restore().await {
-        Ok(0) => {}
-        Ok(n) => eprintln!("mitzo-gateway: wrote {n} missing file(s) of instructions again"),
-        Err(detail) => diag(Diagnostic {
+    let restored = texts.restore().await;
+    if restored.written > 0 {
+        let n = restored.written;
+        eprintln!("mitzo-gateway: wrote {n} file(s) of instructions again");
+    }
+    if let Some(first) = restored.failed.first() {
+        let n = restored.failed.len();
+        diag(Diagnostic {
             stage: "instructions_restore",
             code: "instructions_failed",
-            detail,
-        }),
+            detail: format!("{n} failure(s), the first: {first}"),
+        });
     }
     let mut app = App::new(
         kernel,

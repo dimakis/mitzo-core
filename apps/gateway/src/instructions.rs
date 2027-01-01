@@ -21,8 +21,8 @@
 //!   it is the file `<64 hex digits>.txt` in `instructions_dir`, where the
 //!   kernel's daemon looks for it at each launch of the chat
 //!   (`crates/kerneld/src/instructions.rs`). Files are never removed. One that
-//!   has gone is written again from the table: at start, and whenever the same
-//!   text is asked for.
+//!   has gone, or is not what was written, is written again from the table: at
+//!   start, and whenever the same text is asked for.
 //! - **Nothing is left out silently.** With no verified publication the answer
 //!   is a refusal that says why. The device asks again without knowledge only
 //!   if the owner chose that.
@@ -191,8 +191,18 @@ async fn within<T>(call: impl Future<Output = Result<T, String>>) -> Result<T, S
         .unwrap_or_else(|_| Err(format!("instructions: no answer within {WITHIN:?}")))
 }
 
-/// Writes `text` where the daemon looks for `digest`, unless it is there.
-fn place(dir: &Path, digest: &Digest, text: &str) -> Result<(), String> {
+/// What [`Texts::restore`] came to.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Restored {
+    /// How many files it wrote.
+    pub written: usize,
+    /// What went wrong. The daemon may not find these texts.
+    pub failed: Vec<String>,
+}
+
+/// Writes `text` where the daemon looks for `digest`, unless it is there, and
+/// returns whether it wrote it.
+fn place(dir: &Path, digest: &Digest, text: &str) -> Result<bool, String> {
     use std::io::Write;
     let digest = digest.to_string();
     let hex = digest.trim_start_matches("sha256:");
@@ -200,7 +210,7 @@ fn place(dir: &Path, digest: &Digest, text: &str) -> Result<(), String> {
     // The daemon follows no link, so a link is not the file.
     let is_file = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
     if is_file && std::fs::read(&path).is_ok_and(|there| there == text.as_bytes()) {
-        return Ok(());
+        return Ok(false);
     }
     let next = dir.join(format!("{hex}.tmp"));
     let write = || -> std::io::Result<()> {
@@ -210,7 +220,9 @@ fn place(dir: &Path, digest: &Digest, text: &str) -> Result<(), String> {
         std::fs::rename(&next, &path)?;
         std::fs::File::open(dir)?.sync_all()
     };
-    write().map_err(|e| format!("{}: {e}", path.display()))
+    write()
+        .map(|()| true)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 impl Texts {
@@ -343,8 +355,9 @@ impl Texts {
         }
     }
 
-    /// Makes sure that the daemon finds `text` by `digest`.
-    async fn place(&self, digest: Digest, text: String) -> Result<(), String> {
+    /// Makes sure that the daemon finds `text` by `digest`, and returns
+    /// whether its file had to be written.
+    async fn place(&self, digest: Digest, text: String) -> Result<bool, String> {
         let dir = self
             .dir
             .clone()
@@ -397,13 +410,52 @@ impl Texts {
         }))
     }
 
-    /// Writes again each kept text whose file has gone, and returns how many
-    /// there were. Without a directory there is nothing to do.
-    pub async fn restore(&self) -> Result<usize, String> {
-        let Some(dir) = &self.dir else {
-            return Ok(0);
+    /// Writes again the file of each kept text that the daemon would not
+    /// find: one that has gone, and one that is a link or has other bytes,
+    /// which the daemon refuses. One that fails does not keep the others from
+    /// being written. Without a directory there is nothing to do.
+    pub async fn restore(&self) -> Restored {
+        let mut restored = Restored::default();
+        if self.dir.is_none() {
+            return restored;
+        }
+        let digests = match self.digests().await {
+            Ok(digests) => digests,
+            Err(e) => {
+                restored.failed.push(e);
+                return restored;
+            }
         };
-        let digests: Vec<String> = match &self.store {
+        for digest in digests {
+            let Ok(row) = tokio::time::timeout(WITHIN, self.row(&digest)).await else {
+                // The rest would each wait as long, and the gateway with them.
+                let why = format!("{digest}, and any after it: no answer within {WITHIN:?}");
+                restored.failed.push(why);
+                break;
+            };
+            match self.place_row(&digest, row).await {
+                Ok(true) => restored.written += 1,
+                Ok(false) => {}
+                Err(e) => restored.failed.push(format!("{digest}: {e}")),
+            }
+        }
+        restored
+    }
+
+    /// Makes sure that the daemon finds the text that the row of `digest` has.
+    async fn place_row(
+        &self,
+        digest: &str,
+        row: Result<Option<(String, Value)>, String>,
+    ) -> Result<bool, String> {
+        let (text, _) = row?.ok_or("its row has gone")?;
+        let named = digest.parse::<Digest>().map_err(|e| e.to_string())?;
+        self.place(named, text).await
+    }
+
+    /// The digest of every kept text.
+    async fn digests(&self) -> Result<Vec<String>, String> {
+        match &self.store {
             Store::Postgres(connection) => {
                 within(async {
                     let c = connection.client().await?;
@@ -413,28 +465,13 @@ impl Texts {
                     let rows = rows.map_err(|e| format!("list the instructions: {e}"))?;
                     Ok(rows.iter().map(|r| r.get(0)).collect())
                 })
-                .await?
+                .await
             }
             Store::Memory(m) => {
                 let rows = m.rows.lock().unwrap_or_else(PoisonError::into_inner);
-                rows.keys().cloned().collect()
+                Ok(rows.keys().cloned().collect())
             }
-        };
-        let mut restored = 0;
-        for digest in digests {
-            let hex = digest.trim_start_matches("sha256:");
-            if dir.join(format!("{hex}.txt")).is_file() {
-                continue;
-            }
-            let Some((text, _)) = within(self.row(&digest)).await? else {
-                continue;
-            };
-            let named = digest.parse::<Digest>();
-            let named = named.map_err(|e| format!("{digest}: {e}"))?;
-            self.place(named, text).await?;
-            restored += 1;
         }
-        Ok(restored)
     }
 }
 
@@ -634,15 +671,51 @@ mod tests {
             ..compile(&[from("c")])
         };
         assert_eq!(texts.keep(&later).await, Ok(()));
-        assert_eq!(texts.read(later.digest).await, Ok(Some(later)));
+        assert_eq!(texts.read(later.digest).await, Ok(Some(later.clone())));
 
         // Rows whose files were never written, or have gone.
-        let digest = made.digest.to_string();
-        let file = dir.join(format!("{}.txt", digest.trim_start_matches("sha256:")));
-        assert!(!file.exists());
-        assert_eq!(texts.restore().await, Ok(2));
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), made.text);
-        assert_eq!(texts.restore().await, Ok(0));
+        let file = |of: &Instructions| {
+            let digest = of.digest.to_string();
+            dir.join(format!("{}.txt", digest.trim_start_matches("sha256:")))
+        };
+        let wrote = |written| Restored {
+            written,
+            failed: Vec::new(),
+        };
+        assert!(!file(&made).exists());
+        assert_eq!(texts.restore().await, wrote(2));
+        assert_eq!(std::fs::read_to_string(file(&made)).unwrap(), made.text);
+        assert_eq!(texts.restore().await, wrote(0));
+
+        // Files that are there, and that the daemon refuses: other bytes, and
+        // a link to the right ones.
+        std::fs::write(file(&made), "another text").unwrap();
+        let elsewhere = dir.join("elsewhere");
+        std::fs::rename(file(&later), &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, file(&later)).unwrap();
+        assert_eq!(texts.restore().await, wrote(2));
+        for of in [&made, &later] {
+            assert!(std::fs::symlink_metadata(file(of)).unwrap().is_file());
+            assert_eq!(std::fs::read_to_string(file(of)).unwrap(), of.text);
+        }
+
+        // One that cannot be written does not stop the other, whichever of
+        // the two comes first.
+        for (stuck, other) in [(&made, &later), (&later, &made)] {
+            for of in [stuck, other] {
+                std::fs::remove_file(file(of)).unwrap();
+            }
+            std::fs::create_dir(file(stuck)).unwrap();
+            let Restored { written, failed } = texts.restore().await;
+            assert_eq!((written, failed.len()), (1, 1), "{failed:?}");
+            assert!(
+                failed[0].starts_with(&stuck.digest.to_string()),
+                "{failed:?}"
+            );
+            assert_eq!(std::fs::read_to_string(file(other)).unwrap(), other.text);
+            std::fs::remove_dir(file(stuck)).unwrap();
+            assert_eq!(texts.restore().await, wrote(1));
+        }
     }
 
     #[tokio::test]

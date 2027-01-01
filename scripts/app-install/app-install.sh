@@ -49,6 +49,7 @@ LAUNCHER="$ROOT/launcher"
 HARNESS="$ROOT/harness"
 SECRETS="$ROOT/secrets"
 GW="$ROOT/gateway"
+INSTRUCTIONS="$ROOT/instructions"
 TLS="$ROOT/tls"
 CLIENT="$ROOT/client"
 COPIES="$ROOT/copies"
@@ -348,6 +349,7 @@ cmd_kerneld() {
   private_dir "$KD"
   private_dir "$SECRETS"
   private_dir "$LAUNCHER"
+  private_dir "$INSTRUCTIONS"
   harness="$(pinned_claude)" || exit 1
   digest="sha256:$(shasum -a 256 "$harness" | cut -d' ' -f1)" || die "kerneld: cannot hash $harness"
   [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die "kerneld: no digest for $harness"
@@ -369,9 +371,9 @@ cmd_kerneld() {
       die "credential add $caller failed: $(tail -3 "$LOG"). Run kerneld again to retry."
   done
   python3 - "$LAUNCHER" "$BIN/mitzo-containment-gate" "$harness" "$digest" "$model" \
-    "${exec_roots[@]}" <<'PY' | new_private_file "$KD/kerneld.json"
+    "$INSTRUCTIONS" "${exec_roots[@]}" <<'PY' | new_private_file "$KD/kerneld.json"
 import json, sys
-root, gate, harness, digest, model, *exec_roots = sys.argv[1:]
+root, gate, harness, digest, model, instructions, *exec_roots = sys.argv[1:]
 config = {
     "owner": "owner",
     "capacity": 1073741824,
@@ -387,6 +389,9 @@ config = {
             # A chat reads, writes and edits files and runs commands in its
             # own working copy, contained.
             "tools": ["read", "write", "edit", "shell"],
+            # The texts that chats are started with. A chat cannot be resumed
+            # without its own, so nothing in it is ever deleted.
+            "instructions_dir": instructions,
         },
         "relay": {"base_url": "https://api.anthropic.com"},
     },
@@ -590,8 +595,9 @@ cmd_gateway() {
   private_dir "$GW"
   # Where a stop's hold the database cannot take is kept across a restart.
   private_dir "$GW/state"
-  # What each chat is told when it opens, for the kernel's daemon to find.
-  private_dir "$ROOT/instructions"
+  # What each chat is told when it opens. kerneld.json names the same
+  # directory, unless it was written before there was one.
+  private_dir "$INSTRUCTIONS"
   if [ ${#repos[@]} -gt 0 ]; then private_dir "$COPIES"; fi
   say "Choose the passphrase you will type on the phone to sign in."
   hash="$("$BIN/mitzo-gateway" passphrase)" || die "gateway: passphrase failed"
@@ -601,7 +607,7 @@ cmd_gateway() {
   MITZO_PASSPHRASE_HASH="$hash" python3 - "$ip:$GATEWAY_PORT" "$TLS/gateway.crt" \
     "$TLS/gateway.key" "$KD/kernel.sock" "$SECRETS/gateway-owner" \
     "host=$PGRUN port=$PGPORT dbname=$DATABASE user=mitzo_gateway" \
-    "$CLIENT/current" "$GW/state" "$ROOT/instructions" "$COPIES" ${repos[@]+"${repos[@]}"} <<'PY' | new_private_file "$GW/gateway.json"
+    "$CLIENT/current" "$GW/state" "$INSTRUCTIONS" "$COPIES" ${repos[@]+"${repos[@]}"} <<'PY' | new_private_file "$GW/gateway.json"
 import json, os, sys
 listen, cert, key, ksock, kcred, database, client, state, instructions, copies, *repos = sys.argv[1:]
 phash = os.environ["MITZO_PASSPHRASE_HASH"]
