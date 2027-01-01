@@ -11,6 +11,7 @@
 //! - [`events`]: durable steps to client events.
 //! - [`source`]: the events as the hub reads them.
 //! - [`convert`]: wire commands to the kernel's, and answers back.
+//! - [`installation`]: `kerneld.json`, and the plan and manifest it installs.
 //! - [`nolauncher`]: the backend of this build, which launches nothing.
 //! - [`custodian`]: the owner's model credentials, in files.
 //! - [`process`]: no core dumps.
@@ -23,6 +24,7 @@ pub mod credentials;
 pub mod custodian;
 pub mod daemon;
 pub mod events;
+pub mod installation;
 pub mod nolauncher;
 pub mod process;
 mod providers;
