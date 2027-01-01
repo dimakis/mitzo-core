@@ -987,14 +987,20 @@ in the notification on the device.
 
 | What the phone could fetch | The notification shows | It offers |
 |---|---|---|
-| A request that fits | The whole request, and when it expires | Approve, Decline |
-| A longer one | A summary, marked as one, with the size of the whole | Approve, Decline, Review. **Waiting for a revision of the kernel note**, which today has the owner answer only where the whole request is shown. Until the owner accepts it: Review only |
+| A request that can be shown whole | The whole request, and when it expires | Reject, Review, and Approve once it has been shown to the end |
+| A longer one | A summary, marked as one, with the size of the whole | Approve, Reject, Review. **Waiting for a revision of the kernel note**, which today has the owner answer only where the whole request is shown. Until the owner accepts it: Review only |
 | One whose target or warnings do not fit | That it is too long to show | Review |
 | Nothing: the gateway could not be reached | The item's kind and its chat, as the push carries them | Review |
 
-- **Decline** is the card's Reject. **Review** opens the item in the
-  application. Allowing something for longer than once is not offered: it
-  stays in the application.
+- **Approve** allows it once, **Reject** is the card's, and **Review** opens
+  the item in the application. Allowing something for longer than once is not
+  offered: it stays in the application.
+- **Approve appears only once the whole request has been shown.** The phone
+  app supplies its own view for a notification that is opened. The buttons
+  registered for it do not include Approve: the view adds it when the end of
+  the text has been on the screen, after scrolling or paging if the text is
+  long. If the view does not load, there is no Approve. A shell command is
+  never shortened.
 - **The gateway writes the text, by fixed rules** over the operation's own
   fields; never a model, and never a description the session wrote. A
   summary never shortens or leaves out the kind of action, its target, or a
@@ -1003,7 +1009,7 @@ in the notification on the device.
 - **The phone holds two secrets of its own for this, and not its login.** It
   makes them, and registers only their digests, signed in. One can read a
   waiting approval and do nothing else; the extension has it. The other can
-  approve once or decline a waiting approval and do nothing else; only the
+  approve once or reject a waiting approval and do nothing else; only the
   app has it. Both end with the device's login: when it expires, is signed
   out or is removed.
 - **The unlock rule is iOS's own.** Both answers are marked as needing an
@@ -1023,9 +1029,12 @@ in the notification on the device.
   never kept and sent later.
 - **On the Watch.** iOS sends a notification to the Watch when the phone is
   locked or its screen is off and the Watch is unlocked on the wrist, with
-  the buttons the phone app registered. So no watch application is needed.
-  **Not verified**, and to be tried on the owner's devices: that the Watch
-  shows the text the extension fetched, and what the unlock rule does there.
+  the buttons the phone app registered. The phone app's own view does not
+  exist there, so nothing can tell whether the Watch cut the text, and **Approve
+  is not offered on the Watch** until the owner decides how it may be. **Not
+  verified**, and to be tried on the owner's devices: that the Watch shows the
+  text the extension fetched, how much of it, and what the unlock rule does
+  there.
 
 **A question** is a tool call that does not wait. The agent calls it, gets
 "asked" at once and goes on or ends its turn. The question is an owned row:
@@ -2290,7 +2299,7 @@ the kernel's contract starts with a revision of the kernel design note.
 | 61 | **Agent tasks**: a list of tasks, approval of a breakdown, and a loop with a goal | 71 | To be written once the flow runner's picker (`docs/flows.md`, slice 9a) exists, for what it does not cover. | The flow runner |
 | 62 | **The watch app** | 77 | It shows the same Needs-you list and count as the phone. It answers an approval by the rules of section 4.3 for a notification. | A native application; a login it can hold. Answering from a mirrored notification needs neither (slice 64) |
 | 63 | **An item's chats**: its lead and worker, opening and choosing them, and holding an item's work | 36 | An item names the chats assigned to it, and each chat its item. Choosing another chat is refused on a stale revision. A hold names every chat it reached and every chat it did not. | Slices 16, 21 and 22; the work-item service's interface |
-| 64 | **Answering from a notification** (asked for by the owner, 2027-01-01) | 75 | The push carries no content. The reading secret cannot answer, the answering secret can only approve once or decline, and both end with the login. An answer is refused, and the phone says why, when the request expired, was answered already, or is not the one that was shown. The same answer delivered twice has one effect. With the gateway out of reach the phone says that nothing was decided; with a lost reply, that it is not known. A request that does not fit offers Review and no Approve until the kernel note allows a summary. | The gateway; the native shell. For a summary, a revision of the kernel note |
+| 64 | **Answering from a notification** (asked for by the owner, 2027-01-01) | 75 | The push carries no content. The reading secret cannot answer, the answering secret can only approve once or reject, and both end with the login. An answer is refused, and the phone says why, when the request expired, was answered already, or is not the one that was shown. The same answer delivered twice has one effect. With the gateway out of reach the phone says that nothing was decided; with a lost reply, that it is not known. Approve is not there before the end of the request has been on the screen, nor when the app's view did not load. A request that cannot be shown whole offers Review and no Approve until the kernel note allows a summary. | The gateway; the native shell. For a summary, a revision of the kernel note |
 
 Rooms are not sliced here.
 
