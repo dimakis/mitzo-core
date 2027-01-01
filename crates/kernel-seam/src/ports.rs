@@ -351,7 +351,7 @@ impl Custodian for PipeCustodian {
             profile: request.profile,
             session: request.session,
             instance: request.instance,
-            scope: &request.scope,
+            scope: request.scope.as_ref(),
         });
         match answer {
             IssueAnswer::Block {
@@ -420,7 +420,7 @@ mod tests {
             profile: CredentialProfile::Model,
             session: SessionId(1),
             instance: InstanceNo(1),
-            scope: BTreeSet::new(),
+            scope: None,
         };
         // The kernel asked for another profile, and has to notice.
         let block = PipeCustodian(pipe).issue(&request).unwrap();
