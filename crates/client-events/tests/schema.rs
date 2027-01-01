@@ -698,6 +698,28 @@ fn the_rules_between_members_agree() {
     assert_eq!(rule["else"]["required"], json!(["tool_call_id", "turn"]));
     assert_eq!(rule["else"]["not"]["required"], json!(["binding_digest"]));
 
+    // op.dispatching: a write's has a deadline.
+    let d = data("op.dispatching");
+    let rule = &d["allOf"][0];
+    assert_eq!(
+        rule["if"]["properties"]["target"]["required"],
+        json!(["relay"])
+    );
+    assert_eq!(rule["then"]["required"], json!(["deadline"]));
+    for (target, needs_deadline) in [
+        (DispatchTarget::Instance(1), false),
+        (DispatchTarget::Relay(1), true),
+    ] {
+        let e = Event::OpDispatching(OpDispatching {
+            op: op(),
+            policy_revision: 1,
+            target,
+            approval: None,
+            deadline: None,
+        });
+        assert_eq!(e.check().is_err(), needs_deadline);
+    }
+
     // op.cancelled: reason without not_sent, cause with it.
     let d = data("op.cancelled");
     let rule = &d["allOf"][0];
@@ -760,6 +782,7 @@ fn the_rules_between_members_agree() {
         let known = matches!(
             t.as_str(),
             "op.proposed"
+                | "op.dispatching"
                 | "op.outcome_unknown"
                 | "op.cancelled"
                 | "op.reconciled"
