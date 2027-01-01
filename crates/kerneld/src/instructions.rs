@@ -24,6 +24,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use mitzo_kernel::record::Digest;
+use rustix::fs::{Mode, OFlags};
+use rustix::io::Errno;
 
 use crate::session::WORKING_COPY_INSTRUCTIONS;
 
@@ -71,13 +73,21 @@ impl Texts {
         };
         let path = dir.join(name);
         let why = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-        let meta = std::fs::symlink_metadata(&path).map_err(|e| why(&e))?;
-        if !meta.is_file() {
+        // NOFOLLOW: a link is refused. NONBLOCK: a pipe does not hold the
+        // launch. The opened file is the one checked, so none put in its
+        // place meanwhile is read.
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+        let file = match rustix::fs::open(path.as_path(), flags, Mode::empty()) {
+            Ok(fd) => std::fs::File::from(fd),
+            Err(Errno::LOOP) => return Err(why(&"a link, not a regular file")),
+            Err(e) => return Err(why(&e)),
+        };
+        if !file.metadata().map_err(|e| why(&e))?.is_file() {
             return Err(why(&"not a regular file"));
         }
         let mut bytes = Vec::new();
-        std::fs::File::open(&path)
-            .and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+        file.take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
             .map_err(|e| why(&e))?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err(why(&format!("over {MAX_BYTES} bytes")));
@@ -151,6 +161,20 @@ mod tests {
         std::fs::write(&real, b"elsewhere").expect("written");
         std::os::unix::fs::symlink(real, dir.path().join(file_name(&named))).expect("linked");
         let why = texts(dir.path()).find(&named).expect_err("a link");
+        assert!(why.contains("a link, not a regular file"), "{why}");
+    }
+
+    /// Opening a pipe for reading waits for a writer, unless told not to.
+    #[test]
+    fn a_pipe_is_refused_and_does_not_hold_the_launch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let named = Digest::of(b"from a pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(dir.path().join(file_name(&named)))
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success());
+        let why = texts(dir.path()).find(&named).expect_err("a pipe");
         assert!(why.contains("not a regular file"), "{why}");
     }
 
