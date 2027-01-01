@@ -39,6 +39,7 @@ use crate::store::Store;
 
 mod channel;
 mod inbox;
+mod knowledge;
 mod provider;
 mod pull_requests;
 
@@ -69,6 +70,7 @@ fn test_config(socket: &Path, services: &[(&str, &str)]) -> Config {
             .map(|(n, c)| (Name::new(*n).expect("name"), (*c).to_owned()))
             .collect(),
         provider: None,
+        knowledge: None,
         gateway: None,
     }
 }
@@ -1424,6 +1426,14 @@ mod pg_tests {
         let _one = serial().lock().await;
         let (store, _) = fresh().await;
         provider::a_long_handover_is_read_in_parts(store).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs MITZO_SERVICES_TEST_DATABASE"]
+    async fn a_read_of_knowledge_is_recorded() {
+        let _one = serial().lock().await;
+        let (store, _) = fresh().await;
+        provider::a_read_of_knowledge_is_recorded(store).await;
     }
 
     #[tokio::test]

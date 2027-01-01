@@ -602,7 +602,7 @@ fn a_process_killed_around_its_request_changes_the_item_once() {
         k.taken_by_one_that_dies(
             || k.call(a, "u1", "work_update", args),
             |i| {
-                let begun = directly(store.run(i, 0));
+                let begun = directly(store.run(i, 0, &no_knowledge()));
                 let Outcome::Begun {
                     ask: request,
                     earlier: false,
@@ -662,7 +662,7 @@ fn what_settles_a_change_that_may_have_been_sent_before() {
     let update = |n: u64, revision: &str| {
         let args = json!({"item": "a1", "revision": revision, "note": "n"});
         let i = invoke(n, 2_000, "work_update", args);
-        match directly(Store::memory().run(&i, 0)) {
+        match directly(Store::memory().run(&i, 0, &no_knowledge())) {
             Outcome::Begun { ask, .. } => ask,
             other => panic!("{other:?}"),
         }
@@ -716,7 +716,10 @@ fn what_settles_a_change_that_may_have_been_sent_before() {
 pub(in crate::tests) async fn a_call_outside_is_recorded_before_it_is_made(store: Store) {
     let args = json!({"item": "a1", "revision": "0".repeat(64), "note": "n"});
     let call = invoke(1, 2_000, "work_update", args.clone());
-    let run = async |i: &Invoke| store.run(i, 1_000).await.expect("the store answers");
+    let run = async |i: &Invoke| {
+        let outcome = store.run(i, 1_000, &no_knowledge()).await;
+        outcome.expect("the store answers")
+    };
     let outside = async || store.outside().await.expect("the store answers");
     let settle = async || store.settle(call.op).await.expect("the store answers");
 

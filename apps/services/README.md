@@ -44,6 +44,12 @@ crate: nothing under `crates/` may depend on it.
   again has one effect. While this process, the provider or the store is
   down, the kernel denies a call as `provider_unavailable` and the turn goes
   on.
+- **It reads the owner's published knowledge** (slice 17,
+  `src/knowledge.rs`; `docs/app.md` section 3.7), if its configuration has
+  `knowledge`. Agents read it with `knowledge_read`: a list of the documents,
+  those that contain a text, or one document, always from the latest
+  publication, whose source revision every answer names. See "The owner's
+  knowledge" below.
 - **It keeps the session inbox** (slice 18, `src/inbox.rs`; `docs/app.md`
   section 5.1): the one queue of input for existing sessions that did not
   come from the owner. A creator hands a row over under a key of its own and
@@ -73,7 +79,8 @@ crate: nothing under `crates/` may depend on it.
   limit, and whether it is to be loaded up front. Nothing passes that last
   mark on to the harness yet, so all are. A test over the whole table
   runs in CI and prints its size. `handover_write` and `handover_read` keep
-  what a session wants to know again once its context is gone.
+  what a session wants to know again once its context is gone, and
+  `knowledge_read` reads what the owner has published.
 - **Its tools read and change work items** (slice 16, `src/work.rs`):
   `work_search`, `work_read`, `work_update` and `document_read`. They ask the
   work-item service over HTTP on loopback (`src/work_service.rs`) and never
@@ -157,6 +164,39 @@ TRUNCATE services.kernel_store;
 `callers.json` was kept or copied over, or a directory put back from an older
 copy of itself: the credential is the same. Nothing on the provider's wire
 tells either apart. After doing one of those, use the first statement.
+
+## The owner's knowledge
+
+`knowledge` in the configuration names a directory of publications and, in
+each, the directory that holds its files. A publication is written whole
+beside the earlier ones and is never changed; the link `current` is then moved
+to it. Nothing in this repository writes one.
+
+```text
+<publications>/current        a link to the latest version's directory
+<publications>/<version>/publication.json   {"sourceCommit", "baselineSha256", ...}
+<publications>/<version>/baseline.json      {"startingCommit", "files": {path: {"sha256"}}, ...}
+<publications>/<version>/<tree>/            the files
+```
+
+- **It is checked before any of it is served.** `publication.json` names the
+  digest of `baseline.json`, both name one source revision, and the files are
+  exactly the ones listed, each with its digest and none of them a link. Only
+  `.md` files outside hidden directories can be read.
+- **A publication that fails is not served, and neither is the one before
+  it.** `knowledge_read` tells the agent that there is none, and a diagnostic
+  on standard error (`publication_broken` or `publication_unreadable`) says
+  what is wrong. Publish again, or move `current` back.
+- **A new one is read at once**, without a restart. The first read after it
+  checks every file. If that takes longer than half a call may, the agent is
+  told to ask again (`knowledge_not_ready`), and the check goes on.
+- **Every session can read all of it.** Sessions have no audience until slice
+  32. Do not name a publication that holds something some session may not see.
+- The checks find damage and edits. They do not say who published: whoever can
+  write a publication can make its records agree with it. So the directory of
+  publications, the version, and every directory and file in it must belong to
+  one user, and one that its group or others can write, by its mode, is
+  refused. Publish with umask 022 or stricter.
 
 ## Running
 

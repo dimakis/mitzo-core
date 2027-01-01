@@ -39,16 +39,21 @@
 //! connect ([`Store::is_for`]) until the owner says which case it is
 //! (README, "When the kernel's data directory or the credential changes").
 //!
+//! **A read of the owner's knowledge is made before the transaction**, as it
+//! may take long and is not this store's. Only its answer is recorded here.
+//!
 //! As a second guard, a call is the recorded one only if its session, tool
 //! and deadline (an absolute time in milliseconds) are the same. Anything
 //! else is refused, never answered with another call's result.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use mitzo_client_transport::ids::{OpId, SessionId};
 use mitzo_client_transport::provider::Invoke;
-use mitzo_crypto_provider::digest::sha256;
 
+use crate::knowledge::Library;
+use crate::sha256_hex;
 use crate::store::Store;
 use crate::tools::{self, Action, Reply, Tool};
 use crate::work::Ask;
@@ -81,6 +86,14 @@ impl Answer {
     pub(crate) fn done(content: impl AsRef<str>) -> Self {
         Self::new(true, content.as_ref())
     }
+
+    /// What `tool` said, cut to its limit, or why it refused.
+    fn of(tool: &Tool, said: Result<Reply, String>) -> Self {
+        match said {
+            Ok(reply) => Answer::done(tool.result(reply)),
+            Err(why) => Answer::refused(why),
+        }
+    }
 }
 
 /// What is known of an operation.
@@ -110,13 +123,14 @@ const ID_TAKEN: &str = "Nothing was changed. Another call is recorded under this
                         ID, which happens after the kernel's log was replaced. The owner has to \
                         empty the services' tool tables (apps/services/README.md).";
 
+/// What a read of the owner's knowledge gives for a call that is none. No
+/// agent is told this.
+const NOT_READ: &str = "The owner's knowledge was not read.";
+
 /// A provider credential as [`Store::claim`] keeps it. The credential is 32
 /// random bytes, so its digest gives nothing away.
 fn digest(credential: &str) -> String {
-    sha256(credential.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    sha256_hex(credential.as_bytes())
 }
 
 /// The identity of a call, as its row has it.
@@ -223,19 +237,9 @@ fn saved(revision: i64) -> Reply {
 
 /// The reply to a read of `handover` from byte `from`.
 fn read_from(handover: Option<&str>, from: usize) -> Reply {
-    let Some(whole) = handover else {
-        return Reply::whole("This session has saved no handover.".to_owned());
-    };
-    if from > 0 && from >= whole.len() {
-        return Reply::whole(format!("The handover ends at byte {}.", whole.len()));
-    }
-    // A start inside a character moves back to where it begins.
-    let start = whole.floor_char_boundary(from);
-    Reply {
-        head: String::new(),
-        text: whole[start..].to_owned(),
-        from: start,
-    }
+    let none = ("This session has saved no handover.", 0);
+    let (whole, from) = handover.map_or(none, |whole| (whole, from));
+    Reply::part(String::new(), "handover", whole, from)
 }
 
 impl Store {
@@ -278,15 +282,25 @@ impl Store {
 
     /// Runs the call `invoke`, or records that it is begun if it acts outside
     /// this store, or gives what is recorded of it. An error says nothing of
-    /// whether it ran: ask with [`Store::settle`].
-    pub async fn run(&self, invoke: &Invoke, now: u64) -> Result<Outcome, String> {
+    /// whether it ran: ask with [`Store::settle`]. `knowledge` is what the
+    /// tool for the owner's knowledge reads.
+    pub async fn run(
+        &self,
+        invoke: &Invoke,
+        now: u64,
+        knowledge: &Arc<Library>,
+    ) -> Result<Outcome, String> {
         let call = Call::of(invoke);
+        let read = match asked(invoke, now) {
+            Ok((_, Action::ReadKnowledge(ask))) => knowledge.answer_in_time(ask).await,
+            _ => Err(NOT_READ.into()),
+        };
         match self {
             Store::Postgres(pg) => {
                 // A transaction that is not committed is rolled back when
                 // its connection goes, which is when `c` does.
                 let c = pg.client().await?;
-                run_in(&c, invoke, &call, now)
+                run_in(&c, invoke, &call, now, read)
                     .await
                     .map_err(|e| format!("run {}: {e}", invoke.op))
             }
@@ -318,19 +332,20 @@ impl Store {
                         });
                     }
                     Ok((tool, action)) => {
-                        let reply = match action {
+                        let said = match action {
                             Action::WriteHandover { text } => {
                                 let kept = t.handovers.entry(invoke.session).or_default();
                                 *kept = (kept.0 + 1, text);
-                                saved(kept.0)
+                                Ok(saved(kept.0))
                             }
                             Action::ReadHandover { from } => {
                                 let kept = t.handovers.get(&invoke.session);
-                                read_from(kept.map(|(_, text)| text.as_str()), from)
+                                Ok(read_from(kept.map(|(_, text)| text.as_str()), from))
                             }
+                            Action::ReadKnowledge(_) => read,
                             Action::Work(_) => unreachable!("begun above"),
                         };
-                        Answer::done(tool.result(reply))
+                        Answer::of(tool, said)
                     }
                 };
                 let row = Row {
@@ -460,12 +475,14 @@ impl Store {
     }
 }
 
-/// One call, in one transaction on the connection `c`.
+/// One call, in one transaction on the connection `c`. `read` is what a read of
+/// the owner's knowledge gave, if the call is one.
 async fn run_in(
     c: &tokio_postgres::Client,
     invoke: &Invoke,
     call: &Call,
     now: u64,
+    read: Result<Reply, String>,
 ) -> Result<Outcome, String> {
     let sql = |e: tokio_postgres::Error| e.to_string();
     let op = invoke.op.to_string();
@@ -505,8 +522,8 @@ async fn run_in(
                 });
             }
             Ok((tool, action)) => {
-                let reply = act(c, session, action).await.map_err(sql)?;
-                Answer::done(tool.result(reply))
+                let said = act(c, session, action, read).await.map_err(sql)?;
+                Answer::of(tool, said)
             }
         }
     } else {
@@ -535,12 +552,14 @@ async fn run_in(
     Ok(Outcome::Answer(answer))
 }
 
-/// Does what was asked, in the transaction open on `c`.
+/// Does what was asked, in the transaction open on `c`, or says why it did
+/// nothing. `read` is as in [`run_in`].
 async fn act(
     c: &tokio_postgres::Client,
     session: &String,
     action: Action,
-) -> Result<Reply, tokio_postgres::Error> {
+    read: Result<Reply, String>,
+) -> Result<Result<Reply, String>, tokio_postgres::Error> {
     match action {
         Action::WriteHandover { text } => {
             let row = c
@@ -552,7 +571,7 @@ async fn act(
                     &[session, &text],
                 )
                 .await?;
-            Ok(saved(row.get(0)))
+            Ok(Ok(saved(row.get(0))))
         }
         Action::ReadHandover { from } => {
             let row = c
@@ -561,8 +580,9 @@ async fn act(
                     &[session],
                 )
                 .await?;
-            Ok(read_from(row.as_ref().map(|r| r.get(0)), from))
+            Ok(Ok(read_from(row.as_ref().map(|r| r.get(0)), from)))
         }
+        Action::ReadKnowledge(_) => Ok(read),
         Action::Work(_) => unreachable!("begun before this"),
     }
 }

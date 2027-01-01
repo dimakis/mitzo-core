@@ -32,7 +32,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mitzo_client_events::Name;
@@ -43,6 +43,7 @@ use mitzo_client_transport::provider::{
 use mitzo_client_transport::{ClientError, ProviderInbound};
 
 use crate::feed::{Connect, Link, Status};
+use crate::knowledge::Library;
 use crate::operations::{Answer, Outcome};
 use crate::service::Timing;
 use crate::store::Store;
@@ -60,6 +61,8 @@ pub struct ToolProvider {
     pub timing: Timing,
     /// How each session reaches the kernel.
     pub connect: Connect,
+    /// The owner's published knowledge.
+    pub knowledge: Arc<Library>,
     /// The work-item service, if there is one.
     pub work_items: Option<WorkService>,
     /// Where a failure of that service is reported.
@@ -184,7 +187,8 @@ impl Calls<'_> {
     fn serve(&mut self, request: ProviderRequest) -> Result<(), ProviderFailure> {
         match request {
             ProviderRequest::Invoke(i) => {
-                let outcome = self.stored(self.store.run(&i, now()))?;
+                let run = self.store.run(&i, now(), &self.provider.knowledge);
+                let outcome = self.stored(run)?;
                 self.conclude(i.op, outcome)?;
             }
             ProviderRequest::Query(op) | ProviderRequest::Cancel(op) => {

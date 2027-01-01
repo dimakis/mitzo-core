@@ -16,6 +16,10 @@
 //!       "credential_file": "/path/work-items-credential"
 //!     }
 //!   },
+//!   "knowledge": {
+//!     "publications": "/path/to/publications",
+//!     "tree": "library"
+//!   },
 //!   "gateway": {
 //!     "socket": "/path/to/services/channel.sock",
 //!     "credential_file": "/path/gateway-credential"
@@ -50,6 +54,11 @@
 //!   this process's own there, not the gateway's. Without it those tools say
 //!   that the service cannot be used. There is no field for the service's
 //!   store: nothing here opens it.
+//! - `knowledge`, which may be left out, names the owner's published knowledge
+//!   (`src/knowledge.rs`): the directory that holds the publications, and the
+//!   name of the directory in each that holds its files. Every session may
+//!   read all of it. The directory need not exist yet: until it holds a
+//!   publication that passes its checks, `knowledge_read` says there is none.
 //! - `gateway`, which may be left out, is the gateway's channel
 //!   (`src/channel.rs`). This process listens on `socket`, whose directory
 //!   must be its owner's alone, and accepts the one caller that shows the
@@ -78,6 +87,7 @@ use std::path::{Path, PathBuf};
 use mitzo_client_events::Name;
 use serde::Deserialize;
 
+use crate::knowledge::Source;
 use crate::service::Timing;
 use crate::store;
 use crate::tools;
@@ -95,6 +105,8 @@ pub struct Config {
     pub services: BTreeMap<Name, String>,
     /// The tool provider, if this process runs it.
     pub provider: Option<Provider>,
+    /// The owner's published knowledge, if he has any.
+    pub knowledge: Option<Source>,
     /// The gateway's channel, if this process serves it.
     pub gateway: Option<Gateway>,
 }
@@ -144,7 +156,16 @@ struct FileConfig {
     #[serde(default)]
     provider: Option<FileProvider>,
     #[serde(default)]
+    knowledge: Option<FileKnowledge>,
+    #[serde(default)]
     gateway: Option<FileGateway>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileKnowledge {
+    publications: PathBuf,
+    tree: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -185,6 +206,7 @@ impl std::fmt::Debug for Config {
             .field("feed_socket", &self.feed_socket)
             .field("services", &self.services.keys().collect::<Vec<_>>())
             .field("provider", &self.provider)
+            .field("knowledge", &self.knowledge)
             .field("gateway", &self.gateway)
             .finish()
     }
@@ -240,6 +262,21 @@ fn check(f: &FileConfig) -> Result<Config, String> {
             })
         }
     };
+    let knowledge = match &f.knowledge {
+        None => None,
+        Some(k) => {
+            if !k.publications.is_absolute() {
+                return Err("knowledge: publications must be an absolute path".into());
+            }
+            if ["", ".", ".."].contains(&k.tree.as_str()) || k.tree.contains('/') {
+                return Err("knowledge: tree must be the name of one directory".into());
+            }
+            Some(Source {
+                publications: k.publications.clone(),
+                tree: k.tree.clone(),
+            })
+        }
+    };
     let gateway = match &f.gateway {
         None => None,
         Some(g) if !g.socket.is_absolute() => {
@@ -256,6 +293,7 @@ fn check(f: &FileConfig) -> Result<Config, String> {
         feed_socket: f.feed_socket.clone(),
         services,
         provider,
+        knowledge,
         gateway,
     })
 }

@@ -12,10 +12,12 @@
 //! the kernel enforces. The tests at the end of this file check the rules that
 //! need no judgement, over the whole table.
 //!
-//! **Why the handover tools.** An agent loses its context when it is compacted
-//! or started afresh. `handover_write` keeps what it needs to go on, and
-//! `handover_read` gives it back (application spec, section 4.6). The tools
-//! for work items are in [`crate::work`].
+//! **Why these.** An agent loses its context when it is compacted or started
+//! afresh. `handover_write` keeps what it needs to go on, and `handover_read`
+//! gives it back (application spec, section 4.6). `knowledge_read` is the one
+//! way a session reads what the owner has published, beyond what its
+//! instructions say ([`crate::knowledge`]; section 3.7). The tools for work
+//! items are in [`crate::work`].
 //!
 //! **Loading on demand is not on.** Every tool is loaded up front until the
 //! launch plan offers a search (section 3.11). Each entry already says which
@@ -26,6 +28,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::knowledge;
 use crate::work;
 
 /// The provider that runs every tool in [`TABLE`], as `kerneld.json` names it.
@@ -37,7 +40,7 @@ pub fn provider_name() -> Name {
 }
 
 /// The areas a tool's name may start with.
-pub const AREAS: &[&str] = &["document", "handover", "work"];
+pub const AREAS: &[&str] = &["document", "handover", "knowledge", "work"];
 
 /// The actions a tool's name may end with.
 pub const ACTIONS: &[&str] = &["read", "search", "update", "write"];
@@ -167,6 +170,8 @@ pub enum Action {
         /// The byte to start at.
         from: usize,
     },
+    /// Read the owner's published knowledge.
+    ReadKnowledge(knowledge::Ask),
     /// Ask the work-item service, which is outside the services' own store.
     Work(work::Ask),
 }
@@ -191,6 +196,26 @@ impl Reply {
             head: String::new(),
             text,
             from: 0,
+        }
+    }
+
+    /// `whole` from byte `from` on, under the line `head`. `what` names it
+    /// when it ends before `from`.
+    pub fn part(head: String, what: &str, whole: &str, from: usize) -> Self {
+        if from > 0 && from >= whole.len() {
+            let text = format!("The {what} ends at byte {}.", whole.len());
+            return Reply {
+                head,
+                text,
+                from: 0,
+            };
+        }
+        // A start inside a character moves back to where it begins.
+        let from = whole.floor_char_boundary(from);
+        Reply {
+            head,
+            text: whole[from..].to_owned(),
+            from,
         }
     }
 }
@@ -260,6 +285,7 @@ pub const TABLE: &[Tool] = &[
             Ok(Action::WriteHandover { text })
         },
     },
+    knowledge::READ,
     work::SEARCH,
     work::READ,
     work::UPDATE,
@@ -298,7 +324,8 @@ pub fn find(name: &str) -> Option<&'static Tool> {
 
 impl Tool {
     /// The text the agent gets: `reply` whole if it is within the limit, or
-    /// its start and the line that says how to read the rest.
+    /// its start and the line that says how to read the rest. Its head comes
+    /// first either way.
     pub fn result(&self, reply: Reply) -> String {
         let Reply {
             mut head,
@@ -359,7 +386,7 @@ mod tests {
     /// The table's size in bytes, as the agent is told of it: what is loaded
     /// up front, and all of it. Pinned, so that a change to it shows in the
     /// diff.
-    const SIZE: (usize, usize) = (0, 3130);
+    const SIZE: (usize, usize) = (0, 3860);
 
     /// The bytes of the line before the text that the rules are checked with.
     const HEAD: usize = 100;
@@ -526,6 +553,7 @@ mod tests {
         assert_eq!(names, table);
         assert_eq!(tools[0].class, ToolClass::ReadOnly);
         assert_eq!(tools[1].class, ToolClass::Effectful);
+        assert_eq!(tools[2].class, ToolClass::ReadOnly);
 
         // The marks no tool has yet.
         let marks = |asks| {
