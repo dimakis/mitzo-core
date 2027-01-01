@@ -26,14 +26,19 @@ env:
 # the default branch's cache scope, so any cache restored on main could have
 # been written by code under review. The "Workflow policy" job enforces this.
 #
+# Every job that can start at once does, so CI takes as long as its slowest job.
+# Only `Judge log` (it reads a finished job's log) and `CI` wait for others.
+# Pull requests land one at a time and each landing reruns CI, so its length
+# limits how fast they land.
+#
 # macOS runners are the scarce resource, and every macOS build is cold. So the
-# Linux job runs first, on every pull-request event, and stops a format, lint
-# or test failure there. The macOS job runs only after Linux is green, only
-# for pull requests that are not drafts, and on pushes to main. Its check name
-# `Rust (macos-latest)` is required by the main ruleset and must not change.
-# A skipped macOS job can never let a head through: the `CI` job below fails
-# on any skipped job and, explicitly, on every draft, and the Judge judges
-# only heads whose CI succeeded.
+# macOS job runs only for pull requests that are not drafts, and on pushes to
+# main. It does not wait for Linux, so a head that fails on Linux spends a
+# macOS runner too (docs/merge-gate.md). Its check name `Rust (macos-latest)`
+# is required by the main ruleset and must not change. A skipped macOS job can
+# never let a head through: the `CI` job below fails on any skipped job and,
+# explicitly, on every draft, and the Judge judges only heads whose CI
+# succeeded.
 jobs:
   rust-linux:
     # Linux keeps the portable crates portable; macOS-only code is cfg-gated.
@@ -121,8 +126,17 @@ jobs:
             echo "no tests read MITZO_SERVICES_TEST_DATABASE yet; skipping"
           fi
 
-      # The judge's runner is its own workspace under judge/,
-      # so the workspace steps above do not cover it.
+  # The judge's runner is its own workspace under judge/, so the workspace
+  # steps above do not cover it. It has its own lockfile, toolchain pin and
+  # target directory, and uses nothing another job builds.
+  judge-runner:
+    name: Judge runner (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - name: Judge runner (format, clippy, tests)
         working-directory: judge/runner
         run: |
@@ -131,11 +145,24 @@ jobs:
           cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked
 
+  # The Judge itself, as the Judge workflow runs it: it builds its own runner,
+  # so it uses nothing another job builds. `Judge log` below finds this job by
+  # its name.
+  judge-entry-point:
+    name: Judge entry point (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
       # The Judge builds the candidate in a bubblewrap sandbox. This runs the
       # same preparation the Judge workflow runs (bubblewrap, user namespaces,
       # Docker stopped), so a fault in it shows here before it can block the
-      # required Judge check. It comes after every step above, none of which
-      # needs Docker.
+      # required Judge check. Nothing in this job needs Docker.
       - name: Install the judge's sandbox
         run: bash .github/scripts/prepare-judge-sandbox.sh
 
@@ -148,8 +175,7 @@ jobs:
   # The FIPS build: the workspace with crates/crypto-provider's `fips`
   # feature, on the AWS-LC FIPS module (aws-lc-fips-sys). Its CMake build
   # needs CMake, Go and Perl besides the C compiler (docs/crypto-provider.md,
-  # "Building"). It runs beside the Linux job rather than after it: Linux
-  # runners are not the scarce ones, and the module takes a few minutes.
+  # "Building").
   rust-fips:
     name: Rust FIPS build (ubuntu-latest)
     runs-on: ubuntu-latest
@@ -201,7 +227,7 @@ jobs:
   # the runner did with that, so they are checked here.
   judge-log:
     name: Judge log
-    needs: rust-linux
+    needs: judge-entry-point
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -218,12 +244,11 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: bash .github/scripts/check-judge-log.sh "$REPO" "$RUN_ID" "$RUN_ATTEMPT" "Rust (ubuntu-latest)"
+        run: bash .github/scripts/check-judge-log.sh "$REPO" "$RUN_ID" "$RUN_ATTEMPT" "Judge entry point (ubuntu-latest)"
 
   rust-macos:
     # Version 1 runs on macOS only, so macOS is the platform that matters.
     name: Rust (macos-latest)
-    needs: rust-linux
     if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: macos-latest
     steps:
@@ -262,7 +287,7 @@ jobs:
           cc --version
           cmake --version || echo "cmake is not installed"
 
-      # Formatting does not depend on the platform; Linux has checked it.
+      # Formatting does not depend on the platform; the Linux job checks it.
       - name: Clippy
         if: steps.scope.outputs.kernel == 'true'
         run: cargo clippy --workspace --exclude mitzo-gateway --exclude mitzo-maintenance --exclude mitzo-flows --exclude mitzo-services --all-targets --locked -- -D warnings
@@ -271,8 +296,8 @@ jobs:
         if: steps.scope.outputs.kernel == 'true'
         run: cargo test --workspace --exclude mitzo-gateway --exclude mitzo-maintenance --exclude mitzo-flows --exclude mitzo-services --locked
 
-      # The Judge runs on Linux, so its entry point and containment are tested
-      # in the Linux job only.
+      # The Judge runs on Linux, so its runner, entry point and containment are
+      # tested in Linux jobs only.
 
   # The real pieces run together: PostgreSQL, the mitzo-kerneld binary and
   # the mitzo-gateway binary, driven over HTTP as a device would
@@ -449,7 +474,7 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [rust-linux, rust-fips, judge-log, rust-macos, e2e-smoke, workflow-policy, public-safety, client, secret-scan]
+    needs: [rust-linux, judge-runner, judge-entry-point, rust-fips, judge-log, rust-macos, e2e-smoke, workflow-policy, public-safety, client, secret-scan]
     runs-on: ubuntu-latest
     steps:
       # A draft fails here on purpose. That keeps it from satisfying `CI`, and,

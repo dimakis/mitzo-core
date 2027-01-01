@@ -4,19 +4,23 @@
 Usage: check-runner-economy.py [ROOT]   (needs PyYAML)
 
 macOS runners are scarce and every macOS build is cold, so the workflows spend
-them only on heads that can still merge. This keeps them in that shape:
+none on drafts or on heads that a newer push replaced. This keeps them in that
+shape:
 
 CI (ci.yml)
 1. Pull requests trigger on opened, synchronize, reopened and
    ready_for_review, so marking a draft ready runs macOS without a push.
 2. Exactly one job runs on macOS, named `Rust (macos-latest)` (a required
-   check). It needs the Linux Rust job, and its `if` admits only pushes and
-   pull requests that are not drafts.
+   check). It needs no other job, so it starts with the Linux jobs and CI takes
+   as long as its slowest job, not their sum. Its `if` admits only pushes and
+   pull requests that are not drafts, and never outlives a cancelled run. A
+   Linux job checks the formatting, which the macOS job does not.
 3. The `CI` job (a required check) runs always(), needs every other CI job,
    and fails on drafts and on any failed, cancelled or skipped job, so a
    skipped macOS job can never count as a pass.
 4. Every required check bound to GitHub Actions in the main ruleset is the
    name of a job in some workflow, so a rename cannot orphan a requirement.
+   `Judge log` needs, and names, the one job that runs test-judge-run.sh.
 
 Judge (judge.yml)
 5. The judge job judges a pull request only when its CI concluded success.
@@ -45,6 +49,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
 import tomllib
 from pathlib import Path
@@ -86,6 +91,28 @@ def is_macos(job: dict) -> bool:
     return "macos" in text(job.get("runs-on"))
 
 
+def runs(job: dict, script: str) -> list[str]:
+    """The job's `run` steps that mention `script`."""
+    return [str(s["run"]) for s in (job or {}).get("steps") or [] if script in str(s.get("run"))]
+
+
+def check_judge_log(jobs: dict) -> list[str]:
+    tested = [job_id for job_id, job in jobs.items() if runs(job, "test-judge-run.sh")]
+    readers = [(job, run) for job in jobs.values() for run in runs(job, "check-judge-log.sh")]
+    if len(tested) != 1 or len(readers) != 1:
+        return [
+            "ci.yml: exactly one job must run test-judge-run.sh and one step check-judge-log.sh; "
+            f"found {len(tested)} and {len(readers)}"
+        ]
+    (job, run), name = readers[0], jobs[tested[0]].get("name")
+    problems = []
+    if tested[0] not in needs(job):
+        problems.append(f"ci.yml: the job that runs check-judge-log.sh must need {tested[0]!r}")
+    if shlex.split(run)[-1] != name:
+        problems.append(f"ci.yml: check-judge-log.sh must be given the job name {name!r}; found {run.strip()!r}")
+    return problems
+
+
 def check_ci(doc: dict) -> list[str]:
     problems: list[str] = []
     jobs: dict = doc.get("jobs") or {}
@@ -104,18 +131,26 @@ def check_ci(doc: dict) -> list[str]:
     else:
         job = jobs[named[0]]
         condition = text(job.get("if"))
-        linux = [
-            n for n in needs(job)
-            if "ubuntu" in text((jobs.get(n) or {}).get("runs-on"))
-            and "cargo fmt" in json.dumps((jobs.get(n) or {}).get("steps"))
-        ]
-        if not linux:
-            problems.append(f"ci.yml: {MACOS_CHECK!r} must need the Linux Rust job (fmt, clippy, tests) first")
+        if needs(job):
+            problems.append(f"ci.yml: {MACOS_CHECK!r} must start with the Linux jobs; it needs {needs(job)}")
         for required in ("github.event_name == 'push'", "github.event.pull_request.draft == false"):
             if required not in condition:
                 problems.append(f"ci.yml: {MACOS_CHECK!r} `if` must contain {required!r}; found {condition!r}")
         if "always()" in condition or "!cancelled()" in condition:
-            problems.append(f"ci.yml: {MACOS_CHECK!r} must not run when the Linux job failed")
+            problems.append(f"ci.yml: {MACOS_CHECK!r} must not run once its CI run is cancelled")
+
+    # The repository's own workspace: the Judge's runner has a directory of its own.
+    formatted = [
+        job_id for job_id, job in jobs.items()
+        if "ubuntu" in text((job or {}).get("runs-on"))
+        and any(
+            "cargo fmt --all --check" in text(step.get("run")) and not step.get("working-directory")
+            for step in job.get("steps") or []
+        )
+    ]
+    if not formatted:
+        problems.append("ci.yml: a Linux job must run `cargo fmt --all --check` at the root")
+    problems += check_judge_log(jobs)
 
     aggregators = [job_id for job_id, job in jobs.items() if (job or {}).get("name") == "CI"]
     if len(aggregators) != 1:

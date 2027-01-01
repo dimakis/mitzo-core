@@ -4,7 +4,8 @@
 Usage: test-runner-economy.py   (needs PyYAML and bash)
 
 1. The lint passes on the repository and fails on each mutation that would
-   spend macOS on a dead head or let a skipped check through.
+   spend macOS on a draft or a dead head, make CI's jobs wait for each other
+   again, or let a skipped check through.
 2. The Judge's report step, run as written in judge.yml with a fake `gh`,
    posts exactly one `Judge (default branch)` status, and success only when
    the judge job succeeded.
@@ -77,6 +78,26 @@ def ci_job(doc: dict) -> dict:
     return next(j for j in doc["jobs"].values() if j.get("name") == "CI")
 
 
+def drop_step(job_id: str, text: str):
+    def change(doc: dict) -> None:
+        steps = doc["jobs"][job_id]["steps"]
+        kept = [s for s in steps if text not in str(s.get("run"))]
+        assert len(kept) == len(steps) - 1, (job_id, text)
+        doc["jobs"][job_id]["steps"] = kept
+
+    return change
+
+
+def judge_log_name(name: str):
+    def change(doc: dict) -> None:
+        step = doc["jobs"]["judge-log"]["steps"][-1]
+        before = step["run"]
+        step["run"] = before.replace(doc["jobs"]["judge-entry-point"]["name"], name)
+        assert step["run"] != before
+
+    return change
+
+
 problems = economy.check(REPO)
 report(not problems, "the repository passes", "\n".join(problems))
 
@@ -84,9 +105,12 @@ MUTATIONS = {
     "drafts no longer re-run when marked ready": edit_yaml(
         "ci.yml", lambda d: d[True]["pull_request"].__setitem__("types", ["opened", "synchronize", "reopened"])
     ),
-    "macOS no longer waits for Linux": edit_yaml("ci.yml", lambda d: macos_job(d).pop("needs")),
+    "macOS waits for Linux again": edit_yaml("ci.yml", lambda d: macos_job(d).__setitem__("needs", "rust-linux")),
+    "macOS waits for any other job": edit_yaml(
+        "ci.yml", lambda d: macos_job(d).__setitem__("needs", ["workflow-policy"])
+    ),
     "macOS runs on drafts": edit_yaml("ci.yml", lambda d: macos_job(d).__setitem__("if", "github.event_name == 'push' || true")),
-    "macOS runs even when Linux failed": edit_yaml(
+    "macOS runs even when the CI run is cancelled": edit_yaml(
         "ci.yml",
         lambda d: macos_job(d).__setitem__(
             "if", "always() && (github.event_name == 'push' || github.event.pull_request.draft == false)"
@@ -99,6 +123,18 @@ MUTATIONS = {
         "ci.yml", lambda d: macos_job(d).__setitem__("name", "Rust (macOS)")
     ),
     "CI stops needing the macOS job": edit_yaml("ci.yml", lambda d: ci_job(d)["needs"].remove("rust-macos")),
+    "CI stops needing the Judge runner's job": edit_yaml("ci.yml", lambda d: ci_job(d)["needs"].remove("judge-runner")),
+    "CI stops needing the Judge entry point's job": edit_yaml(
+        "ci.yml", lambda d: ci_job(d)["needs"].remove("judge-entry-point")
+    ),
+    "no job checks the formatting": edit_yaml("ci.yml", drop_step("rust-linux", "cargo fmt --all --check")),
+    "no job tests the Judge's entry point": edit_yaml("ci.yml", drop_step("judge-entry-point", "test-judge-run.sh")),
+    "no job reads the Judge's log": edit_yaml("ci.yml", drop_step("judge-log", "check-judge-log.sh")),
+    "the Judge log is read from a job that does not exist": edit_yaml("ci.yml", judge_log_name("Judge entry")),
+    "the Judge log is read from another job": edit_yaml("ci.yml", judge_log_name("Rust (ubuntu-latest)")),
+    "the Judge log is read before its job ends": edit_yaml(
+        "ci.yml", lambda d: d["jobs"]["judge-log"].__setitem__("needs", "rust-linux")
+    ),
     "CI stops failing on drafts": edit_yaml(
         "ci.yml", lambda d: ci_job(d)["steps"][0]["env"].pop("DRAFT")
     ),
@@ -310,16 +346,13 @@ def run_aggregator(results: dict[str, str], draft: str) -> int:
     return subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=env, capture_output=True).returncode
 
 
-ALL = ["rust-linux", "rust-macos", "workflow-policy", "public-safety", "secret-scan"]
+ALL = ci_job(yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text()))["needs"]
 green = {job: "success" for job in ALL}
 report(run_aggregator(green, "false") == 0, "CI: all green and not a draft passes")
 report(run_aggregator(green, "true") != 0, "CI: a draft fails even when every job ran green")
-for bad in ("skipped", "failure", "cancelled"):
-    report(run_aggregator({**green, "rust-macos": bad}, "false") != 0, f"CI: macOS {bad} fails")
-report(
-    run_aggregator({**green, "rust-linux": "failure", "rust-macos": "skipped"}, "false") != 0,
-    "CI: Linux failure with macOS skipped fails",
-)
+for job in ALL:
+    for bad in ("skipped", "failure", "cancelled"):
+        report(run_aggregator({**green, job: bad}, "false") != 0, f"CI: {job} {bad} fails")
 
 if failures:
     print(f"\n{failures} runner-economy test(s) failed")
