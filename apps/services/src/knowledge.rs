@@ -20,22 +20,31 @@
 //! directories only: a link anywhere fails it. What is served is the bytes
 //! that were checked, kept in memory, and never the disk a second time. This
 //! finds a publication that is damaged, half written or edited. It does not
-//! say who wrote it: whoever can write the directory can publish, so one that
-//! others can write is refused.
+//! say who wrote it: whoever can write a publication can also make its records
+//! agree with it. So the directory of publications, the version, and every
+//! directory and file in it must have one owner, and nobody else may be able
+//! to write them, by their modes. Otherwise it is refused.
 //!
 //! **There is no falling back.** If the latest publication fails, the answer is
 //! an error that says so, also when an earlier one would pass. The owner
 //! mends it, or moves the link back.
+//!
+//! **A new publication may take long to check**, as every file of it is read.
+//! So an agent's read is made on a thread of its own, before any transaction
+//! ([`Library::answer_in_time`]). If it takes too long, the agent is told to
+//! ask again, and the check goes on.
 //!
 //! **Every session may read all of it.** Sessions have no audience yet
 //! (section 3.10, slice 32), so the configuration must name a publication that
 //! holds nothing some session may not see.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::Metadata;
 use std::io::Read;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::json;
@@ -131,18 +140,33 @@ fn unreadable(path: &Path, e: &dyn std::fmt::Display) -> Unverified {
     Unverified::Unreadable(format!("{}: {e}", path.display()))
 }
 
-/// The bytes of the regular file at `path`, which may have at most `limit`.
-fn bytes(path: &Path, limit: u64) -> Result<Vec<u8>, Unverified> {
+/// Refuses what is at `path` unless it is `owner`'s, and nobody else's to
+/// write.
+fn owners_alone(path: &Path, meta: &Metadata, owner: u32) -> Result<(), Unverified> {
+    let broken = |why: &str| Err(Unverified::Broken(format!("{} {why}", path.display())));
+    if meta.uid() != owner {
+        return broken("belongs to another user than the directory of publications");
+    }
+    if meta.mode() & 0o022 != 0 {
+        return broken("can be written by others; make it the owner's alone to write (chmod go-w)");
+    }
+    Ok(())
+}
+
+/// The bytes of the regular file at `path`, which is `owner`'s and may have
+/// at most `limit`.
+fn bytes(path: &Path, owner: u32, limit: u64) -> Result<Vec<u8>, Unverified> {
     // O_NOFOLLOW: a link is refused. O_NONBLOCK: a pipe does not hold the open.
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .map_err(|e| unreadable(path, &e))?;
-    let regular = file.metadata().map_err(|e| unreadable(path, &e))?.is_file();
-    if !regular {
+    let meta = file.metadata().map_err(|e| unreadable(path, &e))?;
+    if !meta.is_file() {
         return Err(unreadable(path, &"not a regular file"));
     }
+    owners_alone(path, &meta, owner)?;
     let mut read = Vec::new();
     file.take(limit + 1)
         .read_to_end(&mut read)
@@ -157,16 +181,18 @@ fn record<T: serde::de::DeserializeOwned>(path: &Path, raw: &[u8]) -> Result<T, 
     serde_json::from_slice(raw).map_err(|e| Unverified::Broken(format!("{}: {e}", path.display())))
 }
 
-/// The path of every file under `tree`, from there, with `/` between its parts.
-fn files_under(tree: &Path) -> Result<BTreeSet<String>, Unverified> {
-    let top = std::fs::symlink_metadata(tree).map_err(|e| unreadable(tree, &e))?;
-    if !top.is_dir() {
-        return Err(unreadable(tree, &"not a directory"));
-    }
+/// The path of every file under `tree`, from there, with `/` between its
+/// parts. Each directory is `owner`'s.
+fn files_under(tree: &Path, owner: u32) -> Result<BTreeSet<String>, Unverified> {
     let mut found = BTreeSet::new();
     let mut waiting = vec![String::new()];
     while let Some(at) = waiting.pop() {
         let dir = tree.join(&at);
+        let meta = std::fs::symlink_metadata(&dir).map_err(|e| unreadable(&dir, &e))?;
+        if !meta.is_dir() {
+            return Err(unreadable(&dir, &"not a directory"));
+        }
+        owners_alone(&dir, &meta, owner)?;
         let entries = std::fs::read_dir(&dir).map_err(|e| unreadable(&dir, &e))?;
         for entry in entries {
             let entry = entry.map_err(|e| unreadable(&dir, &e))?;
@@ -201,20 +227,14 @@ fn is_document(path: &str) -> bool {
     path.ends_with(".md") && !path.split('/').any(|part| part.starts_with('.'))
 }
 
-/// The directory `current` links to, which has to be beside it.
-fn latest_version(source: &Source) -> Result<PathBuf, Unverified> {
+/// The directory `current` links to, which has to be beside it, and the owner
+/// of both.
+fn latest_version(source: &Source) -> Result<(PathBuf, u32), Unverified> {
     let given = &source.publications;
     let root = std::fs::canonicalize(given).map_err(|e| unreadable(given, &e))?;
-    let mode = std::fs::metadata(&root)
-        .map_err(|e| unreadable(&root, &e))?
-        .permissions()
-        .mode();
-    if mode & 0o022 != 0 {
-        return Err(Unverified::Broken(format!(
-            "{} can be written by others; make it the owner's alone to write (chmod go-w)",
-            root.display()
-        )));
-    }
+    let meta = std::fs::metadata(&root).map_err(|e| unreadable(&root, &e))?;
+    let owner = meta.uid();
+    owners_alone(&root, &meta, owner)?;
     let link = root.join("current");
     // Followed once. Everything after this is read from where it led.
     let version = std::fs::canonicalize(&link).map_err(|e| unreadable(&link, &e))?;
@@ -224,7 +244,9 @@ fn latest_version(source: &Source) -> Result<PathBuf, Unverified> {
             link.display()
         )));
     }
-    Ok(version)
+    let meta = std::fs::symlink_metadata(&version).map_err(|e| unreadable(&version, &e))?;
+    owners_alone(&version, &meta, owner)?;
+    Ok((version, owner))
 }
 
 /// The latest publication, verified. `known` is the last one that was: if the
@@ -233,13 +255,13 @@ fn verify(
     source: &Source,
     known: Option<&Arc<Publication>>,
 ) -> Result<Arc<Publication>, Unverified> {
-    let version = latest_version(source)?;
+    let (version, owner) = latest_version(source)?;
     let (receipt_at, baseline_at) = (
         version.join("publication.json"),
         version.join("baseline.json"),
     );
-    let receipt: Receipt = record(&receipt_at, &bytes(&receipt_at, RECORD_MAX)?)?;
-    let raw = bytes(&baseline_at, RECORD_MAX)?;
+    let receipt: Receipt = record(&receipt_at, &bytes(&receipt_at, owner, RECORD_MAX)?)?;
+    let raw = bytes(&baseline_at, owner, RECORD_MAX)?;
     let digest = sha256_hex(&raw);
     let broken = |why: String| Unverified::Broken(format!("{}: {why}", version.display()));
     if digest != receipt.baseline_sha256 {
@@ -261,7 +283,7 @@ fn verify(
     }
 
     let tree = version.join(&source.tree);
-    let there = files_under(&tree)?;
+    let there = files_under(&tree, owner)?;
     // A path that leads out of the tree is in no listing of it, so it fails
     // here and is never opened.
     if !there.iter().eq(baseline.files.keys()) {
@@ -275,7 +297,7 @@ fn verify(
     let mut left = TREE_MAX;
     let mut documents = BTreeMap::new();
     for (path, listed) in baseline.files {
-        let raw = bytes(&tree.join(&path), left)?;
+        let raw = bytes(&tree.join(&path), owner, left)?;
         left -= raw.len() as u64;
         if sha256_hex(&raw) != listed.sha256 {
             return Err(broken(format!("{path:?} is not the file published")));
@@ -453,6 +475,10 @@ struct Memory {
 pub struct Library {
     source: Option<Source>,
     diag: DiagnosticSink,
+    /// How long [`Library::answer_in_time`] may take.
+    patience: Duration,
+    /// Held by the one read that [`Library::answer_in_time`] is making.
+    pub(crate) reading: Arc<tokio::sync::Mutex<()>>,
     memory: Mutex<Memory>,
 }
 
@@ -465,18 +491,22 @@ impl std::fmt::Debug for Library {
 }
 
 impl Library {
-    /// The publications at `source`. Nothing is read yet.
-    pub fn new(source: Option<Source>, diag: DiagnosticSink) -> Self {
+    /// The publications at `source`. Nothing is read yet. An agent's read may
+    /// take for as long as `patience`.
+    pub fn new(source: Option<Source>, diag: DiagnosticSink, patience: Duration) -> Self {
         Library {
             source,
             diag,
+            patience,
+            reading: Arc::default(),
             memory: Mutex::default(),
         }
     }
 
     /// The latest publication, if it is verified. It is looked for each time,
     /// and its files are read only if it is not the last one verified. A
-    /// failure is reported to the operator once, as long as it stands.
+    /// failure is reported to the operator once, as long as it stands. This
+    /// blocks for as long as the files take to read.
     pub fn latest(&self) -> Result<Arc<Publication>, Unverified> {
         let source = self.source.as_ref().ok_or(Unverified::NotConfigured)?;
         let mut memory = self.memory.lock().unwrap_or_else(PoisonError::into_inner);
@@ -499,9 +529,41 @@ impl Library {
         found
     }
 
+    /// [`Library::answer`], made on a thread that may block. One that takes
+    /// too long is refused and goes on there, so what it has checked is ready
+    /// for a later call. Only one is made at a time, so none pile up behind it.
+    pub async fn answer_in_time(self: &Arc<Self>, ask: Ask) -> Result<Reply, String> {
+        let library = Arc::clone(self);
+        let read = async move {
+            let one = Arc::clone(&library.reading).lock_owned().await;
+            tokio::task::spawn_blocking(move || {
+                let _one = one;
+                library.answer(&ask)
+            })
+            .await
+        };
+        let (code, detail) = match tokio::time::timeout(self.patience, read).await {
+            Ok(Ok(said)) => return said,
+            Ok(Err(e)) => ("knowledge_read_failed", e.to_string()),
+            Err(_) => (
+                "knowledge_not_ready",
+                format!("no answer within {:?}", self.patience),
+            ),
+        };
+        (self.diag)(Diagnostic {
+            stage: "knowledge",
+            code,
+            detail,
+        });
+        Err(format!(
+            "The owner's knowledge could not be read in time ({code}). A new publication may \
+             still be being checked. Call knowledge_read again in a minute."
+        ))
+    }
+
     /// The answer to a call of `knowledge_read`, or why there is none. The
     /// agent gets a failure's code, and not its detail, which names paths on
-    /// the owner's machine.
+    /// the owner's machine. This blocks, as [`Library::latest`] does.
     pub fn answer(&self, ask: &Ask) -> Result<Reply, String> {
         let publication = self.latest().map_err(|why| {
             format!(

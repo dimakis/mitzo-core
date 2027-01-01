@@ -13,6 +13,9 @@ const TREE: &str = "library";
 const LAMP: &str = "# The lamp\n\nLight it at dusk.\nTrim the wick on Mondays.\n";
 const BOAT: &str = "# The boat\n\nIt leaks. Bail before you row.\n";
 
+/// How long an agent's read may take. None here comes near it.
+pub(super) const PATIENCE: Duration = Duration::from_secs(60);
+
 /// The documents of the first publication.
 pub(super) const DOCUMENTS: &[(&str, &str)] = &[
     ("guides/lamp.md", LAMP),
@@ -93,8 +96,8 @@ impl Publisher {
 }
 
 /// A library with no publications.
-pub(super) fn no_knowledge() -> Library {
-    Library::new(None, Arc::new(|_| {}))
+pub(super) fn no_knowledge() -> Arc<Library> {
+    Arc::new(Library::new(None, Arc::new(|_| {}), PATIENCE))
 }
 
 /// The library of `publisher`, and what it reports.
@@ -102,7 +105,8 @@ fn library(publisher: &Publisher) -> (Library, Arc<Mutex<Vec<Diagnostic>>>) {
     let reported = Arc::new(Mutex::new(Vec::new()));
     let to = Arc::clone(&reported);
     let diag = Arc::new(move |d| to.lock().expect("unpoisoned").push(d));
-    (Library::new(Some(publisher.source()), diag), reported)
+    let library = Library::new(Some(publisher.source()), diag, PATIENCE);
+    (library, reported)
 }
 
 fn everything() -> Ask {
@@ -234,6 +238,10 @@ fn arguments_that_contradict_each_other_are_refused() {
     asked(json!({})).expect("taken");
 }
 
+fn open_to(mode: u32, path: &Path) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
+}
+
 /// Each way a publication can be other than what was published, on one that
 /// was fine. None is served, and no earlier one in its place.
 #[test]
@@ -277,9 +285,22 @@ fn a_publication_that_is_not_what_was_published_is_not_served() {
         ("not a link to a version beside it", |p| {
             p.link(&p.tree('b'));
         }),
+        ("can be written by others", |p| open_to(0o777, p.0.path())),
         ("can be written by others", |p| {
-            let open = std::fs::Permissions::from_mode(0o777);
-            std::fs::set_permissions(p.0.path(), open).expect("mode");
+            open_to(0o775, &p.version('b'));
+        }),
+        ("can be written by others", |p| open_to(0o775, &p.tree('b'))),
+        ("can be written by others", |p| {
+            open_to(0o757, &p.tree('b').join("guides"));
+        }),
+        ("can be written by others", |p| {
+            open_to(0o664, &p.version('b').join("publication.json"));
+        }),
+        ("can be written by others", |p| {
+            open_to(0o646, &p.version('b').join("baseline.json"));
+        }),
+        ("can be written by others", |p| {
+            open_to(0o664, &p.tree('b').join("notes.md"));
         }),
     ];
     for (why, harm) in harms {
@@ -302,6 +323,33 @@ fn a_publication_that_is_not_what_was_published_is_not_served() {
         assert_eq!(codes.len(), 1, "{codes:?}");
         assert_eq!(codes[0].code, "publication_broken");
     }
+}
+
+/// An agent does not wait for a check that takes long. It is told to ask
+/// again, and the operator hears of it.
+#[tokio::test]
+async fn a_read_that_takes_too_long_is_refused() {
+    let publisher = Publisher::new();
+    publisher.publish('a', DOCUMENTS);
+    let (to, reported) = std::sync::mpsc::channel();
+    let to = Mutex::new(to);
+    let diag = Arc::new(move |d: Diagnostic| {
+        to.lock().expect("unpoisoned").send(d.code).expect("kept");
+    });
+    let library = Library::new(Some(publisher.source()), diag, Duration::from_millis(1));
+    let library = Arc::new(library);
+
+    let checking = Arc::clone(&library.reading).lock_owned().await;
+    let why = library.answer_in_time(everything()).await;
+    let why = why.expect_err("another read is being made");
+    assert!(why.contains("(knowledge_not_ready)"), "{why}");
+    assert!(why.contains("Call knowledge_read again"), "{why}");
+    assert_eq!(
+        reported.try_iter().collect::<Vec<_>>(),
+        ["knowledge_not_ready"]
+    );
+    drop(checking);
+    library.latest().expect("and it can be read later");
 }
 
 /// None configured, none published yet, and then one.

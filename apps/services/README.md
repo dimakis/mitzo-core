@@ -151,12 +151,16 @@ to it. Nothing in this repository writes one.
   it.** `knowledge_read` tells the agent that there is none, and a diagnostic
   on standard error (`publication_broken` or `publication_unreadable`) says
   what is wrong. Publish again, or move `current` back.
-- **A new one is read at once**, without a restart.
+- **A new one is read at once**, without a restart. The first read after it
+  checks every file. If that takes longer than half a call may, the agent is
+  told to ask again (`knowledge_not_ready`), and the check goes on.
 - **Every session can read all of it.** Sessions have no audience until slice
   32. Do not name a publication that holds something some session may not see.
 - The checks find damage and edits. They do not say who published: whoever can
-  write the directory can. So one that its group or others can write is
-  refused.
+  write a publication can make its records agree with it. So the directory of
+  publications, the version, and every directory and file in it must belong to
+  one user, and one that its group or others can write, by its mode, is
+  refused. Publish with umask 022 or stricter.
 
 ## Running
 

@@ -33,11 +33,15 @@
 //! connect ([`Store::is_for`]) until the owner says which case it is
 //! (README, "When the kernel's data directory or the credential changes").
 //!
+//! **A read of the owner's knowledge is made before the transaction**, as it
+//! may take long and is not this store's. Only its answer is recorded here.
+//!
 //! As a second guard, a call is the recorded one only if its session, tool
 //! and deadline (an absolute time in milliseconds) are the same. Anything
 //! else is refused, never answered with another call's result.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use mitzo_client_transport::ids::{OpId, SessionId};
 use mitzo_client_transport::provider::Invoke;
@@ -89,6 +93,10 @@ const TOO_LATE: &str = "The call's time ran out before it started. Nothing was c
 const ID_TAKEN: &str = "Nothing was changed. Another call is recorded under this call's operation \
                         ID, which happens after the kernel's log was replaced. The owner has to \
                         empty the services' tool tables (apps/services/README.md).";
+
+/// What a read of the owner's knowledge gives for a call that is none. No
+/// agent is told this.
+const NOT_READ: &str = "The owner's knowledge was not read.";
 
 /// A provider credential as [`Store::claim`] keeps it. The credential is 32
 /// random bytes, so its digest gives nothing away.
@@ -213,15 +221,19 @@ impl Store {
         &self,
         invoke: &Invoke,
         now: u64,
-        knowledge: &Library,
+        knowledge: &Arc<Library>,
     ) -> Result<Answer, String> {
         let call = Call::of(invoke);
+        let read = match asked(invoke, now) {
+            Ok((_, Action::ReadKnowledge(ask))) => knowledge.answer_in_time(ask).await,
+            _ => Err(NOT_READ.into()),
+        };
         match self {
             Store::Postgres(pg) => {
                 // A transaction that is not committed is rolled back when
                 // its connection goes, which is when `c` does.
                 let c = pg.client().await?;
-                run_in(&c, invoke, &call, now, knowledge)
+                run_in(&c, invoke, &call, now, read)
                     .await
                     .map_err(|e| format!("run {}: {e}", invoke.op))
             }
@@ -247,7 +259,7 @@ impl Store {
                                 let kept = t.handovers.get(&invoke.session);
                                 Ok(read_from(kept.map(|(_, text)| text.as_str()), from))
                             }
-                            Action::ReadKnowledge(ask) => knowledge.answer(&ask),
+                            Action::ReadKnowledge(_) => read,
                         };
                         Answer::of(tool, said)
                     }
@@ -327,13 +339,14 @@ impl Store {
     }
 }
 
-/// One call, in one transaction on the connection `c`.
+/// One call, in one transaction on the connection `c`. `read` is what a read of
+/// the owner's knowledge gave, if the call is one.
 async fn run_in(
     c: &tokio_postgres::Client,
     invoke: &Invoke,
     call: &Call,
     now: u64,
-    knowledge: &Library,
+    read: Result<Reply, String>,
 ) -> Result<Answer, tokio_postgres::Error> {
     let op = invoke.op.to_string();
     let Call {
@@ -354,7 +367,7 @@ async fn run_in(
     let answer = if mine {
         match asked(invoke, now) {
             Err(why) => Answer::refused(why),
-            Ok((tool, action)) => Answer::of(tool, act(c, session, action, knowledge).await?),
+            Ok((tool, action)) => Answer::of(tool, act(c, session, action, read).await?),
         }
     } else {
         let row = c
@@ -394,12 +407,12 @@ async fn run_in(
 }
 
 /// Does what was asked, in the transaction open on `c`, or says why it did
-/// nothing.
+/// nothing. `read` is as in [`run_in`].
 async fn act(
     c: &tokio_postgres::Client,
     session: &String,
     action: Action,
-    knowledge: &Library,
+    read: Result<Reply, String>,
 ) -> Result<Result<Reply, String>, tokio_postgres::Error> {
     match action {
         Action::WriteHandover { text } => {
@@ -423,6 +436,6 @@ async fn act(
                 .await?;
             Ok(Ok(read_from(row.as_ref().map(|r| r.get(0)), from)))
         }
-        Action::ReadKnowledge(ask) => Ok(knowledge.answer(&ask)),
+        Action::ReadKnowledge(_) => Ok(read),
     }
 }

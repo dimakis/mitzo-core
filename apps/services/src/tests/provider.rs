@@ -21,7 +21,7 @@ use mitzo_kerneld::daemon::{Daemon, Effects, Options, system_clock};
 use mitzo_kerneld::session::{self, HarnessSection};
 use serde_json::{Value, json};
 
-use super::knowledge::{DOCUMENTS, Publisher, no_knowledge, revision};
+use super::knowledge::{DOCUMENTS, PATIENCE, Publisher, no_knowledge, revision};
 use super::*;
 use crate::knowledge::{Library, Source};
 use crate::operations::Answer;
@@ -804,7 +804,8 @@ fn an_agent_reads_the_owners_knowledge_from_the_latest_publication() {
 /// whatever was published since. A refusal is kept too.
 pub(super) async fn a_read_of_knowledge_is_recorded(store: Store) {
     let publisher = Publisher::new();
-    let library = Library::new(Some(publisher.source()), Arc::new(|_| {}));
+    let library = Library::new(Some(publisher.source()), Arc::new(|_| {}), PATIENCE);
+    let library = Arc::new(library);
     let run = async |n| {
         let call = invoke(n, 2_000, "knowledge_read", json!({"find": "dusk"}));
         store

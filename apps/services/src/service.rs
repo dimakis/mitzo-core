@@ -250,7 +250,12 @@ impl Registry {
                 credential: p.credential.clone(),
                 timing,
                 connect: kernel,
-                knowledge: Arc::new(Library::new(config.knowledge.clone(), Arc::clone(&diag))),
+                // Half of a call, so that its answer can still be recorded.
+                knowledge: Arc::new(Library::new(
+                    config.knowledge.clone(),
+                    Arc::clone(&diag),
+                    timing.call_timeout / 2,
+                )),
             };
             entries.insert(name, Entry::new(Work::Tools(provider)));
         }
