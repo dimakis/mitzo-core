@@ -579,7 +579,13 @@ fn restart_run(fx: &Fixture, t: &Timing, base: &str, control: bool) -> Result<Re
     let open = control.then(|| PlanEdit::new(|_| {}).unprotected());
     let mut d1 = Drive::new(fx.launch_edited(&n1, s1, vec![], None, open)?);
     let dirs1 = d1.inst.dirs.clone();
-    let denied = fx.harness.write_denied(&dirs1);
+    // Without a profile nothing refuses a write. Such a run fails as not
+    // contained ([`exercised`]), and not for writes no profile could refuse.
+    let denied = if d1.inst.contained {
+        fx.harness.write_denied(&dirs1)
+    } else {
+        Vec::new()
+    };
     let planted: Vec<Planted> = h
         .planting
         .iter()
