@@ -17,7 +17,11 @@
 //!     },
 //!     "web": {
 //!       "credential_file": "/path/web-provider-credential",
-//!       "setting_file": "/path/web.json"
+//!       "setting_file": "/path/web.json",
+//!       "search": {
+//!         "brave_key_file": "/path/brave-key",
+//!         "tavily_key_file": "/path/tavily-key"
+//!       }
 //!     },
 //!     "gws": {
 //!       "credential_file": "/path/gws-provider-credential",
@@ -68,6 +72,13 @@
 //!   is the named service `web`. `setting_file` names the owner's setting of
 //!   how free that is (`src/web/setting.rs`), which is read at every call.
 //!   Without it, every public page may be read.
+//! - `provider.web.search`, which may be left out, as may each name in it, says
+//!   where the key for each search source is (`src/web/search.rs`). Which source
+//!   is asked is the owner's setting. A key's file follows the rules for a
+//!   `credential_file`, but it is read at each search and not at the start, so a
+//!   key can be added, renewed or taken away while the process runs. Until the
+//!   chosen source has one, `web_search` says that it is not set up. An
+//!   installation that names no file here does not offer `web_search`.
 //! - `provider.gws`, which may be left out, lets agents use the owner's Google
 //!   Workspace, to read and to write (`src/gws.rs`). It is a provider of its
 //!   own, `provider:gws`, with its own credential, and `kerneld.json` must name
@@ -113,7 +124,7 @@ use crate::knowledge::Source;
 use crate::service::Timing;
 use crate::store;
 use crate::tools;
-use crate::web::{self, fetch};
+use crate::web::{self, fetch, search};
 use crate::work_service::WorkService;
 
 /// The checked configuration. Its `Debug` form leaves out every credential.
@@ -188,6 +199,8 @@ pub struct Web {
     pub credential: String,
     /// The file with the owner's setting, if there is one.
     pub setting: Option<PathBuf>,
+    /// Where the key for each search source is.
+    pub search: search::Keys,
     /// The way to the internet.
     pub(crate) way: Arc<dyn fetch::Way>,
 }
@@ -196,6 +209,7 @@ impl std::fmt::Debug for Web {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Web")
             .field("setting", &self.setting)
+            .field("search", &self.search)
             .finish_non_exhaustive()
     }
 }
@@ -266,6 +280,8 @@ struct FileWeb {
     credential_file: PathBuf,
     #[serde(default)]
     setting_file: Option<PathBuf>,
+    #[serde(default)]
+    search: search::Keys,
 }
 
 #[derive(Debug, Deserialize)]
@@ -308,9 +324,13 @@ fn web_of(w: &FileWeb) -> Result<Web, String> {
     if w.setting_file.as_ref().is_some_and(|p| !p.is_absolute()) {
         return Err("provider.web: setting_file must be an absolute path".into());
     }
+    if !w.search.are_absolute() {
+        return Err("provider.web.search: each key file must be an absolute path".into());
+    }
     Ok(Web {
         credential: read_secret(&w.credential_file)?,
         setting: w.setting_file.clone(),
+        search: w.search.clone(),
         way: Arc::new(fetch::Internet::new()?),
     })
 }

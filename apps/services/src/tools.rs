@@ -18,8 +18,8 @@
 //! gives it back (application spec, section 4.6). `knowledge_read` is the one
 //! way a session reads what the owner has published, beyond what its
 //! instructions say ([`crate::knowledge`]; section 3.7). The tools for work
-//! items are in [`crate::work`], `web_read` is in [`crate::web`], and the tools
-//! for the owner's Google Workspace are in [`crate::gws`].
+//! items are in [`crate::work`], those for the web in [`crate::web`], and those
+//! for the owner's Google Workspace in [`crate::gws`].
 //!
 //! **Loading on demand is not on.** Every tool is loaded up front until the
 //! launch plan offers a search (section 3.11). Each entry already says which
@@ -105,6 +105,9 @@ pub enum Needs {
     Knowledge,
     /// `provider.web`: the web provider.
     Web,
+    /// `provider.web.search`: the web provider, with a file for the key of at
+    /// least one search source.
+    WebSearch,
     /// `provider.gws`: the Google provider.
     Gws,
     /// `provider.work_items`: the work-item service.
@@ -121,6 +124,7 @@ impl Needs {
             Needs::Nothing => true,
             Needs::Knowledge => config.knowledge.is_some(),
             Needs::Web => provider.web.is_some(),
+            Needs::WebSearch => provider.web.as_ref().is_some_and(|w| w.search.any()),
             Needs::Gws => provider.gws.is_some(),
             Needs::WorkItems => provider.work_items.is_some(),
         }
@@ -225,6 +229,8 @@ pub enum Action {
     ReadKnowledge(knowledge::Ask),
     /// Read a page of the public web.
     ReadWeb(web::Ask),
+    /// Search the public web.
+    SearchWeb(web::search::Ask),
     /// Run a command on the owner's Google Workspace.
     RunGws(gws::Command),
     /// Read on in what such a command gave.
@@ -350,6 +356,7 @@ pub const TABLE: &[Tool] = &[
     gws::RUN,
     knowledge::READ,
     web::READ,
+    web::search::SEARCH,
     work::SEARCH,
     work::READ,
     work::UPDATE,
@@ -462,7 +469,7 @@ mod tests {
     /// The table's size in bytes, as the agent is told of it: what is loaded
     /// up front, and all of it. Pinned, so that a change to it shows in the
     /// diff.
-    const SIZE: (usize, usize) = (0, 5351);
+    const SIZE: (usize, usize) = (0, 5909);
 
     /// The bytes of the line before the text that the rules are checked with.
     const HEAD: usize = 100;

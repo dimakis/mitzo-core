@@ -1,8 +1,8 @@
-//! Reading the public web for agents (application spec, `docs/app.md`, row 43
-//! of section 8.4.4; `docs/mvp.md`, slice P3): the tool `web_read`, and what
-//! it may reach.
+//! The public web for agents (application spec, `docs/app.md`, row 43 of
+//! section 8.4.4; `docs/mvp.md`, slice P3): the tool `web_read`, and what it
+//! may reach. `web_search`, which finds a page to read, is in [`search`].
 //!
-//! **It asks nobody.** The tool is read-only in the kernel's table, and the
+//! **They ask nobody.** Both tools are read-only in the kernel's table, and the
 //! kernel allows those in every mode with no approval (kernel note, section
 //! 3.11). What keeps it safe is here instead:
 //!
@@ -10,14 +10,16 @@
 //!   address is checked as it is written, again once its name is looked up,
 //!   and again at each redirect, and the connection goes to the address that
 //!   was checked.
-//! - It sends one `GET` that carries no credential and no cookie ([`fetch`]).
+//! - To read, it sends one `GET` that carries no credential and no cookie ([`fetch`]).
 //!   It cannot sign in, and there is no way to send a form.
 //! - The owner says how free it is ([`setting`]), and a change holds from the
 //!   next call on.
 //!
 //! **What remains.** A read tells the site something: whatever the agent put
-//! in the address. An agent that a page has talked into it could put what it
-//! knows there. The owner's list of sites is what narrows this.
+//! in the address. A search tells the search source what is searched for. An
+//! agent that a page has talked into it could put what it knows in either. The
+//! owner's list of sites narrows the first, and turning searches off ends the
+//! second.
 //!
 //! **A page is not the owner speaking.** Every result begins with the page's
 //! address and says that the text is from the web.
@@ -28,6 +30,7 @@
 
 pub(crate) mod address;
 pub(crate) mod fetch;
+pub mod search;
 mod setting;
 mod text;
 
@@ -61,6 +64,12 @@ pub fn provider_name() -> Name {
 /// Whether the owner's setting at `path` can be read, or why not.
 pub(crate) fn check_setting(path: &Path) -> Result<(), String> {
     Setting::read(Some(path)).map(drop)
+}
+
+/// Where the owner's setting at `setting` sends searches, or why `keys` do not
+/// let it.
+pub(crate) fn check_search(setting: Option<&Path>, keys: &search::Keys) -> Result<String, String> {
+    search::check(&Setting::read(setting)?, keys)
 }
 
 /// The longest one read may take, its redirects included.
@@ -135,10 +144,14 @@ pub struct Web {
     way: Arc<dyn Way>,
     /// The owner's setting, if there is a file for it.
     setting: Option<PathBuf>,
+    /// Where the keys for the search sources are.
+    keys: search::Keys,
     /// The newest last.
     kept: Mutex<VecDeque<Kept>>,
     /// What was last reported to be wrong with the setting, while it still is.
     wrong: Mutex<Option<String>>,
+    /// The same, of the key for the search source.
+    wrong_key: Mutex<Option<String>>,
     diag: DiagnosticSink,
 }
 
@@ -146,41 +159,60 @@ impl std::fmt::Debug for Web {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Web")
             .field("setting", &self.setting)
+            .field("keys", &self.keys)
             .finish_non_exhaustive()
     }
 }
 
 impl Web {
-    /// What `way` reaches, as free as the file `setting` says.
-    pub(crate) fn new(way: Arc<dyn Way>, setting: Option<PathBuf>, diag: DiagnosticSink) -> Self {
+    /// What `way` reaches, as free as the file `setting` says, and searched
+    /// with one of `keys`.
+    pub(crate) fn new(
+        way: Arc<dyn Way>,
+        setting: Option<PathBuf>,
+        keys: search::Keys,
+        diag: DiagnosticSink,
+    ) -> Self {
         Web {
             way,
             setting,
+            keys,
             kept: Mutex::default(),
             wrong: Mutex::default(),
+            wrong_key: Mutex::default(),
             diag,
         }
     }
 
-    /// The owner's setting, as it is now. What is wrong with it is reported
-    /// once, not at every call.
-    fn setting(&self) -> Result<Setting, String> {
-        let setting = Setting::read(self.setting.as_deref());
-        let wrong = setting.as_ref().err().cloned();
-        let mut reported = self.wrong.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Reports what is `wrong`, if it is not what `reported` says was reported
+    /// last: once, not at every call.
+    fn report_once(
+        &self,
+        reported: &Mutex<Option<String>>,
+        code: &'static str,
+        wrong: Option<String>,
+    ) {
+        let mut reported = reported.lock().unwrap_or_else(PoisonError::into_inner);
         if *reported != wrong {
             reported.clone_from(&wrong);
             if let Some(detail) = wrong {
                 (self.diag)(Diagnostic {
                     stage: "web",
-                    code: "web_setting_unreadable",
+                    code,
                     detail,
                 });
             }
         }
+    }
+
+    /// The owner's setting, as it is now.
+    fn setting(&self) -> Result<Setting, String> {
+        let setting = Setting::read(self.setting.as_deref());
+        let wrong = setting.as_ref().err().cloned();
+        self.report_once(&self.wrong, "web_setting_unreadable", wrong);
         setting.map_err(|_| {
-            "The owner's setting for web access cannot be read, so no page is, until the owner \
-             has mended it."
+            "The owner's setting for web access cannot be read, so nothing is read or searched \
+             until the owner has mended it."
                 .to_owned()
         })
     }
@@ -242,7 +274,7 @@ impl Runs for Web {
     }
 
     fn too_many(&self) -> &'static str {
-        "Too many pages are being read at once. Try again in a little while."
+        "Too many pages and searches are under way at once. Try again in a little while."
     }
 
     fn cut_short(&self) -> &'static str {
@@ -259,13 +291,16 @@ impl Runs for Web {
         invoke: Invoke,
         left: Duration,
     ) -> Result<Begun, String> {
-        let ask = match (tool.action)(&invoke.args)? {
-            Action::ReadWeb(ask) => ask,
-            other => unreachable!("not this provider's: {other:?}"),
-        };
+        let action = (tool.action)(&invoke.args)?;
         let run = async move {
-            let read = tokio::time::timeout(left, self.read(ask)).await;
-            Some(match read {
+            let read = async {
+                match action {
+                    Action::ReadWeb(ask) => self.read(ask).await,
+                    Action::SearchWeb(ask) => self.search(ask).await,
+                    other => unreachable!("not this provider's: {other:?}"),
+                }
+            };
+            Some(match tokio::time::timeout(left, read).await {
                 Ok(said) => Answer::of(tool, said),
                 Err(_) => Answer::refused(self.cut_short()),
             })

@@ -23,6 +23,7 @@ fn rig() -> (Kerneld, Services) {
         Some(config::Web {
             credential: k.web.clone(),
             setting: None,
+            search: web::search::Keys::default(),
             way: stub,
         }),
         None,

@@ -56,10 +56,30 @@ fn a_tool_is_offered_only_if_what_it_needs_is_set_up() {
         of(|f| without("", "knowledge")(f)),
         but(&["knowledge_read"])
     );
-    assert_eq!(of(|f| without("/provider", "web")(f)), but(&["web_read"]));
     assert_eq!(
         of(|f| without("/provider", "gws")(f)),
         but(&["gws_read", "gws_run"])
+    );
+    assert_eq!(
+        of(|f| without("/provider", "web")(f)),
+        but(&["web_read", "web_search"])
+    );
+    // A search needs a key file, for either source.
+    assert_eq!(
+        of(|f| without("/provider/web", "search")(f)),
+        but(&["web_search"])
+    );
+    assert_eq!(
+        of(|f| f["provider"]["web"]["search"] = json!({})),
+        but(&["web_search"])
+    );
+    assert_eq!(
+        of(|f| without("/provider/web/search", "brave_key_file")(f)),
+        all
+    );
+    assert_eq!(
+        of(|f| without("/provider/web/search", "tavily_key_file")(f)),
+        all
     );
     assert_eq!(of(|f| without("/provider", "work_items")(f)), but(&work));
     assert_eq!(
@@ -73,6 +93,65 @@ fn a_tool_is_offered_only_if_what_it_needs_is_set_up() {
     );
     // Nothing runs a tool without the provider, whatever else is set up.
     assert_eq!(of(|f| without("", "provider")(f)), Vec::<String>::new());
+}
+
+/// The operator is told where searches go, and of a key that is not there or
+/// cannot be used, but never the key.
+#[test]
+fn the_operator_is_told_where_searches_go_and_what_is_wrong_with_the_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let publisher = Publisher::new();
+    let report = |setting: &str, search: Value| {
+        let config = changed(dir.path(), &publisher, |f| {
+            without("", "knowledge")(f);
+            without("/provider", "gws")(f);
+            f["provider"]["web"]["search"] = search;
+        });
+        std::fs::write(dir.path().join("web.json"), setting).expect("write");
+        check::report(&config)
+    };
+    let last = |said: Result<String, String>| {
+        let said = said.expect("usable");
+        said.lines().next_back().expect("a line").to_owned()
+    };
+    let (default, tavily) = (
+        r#"{"pages": "any"}"#,
+        r#"{"pages": "any", "search": "tavily"}"#,
+    );
+    let off = r#"{"pages": "any", "search": "none"}"#;
+    let good = secret_file(dir.path(), "good", "the-key\n");
+    let brave = json!({"brave_key_file": good});
+
+    assert_eq!(
+        last(report(default, brave.clone())),
+        "search: Brave Search, and its key can be read"
+    );
+    assert_eq!(
+        last(report(tavily, json!({"tavily_key_file": good}))),
+        "search: Tavily, and its key can be read"
+    );
+    assert_eq!(
+        last(report(off, brave.clone())),
+        "search: the owner's setting turns it off"
+    );
+    // Nothing is set up to search with, so nothing is said of it.
+    assert_eq!(
+        last(report(tavily, json!({}))),
+        "web: the owner's setting can be read"
+    );
+
+    // The key of the other source is not used in place of the one chosen.
+    assert_eq!(
+        report(tavily, brave).expect_err("refused"),
+        "search: the owner's setting chooses Tavily, and no key file is named for it"
+    );
+    let missing = json!({"brave_key_file": dir.path().join("none")});
+    let bad = json!({"brave_key_file": secret_file(dir.path(), "bad", "the-\u{1}key")});
+    for search in [missing, bad] {
+        let why = report(default, search).expect_err("refused");
+        assert!(why.starts_with("search: /"), "{why}");
+        assert!(!why.contains("the-"), "{why}");
+    }
 }
 
 #[test]
@@ -91,7 +170,7 @@ fn the_operator_is_told_what_is_set_up_and_what_cannot_be_used() {
     let said = check::report(&whole()).expect("usable");
     let knowledge = format!("knowledge: 3 documents, revision {}", revision('a'));
     let lines: Vec<&str> = said.lines().collect();
-    assert_eq!(lines.len(), 4, "{said}");
+    assert_eq!(lines.len(), 5, "{said}");
     assert!(
         lines[0]
             .starts_with("tools: handover_read handover_write gws_read gws_run knowledge_read "),
@@ -99,7 +178,8 @@ fn the_operator_is_told_what_is_set_up_and_what_cannot_be_used() {
     );
     assert_eq!(lines[1], knowledge);
     assert_eq!(lines[2], "web: the owner's setting can be read");
-    assert!(lines[3].starts_with("gws: the program is there"), "{said}");
+    assert_eq!(lines[3], "search: Brave Search, and its key can be read");
+    assert!(lines[4].starts_with("gws: the program is there"), "{said}");
 
     // No file says how free the web is, so there is none to have been read.
     let free = changed(

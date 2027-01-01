@@ -29,6 +29,7 @@ use crate::tools;
 use crate::work_service::WorkService;
 
 mod gws;
+mod search;
 mod web;
 pub(super) mod work;
 

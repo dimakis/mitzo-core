@@ -286,7 +286,12 @@ impl Registry {
                 entries.insert(name, Entry::new(Work::Parallel(provider)));
             };
             if let Some(w) = &p.web {
-                let web = Web::new(Arc::clone(&w.way), w.setting.clone(), Arc::clone(&diag));
+                let web = Web::new(
+                    Arc::clone(&w.way),
+                    w.setting.clone(),
+                    w.search.clone(),
+                    Arc::clone(&diag),
+                );
                 parallel(crate::web::provider_name(), &w.credential, Arc::new(web));
             }
             if let Some(g) = &p.gws {

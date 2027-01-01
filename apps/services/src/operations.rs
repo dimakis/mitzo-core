@@ -345,7 +345,10 @@ impl Store {
                             }
                             Action::ReadKnowledge(_) => read,
                             Action::Work(_) => unreachable!("begun above"),
-                            Action::ReadWeb(_) | Action::RunGws(_) | Action::ReadGws(_) => {
+                            Action::ReadWeb(_)
+                            | Action::SearchWeb(_)
+                            | Action::RunGws(_)
+                            | Action::ReadGws(_) => {
                                 unreachable!("another provider's")
                             }
                         };
@@ -588,7 +591,7 @@ async fn act(
         }
         Action::ReadKnowledge(_) => Ok(read),
         Action::Work(_) => unreachable!("begun before this"),
-        Action::ReadWeb(_) | Action::RunGws(_) | Action::ReadGws(_) => {
+        Action::ReadWeb(_) | Action::SearchWeb(_) | Action::RunGws(_) | Action::ReadGws(_) => {
             unreachable!("another provider's")
         }
     }
