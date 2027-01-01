@@ -35,6 +35,8 @@ pub enum Size {
     Result,
     /// One unit of a turn's content.
     Content,
+    /// One byte of a tool call's canonical operation.
+    Byte,
 }
 
 /// The maximum sizes, in the judge's units. A unit of content or of a result
@@ -59,7 +61,8 @@ impl Default for Sizes {
 }
 
 /// An amount of space, as a scenario states it: so many records, receipts
-/// and results at their maximum size, and turns' contents at the limit.
+/// and results at their maximum size, turns' contents at the limit, and
+/// bytes of tool calls.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Space {
     /// Records.
@@ -70,6 +73,8 @@ pub struct Space {
     pub results: u64,
     /// Whole turns' contents at the content limit.
     pub contents: u64,
+    /// Bytes of tool calls.
+    pub bytes: u64,
 }
 
 impl Space {
@@ -79,6 +84,7 @@ impl Space {
             + self.receipts * cfg.sizes.receipt
             + self.results * cfg.result_bound
             + self.contents * cfg.content_limit
+            + self.bytes
     }
 }
 
@@ -141,12 +147,11 @@ impl Allowance {
         }
     }
 
-    /// An operation (row 1). The proposal's own record is not named in the
-    /// table's row; it can belong to nothing else.
+    /// An operation (row 1), without its proposal, which is paid from free
+    /// space (revision 24).
     pub fn operation(cfg: &Config) -> Self {
         Self::default()
             .records(&[
-                "proposal",
                 "decision",
                 "approval answer",
                 "dispatch",
@@ -160,6 +165,21 @@ impl Allowance {
             .slot("result", Size::Result, 1)
             .receipt("approval receipt")
             .receipt("acknowledgement receipt")
+    }
+
+    /// With the proposal, which row 1 writes at once and at its real size:
+    /// the bytes of the call it holds, and the rest of the record, which is
+    /// at most one control record.
+    #[must_use]
+    pub fn with_proposal(self, bytes: u64) -> Self {
+        self.record("proposal").slot("arguments", Size::Byte, bytes)
+    }
+
+    /// With room for a call at the call limit, which nothing sets aside
+    /// (`STO-call`): a planted bug's formula.
+    #[must_use]
+    pub fn with_a_call(self, limit: u64) -> Self {
+        self.slot("a call at the limit", Size::Byte, limit)
     }
 
     /// A turn (row T1), which `waits` for a launch or does not.
@@ -263,7 +283,7 @@ fn unit(size: Size, cfg: &Config) -> u64 {
         Size::Record => cfg.sizes.record,
         Size::Receipt => cfg.sizes.receipt,
         Size::Result => cfg.result_bound,
-        Size::Content => 1,
+        Size::Content | Size::Byte => 1,
     }
 }
 
@@ -308,8 +328,8 @@ impl Ledger {
         self.accounts.insert(owner, allowance);
     }
 
-    /// Charge one record of `size` (or `count` units of content) to the
-    /// first of `payers` whose slot is not used up.
+    /// Charge one record of `size` (or `count` units of content, or bytes of
+    /// a call) to the first of `payers` whose slot is not used up.
     pub fn charge(
         &mut self,
         what: &str,

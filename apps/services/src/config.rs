@@ -10,7 +10,11 @@
 //!   ],
 //!   "provider": {
 //!     "kernel_socket": "/path/to/kerneld/kernel.sock",
-//!     "credential_file": "/path/provider-credential"
+//!     "credential_file": "/path/provider-credential",
+//!     "work_items": {
+//!       "url": "http://127.0.0.1:3103/work-items",
+//!       "credential_file": "/path/work-items-credential"
+//!     }
 //!   },
 //!   "knowledge": {
 //!     "publications": "/path/to/publications",
@@ -44,6 +48,12 @@
 //!   provider:mitzo` made; `kerneld.json` must name `mitzo` in `providers`.
 //!   It is the named service `mitzo`, so no entry of `services` may have that
 //!   name.
+//! - `provider.work_items`, which may be left out, is the work-item service
+//!   that the tools for work items ask (`src/work_service.rs`). It is on this
+//!   machine, so `url` is plain HTTP on a loopback address. The credential is
+//!   this process's own there, not the gateway's. Without it those tools say
+//!   that the service cannot be used. There is no field for the service's
+//!   store: nothing here opens it.
 //! - `knowledge`, which may be left out, names the owner's published knowledge
 //!   (`src/knowledge.rs`): the directory that holds the publications, and the
 //!   name of the directory in each that holds its files. Every session may
@@ -81,6 +91,7 @@ use crate::knowledge::Source;
 use crate::service::Timing;
 use crate::store;
 use crate::tools;
+use crate::work_service::WorkService;
 
 /// The checked configuration. Its `Debug` form leaves out every credential.
 pub struct Config {
@@ -122,12 +133,15 @@ pub struct Provider {
     pub kernel_socket: PathBuf,
     /// The provider's credential there.
     pub credential: String,
+    /// The work-item service its tools ask, if there is one.
+    pub work_items: Option<WorkService>,
 }
 
 impl std::fmt::Debug for Provider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Provider")
             .field("kernel_socket", &self.kernel_socket)
+            .field("work_items", &self.work_items)
             .finish_non_exhaustive()
     }
 }
@@ -165,6 +179,15 @@ struct FileGateway {
 #[serde(deny_unknown_fields)]
 struct FileProvider {
     kernel_socket: PathBuf,
+    credential_file: PathBuf,
+    #[serde(default)]
+    work_items: Option<FileWorkItems>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileWorkItems {
+    url: String,
     credential_file: PathBuf,
 }
 
@@ -231,6 +254,11 @@ fn check(f: &FileConfig) -> Result<Config, String> {
             Some(Provider {
                 kernel_socket: p.kernel_socket.clone(),
                 credential: read_secret(&p.credential_file)?,
+                work_items: p
+                    .work_items
+                    .as_ref()
+                    .map(|w| WorkService::new(&w.url, &read_secret(&w.credential_file)?))
+                    .transpose()?,
             })
         }
     };
@@ -277,7 +305,7 @@ const SECRET_LIMIT: u64 = 4096;
 /// checked on the open file, and not on the path a second time. A file whose
 /// mode gives no one else a right, and that this process could open, is its
 /// own user's.
-fn read_secret(path: &Path) -> Result<String, String> {
+pub(crate) fn read_secret(path: &Path) -> Result<String, String> {
     if !path.is_absolute() {
         return Err(format!(
             "credential_file {} must be an absolute path",

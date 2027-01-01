@@ -24,8 +24,11 @@ use serde_json::{Value, json};
 use super::knowledge::{DOCUMENTS, PATIENCE, Publisher, no_knowledge, revision};
 use super::*;
 use crate::knowledge::{Library, Source};
-use crate::operations::Answer;
+use crate::operations::{Answer, Outcome};
 use crate::tools;
+use crate::work_service::WorkService;
+
+pub(super) mod work;
 
 const OWNER: &str = "owner";
 const ACCOUNT: &str = "acct-a";
@@ -83,6 +86,7 @@ impl Kerneld {
             steer_deadline_ms: DEADLINE_MS,
             budget_interval: 4,
             utc_offset_minutes: 0,
+            writes: Default::default(),
         };
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -154,13 +158,23 @@ impl Kerneld {
     }
 
     fn services_as(&self, store: Store, credential: &str) -> Services {
-        self.services_knowing(store, credential, None)
+        self.services_with(store, credential, None)
     }
 
-    fn services_knowing(
+    fn services_with(
         &self,
         store: Store,
         credential: &str,
+        work_items: Option<WorkService>,
+    ) -> Services {
+        self.services_of(store, credential, work_items, None)
+    }
+
+    fn services_of(
+        &self,
+        store: Store,
+        credential: &str,
+        work_items: Option<WorkService>,
         knowledge: Option<Source>,
     ) -> Services {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -172,6 +186,7 @@ impl Kerneld {
         config.provider = Some(config::Provider {
             kernel_socket: PathBuf::new(),
             credential: credential.to_owned(),
+            work_items,
         });
         config.knowledge = knowledge;
         let (connect, opened) = self.connector();
@@ -413,6 +428,14 @@ fn directly<T>(operation: impl Future<Output = Result<T, String>>) -> T {
         .expect("the store answers")
 }
 
+/// The answer of an operation that has ended.
+pub(super) fn answered(outcome: Outcome) -> Answer {
+    match outcome {
+        Outcome::Answer(answer) => answer,
+        begun => panic!("{begun:?}"),
+    }
+}
+
 /// Waits until the kernel takes a call of `mitzo`'s, as it does once the
 /// provider has connected, and gives the call's result.
 fn once_connected(k: &Kerneld, session: SessionId, tool: &str, args: Value) -> String {
@@ -475,13 +498,10 @@ fn a_handler_killed_after_its_effect_and_called_again_has_one_effect() {
     let invoke = k.taken_by_one_that_dies(
         || k.call(a, "w1", "handover_write", json!({"text": "one"})),
         |i| {
-            let first = directly(store.run(i, 0, &no_knowledge()));
+            let first = answered(directly(store.run(i, 0, &no_knowledge())));
             assert!(first.ok, "{first:?}");
-            assert_eq!(
-                directly(store.run(i, 0, &no_knowledge())),
-                first,
-                "called again"
-            );
+            let again = answered(directly(store.run(i, 0, &no_knowledge())));
+            assert_eq!(again, first, "called again");
         },
     );
 
@@ -515,7 +535,7 @@ fn a_call_that_never_ran_is_reported_so_and_cannot_run_later() {
     assert_eq!(kind, "op.failed");
     assert_eq!(data["not_applied"], json!(true), "{data}");
 
-    let late = directly(store.run(&invoke, 0, &no_knowledge()));
+    let late = answered(directly(store.run(&invoke, 0, &no_knowledge())));
     assert_eq!((late.ok, late.content), (false, text));
     assert_eq!(k.runs(a, "r1", "handover_read", json!({})), NONE_SAVED);
 }
@@ -604,7 +624,7 @@ fn a_tool_missing_from_the_table_cannot_be_called() {
     let (ok, why) = k.told("c1").expect("reached the provider");
     assert!(!ok);
     assert_eq!(why, "There is no tool named \"handover_burn\".");
-    k.call(a, "c2", "work_update", json!({}));
+    k.call(a, "c2", "work_burn", json!({}));
     assert_eq!(k.told("c2"), Err(DenyCode::UnknownTool));
     assert_eq!(k.runs(a, "r1", "handover_read", json!({})), NONE_SAVED);
     assert!(k.turn_runs(a));
@@ -653,12 +673,10 @@ fn write(n: u64, deadline: u64, text: &str) -> Invoke {
 /// The rules of `operations`, on either store.
 pub(super) async fn each_operation_has_one_effect(store: Store) {
     let run = async |i: &Invoke| {
-        store
-            .run(i, 1_000, &no_knowledge())
-            .await
-            .expect("the store answers")
+        let outcome = store.run(i, 1_000, &no_knowledge()).await;
+        answered(outcome.expect("the store answers"))
     };
-    let settle = async |i: &Invoke| store.settle(i.op).await.expect("the store answers");
+    let settle = async |i: &Invoke| answered(store.settle(i.op).await.expect("the store answers"));
     let saved = async || {
         let read = invoke(99, 2_000, "handover_read", json!({}));
         let text = run(&read).await.content;
@@ -690,10 +708,8 @@ pub(super) async fn each_operation_has_one_effect(store: Store) {
     // At its deadline it is too late, and it stays so.
     let late = write(3, 1_000, "late");
     assert!(refused(&run(&late).await, "time ran out"));
-    let earlier = store
-        .run(&late, 0, &no_knowledge())
-        .await
-        .expect("the store answers");
+    let earlier = store.run(&late, 0, &no_knowledge()).await;
+    let earlier = answered(earlier.expect("the store answers"));
     assert!(refused(&earlier, "time ran out"));
 
     // A refusal is recorded whatever the agent sent.
@@ -730,10 +746,8 @@ async fn each_operation_has_one_effect_in_memory() {
 pub(super) async fn a_long_handover_is_read_in_parts(store: Store) {
     let whole = "\u{20ac}uro ".repeat(4_000);
     let run = async |i: Invoke| {
-        store
-            .run(&i, 0, &no_knowledge())
-            .await
-            .expect("the store answers")
+        let outcome = store.run(&i, 0, &no_knowledge()).await;
+        answered(outcome.expect("the store answers"))
     };
     assert!(run(write(1, 2_000, &whole)).await.ok);
     let limit = tools::find("handover_read").expect("there").result_limit;
@@ -776,7 +790,7 @@ fn an_agent_reads_the_owners_knowledge_from_the_latest_publication() {
     let k = Kerneld::new();
     let publisher = Publisher::new();
     let knowledge = Some(publisher.source());
-    let services = k.services_knowing(Store::memory(), &k.credential, knowledge);
+    let services = k.services_of(Store::memory(), &k.credential, None, knowledge);
     services.start();
     let a = k.session("a");
     once_connected(&k, a, "handover_read", json!({}));
@@ -809,10 +823,8 @@ pub(super) async fn a_read_of_knowledge_is_recorded(store: Store) {
     let library = Arc::new(library);
     let run = async |n| {
         let call = invoke(n, 2_000, "knowledge_read", json!({"find": "dusk"}));
-        store
-            .run(&call, 0, &library)
-            .await
-            .expect("the store answers")
+        let outcome = store.run(&call, 0, &library).await;
+        answered(outcome.expect("the store answers"))
     };
     let none = run(1).await;
     assert!(!none.ok && none.content.contains("no verified publication"));

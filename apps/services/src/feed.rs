@@ -17,24 +17,23 @@
 //!   service catches up from its stored cursor, so it never holds more
 //!   memory the further behind it is.
 //!
-//! **A rotated history is not recovered yet.** When the log no longer
-//! reaches the stored cursor, what changed in between can be learned only
-//! from each session's current state as of a new cursor (application spec,
-//! section 3.4), and the gateway's feed does not offer that: it refuses
-//! every current-state read. Reading on from the first event the feed still
-//! has would leave a session that then stays quiet missing or stale for
-//! good. So the session ends with `feed_history_rotated`, the stored cursor
-//! stays where it is, and the service hands nothing over until that read
-//! exists. A service with no cursor is in the same place once the log's
-//! beginning is gone. The feed does not refuse that one by itself: it
-//! answers `start` from the first event it still has. So whatever was asked
-//! for from `start` is checked with a second read before any of it is
-//! handed over (`still_from_the_beginning`).
+//! **After a rotation, the current states.** When the log no longer reaches
+//! the stored cursor, what changed in between can be learned only from each
+//! session's current state as of a new cursor (application spec, section
+//! 3.4). Reading on from the first event the feed still has would leave a
+//! session that then stays quiet missing or stale for good. So the service
+//! asks for its sessions' states (`sessions.list`), hands them over as
+//! [`News::States`], and reads on from the cursor they are as of. A service
+//! with no cursor is in the same place once the log's beginning is gone.
+//! The feed does not refuse that one by itself: it answers `start` from the
+//! first event it still has. So whatever was asked for from `start` is
+//! checked with a second read before any of it is handed over
+//! (`still_from_the_beginning`).
 //!
 //! No gap: every cursor written is one the feed itself returned, and every
 //! read starts after the last one written. A stored cursor that cannot be
-//! read ends the session; it never starts the service over. Events are
-//! handed over before their cursor is written, so a process that dies
+//! read ends the session; it never starts the service over. Events and
+//! states are handed over before their cursor is written, so a process that dies
 //! between the two hands them over again: a slice that keeps what it
 //! learned writes it together with the cursor, or accepts the repeat.
 //!
@@ -54,6 +53,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use mitzo_client_events::{After, Cursor, LoggedEvent, Name, Position};
+use mitzo_client_transport::state::{SessionView, SessionsListParams, SessionsListResult, method};
 use mitzo_client_transport::wire::{
     CallerName, ReadParams, ReadRefusal, ReadRefusalCode, ReadResult, SubscribeParams,
 };
@@ -124,10 +124,10 @@ pub enum FeedFailure {
     /// credential does not match); retrying will not fix it, but the
     /// service stays configured and the failure stays visible.
     Refused(String),
-    /// The log was rotated past the stored cursor (its first event is now
-    /// after this one). Nothing is handed over and the cursor stays: what
-    /// is missing is each session's current state, which the feed does not
-    /// offer yet. Trying again does not help until it does.
+    /// The log was rotated past the cursor that was asked for (its first
+    /// event is now after this one). The session recovers from it by itself,
+    /// so it ends with this only if the log was rotated again meanwhile. Try
+    /// again from the stored cursor.
     Rotated(Position),
     /// This service took its live events more slowly than they came, and
     /// its queue is full. Try again from the stored cursor.
@@ -157,9 +157,7 @@ impl std::fmt::Display for FeedFailure {
             FeedFailure::Refused(d) => write!(f, "the feed refused this caller: {d}"),
             FeedFailure::Rotated(first) => write!(
                 f,
-                "the feed's history now starts after {first}, past the stored cursor, which \
-                 is kept: the sessions' current state must be read first, and the feed does \
-                 not offer it yet"
+                "the feed's history now starts after {first}, past the cursor that was asked for"
             ),
             FeedFailure::Behind => {
                 f.write_str("this service fell behind its live events; it catches up by reading")
@@ -167,6 +165,16 @@ impl std::fmt::Display for FeedFailure {
             FeedFailure::Store(d) => write!(f, "the store is unavailable: {d}"),
         }
     }
+}
+
+/// What the feed hands to a service.
+#[derive(Debug, Clone, Copy)]
+pub enum News<'a> {
+    /// What came next in the log.
+    Events(&'a [LoggedEvent]),
+    /// The current state of every session the service is served. It replaces
+    /// what the service knew: events before it were missed.
+    States(&'a [SessionView]),
 }
 
 /// A named service's observable state, for health.
@@ -273,7 +281,7 @@ struct Session<'a> {
     handle: &'a tokio::runtime::Handle,
     stop: &'a AtomicBool,
     status: &'a Mutex<Status>,
-    on_event: &'a dyn Fn(&[LoggedEvent]),
+    on_news: &'a dyn Fn(News<'_>),
 }
 
 impl Session<'_> {
@@ -330,7 +338,7 @@ pub fn run_session(
     handle: &tokio::runtime::Handle,
     stop: &AtomicBool,
     status: &Mutex<Status>,
-    on_event: &dyn Fn(&[LoggedEvent]),
+    on_news: &dyn Fn(News<'_>),
 ) -> Result<Cursor, FeedFailure> {
     let session = Session {
         follower,
@@ -338,7 +346,7 @@ pub fn run_session(
         handle,
         stop,
         status,
-        on_event,
+        on_news,
     };
     let mut after = session.load_cursor()?;
     let link = Link::connect(&follower.connect, follower.timing, stop)
@@ -356,7 +364,14 @@ pub fn run_session(
         e => FeedFailure::Unavailable(format!("authenticate: {e}")),
     })?;
     loop {
-        after = match catch_up(&session, &link, after)? {
+        let caught_up = match catch_up(&session, &link, after) {
+            Err(FeedFailure::Rotated(_)) => {
+                let now = current_states(&session, &link)?;
+                catch_up(&session, &link, now)?
+            }
+            other => other?,
+        };
+        after = match caught_up {
             Some(next) => next,
             None => return Ok(session.last_cursor()),
         };
@@ -410,6 +425,33 @@ fn still_from_the_beginning(link: &Link<'_>) -> Result<(), FeedFailure> {
     }
 }
 
+/// Hands over the current state of every session the service is served, and
+/// returns the cursor that is as of.
+fn current_states(s: &Session<'_>, link: &Link<'_>) -> Result<After, FeedFailure> {
+    let read = link.call(|c| {
+        c.state::<SessionsListResult>(method::SESSIONS_LIST, &SessionsListParams::default())
+    });
+    let now = match read {
+        Ok(now) => now,
+        // The gateway's answer while it cannot reach the kernel.
+        Err(ClientError::Read(r)) if r.code == ReadRefusalCode::ReadFailed => {
+            return Err(FeedFailure::Unavailable(format!(
+                "read the sessions' states: {}",
+                r.code.code()
+            )));
+        }
+        Err(ClientError::Read(r)) => return Err(refused("read the sessions' states", &r)),
+        Err(e) => {
+            return Err(FeedFailure::Unavailable(format!(
+                "read the sessions' states: {e}"
+            )));
+        }
+    };
+    (s.on_news)(News::States(&now.sessions));
+    s.apply(now.cursor)?;
+    Ok(After::from(now.cursor))
+}
+
 /// Reads pages from `after` to the log's head, applying each page's cursor.
 /// Returns `None` when `stop` is set.
 fn catch_up(s: &Session<'_>, link: &Link<'_>, after: After) -> Result<Option<After>, FeedFailure> {
@@ -433,7 +475,7 @@ fn catch_up(s: &Session<'_>, link: &Link<'_>, after: After) -> Result<Option<Aft
         if after == After::Start {
             still_from_the_beginning(link)?;
         }
-        (s.on_event)(&events);
+        (s.on_news)(News::Events(&events));
         s.apply(next)?;
         after = After::from(next);
         if next == head {
@@ -476,7 +518,7 @@ fn live(s: &Session<'_>, link: &Link<'_>, after: After) -> Live {
             Some(SubscriptionMessage::Batch(events)) => {
                 if let Some(last) = events.last() {
                     let cursor = Cursor::At(last.position);
-                    (s.on_event)(&events);
+                    (s.on_news)(News::Events(&events));
                     if let Err(e) = s.apply(cursor) {
                         return Live::Failed(e);
                     }

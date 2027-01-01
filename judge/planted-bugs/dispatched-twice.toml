@@ -1,0 +1,14 @@
+format = 1
+id = "dispatched-twice"
+title = "Every invoke and every allow is sent twice (section 2: an operation runs at most once)"
+file = "crates/kernel/src/gate.rs"
+find = """
+                match transport.try_send(session, dest, &item.action) {
+"""
+replace = """
+                if item.dispatch.is_some() {
+                    let _ = transport.try_send(session, dest, &item.action);
+                }
+                match transport.try_send(session, dest, &item.action) {
+"""
+caught_by = ["op-allow-invokes-provider", "op-native-result-completes"]

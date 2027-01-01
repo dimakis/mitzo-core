@@ -12,13 +12,12 @@
 //! the kernel enforces. The tests at the end of this file check the rules that
 //! need no judgement, over the whole table.
 //!
-//! **Why these.** An agent loses its context when it is compacted or
-//! started afresh. `handover_write` keeps what it needs to go on, and
-//! `handover_read` gives it back (application spec, section 4.6). These two need
-//! nothing from a later slice, and between them have both classes and a
-//! ranged read. `knowledge_read` is the one way a session reads what the
-//! owner has published, beyond what its instructions say
-//! ([`crate::knowledge`]; application spec, section 3.7).
+//! **Why these.** An agent loses its context when it is compacted or started
+//! afresh. `handover_write` keeps what it needs to go on, and `handover_read`
+//! gives it back (application spec, section 4.6). `knowledge_read` is the one
+//! way a session reads what the owner has published, beyond what its
+//! instructions say ([`crate::knowledge`]; section 3.7). The tools for work
+//! items are in [`crate::work`].
 //!
 //! **Loading on demand is not on.** Every tool is loaded up front until the
 //! launch plan offers a search (section 3.11). Each entry already says which
@@ -30,6 +29,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::knowledge;
+use crate::work;
 
 /// The provider that runs every tool in [`TABLE`], as `kerneld.json` names it.
 pub const PROVIDER: &str = "mitzo";
@@ -40,10 +40,10 @@ pub fn provider_name() -> Name {
 }
 
 /// The areas a tool's name may start with.
-pub const AREAS: &[&str] = &["handover", "knowledge"];
+pub const AREAS: &[&str] = &["document", "handover", "knowledge", "work"];
 
 /// The actions a tool's name may end with.
-pub const ACTIONS: &[&str] = &["read", "write"];
+pub const ACTIONS: &[&str] = &["read", "search", "update", "write"];
 
 /// The most characters a description may have.
 pub const DESCRIPTION_MAX: usize = 300;
@@ -172,14 +172,16 @@ pub enum Action {
     },
     /// Read the owner's published knowledge.
     ReadKnowledge(knowledge::Ask),
+    /// Ask the work-item service, which is outside the services' own store.
+    Work(work::Ask),
 }
 
 /// What a tool has to say, before it is cut to the tool's limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
-    /// A line shown before the text, on every part of it, such as the
-    /// revision it is from. Empty: none. It counts towards the tool's limit
-    /// and not towards `from`.
+    /// A line shown before the text, in every part of it: which revision it
+    /// is of, say. Empty for none. It is short, and no byte of `from` counts
+    /// it.
     pub head: String,
     /// All of it, however long.
     pub text: String,
@@ -188,6 +190,15 @@ pub struct Reply {
 }
 
 impl Reply {
+    /// One that is `text` from its start, with no line before it.
+    pub fn whole(text: String) -> Self {
+        Reply {
+            head: String::new(),
+            text,
+            from: 0,
+        }
+    }
+
     /// `whole` from byte `from` on, under the line `head`. `what` names it
     /// when it ends before `from`.
     pub fn part(head: String, what: &str, whole: &str, from: usize) -> Self {
@@ -275,6 +286,10 @@ pub const TABLE: &[Tool] = &[
         },
     },
     knowledge::READ,
+    work::SEARCH,
+    work::READ,
+    work::UPDATE,
+    work::DOCUMENT,
 ];
 
 #[derive(Deserialize)]
@@ -371,7 +386,10 @@ mod tests {
     /// The table's size in bytes, as the agent is told of it: what is loaded
     /// up front, and all of it. Pinned, so that a change to it shows in the
     /// diff.
-    const SIZE: (usize, usize) = (0, 1491);
+    const SIZE: (usize, usize) = (0, 3860);
+
+    /// The bytes of the line before the text that the rules are checked with.
+    const HEAD: usize = 100;
 
     /// Whether `name` is an area and an action, each on its list.
     fn well_named(name: &str) -> bool {
@@ -403,15 +421,17 @@ mod tests {
                 fault("result limit");
             }
             // More than it may return, of characters that a cut could split.
+            let head = "h".repeat(HEAD);
             let result = t.result(Reply {
-                head: String::new(),
+                head: head.clone(),
                 text: "\u{20ac}".repeat(RESULT_LIMIT_MAX),
                 from: 1_000,
             });
             if result.len() > t.result_limit {
                 fault("result over its limit");
             }
-            let (shown, line) = result.rsplit_once('\n').unwrap_or((&result, ""));
+            let text = result.strip_prefix(&format!("{head}\n")).unwrap_or("");
+            let (shown, line) = text.rsplit_once('\n').unwrap_or((text, ""));
             if line.trim().is_empty() || line != (t.more)(1_000 + shown.len()) {
                 fault("no line for the rest");
             }
@@ -529,7 +549,8 @@ mod tests {
         let tools: Vec<MitzoTool> = serde_json::from_value(configured()).expect("its form");
         check_mitzo_tools(&tools, &BTreeSet::from([ProviderName::new(PROVIDER)])).expect("taken");
         let names: Vec<_> = tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["handover_read", "handover_write", "knowledge_read"]);
+        let table: Vec<_> = TABLE.iter().map(|t| t.name).collect();
+        assert_eq!(names, table);
         assert_eq!(tools[0].class, ToolClass::ReadOnly);
         assert_eq!(tools[1].class, ToolClass::Effectful);
         assert_eq!(tools[2].class, ToolClass::ReadOnly);
@@ -577,6 +598,29 @@ mod tests {
         assert!(write(" \n").is_err_and(|e| e.contains("empty")));
         assert!(write("a\0b").is_err_and(|e| e.contains("NUL")));
         assert!(find("handover_burn").is_none());
+    }
+
+    /// The line before the text is in every part, and moves no byte.
+    #[test]
+    fn a_line_before_the_text_counts_to_the_limit_and_not_to_the_bytes() {
+        let tool = Tool {
+            result_limit: 80,
+            more: |at| format!("[Cut at {at}.]"),
+            ..TABLE[0]
+        };
+        let reply = |text: String| Reply {
+            head: "Revision 7".into(),
+            text,
+            from: 5,
+        };
+        let fits = tool.result(reply("x".repeat(69)));
+        assert_eq!(fits, format!("Revision 7\n{}", "x".repeat(69)));
+        let cut = tool.result(reply("x".repeat(70)));
+        let shown = 80 - "Revision 7\n".len() - "\n[Cut at 75.]".len();
+        assert_eq!(
+            cut,
+            format!("Revision 7\n{}\n[Cut at {}.]", "x".repeat(shown), 5 + shown)
+        );
     }
 
     /// Reading on from where each cut result says gives the whole text.

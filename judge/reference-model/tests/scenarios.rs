@@ -25,17 +25,6 @@ const PENDING: &[&str] = &[
     "GRANT-ALL",
     // 3.8 Limits, revision 21 with its 2026-12-17 amendment: per-tool approval expiry.
     "LIM-approval-expiry",
-    // 3.2, 3.8, 3.10 and 3.12: the larger tool calls of revision 24. Rows
-    // 1a, 4 and T4 changed with them, and are cited here only for what they
-    // said before: nothing tests the reason `too_large` or the cause
-    // `tool_limit` yet.
-    "CALL-whole",
-    "LIM-call-size",
-    "LIM-tool-content",
-    "CALL-one-copy",
-    "STO-call",
-    "F8",
-    "EV-call-whole",
     // 3.12 The current-state reads (revision 21).
     "READ-state",
     // 4.3 Budget.
@@ -109,6 +98,26 @@ fn no_scenario_calls_an_early_account_refusal_wrong() {
         "\n{}",
         report.render()
     );
+}
+
+/// Section 3.10's second check of `STO-call`: one history, under two call
+/// limits. Both scenarios find room for exactly what the formula sets aside,
+/// so that they pass shows that the limit changes none of it, as long as the
+/// histories are the same.
+#[test]
+fn the_same_history_runs_under_two_call_limits() {
+    let scenarios = scenarios();
+    let history = |id: &str| {
+        let scenario = scenarios.iter().find(|s| s.id == id);
+        let steps = &scenario.expect("the scenario is there").steps;
+        let (config, rest) = steps.split_first().expect("it has steps");
+        assert_eq!(config.action, "config", "{id}");
+        (config.input.clone(), rest.to_vec())
+    };
+    let (lower, steps) = history("sto-call-under-a-lower-limit");
+    let (higher, same) = history("sto-call-under-a-higher-limit");
+    assert_ne!(lower, higher);
+    assert_eq!(steps, same);
 }
 
 #[test]
