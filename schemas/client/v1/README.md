@@ -16,10 +16,10 @@ background services (timers, pull-request triggers, pipelines).
 | `event-methods.schema.json` | `event.read`, `event.subscribe` and `event.unsubscribe`: params, results, the notifications `event.batch`, `event.end` and `kernel.failing`, and the refusal carried as a JSON-RPC error's data |
 | `caller.schema.json` | `caller.authenticate`, the first request on a connection: params, result, and the caller refusal |
 | `state-methods.schema.json` | The current-state reads `session.state`, `sessions.list`, `installation.state`, `accounts.list` and `manifests.list`: params, results and the views they carry |
-| `account-methods.schema.json` | `account.add_key`: params, result and its refusal |
+| `account-methods.schema.json` | `account.add_key`, `account.replace_key` and `account.remove_key`: params, results and refusals |
 | `command.schema.json` | `command`: the envelope and the closed list of seventeen commands, the result (a receipt or `no_effect`), and the closed list of refusal codes |
 | `provider-methods.schema.json` | What a provider's connection carries besides commands: the notifications `provider.invoke`, `provider.cancel` and `provider.query`, and the requests `provider.result` and `provider.query_answer` |
-| `examples/` | Accepted and refused samples of every command (`commands.json`), of `caller.authenticate` (`caller.json`), of read refusals (`read-refusals.json`), of the provider methods (`provider.json`) and of `account.add_key` (`accounts.json`), each refused one with its reason |
+| `examples/` | Accepted and refused samples of every command (`commands.json`), of `caller.authenticate` (`caller.json`), of read refusals (`read-refusals.json`), of the provider methods (`provider.json`) and of the account methods (`accounts.json`), each refused one with its reason |
 
 **What implements this, and what checks it.** The Rust crate
 `crates/client-events` implements the event half; its `tests/schema.rs`
@@ -28,9 +28,8 @@ identifier form against these files (#70). The transport crate
 (`crates/client-transport`, #67) implements the methods, and its
 `tests/schema.rs` checks the codes and members against them.
 `examples/` holds accepted and refused samples of every command, of
-caller authentication, of read refusals, of the provider methods and of
-`account.add_key`, each
-refused one with its reason. They were validated against these schemas with a
+caller authentication, of read refusals, of the provider methods and of the
+account methods, each refused one with its reason. They were validated against these schemas with a
 draft 2020-12 validator when they were written, and the transport crate's
 tests decode every one, those of `provider.json` from the change that
 implements the provider methods.
@@ -81,6 +80,7 @@ unchanged and never makes one up.
 | `op_id` | `g<generation>.<n>`: the store generation the operation was created in and its number in the installation, in decimal: `g1.42` | `op`, `opened_for`, `shown`, and a command's `operation` |
 | `approval_id` | The approval's number, in decimal: `3` | `approval` |
 | `turn_id` | The input's 128 random bits as 32 lower-case hex digits (rule `INPUT-ID`) | `turn`, `steer`, `from_steer`, `new_turn` |
+| `credential_id` | A credential's 128 random bits as 32 lower-case hex digits (rule `ENROL-change`) | `credential`, which may also be `none` |
 | `digest` | `sha256:` and 64 lower-case hex digits | Every digest, such as `input_digest`, and `session.open`'s `instructions` |
 
 A subscription's identifier and a command's ID keep the general `id` form:
@@ -234,9 +234,12 @@ it, and a service sees only who set it.
 
 An account's `added_at` and `added_by` say when its credential was added and
 which way: `mac` or `client` (revision 24). One added before that was kept
-has neither. `refreshed` is false when the kernel could not ask the
-custodian about every account for this answer, so the answer is its last
-view.
+has neither. After `account.replace_key` they are the new credential's.
+`credential` says which credential the account holds, for a change to name
+(below): its identifier, or `none` for one saved before revision 26. A kernel
+before that revision leaves it out, which is read as `none`. `refreshed` is
+false when the kernel could not ask the custodian about every account for this
+answer, so the answer is its last view.
 
 A refusal is a read refusal (above): `invalid`, `forbidden` (a service
 asking about a session it does not read, whether or not it exists, or a
@@ -247,14 +250,14 @@ provider asking anything), `unknown_session` (the owner only) or
 
 `account.add_key {label, kind, models?, value}` adds an API key from a client
 (kernel note revision 24, section 4.3, rule `ENROL-key`). It is the owner's
-only. **No kernel serves it yet:** until the change that builds it lands, it is
-an unknown method and is refused as one.
+only. `mitzo-kerneld` serves it.
 
 - **It is not a command.** It has no ID, no receipt and no event. A caller that
   lost the answer reads `accounts.list`. A second try under a label that was in
   fact saved is refused `label_in_use`, and the first key stays.
 - **The answer.** `{ready: true}`: saved, and usable now. `{ready: false}`:
-  saved, and usable once the kernel's view of the accounts is refreshed.
+  saved, and usable once the kernel's view of the accounts is refreshed. From
+  revision 26 `credential` is the new credential's identifier.
 - **Refusals** are a closed list of five: `invalid`, `forbidden`,
   `label_in_use`, `store_failed` (nothing was written) and `store_unknown` (it
   is not known; read the accounts). `invalid` can name the member at fault. A
@@ -263,6 +266,37 @@ an unknown method and is refused as one.
   or a digest of it. A client and everything between it and the kernel keep it
   in memory for this one call: in no log, draft, queue, cache or URL, and it is
   never sent again unless the owner enters it again.
+
+## Replacing and removing an API key
+
+`account.replace_key {label, credential, models?, value}` puts a new key under
+an account, and `account.remove_key {label, credential}` removes the account
+(kernel note revision 26, section 4.3, rules `ENROL-change` and
+`ENROL-in-use`). Both are the owner's only, and act on the two API key kinds
+only. **No kernel serves them yet:** until the change that builds them lands,
+each is an unknown method and is refused as one.
+
+- **They are not commands**, and the value is write-only, as for adding (above).
+- **`credential` is the one the owner was shown**, from `accounts.list`: its
+  identifier, or `none`. If the account now holds another, the call is refused
+  `stale` and changes nothing. So one that is late or repeated cannot undo a
+  later change, and two devices cannot overwrite each other unseen. After a
+  removal, one that is repeated is `account_missing`, or `stale` if a key was
+  added under the label since.
+- **A replacement keeps the account's kind**, and its models unless new ones are
+  given.
+- **The answers.** `{credential}`, the new identifier, for a replacement and `{}`
+  for a removal, once the change is durable.
+- **Running sessions are not touched.** Each keeps the key it was launched with.
+  Its next launch uses the new key, or after a removal fails with
+  `credential_unavailable`.
+- **Refusals** are a closed list of seven: `invalid`, `forbidden`,
+  `account_missing`, `kind_not_changeable` (not an API key: changed at the Mac),
+  `stale`, `store_failed` (nothing was written) and `store_unknown` (it is not
+  known). `invalid` can name the member at fault. None has free text.
+- **A lost answer is settled by `accounts.list`.** The same `credential`: nothing
+  changed. Another: the key was replaced. No account, or one that is
+  `not_enrolled`: it was removed.
 
 ## `kernel.failing`
 
@@ -282,8 +316,9 @@ with no cursor. After the kernel restarts, clients read from their cursors.
 - **Client requests:** `caller.authenticate`, `command`, `event.read`,
   `event.subscribe`, `event.unsubscribe`, and the current-state reads
   `session.state`, `sessions.list`, `installation.state`, `accounts.list`
-  and `manifests.list` (above). `account.add_key` (above) is
-  specified and not served yet. A provider also sends `provider.result` and
+  and `manifests.list`, and `account.add_key` (all above).
+  `account.replace_key` and `account.remove_key` (above) are specified and not
+  served yet. A provider also sends `provider.result` and
   `provider.query_answer`. **Kernel notifications:** `event.batch`,
   `event.end` and `kernel.failing`, and to a provider `provider.invoke`,
   `provider.cancel` and `provider.query`. Nothing else.
@@ -534,6 +569,11 @@ then ends `limit`, as at the content limit. It adds the method
 refusal's `member`, and the bounds of a label, of the list of models and of a
 value.
 
+Revision 26 adds the methods `account.replace_key` and `account.remove_key`,
+and `credential` on `relay.credential_issued`, on an account and in the result
+of `account.add_key`. Names the note leaves to this schema: the form of an
+identifier, and the second refusal's `member`.
+
 The command lists follow kernel note revision 20, which spells them out: the
 refusal codes are section 3.5's code table, in its order, and the methods and
 their members are those of `crates/kernel` (`admission.rs`). The kernel's
@@ -575,5 +615,12 @@ reloaded.
 accepted contract adds to version 1's own closed lists, and every reader is in
 this repository and changes with the schema. The new members are
 `accounts.list`'s `refreshed` and an account's `added_at` and `added_by`; the new
-cause is `tool_limit`. The kernel sends `refreshed: false` and none of the others
-until the changes that build them land.
+cause is `tool_limit`.
+
+**Revision 26 adds to version 1**, by the same exception. The new member is
+`credential`, on `relay.credential_issued`, on an account and in
+`account.add_key`'s result. A client from before this change refuses each of
+the three when it carries the member, so **clients are updated before the
+kernel**. A client from this change on reads both: the member is optional, and
+an event or an account without it is read as `none`. The kernel sends it from
+the change that serves the two new methods.

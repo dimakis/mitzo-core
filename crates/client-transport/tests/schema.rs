@@ -653,7 +653,7 @@ fn the_provider_methods_and_samples_agree() {
 /// agree with the wire's types.
 #[test]
 fn state_methods_and_views_agree() {
-    use mitzo_client_events::{Cursor, Name, Position};
+    use mitzo_client_events::{CredentialRef, Cursor, Name, Position};
     use mitzo_client_transport::state::{
         AccountStateName, AccountView, AccountsListResult, AddedBy, CapabilitiesView, GrantAllView,
         InstallationStateResult, InstallationView, ManifestView, ManifestsListResult, PendingStart,
@@ -752,6 +752,7 @@ fn state_methods_and_views_agree() {
         renews: false,
         added_at: Some(5),
         added_by: Some(AddedBy::Mac),
+        credential: Some(CredentialRef::None),
     };
     let v = serde_json::to_value(&account).unwrap();
     assert_eq!(
@@ -759,6 +760,15 @@ fn state_methods_and_views_agree() {
         keys(&d["account_view"]["properties"]),
         "account_view"
     );
+    // A kernel before revision 26 leaves the credential out; `null` is not
+    // the same.
+    let mut old = v.clone();
+    old.as_object_mut().unwrap().remove("credential");
+    let read: AccountView = serde_json::from_value(old).unwrap();
+    assert_eq!(read.credential, None);
+    let mut null = v.clone();
+    null["credential"] = Value::Null;
+    assert!(serde_json::from_value::<AccountView>(null).is_err());
 
     let manifest = ManifestView {
         harness: "claude-code".into(),
@@ -872,20 +882,27 @@ fn state_methods_and_views_agree() {
     }
 }
 
-/// `account.add_key` (`account-methods.schema.json`, revision 24): every
-/// closed list and bound is the wire's, and each definition's samples decode
-/// as the schema says, unchanged.
+/// The account methods (`account-methods.schema.json`, revisions 24 and 26):
+/// every closed list and bound is the wire's, and each definition's samples
+/// decode as the schema says, unchanged.
 #[test]
-fn the_account_method_and_samples_agree() {
+fn the_account_methods_and_samples_agree() {
+    use mitzo_client_events::CredentialId;
     use mitzo_client_transport::account::{
         ACCOUNT_LABEL_MAX, ADD_KEY, AddKeyParams, AddKeyRefusal, AddKeyRefusalCode as C,
-        AddKeyResult, ApiKeyKind, MODELS_MAX, Member, VALUE_MAX,
+        AddKeyResult, ApiKeyKind, ChangeKeyRefusal, ChangeKeyRefusalCode as H, ChangeMember,
+        MODELS_MAX, Member, REMOVE_KEY, REPLACE_KEY, RemoveKeyParams, RemoveKeyResult,
+        ReplaceKeyParams, ReplaceKeyResult, VALUE_MAX,
     };
 
     let s = schema("account-methods.schema.json");
     let d = defs(&s);
     let params = format!("{ADD_KEY}.params");
     let result = format!("{ADD_KEY}.result");
+    let replace = format!("{REPLACE_KEY}.params");
+    let replaced = format!("{REPLACE_KEY}.result");
+    let remove = format!("{REMOVE_KEY}.params");
+    let removed = format!("{REMOVE_KEY}.result");
     assert_eq!(
         d.keys().map(String::as_str).collect::<BTreeSet<_>>(),
         BTreeSet::from([
@@ -893,7 +910,12 @@ fn the_account_method_and_samples_agree() {
             "api_key_kind",
             params.as_str(),
             result.as_str(),
+            replace.as_str(),
+            replaced.as_str(),
+            remove.as_str(),
+            removed.as_str(),
             "refusal",
+            "change_refusal",
         ])
     );
     let names = |all: Vec<Value>| -> Vec<String> {
@@ -925,16 +947,55 @@ fn the_account_method_and_samples_agree() {
         ),
         enum_of(&refusal["member"])
     );
-    let p = &d[&params]["properties"];
-    assert_eq!(p["value"]["maxLength"], json!(VALUE_MAX));
-    assert_eq!(p["models"]["maxItems"], json!(MODELS_MAX));
+    let refusal = &d["change_refusal"]["properties"];
+    assert_eq!(
+        names(
+            [
+                H::Invalid,
+                H::Forbidden,
+                H::AccountMissing,
+                H::KindNotChangeable,
+                H::Stale,
+                H::StoreFailed,
+                H::StoreUnknown
+            ]
+            .map(|x| json!(x))
+            .to_vec()
+        ),
+        enum_of(&refusal["code"])
+    );
+    assert_eq!(
+        names(
+            [
+                ChangeMember::Label,
+                ChangeMember::Credential,
+                ChangeMember::Models,
+                ChangeMember::Value
+            ]
+            .map(|x| json!(x))
+            .to_vec()
+        ),
+        enum_of(&refusal["member"])
+    );
+    for m in [&params, &replace] {
+        let p = &d[m]["properties"];
+        assert_eq!(p["value"]["maxLength"], json!(VALUE_MAX), "{m}");
+        assert_eq!(p["models"]["maxItems"], json!(MODELS_MAX), "{m}");
+    }
     let decode = |label: usize, models: usize, value: usize| {
         let models: Vec<String> = (0..models).map(|n| format!("m{n}")).collect();
-        AddKeyParams::decode(json!({
+        let added = AddKeyParams::decode(json!({
             "label": "x".repeat(label), "kind": "openai-api-key",
             "models": models, "value": "x".repeat(value),
         }))
-        .is_ok()
+        .is_ok();
+        let replaced = ReplaceKeyParams::decode(json!({
+            "label": "x".repeat(label), "credential": "none",
+            "models": models, "value": "x".repeat(value),
+        }))
+        .is_ok();
+        assert_eq!(added, replaced, "the same bounds");
+        added
     };
     assert!(decode(ACCOUNT_LABEL_MAX, MODELS_MAX, VALUE_MAX));
     assert!(!decode(ACCOUNT_LABEL_MAX + 1, 1, 1));
@@ -949,6 +1010,23 @@ fn the_account_method_and_samples_agree() {
             serde_json::from_value::<AddKeyResult>(v)
                 .ok()
                 .map(|r| json!(r))
+        } else if def == replace {
+            ReplaceKeyParams::decode(v).ok().map(|p| json!(p))
+        } else if def == replaced {
+            serde_json::from_value::<ReplaceKeyResult>(v)
+                .ok()
+                .map(|r| json!(r))
+        } else if def == remove {
+            RemoveKeyParams::decode(v).ok().map(|p| json!(p))
+        } else if def == removed {
+            serde_json::from_value::<RemoveKeyResult>(v)
+                .ok()
+                .map(|r| json!(r))
+        } else if def == "change_refusal" {
+            serde_json::from_value::<ChangeKeyRefusal>(v)
+                .ok()
+                .filter(ChangeKeyRefusal::check)
+                .map(|r| json!(r))
         } else {
             serde_json::from_value::<AddKeyRefusal>(v)
                 .ok()
@@ -956,7 +1034,14 @@ fn the_account_method_and_samples_agree() {
                 .map(|r| json!(r))
         }
     };
-    let samples = schema("examples/accounts.json");
+    // The samples write $CREDENTIAL for an identifier (see their "about").
+    let id = CredentialId::from_bits(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef).to_string();
+    let samples: Value = serde_json::from_str(
+        &schema("examples/accounts.json")
+            .to_string()
+            .replace("$CREDENTIAL", &id),
+    )
+    .unwrap();
     let mut seen = BTreeSet::new();
     let mut members = BTreeSet::new();
     for x in samples["valid"].as_array().unwrap() {
@@ -965,7 +1050,19 @@ fn the_account_method_and_samples_agree() {
         seen.insert(def);
         members.extend(keys(&x["params"]).into_iter().map(|k| (def, k)));
     }
-    assert_eq!(seen, BTreeSet::from([params.as_str(), &result, "refusal"]));
+    assert_eq!(
+        seen,
+        BTreeSet::from([
+            params.as_str(),
+            &result,
+            &replace,
+            &replaced,
+            &remove,
+            &removed,
+            "refusal",
+            "change_refusal"
+        ])
+    );
     for def in seen {
         let shown: BTreeSet<String> = members
             .iter()

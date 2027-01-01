@@ -15,7 +15,7 @@
 //! 3. the method's result is written as `{"return": ...}`.
 //!
 //! The program decides nothing. What a call means, and whether an answer is
-//! right, is the judge's business; see `judge/kernel-adapter/README.md`.
+//! right, is the judge's business.
 //!
 //! It exits when its input ends, and with a failure as soon as a message
 //! cannot be read: a judge that no longer understands the kernel's ports must
