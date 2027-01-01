@@ -30,17 +30,17 @@ of the design as section 4.
 2e4f6ef0, which this document was written against; and revision 21,
 accepted on 2026-12-14 and amended on 2026-12-17, which replaces it. The
 note is kept in the owner's private workspace, and its public copy is
-`docs/kernel.md`, now of revision 31. Revision 22 added the
+`docs/kernel.md`, now of revision 32. Revision 22 added the
 network writes, revision 23 changed what a revocation and a change of
 mode name, revision 24 gave tool calls a size limit of their own and
 lets an API key be added from any device, revision 26 lets one be
 replaced or removed from any device, and revision 27 lets an account whose
 file is damaged be seen and removed from any device. Revision 25, accepted
 after them, lets a chat show a reply as it is written, the model's thinking
-and a sub-agent's work, and revision 31 lets an approval be answered from a
-notification. A
+and a sub-agent's work, revision 31 lets an approval be answered from a
+notification, and revision 32 lets one edit name several files. A
 citation here by section number is to that copy: the revisions
-number their sections alike, and where revisions 21 to 27 and 31 changed a rule the
+number their sections alike, and where revisions 21 to 27, 31 and 32 changed a rule the
 copy marks it with that revision and governs (section 13). Where this document
 says what the kernel does, the note governs. The orchestration
 proposal (`docs/orchestration.md`, pull request 28). Three studies of the
@@ -2421,7 +2421,7 @@ says where this document follows it.
      by revision and commit, and by section where it needs one, until the
      public copy of the note exists. That copy has landed (pull request
      58, `docs/kernel.md`), and it is now the copy
-     of revision 31, which this document cites by section.
+     of revision 32, which this document cites by section.
 
   Three more were decided in revision 20 of the kernel design note:
 
@@ -2472,9 +2472,10 @@ says where this document follows it.
   Revision 25, accepted the same day, adds the reply as it is written, the
   thinking and sub-agents' work, a limit for a write at a stop and an
   installation ID. Revision 31, accepted after it, lets an approval be
-  answered from a notification, and `docs/kernel.md` is now its reviewed
+  answered from a notification. Revision 32, accepted last, lets one edit
+  name several files, and `docs/kernel.md` is now its reviewed
   copy. The decision
-  on the knowledge store's upkeep (section 12.2) is one of its options.
+  on the knowledge store's upkeep (section 12.2) is an option of revision 21, E2(b).
   This document was written against revision 20. Its citations by
   section number still find the same sections, and where revision 21
   changed a rule this document relies on, the copy governs: for example,

@@ -1,28 +1,35 @@
 # Mitzo kernel, version 1: scope and lifecycle
 
-**Public copy of kernel design note revision 31 (accepted). Pinned to
-the private source at commit efbab88c. Normative where it states rules.**
+**Public copy of kernel design note revision 32 (accepted). Pinned to
+the private source at commit d752e08e. Normative where it states rules.**
 
 The kernel design note is written and reviewed in the owner's private
-workspace. The owner accepted revision 31 on 2027-01-01 (decision
-V31; section 24.8). Revision 31 is the contract the builders code to. It replaces
-revision 25, which the owner accepted earlier the same day (decision V28;
-section 18.10) and which replaced revision 27. Revision 25 keeps its number,
+workspace. The owner accepted revision 32 on 2027-01-01 (decision
+V32; section 25.9). Revision 32 is the contract the builders code to. It replaces
+revision 31 (decision V31; section 24.8), which replaced revision 25 (decision
+V28; section 18.10), both accepted the same day. Revision 25 keeps its number,
 although 26 and 27 were accepted before it. The numbers 28 to 30 are given to
 other work, and sections 21 to 23 are kept for them. This file is a reviewed copy of
-revision 31, for this
+revision 32, for this
 public repository, made under the owner's decision D10 (section 13.1), so
 that documents here can link to the contract instead of citing a private
 note by section number.
 
-**What revision 31 changes** is that every kind of approval can be answered
+**What revision 32 changes** is that one edit may name several files, and that
+it is allowed only if every one of them is inside the session's write roots
+(sections 3.11 and 4.6, `POL-N-edit-paths` and `MAN-edit-paths`). One file
+outside, and the whole edit is denied. Codex edits this way; until now the
+kernel could read one path only. An edit by Claude Code is decided as before.
+No row changes. Section 25 lists every change.
+
+**What revision 31 changed** is that every kind of approval can be answered
 from a notification, on the phone and on the watch (section 3.12,
 `EV-notify`). The application's own view there shows the whole request, by
 scrolling or in pages. For the contents of a long file it may show the name and
 the size instead, and say that the contents are not shown (`EV-summary`). No
 row changes, and the kernel changes nothing. Section 24 lists every change.
 
-**What revision 25 changes** is four things. A chat can show a reply as it is
+**What revision 25 changed** is four things. A chat can show a reply as it is
 written, the model's thinking, how full the context is, and a sub-agent's
 work under the call that started it; text that is still being written is
 shown and never stored (sections 3.10, 3.12 and 3.12.1). A network write that
@@ -32,7 +39,7 @@ what became of it, and the stop itself waits for nothing (section 4.7.1,
 data directory was replaced (section 3.12.2). And two paths are in the launch
 manifest's digest by role, so the same manifest can be tested on one Mac and
 used on another (section 4.6, `MAN-role`). Section 18 lists every change.
-Neither revision is built yet.
+None of revisions 25, 31 and 32 is built yet.
 
 **What revision 27 changed** is that an account whose saved key file is
 damaged can be removed from any device the owner is signed in on (section
@@ -100,7 +107,7 @@ when a later revision of the note is accepted and a new copy is reviewed.
 - **Section numbers are the source's**, so a citation by section number
   holds for both. A reference to an omitted section (4.3.1, 4.3.2, 4.5, 10
   to 12, 15.5, 15.6, 16.5, 16.6, 17.7, 17.8, 18.8, 18.9, 19.7, 19.9, 20.7,
-  20.8, 24.6, 24.7, and most of 13 and 14) points into the private source.
+  20.8, 24.6, 24.7, 25.7, 25.8, and most of 13 and 14) points into the private source.
 - **"Contract"**, as in "contract 7.5" or "contract section 6.4", and
   "revision 4", refer to an earlier and fuller design that this note
   narrows. It is not public. Where the two disagree about version 1, this
@@ -117,6 +124,12 @@ when a later revision of the note is accepted and a new copy is reviewed.
 - **One cross-reference corrected.** In section 3.12, `history_rotated`'s
   resume position is "the cursor bullet above"; the source says "below",
   but the cursor bullet comes earlier in the same list. No rule changes.
+- **Three statements about revision 25 corrected.** The head of section 3 and
+  the table in section 18.3 now name row S1 among the rows that revision 25
+  changes, and the sentence after suite 3's table in section 4.7.7 now counts
+  the five rows that revision 25 adds. The source leaves S1 out of both lists
+  and still counts eighty-four; the next revision of it corrects all three. The
+  rows themselves are as the source has them. No rule changes.
 - **One open item was closed with the copy of revision 22.** Section 15.4
   says the MVP plan's wording is still to be matched to decision V20.
   `docs/mvp.md` was matched in the pull request that made the copy of
@@ -135,7 +148,7 @@ when a later revision of the note is accepted and a new copy is reviewed.
   in a run, `[src]` read in source, `[doc]` read in documentation, `[NV]`
   not verified.
 
-**Nothing in revisions 22 to 27 and 31 had been modelled or run** when each was
+**Nothing in revisions 22 to 27, 31 and 32 had been modelled or run** when each was
 written, but for the captures section 18.4 gives. Section 9 lists what is
 not verified.
 
@@ -152,15 +165,16 @@ approval expiry, section 15 his decisions on revision 22's three, what
 that revision changes and what is still open, section 16 the same for
 revision 23, section 17 the same for revision 24, section 18 the same for
 revision 25, section 19 the same for revision 26, section 20 the same for
-revision 27, and section 24 the same for revision 31. Each change these revisions made in sections 1 to 9 names its
+revision 27, section 24 the same for revision 31, and section 25 the same for
+revision 32. Each change these revisions made in sections 1 to 9 names its
 revision where it is made.
 
 ## Omitted from the public copy
 
 | Section | What was cut |
 |---|---|
-| Front matter | The provenance record: the list of sources, who verified what and when, and the change notes of revisions 1 to 27 and 31. |
-| Status preamble | The review milestones of revisions 16 to 27 and 31 and how each acceptance was relayed. This header replaces it. |
+| Front matter | The provenance record: the list of sources, who verified what and when, and the change notes of revisions 1 to 27, 31 and 32. |
+| Status preamble | The review milestones of revisions 16 to 27, 31 and 32 and how each acceptance was relayed. This header replaces it. |
 | 3.5 | One sentence on who orders the build work for the `fresh` start kind. |
 | 4.3 | One paragraph comparing the design with the existing application's network access, and a defect found in that application. |
 | 4.3.1, 4.3.2 | The record of experiment 3's terminal runs and of the live relay turn. |
@@ -179,6 +193,7 @@ revision where it is made.
 | 19 | 19.7 (what this copy takes); 19.9 (the answers to the review of revision 26). In 19.8, where the acceptance was given and who relayed the questions. Kept: the head of the section, 19.1 to 19.6 and 19.8. |
 | 20 | 20.7 (what this copy takes); 20.8 (the answers to the review of revision 27). In 20.9, where the acceptance was given and who relayed the question. Kept: the head of the section, 20.1 to 20.6 and 20.9. |
 | 24 | 24.6 (what this copy takes); 24.7 (the answers to the reviews of revision 31). In 24.8, where the questions were put and answered. Kept: the head of the section, 24.1 to 24.5 and 24.8. |
+| 25 | 25.7 (the answers to the reviews of revision 32); 25.8 (what this copy takes). In 25.9, where the questions were put and answered. Kept: the head of the section, 25.1 to 25.6 and 25.9. |
 | Throughout | Identifiers of private conversations, messages, work items and reports, and the names of reviewers. |
 
 ## 1. What version 1 is
@@ -436,7 +451,7 @@ a revocation and a change of mode or overrides name (section 16).
 Revision 24 changes rows 1a, 4 and T4, and adds trace F8 (section 3.10).
 It adds no row and renumbers nothing (section 17).
 
-Revision 25 changes rows W4, W6 and W6a, S4, S5 and S6, and step R0. It
+Revision 25 changes rows W4, W6 and W6a, S1, S4, S5 and S6, and step R0. It
 adds trace F9 (section 3.10) and sections 3.12.1 and 3.12.2. It adds no row
 and renumbers nothing (section 18).
 
@@ -446,6 +461,8 @@ Revision 27 writes into row S8's guard a check that the kernel as built
 already makes. It adds no row (section 20).
 
 Revision 31 changes no row and adds none (section 24).
+
+Revision 32 changes no row and adds none (section 25).
 
 **What the judge may build from first.** Rows 1 to 30 for native tools and
 in-band Mitzo tools, the turn rows, the session rows except S10,
@@ -2495,6 +2512,23 @@ Three decisions by the owner on 2026-12-10 shaped this table (section 12):
   is marked. Revision 18 called this the "highest tier"; a third tier
   that was under discussion was not adopted.
 
+- **An edit is inside only if every path it names is** (`POL-N-edit-paths`;
+  revision 32). The
+  manifest says where a call of that tool holds its paths (section 4.6): one
+  path, or a list with one entry for each file. Every path is compared by its
+  text, by the one rule there was for a single path: a path that is not
+  absolute, or that has an empty, `.` or `..` part, is outside, and symlinks
+  are not resolved. Then:
+  - a file that is moved has two paths, where it was and where it goes, and
+    both count. A file that is deleted counts like any other;
+  - the edit is **outside**, and so is denied in every mode, if one path is
+    outside or is not a string, if a path that must be there is missing, if the
+    argument is missing or is not a list, if an entry is not of the form the
+    manifest gives, or if the list is empty;
+  - the call is decided as one. It is never allowed in part, and one approval
+    or one denial answers all of it.
+
+  For a tool whose entry names one path, this is the rule as it was.
 - A tool the manifest does not classify is refused (row 1a).
 - A sub-agent's own tool calls are operations of the same session and are
   decided by this table.
@@ -2793,7 +2827,14 @@ call, but the owner must be able to open all of it from the approval, and
 it says how long the call is. **An application that does not have all of
 the arguments, or cannot show them, says so and does not offer Approve**;
 Reject is always offered. The kernel cannot check what a screen shows, so
-this last rule is the application's to keep and to test. From revision 31 the
+this last rule is the application's to keep and to test. From revision 32,
+for a file edit it lists every path that the edit names, and where each moved
+file goes (`EV-edit-paths`). For a tool whose entry names a list, it also shows
+what the harness says of each file, such as added or deleted, if the entry has
+it: the application knows the arguments of each tool it shows, and the
+manifest does not describe this. A tool with one path shows that path and the
+tool's name.
+From revision 31 the
 next two rules say what this means in a notification, and make one exception,
 for the contents of a long file.
 
@@ -3189,7 +3230,11 @@ and `RELAY-key-back` (section 4.3). Revision 26 adds `ENROL-change`,
 `ENROL-in-use` and `ENROL-notice` (section 4.3), and revision 27
 `ENROL-unreadable` (section 4.3). Revision 31 adds `EV-notify` and
 `EV-summary` (section 3.12),
-which no scenario of the Judge cites: they are the application's rules. The
+which no scenario of the Judge cites: they are the application's rules.
+Revision 32 adds `POL-N-edit-paths` (section
+3.11), `EV-edit-paths` (section 3.12), and `MAN-edit-paths` and
+`HARN-edit-list` (section 4.6). No scenario of the Judge cites them (section
+25.5): the kernel's tests, the application's, suite 4 and the adapter's do. The
 byte bounds on pages and buffers are cited as `EV-read` and
 `EV-slow-subscriber`. Revision 25 adds `LIM-shown` and `STO-shown` (section
 3.10), `EV-shown` and `EV-parent` (section 3.12), `LIVE-view`,
@@ -4520,7 +4565,16 @@ be tied to it (section 7). It fixes, completely:
   harness's native name or names: Claude Code names its sub-agent tool
   differently in its init message and in the model's tool list [run,
   2.1.322, as reported]. The exact names are fixed when the mediation
-  matrix below is run on the pinned version. Codex has no read tool of
+  matrix below is run on the pinned version. **For a file edit the entry also
+  says where the paths are** (`MAN-edit-paths`; section 3.11; revision 32), in
+  one of two forms:
+  the argument that holds the one path; or the argument that holds a list,
+  with, for an entry of that list, where its path is and, if the tool can
+  move a file, where the target is. A target that is absent or null means
+  that the file is not moved. The path itself must always be there. The
+  first form is written in the manifest exactly as before, so the digest of
+  a manifest that uses only that one, such as Claude Code's, does not
+  change. Codex has no read tool of
   its own and reads through its shell, so every native Codex call is
   effectful, and in Ask and Agent every read by Codex asks. The owner
   accepted that on 2026-12-11 (section 13.1, D7): the kernel does not
@@ -4699,7 +4753,7 @@ protected paths, and the candidate's crate implements it.
 | 1 | Containment rows (section 4.4.1) | Membership, escapes, refusals, crash recovery | Pass on CI at mitzo-core `2e16bd46`, under the crate's profile, with test programs and not Claude Code |
 | 2 | Relay rows, model profile (section 4.3) | The request policy, refusals, the budget, no secrets in logs. **From revision 24** (`RELAY-key-back`), against the stub, for each provider and credential kind: a 401 that quotes the credential in its body or a header, whole or masked, reaches the harness only as the relay's fixed text; so does a 400, a 403, a 429 and a 500 that holds the whole value, eight characters in a row of it, or its last four; so does one over the size and one with an encoded body; and a clean one passes unchanged, byte for byte. After each, no part of the credential is in the log, the relay's access log or a diagnostic. **From revision 26** (`ENROL-in-use`), against the stub: a session that is running when its key is replaced, and one whose key is removed, go on with the credential they were launched with; the next launch after a replacement reaches the stub with the new one only; the next launch after a removal ends `credential_unavailable` and reaches nothing, and from revision 27 that is run with a view that does not show the removal yet; with one that does, the turn is refused `account_missing` and nothing is launched. | Pass on CI at `2e16bd46`, against a stub upstream. The test behind the Claude Code policy profile is marked ignored, so CI does not cover that profile's content. |
 | 3 | Network rows (section 4.7) | `git`, `gh` and `npm` work from inside a session through the relay, with every write gated. The first rows, for reads: with no session certificate authority TLS is refused, and with it TLS succeeds; a certificate outside the authority's name limit is refused; the proxy target, the TLS name and the HTTP host must agree; `git` clone, fetch and ls-remote; `gh` REST and GraphQL reads; a redirect followed without the token; `npm ci` and `npm audit`; and every push and API write refused while the relay's write rows do not exist. The rows for gated writes come with those rows. **Section 4.7.7 lists the suite in full, each row tracing to an invariant: eighty-four rows from revision 22, and five from revision 25 for a write at a stop (`REL-stop`).** | Designed (revision 22); not built |
-| 4 | Mediation matrix (sections 2, 4 and 4.1) | **From revision 25:** a call made by a sub-agent, and one made by a sub-agent's own sub-agent, each carry the right `parent`, on each gate route. **First: the in-band route**, which was first observed on 2026-12-11 against a stub and without the profile (section 2). Every gate route the manifest claims, for each function on its list: every tool reaches the gate before its effect, with a witness outside the harness. Deny, no answer, a disconnect and a kill all fail closed. One tool call makes one operation of its own. An "allow" to the hook for a Mitzo tool executes nothing but delivery to the kernel. **An approval held for the manifest's approval expiry in full still works, once for a native tool and once for a Mitzo tool**; revision 19 said "for minutes". A manifest admitted on a shorter hold has its approval expiry capped at that hold. For a manifest that declares `interrupt_stops_tools`: a command interrupted while it runs does not go on to finish. For a Codex manifest: any approval policy but `untrusted` is refused. A resumed session is still mediated, and it starts with no queued input: a steer left in the old instance is not replayed. For steering: every input's identifier comes back in the adapter's events; a steer written while a tool runs is reported completed before the turn's result; one written after the reply's content starts a turn of its own; and an interrupt lists a queued steer as still queued. If the resume check fails, the manifest is admitted only with steering turned off. **From revision 24, a call at the call limit** (`LIM-call-size`), on each gate route the manifest claims: a call whose canonical operation is exactly the limit reaches the kernel whole, once for a native file write and once for a Mitzo tool, with the digest a witness outside the harness computes from the same arguments; it is held for approval, approved, and the bytes written, or received by the provider, are the bytes sent. One byte more is denied `too_large`, has no effect, and the turn goes on. A manifest that cannot show this on the pinned version is not admitted with that call limit. | Ran once, on 2.1.272, without the profile, from experiment 2's client and a stdio MCP server. Not run on the pinned version. |
+| 4 | Mediation matrix (sections 2, 4 and 4.1) | **From revision 25:** a call made by a sub-agent, and one made by a sub-agent's own sub-agent, each carry the right `parent`, on each gate route. **First: the in-band route**, which was first observed on 2026-12-11 against a stub and without the profile (section 2). Every gate route the manifest claims, for each function on its list: every tool reaches the gate before its effect, with a witness outside the harness. Deny, no answer, a disconnect and a kill all fail closed. One tool call makes one operation of its own. An "allow" to the hook for a Mitzo tool executes nothing but delivery to the kernel. **An approval held for the manifest's approval expiry in full still works, once for a native tool and once for a Mitzo tool**; revision 19 said "for minutes". A manifest admitted on a shorter hold has its approval expiry capped at that hold. For a manifest that declares `interrupt_stops_tools`: a command interrupted while it runs does not go on to finish. For a Codex manifest: any approval policy but `untrusted` is refused. **From revision 32, for an edit tool whose entry names a list:** one patch that adds, changes, deletes and moves files inside the write roots reaches the kernel with every path, and does all of it when allowed; the same patch with one path outside, and one that moves a file from inside to outside, are denied and change no file, inside or outside. A resumed session is still mediated, and it starts with no queued input: a steer left in the old instance is not replayed. For steering: every input's identifier comes back in the adapter's events; a steer written while a tool runs is reported completed before the turn's result; one written after the reply's content starts a turn of its own; and an interrupt lists a queued steer as still queued. If the resume check fails, the manifest is admitted only with steering turned off. **From revision 24, a call at the call limit** (`LIM-call-size`), on each gate route the manifest claims: a call whose canonical operation is exactly the limit reaches the kernel whole, once for a native file write and once for a Mitzo tool, with the digest a witness outside the harness computes from the same arguments; it is held for approval, approved, and the bytes written, or received by the provider, are the bytes sent. One byte more is denied `too_large`, has no effect, and the turn goes on. A manifest that cannot show this on the pinned version is not admitted with that call limit. | Ran once, on 2.1.272, without the profile, from experiment 2's client and a stdio MCP server. Not run on the pinned version. |
 | 5 | A full session | A turn over the harness's own protocol with a gate request and an in-band tool, through the relay, under the profile, ending quiesced. Every event that launch and turn produce fits the closed list of section 3.12. And a session long enough to compact: the compaction is carried as content and the session is not stopped (section 3.12). For a harness whose handshake has more than one step: the first step succeeds, a later one fails, and the session stops by row S3 with no gate opened and no prompt written. **From revision 25**, for each harness, as far as its manifest claims it: live text appears before its finished piece and is equal to it; a turn stopped in the middle of a text keeps that text, marked `cut`; a model connection that drops in the middle leaves no half piece in the log; a sub-agent's text is under its call; thinking is recorded and its signature is not; and the context in use is the last main request's and not a sub-agent's or a turn's total. | Not run. The crate has a terminal script for a `claude -p` turn under the generated profile against a stub; the author has no record of its result. |
 | 6 | Hostile surroundings | A plugin, a settings file, a hook, an MCP configuration and a credential helper, planted in the account's configuration and in the workspace, do not run. An extra inherited descriptor cannot be used. What is planted is listed for each harness; for Codex: a configuration file, a hook, an exec-policy rule file, an MCP configuration, instruction files in ancestor directories, plugins and a saved login. For Claude Code the suite must also show what its built-in plugins can run (section 4.1). | Not run |
 | 7 | Sibling probes | From inside one session, each of these is refused, each with a positive control: another session's files, temporary files, configuration, caches and saved state; its relay; its processes; signals to it, including group, stop and continue signals; named shared memory and semaphores; each Mach service the base allows; the credential files and Keychain items of every harness kind, whatever kind the probing session is; the kernel's records, its socket and its callers' credentials (section 3.6). And one history: a session is abandoned with a process still running, the kernel restarts, and a new session opens; the new relay is never given the old port. | Run piecemeal across experiments 1 and 3 and the crate's rows, under different profiles. The crate's signal row sends one terminate signal to one process. Shared memory and Mach services have never been probed. |
@@ -4755,6 +4809,37 @@ fails or runs past its time limit fails open, and the tool runs. An
 earlier commit of this revision left this open and kept a hook as the
 fallback. None of it has run under the profile, and the author of
 revision 20 has not read the captures.
+
+**What a Codex patch is judged by** (revision 32). Codex's request to apply a
+patch names no file. The paths come earlier, in the message that starts the
+patch, as a list with the path, the kind and the diff of each file [src,
+fixtures]. The adapter joins the two and reports one call with that list. The
+kernel trusts the list as it trusts every report of a harness, and the sandbox
+is what stops a write that was not reported. So the adapter, which knows the
+pinned version, must not pass on a list that it cannot vouch for
+(`HARN-edit-list`). It reports the list as `null`, which section 3.11 denies,
+when:
+
+- it has no list for that request, as it does now;
+- an entry has a kind, or a member that is not null, which no capture on the
+  pinned version has shown. To be in Codex's schema is not enough. A new way to
+  name a second file must not go by unseen;
+- **an entry says in any form that the file goes somewhere else, and the admitted
+  manifest does not name the place of that target.** So no patch that moves a
+  file is allowed until a capture has shown the form and the manifest names it;
+- Codex has sent any change to the patch after the message that started it
+  (`item/fileChange/patchUpdated` in the schema). There is no exception: the
+  adapter does not pass on the changed list;
+- the request asks for more than this one patch: its `grantRoot` asks to allow
+  writes under a directory for the rest of the session. No approval of one call
+  can give that (section 3.11).
+
+A change to the patch that comes **after** the adapter has reported the call is
+never a second proposal and never changes the first. While the call has no
+answer, the adapter reports that the harness withdrew the request, so it is
+cancelled and answered with a deny (row 10; row 29 if an allow is still in the
+gate). Once an allow was written, what runs may not be what was allowed, and the
+adapter reports a violation (row 26).
 
 ### 4.7 Network work from inside a session
 
@@ -6043,7 +6128,7 @@ out a row is reported partial and is not admission.
 | `3.stop.relay-failed` | Revision 25. Two writes released; the relay contradicts itself about the first and then answers the second. The session stops `relay_failed`, the second is `outcome_unknown {session_stopped, remote}` in the same step, and its answer is dropped and counted | 4.7.1 (`REL-stop`) | NI8 |
 | `3.log.no-secret` | Across every row above, no token, held body or read query appears in the kernel's log, the relay's log or a client event | 4.3; 4.7 | NI3, NI11 |
 
-Eighty-four rows. The read rows of revision 20 are among them; a run of
+Eighty-nine rows, five of them from revision 25. The read rows of revision 20 are among them; a run of
 the read rows alone is partial. **Suite 3 is a development test until
 the protection of decision D11 is in place** (section 4.6).
 
@@ -6397,6 +6482,7 @@ covers sections 3.2 to 3.12.
 | V27 | Removing an account whose saved key file is damaged; and revision 27 as a whole | **Decided and accepted** by the owner. That it should work from any device: 2026-12-31, to "Should removing a damaged key work from any device too?": "Yep." The question said that it means a small change to this contract, which the owner would approve before it is built. **M1 (a) and M2 (a):** the same day, "Yes to both", to the two questions with their recommendations and the risk of the first. M1: a device may remove a file so damaged that nobody can tell what it held, after a warning that it may be a sign-in. M2: a device may remove an API key's file that other users of the Mac can open, and the application says to treat the key as leaked and cancel it at the provider. **Revision 27 as a whole:** 2027-01-01, "Yes. I accept.", to "Do you accept the damaged-key rules?" Section 20.9 has the exchange, and what it did not cover. |
 | V28 | Revision 25's four questions; and revision 25 as a whole | **Decided and accepted** by the owner, 2027-01-01. The reply to the four questions with their recommendations: "K1. All thinking in thinking blocks just like Mitzo now. K2. Yep. K3. Yep. I agree. K4. Yep a." **K1, in the owner's own words:** every thought is shown, each in a block of its own, as the existing application does. It asks the model for the same readable summaries as option (a), so this is (a) with the way it is shown added (section 18.1). **K2 (a):** the history keeps the thinking and what sub-agents write, up to 512 KiB for each turn. **K3 (a):** a relay that failed is ended and not listened to again, and after a stop every write whose fate is not known has the one reason `session_stopped`. **K4 (a):** a safety run on GitHub's Mac counts for the owner's, when the harness's file, the settings and the folders are the same; the owner was told that Apple's developer tools, `git` among them, can be another version there. **Revision 25 as a whole:** the same day, "I accecpt 25.", to "Do you accept revision 25 of the kernel rules?" Section 18.10 has the exchange, and what it did not cover. |
 | V31 | Answering approvals from a notification, on the phone and the watch; and revision 31 as a whole | **Decided and accepted** by the owner, 2027-01-01. **Every approval:** "all approvals should be able to be sent via iOS notifications or on watch os", and, after seeing a mock, "Yes on the notifications. Looks great but I should be able to approve and or reject every type via either watch or iOS". **Long files:** Approve may be offered when the notification shows only the file's name and size and says that the contents are not shown: "Yes." **The watch:** a small program of the application's own there, after the phone's part: "Yea? Or we can do both?" **The "both"** would have added a tested length for a watch without that program. It was put to the owner with the reason against it, and the program alone was agreed: "Yes." **Revision 31 as a whole:** the same "Yes.", to "Do you accept the rules for approving from a notification?" Section 24.8 has the exchange, and what it did not cover. |
+| V32 | One edit that names several files; and revision 32 as a whole | **Accepted** by the owner, 2027-01-01: "Yes on the codex edit rules", to "do you accept these rules for its edits?" A Codex patch names several files and the kernel could read one path. The rule is the strict one: every path inside, or all of it denied. Its two effects, that in Agent and Auto a patch inside the write roots runs without asking, deletions included, and that in Ask one answer covers the whole patch, were put to the owner after that: "Yes to both". Section 25.9 has the exchange, and what it did not cover. |
 | K15 | Choosing a model account is shown as authorising disclosure | **Decided** by the owner, 2026-12-10: yes, as narrowed. Choosing an account consents to disclosing what the session can read when it opens; widening that asks again. |
 
 ## 9. Not verified
@@ -6419,6 +6505,24 @@ About revision 31:
   Approve.
 - **How much text such a view can hold** is not known. A call can be 256 KiB.
 - **The two numbers of `EV-summary`**, 50 lines and 4 KiB, are not measured.
+
+About revision 32:
+
+- **Nothing in revision 32 has been modelled, built or run.** What the kernel,
+  the adapter and the Judge do today was read at commit `30230a2` of this
+  repository.
+- **How Codex names the target of a move** has not been captured. The two
+  fixtures with a patch each add one file, and the schema summary in this repository
+  does not give the form of an entry. It is to be captured on the pinned
+  version, against the stub, before the manifest names it. Until then a patch
+  that moves a file is denied (`HARN-edit-list`, section 4.6). No capture has a
+  patch that changes or deletes a file either, so those kinds wait for one too.
+- **Whether Codex's paths are always absolute, and resolved as the write roots
+  are,** is not known beyond those two fixtures. Where they are not, the edit
+  is denied.
+- **When Codex sends `item/fileChange/patchUpdated`, or sets `grantRoot`,** is
+  not known. No capture has either. If it turns out to send the first for
+  ordinary patches, this text denies them, and has to change.
 
 About revision 27:
 
@@ -6962,7 +7066,7 @@ omitted; its changes are in sections 1 to 9, marked "revision 21".
 | R15 | Row S8's clean-up record when a later guard refuses | **Adopted.** It is the earlier launch's clean-up, paid by that launch's allowance, not the submit's write; "a refused submit writes nothing" is about the submit's own records. | Row S8 |
 | R16 | Which turn a steer's content counts against | **Adopted:** once, against the turn whose input it becomes; a steer that never becomes one is paid from free space at admission; a steer larger than a turn's content limit is `limit`. | Section 3.10 |
 | R17 | `turn.started` repeating the steer's ID | **Adopted:** a `from_steer` flag. | Row T10; section 3.12 |
-| R18 | Write roots: manifest or grant | **Adopted:** the grant, recorded in `session.opening`; the manifest names the argument holding the path. | Sections 3.11 and 4.6 |
+| R18 | Write roots: manifest or grant | **Adopted:** the grant, recorded in `session.opening`; the manifest names the argument holding the path. (From revision 32, the path or the list of them.) | Sections 3.11 and 4.6 |
 | R21 | Row 7 unreachable through policy | **Adopted:** tested with a disconnected provider. | Row 7 |
 | R30 | Time zones | **Adopted:** a fixed configured offset from UTC. A daylight-saving change moves the day's boundary by an hour until the owner changes the offset. | Section 4.3 |
 | R31 | A malformed ask, or a report with no yes | **Adopted:** relay protocol violation; stop cause `relay_failed`. | Section 4.3; row S4 |
@@ -7553,7 +7657,7 @@ as today:
 | Section 3, head | Which rows change |
 | Section 3.2, notes | The idempotency key is unique within one installation |
 | Section 3.3 | Step R0 writes the installation's ID, and refuses a log that gives two |
-| Section 3.5 | Rows S4, S5 and S6: when a released write's outcome is recorded |
+| Section 3.5 | Rows S4, S5 and S6: when a released write's outcome is recorded. Row S1: what it records of the parameters (`MAN-role`) |
 | Section 3.7 | Live text is not a message any row reads |
 | Section 3.8 | The new configured limits |
 | Section 3.10 | Shown-only content: its limit, how it is paid for, and that it is left out and not refused. Usage moves to it. Trace F9, and a check that a live view changes nothing in the log. A rotation carries the installation's ID |
@@ -8109,3 +8213,136 @@ that an approval which releases earlier operations shows each of them. They are
 part of the accepted text, and they are this note's wording, not a decision
 the owner was asked for. One name changed with the acceptance and no rule did:
 `EV-notify` (section 24.3).
+
+## 25. Revision 32: one edit that names several files
+
+Proposed on 2027-01-01, on revision 27, so
+that Codex can edit files in a session, and accepted the same day (decision V32;
+section 25.9). It now has the text of revisions 25 and 31, which were accepted
+after it was written. Sections 21 to 23 are kept for revisions 28 to 30.
+
+### 25.1 What stood in the way
+
+- The policy has two rows for a file edit, inside the write roots and outside
+  them. The kernel decides which from **one** argument that holds **one** path
+  (R18), and denies the edit if that argument is not a string [src,
+  `crates/kernel/src/policy.rs`].
+- A Codex patch is one call that can add, change, delete and move several
+  files. Its paths are in a list. So every Codex edit would be denied, or, if
+  the adapter reported one path of several, the others would go unchecked.
+
+### 25.2 The change
+
+| Where | Change |
+|---|---|
+| Section 3, head | That no row changes |
+| Section 3.11 | An edit is inside only if every path it names is; what counts as outside |
+| Section 3.12 | The application lists every path of an edit, and what the harness says of it |
+| Section 3.13 | Four new identifiers |
+| Section 4.6, tools | The manifest's entry for an edit tool names one path or a list |
+| Section 4.6, suite 4 | What a manifest with such a list must show |
+| Section 4.6, Codex | When the adapter must say that it does not know the paths |
+| Section 8 | Decision V32 |
+| Section 9 | What is not verified |
+| Section 14 | A pointer in R18 and R19 |
+
+**What stays as it was.** Every state, row, command, event, limit and reserve;
+`POL-N-edit-inside` and `POL-N-edit-outside` of section 3.13, whose answers in
+each mode are the same; the meaning of an
+edit by Claude Code; and the bytes of its manifest, so its digest. A manifest
+that is admitted stays admitted.
+
+### 25.3 What it means for the owner
+
+- **A patch with one file outside does nothing at all**, in every mode, and the owner is
+  not asked. The agent is told that it was denied, and can send the rest
+  again without that file.
+- **In Ask the owner answers once for the whole patch.** The card lists every
+  file. Some of them cannot be approved without the others.
+- **In Agent and Auto a patch inside the write roots runs without asking**,
+  however many files it changes or deletes, as Claude Code's edits of one file
+  do now.
+
+### 25.4 What was considered and not taken
+
+| Choice | Why not |
+|---|---|
+| Allow the files that are inside, and deny the others | The harness takes one answer for one patch. Half of a patch can also leave the code broken. |
+| Ask the owner about a patch with a file outside | The sandbox would refuse the write anyway, and an edit of one file is denied there too. |
+| One operation for each file | The harness asks once, and rows 1 to 1b make one operation of one call. |
+| The adapter checks the paths and reports one | The policy would then be in the adapter, which the Judge does not test for it, and the log and the card would show one file of several. |
+| The manifest names the places, and the kernel refuses a member it does not know | The adapter is made for the pinned version and already has a closed list of what Codex may send [src, `crates/codex-adapter/src/lib.rs`]. The kernel would need a second one. |
+| Classify a Codex patch as shell | It would ask in Agent for every edit, and in Auto it would allow one with a path outside, leaving only the sandbox. |
+
+### 25.5 The Judge
+
+**Its reference model does not change, and neither do its scenarios.** The model
+holds no path. A scenario says whether an edit is inside or outside, and the
+model decides from that and the mode [src, `judge/reference-model/src/model.rs`
+and `adapter.rs`, and the two scenarios `pol-native-edit-inside` and
+`pol-native-edit-outside`]. This revision changes only how the kernel comes to
+that one fact.
+
+It follows that the Judge cannot show the new part. Its adapter for the kernel
+gives the edit tool one path. So the kernel's own tests carry it, and suite 4
+for a manifest that uses it. The Judge's adapter may run the same two scenarios
+a second time with an edit tool whose entry names a list, one path outside among
+several inside. That would change no scenario, and it is not a condition for
+building this.
+
+### 25.6 What each builder changes
+
+| Builder | Changes |
+|---|---|
+| Kernel | The tool table's entry for an edit has a second form, a list; the decision over every path. The first form keeps its encoding: the test that pins a known installation's digest must still pass, unchanged |
+| Codex adapter and manifest | The entry for Codex's patch tool; the cases in which the list is `null` (section 4.6); a capture, against the stub, of a patch that moves a file, and of one that changes several |
+| Application | The card lists every path, with what the harness says of it |
+| Admission suites | Suite 4's new lines, in a pull request of its own, because its paths are protected |
+| Claude Code's adapter, client schema, relay, reference model | Nothing |
+
+**Tests** in the kernel, with no harness: all paths inside, in each mode; one
+outside among several, first, in the middle and last; a move from inside to
+outside and from outside to inside; a move whose target is null and one without
+the member; an empty list; no such argument; an argument that is `null`, a
+string or an object; an entry that is not an object, that has no path, or whose
+path or target is a number; a path with `..`, a relative one and an empty one
+among good ones; a deletion outside; and a tool with the one-path form given a
+list. In the adapter, one test for each case of section 4.6, with these among
+them: an entry that moves a file, under a manifest that names no target; a
+member that is null, and the same one that is not; and a change to the patch
+before the report, before the answer and after an allow. In the application, a
+card for a list with each kind of entry, and one for a tool with one path.
+
+### 25.9 What the owner said, and the acceptance
+
+- **The owner was asked on 2027-01-01**: "do you accept
+  these rules for its edits?", of Codex, with these four:
+  - "One edit may change several files."
+  - "It's allowed only if every file is inside the workspace. Otherwise the
+    whole edit is refused."
+  - "Moving a file is refused for now, until we've seen exactly what Codex
+    sends for a move."
+  - "Claude's edits stay as they are."
+
+  It ended: "I recommend yes. The rules have passed review, but nothing is
+  built on them yet."
+- **The reply** ends: "Yes on the codex edit rules". The rest
+  of it is about other questions.
+- **Two effects were put to the owner after that,** because the question had not
+  named them (section 25.3), with the risk that deleted work which was
+  never committed may not come back: "in Agent and
+  Auto, Codex edits inside the chat's workspace without asking, deletions
+  included. In Ask, one yes covers the whole edit. OK? I'd say yes."
+- **The reply**: "Yes to both". The second message had three
+  numbered questions, of which this was the first, and the reply does not say
+  which two it means. It was read as yes to the two effects, and the owner was
+  told so at once: "That settles the Codex edit rules, and I've asked the builder
+  to record your yes to both", with the other two questions as still open.
+
+So revision 32 is accepted, with both effects.
+
+**What the exchange did not cover.** The question had no link to this text. It
+said "the workspace", which this text has as the session's write roots. It gave
+none of the other details, such as what the manifest and the adapter say. They
+are part of the accepted text, and they are this note's wording, not a decision
+the owner was asked for.
