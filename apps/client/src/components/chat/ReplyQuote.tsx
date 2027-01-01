@@ -9,6 +9,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -22,8 +23,14 @@ interface Jump {
   to(quote: Quote, from: HTMLElement): void;
   /** Goes back to that quote; absent when it has not been left. */
   back?: () => void;
-  notice: string;
+  /** The quote at `from` is no longer on the page, so nothing goes back to it. */
+  gone(from: HTMLElement): void;
+  /** The last quote pressed is of a message that is not on the page. */
+  missing: boolean;
 }
+
+/** How long it is said that a message is not loaded. */
+const NOTICE_MS = 6_000;
 
 const JumpContext = createContext<Jump | null>(null);
 
@@ -42,15 +49,21 @@ export function QuoteJumps({
   children: ReactNode;
 }) {
   const [left, setLeft] = useState<{ from: HTMLElement; to: HTMLElement } | null>(null);
-  const [notice, setNotice] = useState('');
+  /** The press that found no message: each is said for its own time. */
+  const [missed, setMissed] = useState<object | null>(null);
   // Another chat's are its own.
   useEffect(
     () => () => {
       setLeft(null);
-      setNotice('');
+      setMissed(null);
     },
     [session],
   );
+  useEffect(() => {
+    if (!missed) return;
+    const over = setTimeout(() => setMissed(null), NOTICE_MS);
+    return () => clearTimeout(over);
+  }, [missed]);
   useEffect(() => {
     left?.to.classList.add('chat-reply-target');
     return () => left?.to.classList.remove('chat-reply-target');
@@ -69,20 +82,25 @@ export function QuoteJumps({
       });
       const place = quoted && placeOf(quoted.key);
       if (!place) {
-        setNotice('The original message is not loaded in this chat.');
+        setMissed({});
         return;
       }
-      setNotice('');
+      setMissed(null);
       setLeft({ from, to: place });
       place.scrollIntoView({ block: 'center' });
       place.focus({ preventScroll: true });
     },
     [session],
   );
+  const gone = useCallback(
+    (from: HTMLElement) => setLeft((now) => (now?.from === from ? null : now)),
+    [],
+  );
   const jump = useMemo<Jump>(
     () => ({
       to,
-      notice,
+      gone,
+      missing: missed !== null,
       ...(left && {
         back: () => {
           setLeft(null);
@@ -91,7 +109,7 @@ export function QuoteJumps({
         },
       }),
     }),
-    [to, notice, left],
+    [to, gone, missed, left],
   );
   return <JumpContext.Provider value={jump}>{children}</JumpContext.Provider>;
 }
@@ -101,9 +119,9 @@ export function BackToReply() {
   const jump = useContext(JumpContext);
   return (
     <>
-      {jump?.notice && (
+      {jump?.missing && (
         <p className="chat-reply-notice" role="status">
-          {jump.notice}
+          The original message is not loaded in this chat.
         </p>
       )}
       {jump?.back && (
@@ -123,6 +141,14 @@ function nameOf(author: Author): string {
 
 export function ReplyQuote({ quote }: { quote: Quote }) {
   const jump = useContext(JumpContext);
+  const button = useRef<HTMLButtonElement>(null);
+  const gone = jump?.gone;
+  useEffect(() => {
+    const from = button.current;
+    return () => {
+      if (from) gone?.(from);
+    };
+  }, [gone]);
   const what = (
     <>
       <span className="chat-reply-author">{nameOf(quote.author)}</span>
@@ -132,6 +158,7 @@ export function ReplyQuote({ quote }: { quote: Quote }) {
   if (!jump) return <div className="chat-reply-link">{what}</div>;
   return (
     <button
+      ref={button}
       type="button"
       className="chat-reply-link"
       aria-label={`Replying to: ${quote.text.slice(0, 120)}`}

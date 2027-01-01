@@ -1,11 +1,12 @@
 // A message's menu in an open chat, end to end through the client, with the
 // gateway's answers and its event stream played by the test.
 
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { EMPTY_CHATS } from '../data/chat/model';
+import type { Quote } from '../data/chat/quote';
 import { useReactions } from '../data/chat/reactions';
 import { useChat } from '../data/chat/store';
 import {
@@ -283,7 +284,50 @@ describe('a reply', () => {
     expect(target).not.toHaveClass('chat-reply-target');
     act(() => useChat.getState().setReply('1', { author: 'agent', text: 'Long gone.' }));
     await userEvent.click(screen.getByRole('button', { name: /^Replying to: Long gone/ }));
-    expect(screen.getByText('The original message is not loaded in this chat.')).toBeVisible();
+    const notice = 'The original message is not loaded in this chat.';
+    expect(screen.getByText(notice)).toBeVisible();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    fireEvent.click(screen.getByRole('button', { name: /^Replying to: Long gone/ }));
+    act(() => void vi.advanceTimersByTime(10_000));
+    vi.useRealTimers();
+    expect(screen.queryByText(notice)).toBeNull();
+  });
+
+  it('has nothing to go back to once its quote is gone', async () => {
+    await open();
+    await userEvent.click(await menuOf('Mitzo'));
+    await choose('Reply');
+    await press(/^Replying to/);
+    expect(screen.getByRole('button', { name: 'Back to reply' })).toBeVisible();
+    await press('Cancel reply');
+    expect(screen.queryByRole('button', { name: 'Back to reply' })).toBeNull();
+    const target = (await messageFrom('Mitzo')).closest('[data-message]');
+    expect(target).not.toHaveClass('chat-reply-target');
+  });
+
+  it('taken back joins what is in the composer, and leaves the reply chosen there', async () => {
+    const takenBackTo = async (draft: string, reply: Quote | null) => {
+      await open();
+      await userEvent.click(await menuOf('Mitzo'));
+      await choose('Reply');
+      await userEvent.type(field(), 'Why?');
+      await press('Send message');
+      const back = await screen.findByRole('button', { name: 'Take back' });
+      act(() => {
+        useChat.getState().setDraft('1', draft);
+        useChat.getState().setReply('1', reply);
+      });
+      await userEvent.click(back);
+      await waitFor(() => expect(field()).toHaveValue(draft ? `${draft}\nWhy?` : 'Why?'));
+      const quote = screen.getByRole('group', { name: "Your reply's quote" }).textContent;
+      leave();
+      outbox = new FakeOutbox();
+      return quote;
+    };
+    const mine: Quote = { author: 'owner', text: 'List the files' };
+    expect(await takenBackTo('', mine)).toContain('List the files');
+    expect(await takenBackTo('And then?', mine)).toContain('List the files');
+    expect(await takenBackTo('And then?', null)).toContain('I will run **ls**.');
   });
 });
 

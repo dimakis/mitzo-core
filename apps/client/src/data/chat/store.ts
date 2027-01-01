@@ -935,17 +935,14 @@ export function createChatStore(deps: ChatDeps = {}) {
 
     /**
      * Returns `text` to the session's composer, after anything already written
-     * there. A reply returns as one when nothing is.
+     * there. A reply returns as one, unless the composer has a reply of its
+     * own: a message has one quote, and that is the one chosen last.
      */
     function toComposer(session: string, text: string) {
       const have = get().drafts[session] ?? '';
-      if (have.trim() || get().replies[session]) {
-        get().setDraft(session, have.trim() ? `${have}\n${text}` : text);
-        return;
-      }
       const back = splitQuote(text);
-      get().setDraft(session, back.text);
-      get().setReply(session, back.quote ?? null);
+      get().setDraft(session, have.trim() ? `${have}\n${back.text}` : back.text);
+      if (back.quote && !get().replies[session]) get().setReply(session, back.quote);
     }
 
     /** A stop's commands, made into envelopes; or the refusal that stops it. */

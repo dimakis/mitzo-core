@@ -119,12 +119,16 @@ export function MessageActions({
       e.preventDefault();
       closeAndReturn();
     } else if (e.key === 'Tab') {
-      // Between the reactions and the items; past either end it closes.
-      const stops = all('button, input');
-      if (e.target === (e.shiftKey ? stops[0] : stops.at(-1))) {
-        e.preventDefault();
-        closeAndReturn();
-      }
+      // Through the reactions, then to the items, which are one stop. Past
+      // either end it closes.
+      const items = all('[role="menuitem"]');
+      const reactions = all('button, input').filter((stop) => !items.includes(stop));
+      const onItem = items.includes(e.target as HTMLElement);
+      if (!onItem && e.target !== (e.shiftKey ? reactions[0] : reactions.at(-1))) return;
+      e.preventDefault();
+      const next = e.shiftKey ? onItem && reactions.at(-1) : !onItem && items[0];
+      if (next) next.focus();
+      else closeAndReturn();
     } else if (!(e.target instanceof HTMLInputElement)) {
       const items = all('[role="menuitem"]');
       const now = items.indexOf(document.activeElement as HTMLElement);

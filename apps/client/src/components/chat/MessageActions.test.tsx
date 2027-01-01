@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MessageActions, useMenuButton, type MenuAction } from './MessageActions';
+import type { ReactionPickerProps } from './ReactionPicker';
 
 afterEach(() => {
   cleanup();
@@ -18,7 +19,7 @@ const Bubble = () => (
   </div>
 );
 
-function show(props: { first?: MenuAction[]; onReply?: () => void } = {}) {
+function show(props: { first?: MenuAction[]; onReply?: () => void; reaction?: ReactionPickerProps } = {}) {
   render(
     <>
       <MessageActions name="c1.1.0" text="The words" at={1_796_950_000_000} {...props}>
@@ -27,7 +28,7 @@ function show(props: { first?: MenuAction[]; onReply?: () => void } = {}) {
       <button type="button">Elsewhere</button>
     </>,
   );
-  return screen.getByRole('button', { name: 'Message actions' });
+  return screen.getByRole('button', { name: /^Message actions/ });
 }
 
 const items = () =>
@@ -64,6 +65,57 @@ describe('a message’s menu', () => {
     expect(trigger).toHaveFocus();
     await userEvent.keyboard('{Enter}{Enter}');
     expect(onReply).toHaveBeenCalledOnce();
+  });
+
+  it('is gone through with Tab: the reactions, then the items, then out', async () => {
+    const trigger = show({
+      onReply: vi.fn(),
+      reaction: {
+        current: { level: 1, tags: [] },
+        onReact: vi.fn(),
+        failed: false,
+        unavailable: false,
+        onRetry: vi.fn(),
+      },
+    });
+    const focused = (role: string, name: string) =>
+      expect(screen.getByRole(role, { name })).toHaveFocus();
+    trigger.focus();
+    await userEvent.keyboard('{Enter}');
+    focused('menuitem', 'Reply');
+    await userEvent.tab({ shift: true });
+    focused('button', 'Add details');
+    await userEvent.tab({ shift: true });
+    focused('button', 'Very bad');
+    await userEvent.tab();
+    await userEvent.tab();
+    focused('menuitem', 'Reply');
+    // The items are one stop, whichever is in focus.
+    await userEvent.tab();
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(trigger).toHaveFocus();
+    await userEvent.keyboard('{Enter}{End}');
+    await userEvent.tab({ shift: true });
+    focused('button', 'Add details');
+    await userEvent.tab({ shift: true });
+    await userEvent.tab({ shift: true });
+    await userEvent.tab({ shift: true });
+    await userEvent.tab({ shift: true });
+    focused('button', 'Very good');
+    await userEvent.tab({ shift: true });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(trigger).toHaveFocus();
+  });
+
+  it('without reactions closes on Tab either way', async () => {
+    const trigger = show({ onReply: vi.fn() });
+    for (const shift of [false, true]) {
+      trigger.focus();
+      await userEvent.keyboard('{Enter}');
+      await userEvent.tab({ shift });
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(trigger).toHaveFocus();
+    }
   });
 
   it('closes on a second press, a press elsewhere, and when text is selected', async () => {
