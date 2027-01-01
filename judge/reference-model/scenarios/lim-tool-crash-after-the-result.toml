@@ -1,0 +1,47 @@
+format = 1
+id = "lim-tool-crash-after-the-result"
+row = "LIM-tool-content"
+title = "A crash between the result that passes the tool limit and its turn's cancel keeps the result, and the restart ends the turn"
+
+[[step]]
+action = "config"
+input = { tool_limit = 150000, result_bound = 100000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1", size = 100000 }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Read" }
+expect = { sent = ["harness allow c2 hook"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "absent", after = 1 }
+
+[[step]]
+action = "harness.result"
+input = { call = "c2", size = 100000 }
+expect = { reply = "storage_failed" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "op.completed c2", "session.cleaned_up s1", "session.quiesced s1", "turn.ended t1 reason=kernel_restart"] }

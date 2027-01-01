@@ -15,4 +15,6 @@ for section 3.11, and for section 3.5 `turn-`, `steer-`, `session-`,
 (opening a session from inside another), `origin-` and `start-` (the start
 kind). Recovery (section 3.3) is `restart-`; the
 failed-write traces of section 3.10 are `f1-` to `f5-`, with
-`failed-write-` and `torn-step-` for the rules they rest on.
+`failed-write-` and `torn-step-` for the rules they rest on. The size of a tool
+call (revision 24) is `call-`, `lim-call-`, `lim-tool-`, `sto-call-`, `f8-` and
+`ev-call-`.

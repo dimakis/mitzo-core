@@ -1384,7 +1384,7 @@ above.
 
 | Need | Answer |
 |---|---|
-| A list of accounts | A read of the custodian's records: label, kind, the kind's family for display (Anthropic or OpenAI), state, expiry if any, and whether it renews itself (never, in version 1); from revision 24, when and by which way (at the Mac or from a client) it was added; and from revision 26 the credential's ID, which a replacement or a removal names (section 5.8). Never the secret. State is one of `usable`, `expired`, `refused`, `not_enrolled`, with a reason from a closed list: `credential_expired`, `credential_refused`, `permission_refused`, `limit_reached`. `refused` and `limit_reached` are the last thing a relay reported for that credential, and are cleared by a new enrolment, a replacement or a later success. |
+| A list of accounts | A read of the custodian's records: label, kind, the kind's family for display (Anthropic or OpenAI), state, expiry if any, and whether it renews itself (never, in version 1); from revision 24, when and by which way (at the Mac or from a client) it was added; and from revision 26 the credential's ID, which a replacement or a removal names (section 5.8). Never the secret. State is one of `usable`, `expired`, `refused`, `not_enrolled`, with a reason from a closed list: `credential_expired`, `credential_refused`, `permission_refused`, `limit_reached`. `refused` and `limit_reached` are the last thing a relay reported for that credential, and are cleared by a new enrolment, a replacement or a later success. From revision 27 (not built) the list has every account that has a file, and two more states, each with its own reasons: `unreadable` (`damaged`, `exposed`) and `unknown` (`newer`, `read_failed`), for a file the custodian cannot use. The kind is then left out when it cannot be read, or is not one this version knows (section 5.8). |
 | The kinds to show | The four of section 5.3. A Claude credential through a cloud provider is a fifth kind, `google-oauth`, and is not offered in version 1 (section 5.4). |
 | Which choices are valid, before an open | A read of the admitted manifests: for each, its harness kind, its capabilities, and the credential kinds it may be opened with, each with its model list. Joined with the account list, that is every valid choice of harness, account and model. The application hard-codes none of it. The model list is the manifest's, not a live call to a provider. |
 | What an open names | The session's configuration at open names the **harness kind**, the **account** by its label, and the **model**. The harness kind selects the admitted manifest. All three are recorded in `session.opening`. A choice that is not valid is refused before anything is launched, with a typed reason. |
@@ -1413,6 +1413,12 @@ item 7), in two steps:
    done at the Mac, and the application does not offer them. "Replacing
    and removing", at the end of this section, says what they ask of the
    application.
+
+Revision 27, accepted on 2027-01-01, adds to the second step: **an account
+whose saved file is damaged** is shown as that, and can be removed from any
+device (kernel 4.3, rule `ENROL-unreadable`). It is not built. "An account
+whose file cannot be used", after "Replacing and removing", says what it asks
+of the application.
 
 Of the first step, the daemon's and the custodian's side is built (pull
 request 224): `mitzo-kerneld` serves `account.add_key` on its client
@@ -1515,6 +1521,39 @@ A confirm button does not stop someone who holds an unlocked, signed-in
 device. The owner accepted that, with the notice as the sign of it (kernel
 note, decision V26). A device unlock before a change can be added when the
 native application has one.
+
+**An account whose file cannot be used** (revision 27; not built). The
+accounts read names the account, with a state and a reason. What the
+application makes of each:
+
+| State and reason | What the application says | What it offers |
+|---|---|---|
+| `unreadable`, `damaged` | The account's file is damaged. Nothing can start on it. For a subscription: sign in again at the Mac | Remove, for an API key or when the answer gives no kind. For a subscription, only the Mac can |
+| `unreadable`, `exposed` | Other users of the Mac can open the file, so the key may have been copied. Treat it as leaked: cancel it at the provider, make a new one and add that. For a subscription: sign that token out at the provider and sign in again at the Mac | Remove, for an API key or when the answer gives no kind. For a subscription, only the Mac can |
+| `unknown`, `newer` | A newer version of Mitzo saved this account. The key may be good, and works again when that version is back | Nothing here. It can be removed at the Mac |
+| `unknown`, `read_failed` | The Mac could not read the file just now. It often passes by itself | Nothing here, but to look again |
+
+- **The removal names the state, not an ID**: `credential` is the word
+  `unreadable`. `stale` means that the file was put right, or replaced, since
+  the owner looked. The application reads the accounts again and shows what is
+  there now.
+- **`kind_not_changeable`** means that the file is not an API key's, and
+  nothing was removed. It can come although the application offered Remove,
+  if the file changed since the owner looked. The application says "This is
+  not an API key. It can only be removed at your Mac", reads the accounts
+  again and shows what is there now.
+- **When the kind is not known**, it says before the owner confirms: "This may
+  be a subscription sign-in. If it is, you can only set it up again at your
+  Mac." If its own record shows that a key was added under that name from a
+  device, it may say so, as a hint only.
+- **After the removal** it says what it says after any removal, and after
+  `exposed` it says again that the key is to be treated as leaked. The notice
+  on the other devices also says that the file could not be used, and why.
+- **It does not offer to replace such a key.** The owner removes the account
+  and adds a key under the same name; the chats that name it use the new key
+  from their next start.
+- **The clients are updated before the kernel.** A client from before this
+  revision cannot read an accounts answer that has one of the new states.
 
 ## 6. Admission for each harness
 
@@ -1688,6 +1727,7 @@ listed; live runs are L1 and L2 only. The State column is as of
 | K4 | The enrolment run for a personal account (section 5.7): the vendor's sign-in driven by the custodian, reported as steps | With a scripted stand-in for the vendor's sign-in: the four steps are reported in order; a failed or abandoned sign-in stores nothing; the stored record has the declared kind and expiry; the secret is in no event | K2; for `chatgpt-oauth`, K3 | The backend's builder; the application's designer |
 | K5 | Adding an API key from the application (section 5.8): `account.add_key` on the client wire, the gateway's own route, and the custodian's side. The contract is accepted (kernel note, revision 24), and the client schema with its types in the client transport has landed (pull request 221). The daemon's and the custodian's side is built (pull request 224). The gateway's route and the application's screen are built: a new account only. | The marked-value test of section 5.8: found in the custodian's store and nowhere else, whether the request was answered, refused or lost its answer; a label in use is refused and its key stays; a caller without the owner's role, and a request that names a provider address, are refused | K2 | The backend's builder; the application's designer |
 | K6 | Replacing and removing an API key from the application (section 5.8): `account.replace_key` and `account.remove_key`, an ID for each credential, one lock for every change, the Mac's own commands included, the notice, and the line in the chat. The contract is accepted (kernel note, revision 26). The client schema with its types (pull request 241), the daemon's and the custodian's side and the Mac's commands (pull request 242) are built. The gateway's route, the screens, the notice and the line in the chat are not | Through the real daemon with a stub harness and a stub provider: a key replaced, and one removed, while a chat runs, then its next launch; a delayed or repeated change is `stale`, also after a removal and a new add; of two devices at once one is `stale`; a crash before and after the write; a marked value found nowhere but in the custodian's store | K5 | The backend's builder; the application's designer |
+| K7 | An account whose file cannot be used (section 5.8): the states `unreadable` and `unknown` in the accounts read, the removal that names `unreadable`, and the Mac's own commands. The contract is accepted (kernel note, revision 27). Not built | Kernel note, section 20.5: for each way a file can go bad, what the accounts read shows before and after a restart and what a removal answers; a file put right in between is `stale` and still there; a replacement never writes over a file that cannot be used; the other accounts are shown meanwhile; a marked value in a damaged file is found in no answer, notice, log or diagnostic | K6 | The backend's builder; the application's designer |
 
 Order. S1, S2, S3, S6, R1, R2, C1 and C3 are merged, and S4 and S5 are
 done or superseded. C2, the first decision point, is passed: Codex needs
@@ -1716,7 +1756,7 @@ asked of the next revision, with a fifth that revision 21's approval
 expiry raises and a sixth from the owner's answer on API keys. **The sixth
 has been taken**: by revision 24 for adding a key, and by revision 26 for
 replacing and removing one. The other five were not checked
-against revisions 22 to 26. Line numbers are those of `docs/kernel.md` at revision 21.
+against revisions 22 to 27. Line numbers are those of `docs/kernel.md` at revision 21.
 
 | Section of the note | Asked of the next revision | State at revision 21 |
 |---|---|---|
@@ -1789,7 +1829,8 @@ The recommendations in items 7 and 10 were not taken; the others were. Item
    the phone as well. On 2026-12-30 the owner accepted how a key is added
    (kernel note, revision 24), and decided that replacing and removing one
    will also work from any device. On 2026-12-31 the owner accepted how
-   (revision 26; section 5.8).
+   (revision 26; section 5.8), and on 2027-01-01 the same for an account
+   whose file is damaged (revision 27).
 8. **Where the admission suites sit** (section 6). Decided (kernel-v1
    r20, D11): protect their directory now, which is done by code-owner
    review (pull request 52), and then have the gate run them at the

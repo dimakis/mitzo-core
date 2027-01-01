@@ -23,7 +23,7 @@ use mitzo_kernel::ports::{
 };
 use mitzo_kernel::record::{ContentKind, Digest, LaunchParams, UpstreamReason};
 use mitzo_kernel::reserve::ReserveConfig;
-use mitzo_kernel::{Caller, Config};
+use mitzo_kernel::{Caller, Config, WriteLimits};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -268,6 +268,10 @@ impl Settings {
             steer_deadline_ms: self.steer_deadline_ms,
             budget_interval: self.budget_interval,
             utc_offset_minutes: self.utc_offset_minutes,
+            // The kernel's own, and not a setting: no call carries a write
+            // that a relay holds, so no cap on one can take effect here. The
+            // call that does brings the setting with it.
+            writes: WriteLimits::default(),
         })
     }
 }

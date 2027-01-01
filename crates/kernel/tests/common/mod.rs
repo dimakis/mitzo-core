@@ -92,6 +92,7 @@ pub fn config(capacity: u64) -> Config {
         steer_deadline_ms: 2_000,
         budget_interval: BUDGET_INTERVAL,
         utc_offset_minutes: 0,
+        writes: Default::default(),
     }
 }
 

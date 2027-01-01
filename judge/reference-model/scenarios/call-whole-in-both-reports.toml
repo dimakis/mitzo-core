@@ -1,0 +1,46 @@
+format = 1
+id = "call-whole-in-both-reports"
+row = "CALL-whole"
+title = "A later report of a large call is answered only if it is that call: one that differs at its end alone is a contradiction"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit", size = 200000, ends = "a" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit", size = 200000, ends = "a", via = "permission" }
+expect = { sent = ["harness allow c1 permission"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1" }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Edit", size = 200000, ends = "a" }
+expect = { sent = ["harness allow c2 hook"] }
+
+[[step]]
+action = "observe.log"
+
+# The same size, and the same bytes but for the last ones.
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Edit", size = 200000, ends = "b", via = "permission" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["adapter.protocol_violation s1 instance=1", "op.outcome_unknown c2 reason=protocol_violation scope=local", "session.stopping s1 cause=protocol_violation", "turn.ended t1 reason=failed"]] }
+
+[[step]]
+action = "observe.call"
+input = { call = "c2" }
+expect = { recorded = "whole", copies = 1, results = 0 }
