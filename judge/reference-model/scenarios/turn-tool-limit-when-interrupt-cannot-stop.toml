@@ -1,0 +1,55 @@
+format = 1
+id = "turn-tool-limit-when-interrupt-cannot-stop"
+row = "T4"
+title = "Where the interrupt cannot stop a running tool, a turn past its tool limit stops the instance too, and ends limit"
+
+[[step]]
+action = "config"
+input = { interrupt_stops_tools = false, tool_limit = 250000, result_bound = 100000 }
+
+[[step]]
+action = "start"
+input = { mode = "auto" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Bash" }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Read" }
+expect = { sent = ["harness allow c2 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Read" }
+expect = { sent = ["harness allow c3 hook"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c4", tool = "Read" }
+expect = { sent = ["harness allow c4 hook"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c2", size = 100000 }
+expect = {}
+
+[[step]]
+action = "harness.result"
+input = { call = "c3", size = 100000 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+# The third result takes the turn past the limit, and c1 is still running.
+[[step]]
+action = "harness.result"
+input = { call = "c4", size = 100000 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.completed c4"], ["op.outcome_unknown c1 reason=session_stopped scope=local", "session.stopping s1 cause=interrupt_cannot_stop", "turn.cancelling t1 cause=tool_limit", "turn.ended t1 reason=limit"]] }

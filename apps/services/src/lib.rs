@@ -18,6 +18,13 @@
 //! - **It runs Mitzo's own tools** ([`provider`]): the calls the kernel sends
 //!   it as `provider:mitzo`, each once ([`operations`]). [`tools`] is the
 //!   table of them: what an agent is told of each, and the rules each follows.
+//!   Those for work items ([`work`]) ask the work-item service through its
+//!   interface ([`work_service`]); this process never opens that service's
+//!   store.
+//! - **It reads the owner's published knowledge** ([`knowledge`]) for one of
+//!   those tools: the latest publication, if it can be verified.
+//! - **It reads the public web for agents** ([`web`]), as a provider of its own,
+//!   `provider:web`, because a page can be slow.
 //! - **It hosts named services** ([`service`]): the tool provider, the
 //!   pull-request watch and the flow runner (decision F1). All but the tool
 //!   provider follow the gateway's channel: each reads the content-free
@@ -28,12 +35,18 @@
 //! - **It keeps the session inbox** ([`inbox`]): the queue of input for
 //!   existing sessions that did not come from the owner. Nothing hands a row
 //!   over or delivers one yet.
+//! - **It can read pull requests from GitHub** ([`pull_requests`]), with a
+//!   credential of its own that can only read. Nothing calls this yet: the
+//!   pull-request watch will.
+//! - **It takes from the gateway what only the gateway knows** ([`channel`]):
+//!   the owner's holds, his changes to what services own, and every session's
+//!   state without content. No other caller is accepted there.
 //! - **It reports health and takes local control** ([`http`]): one loopback
 //!   listener, `GET /health` and a start and stop for each named service.
-//!   This is the process's own control surface for its operator, not one of
-//!   the two authenticated callers of the application spec (the gateway's
-//!   channel and the orchestrator's hand-over interface), which arrive with
-//!   the slices that own them.
+//!   This is the process's own control surface for its operator, not for
+//!   either of the two authenticated callers of the application spec: the
+//!   gateway has its channel, and the orchestrator's hand-over interface is
+//!   not built yet.
 //!
 //! Nothing here sends a command to the kernel, in any name: that begins when
 //! the inbox delivers (slice 18). Stopping this process, or any named service
@@ -41,20 +54,29 @@
 //! a call to one of its tools as `provider_unavailable`.
 
 pub mod boundary;
+pub mod channel;
 pub mod config;
 pub mod feed;
 pub mod http;
 pub mod inbox;
+pub mod knowledge;
 pub mod operations;
 pub mod provider;
+pub mod pull_requests;
 pub mod service;
 pub mod store;
+mod tls;
 pub mod tools;
+pub mod web;
+pub mod work;
+pub mod work_service;
 
 #[cfg(test)]
 mod tests;
 
 use std::sync::Arc;
+
+use mitzo_crypto_provider::digest::sha256;
 
 /// An unexpected failure, reported for the operator. Carries no credential
 /// and no event content.
@@ -66,6 +88,11 @@ pub struct Diagnostic {
     pub code: &'static str,
     /// What went wrong.
     pub detail: String,
+}
+
+/// The SHA-256 of `bytes`, in lower-case hex digits.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    sha256(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Where diagnostics go.

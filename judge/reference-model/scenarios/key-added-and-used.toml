@@ -1,0 +1,40 @@
+format = 1
+id = "key-added-and-used"
+row = "ENROL-key"
+title = "A key added from a device is in the accounts read with its time and way, never its value, and the next session on it is issued that key"
+
+[[step]]
+action = "clock.advance"
+input = { ms = 1000 }
+expect = {}
+
+[[step]]
+action = "account.add_key"
+input = { kind = "openai-api-key", makes = "k1", models = ["m2", "m1"] }
+expect = { reply = "added" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=openai-api-key state=usable credential=k1 at=1000 by=client models=m1,m2",
+], refreshed = true }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "session.open"
+input = { account = "main" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["session.opening s1 instance=1 mode=agent account=main"],
+  ["relay.credential_issued s1 label=main kind=openai-api-key profile=model credential=k1"],
+] }
+
+[[step]]
+action = "observe.relay"
+expect = { value = "k1" }

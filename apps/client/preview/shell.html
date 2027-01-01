@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <!-- As Mitzo's preview has it, for a browser that opens the file by itself. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'"
+    />
+    <title>Mitzo preview</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #1b1b1f;
+      }
+      .preview {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        color: #e8e8ec;
+        font: 13px/1.4 system-ui, sans-serif;
+      }
+      .preview-bar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 4px 8px;
+        border-bottom: 1px solid #3a3a42;
+      }
+      .preview-commit,
+      .preview button {
+        flex: none;
+        white-space: nowrap;
+      }
+      .preview-subject {
+        flex: 0 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: #a9a9b4;
+      }
+      .preview-bar label {
+        flex: 1 1 180px;
+        min-width: 0;
+      }
+      .preview select,
+      .preview button {
+        min-height: 32px;
+        box-sizing: border-box;
+        padding: 0 8px;
+        border: 1px solid #4a4a54;
+        border-radius: 6px;
+        background: #2a2a31;
+        color: inherit;
+        font: inherit;
+      }
+      /* 16 px, or an iPhone zooms in when it is chosen. */
+      .preview select {
+        width: 100%;
+        font-size: 16px;
+      }
+      .preview [aria-pressed='true'] {
+        background: #e8e8ec;
+        color: #1b1b1f;
+      }
+      .preview-hidden {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+      }
+      .preview-said {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 6px 8px;
+        background: #5b3a12;
+      }
+      .preview-said[hidden] {
+        display: none;
+      }
+      .preview-said ul {
+        flex: 1;
+        max-height: 30vh;
+        margin: 0;
+        padding: 0;
+        overflow: auto;
+        list-style: none;
+        overflow-wrap: anywhere;
+      }
+      .preview iframe {
+        flex: 1;
+        width: 100%;
+        min-height: 0;
+        margin: 0 auto;
+        border: 0;
+      }
+      .preview[data-width='phone'] iframe {
+        width: 390px;
+      }
+      /* A phone has no room for the one, and no use for the other. */
+      @media (max-width: 480px) {
+        .preview-subject,
+        .preview-width {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="preview">
+      <header class="preview-bar">
+        <span class="preview-commit">%COMMIT%</span>
+        <span class="preview-subject">%SUBJECT%</span>
+        <label>
+          <span class="preview-hidden">Example</span>
+          <select></select>
+        </label>
+        <button type="button" class="preview-width" aria-pressed="false">Phone width</button>
+        <button type="button" class="preview-again">Start again</button>
+      </header>
+      <div class="preview-said" role="alert" hidden>
+        <ul></ul>
+        <button type="button">Hide</button>
+      </div>
+      <iframe title="Mitzo, with made-up data"></iframe>
+    </div>
+    <script>
+      (() => {
+        // The client's page, whole; a state is chosen by writing it into a new frame.
+        const PAGE = %PAGE%;
+        const shell = document.querySelector('.preview');
+        const select = shell.querySelector('select');
+        const said = shell.querySelector('.preview-said');
+        const width = shell.querySelector('.preview-width');
+        let frame = shell.querySelector('iframe');
+        let waiting;
+
+        function say(text) {
+          const last = said.querySelector('li:last-child');
+          if (last && last.textContent === text) return;
+          const li = document.createElement('li');
+          li.textContent = text;
+          said.querySelector('ul').append(li);
+          said.hidden = false;
+        }
+        function quiet() {
+          said.hidden = true;
+          said.querySelector('ul').replaceChildren();
+        }
+        function open(state) {
+          quiet();
+          // A new frame: nothing of the last state runs on.
+          const next = frame.cloneNode(false);
+          next.srcdoc = PAGE.replace('<html', () => '<html data-preview-state="' + state + '"');
+          frame.replaceWith(next);
+          frame = next;
+          clearTimeout(waiting);
+          waiting = setTimeout(() => say('The page did not start. Try “Start again”.'), 10000);
+        }
+
+        window.addEventListener('message', (e) => {
+          const told = e.data;
+          if (e.source !== frame.contentWindow || !told) return;
+          if (told.mitzoPreview === 'said') say(String(told.text));
+          if (told.mitzoPreview !== 'ready') return;
+          clearTimeout(waiting);
+          select.replaceChildren(...told.states.map((s) => new Option(s.label, s.id)));
+          select.value = told.state;
+        });
+        select.addEventListener('change', () => open(select.value));
+        shell.querySelector('.preview-again').addEventListener('click', () => open(select.value));
+        said.querySelector('button').addEventListener('click', quiet);
+        width.addEventListener('click', () => {
+          const phone = width.getAttribute('aria-pressed') !== 'true';
+          width.setAttribute('aria-pressed', String(phone));
+          shell.dataset.width = phone ? 'phone' : '';
+        });
+        open('');
+      })();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,51 @@
+format = 1
+id = "key-two-devices-one-wins"
+row = "ENROL-change"
+title = "Two devices, or a device and the Mac, change the credential each was shown: the first wins and the other is stale"
+
+[[step]]
+action = "client.connect"
+input = { connection = "phone", credential = "owner" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "client.connect"
+input = { connection = "laptop", credential = "owner" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "account.add_key"
+input = { connection = "phone", makes = "k1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "account.replace_key"
+input = { connection = "laptop", credential = "k1", makes = "k2" }
+expect = { reply = "replaced" }
+
+[[step]]
+action = "account.replace_key"
+input = { connection = "phone", credential = "k1", makes = "k3" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "account.remove"
+input = { credential = "k1" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "account.replace"
+input = { credential = "k2", makes = "k4" }
+expect = { reply = "replaced" }
+
+[[step]]
+action = "account.remove_key"
+input = { connection = "laptop", credential = "k2" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "accounts.list"
+input = { connection = "phone" }
+expect = { accounts = [
+  "main kind=anthropic-api-key state=usable credential=k4 at=0 by=mac",
+], refreshed = true }

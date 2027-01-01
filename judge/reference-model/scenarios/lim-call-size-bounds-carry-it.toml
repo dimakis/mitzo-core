@@ -1,0 +1,62 @@
+format = 1
+id = "lim-call-size-bounds-carry-it"
+row = "LIM-call-size"
+title = "The kernel refuses to start with a page, a delivery or a subscriber's buffer that cannot carry a call at the call limit"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "kernel.restart"
+input = { page_bytes = 200000 }
+expect = { reply = "config_refused" }
+
+# It does nothing, and writes nothing.
+[[step]]
+action = "session.mode"
+input = { mode = "auto" }
+expect = { reply = "config_refused" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "kernel.restart"
+input = { page_bytes = 8000000 }
+expect = { reply = "ok" }
+
+[[step]]
+action = "kernel.restart"
+input = { delivery_bytes = 200000 }
+expect = { reply = "config_refused" }
+
+[[step]]
+action = "kernel.restart"
+input = { delivery_bytes = 8000000 }
+expect = { reply = "ok" }
+
+[[step]]
+action = "kernel.restart"
+input = { buffer_bytes = 200000 }
+expect = { reply = "config_refused" }
+
+[[step]]
+action = "kernel.restart"
+input = { buffer_bytes = 8000000 }
+expect = { reply = "ok" }
+
+# The same when the limit is raised and the bounds are not raised with it.
+[[step]]
+action = "kernel.restart"
+input = { call_limit = 16000000 }
+expect = { reply = "config_refused" }
+
+[[step]]
+action = "kernel.restart"
+input = { call_limit = 16000000, page_bytes = 64000000, delivery_bytes = 64000000, buffer_bytes = 64000000 }
+expect = { reply = "ok" }

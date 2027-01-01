@@ -9,7 +9,7 @@
 //! step ([`EventStore::cursor_at`](crate::source::EventStore::cursor_at)),
 //! once the publisher has passed it.
 
-use mitzo_client_events::Name;
+use mitzo_client_events::{CredentialId, CredentialRef, Name};
 use mitzo_client_transport::ids::{SessionId as WSession, TurnId as WTurn};
 use mitzo_client_transport::state::{
     AccountStateName, AccountView, AddedBy, CapabilitiesView, GrantAllView, InstallationView,
@@ -20,7 +20,7 @@ use mitzo_client_transport::wire::{CallerName, Mode, ReadRefusal, ReadRefusalCod
 use mitzo_journal::Storage;
 use mitzo_kernel::Kernel;
 use mitzo_kernel::admission::Caller;
-use mitzo_kernel::ids::{ProviderName, SessionId};
+use mitzo_kernel::ids::{CredentialRef as KernelCredential, ProviderName, SessionId};
 use mitzo_kernel::op::TurnState;
 use mitzo_kernel::ports::{self as kports, AccountState};
 use mitzo_kernel::read::{self as kread, AsOf, SessionFilter};
@@ -241,6 +241,23 @@ fn account(v: kread::AccountView) -> AccountView {
             kports::AddedBy::Mac => AddedBy::Mac,
             kports::AddedBy::Client => AddedBy::Client,
         }),
+        credential: Some(credential_ref(v.credential)),
+    }
+}
+
+/// The kernel's name for a credential, as the wire has it.
+pub(crate) fn credential_ref(c: KernelCredential) -> CredentialRef {
+    match c {
+        KernelCredential::None => CredentialRef::None,
+        KernelCredential::Id(bits) => CredentialRef::Id(CredentialId::from_bits(bits)),
+    }
+}
+
+/// And back, for a change that names one.
+pub(crate) fn kernel_credential(c: CredentialRef) -> KernelCredential {
+    match c {
+        CredentialRef::None => KernelCredential::None,
+        CredentialRef::Id(id) => KernelCredential::Id(id.bits()),
     }
 }
 

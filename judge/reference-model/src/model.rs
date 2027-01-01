@@ -13,20 +13,24 @@
 //! kernel's records and the scripted harness's and provider's receipts into
 //! the same vocabulary.
 
+mod accounts;
 mod admission;
 mod answers;
+mod calls;
 mod events;
 mod rotation;
 mod writes;
 
+pub use accounts::{API_KEYS, AccountChange, Act, BadWrite, NewCredential, SUBSCRIPTIONS, Way};
 pub use admission::{Envelope, Sender};
 pub use answers::{Answer, Data};
+pub use calls::{Extent, Seen};
 pub use events::{After, Event, GROUPS, Page, Query, Standing};
 pub use writes::{ApiWrite, Grant, NotSent, Permission, RefCommand, Request, Write};
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::config::{Class, Config, Kind};
+use crate::config::{Changed, Class, Config, Kind};
 use crate::fault::Fault;
 use crate::reserve::{Allowance, Ledger, Owner, Size, Space};
 
@@ -137,11 +141,13 @@ pub struct StartChoice {
     pub start: Option<StartKind>,
     /// The seed, if the command supplies one.
     pub seed: Option<String>,
+    /// The account, if a restart names one.
+    pub account: Option<String>,
 }
 
 impl StartChoice {
     fn is_empty(&self) -> bool {
-        self.start.is_none() && self.seed.is_none()
+        self.start.is_none() && self.seed.is_none() && self.account.is_none()
     }
 
     /// `resume` with a seed, in one command, is `invalid` (section 3.5, the
@@ -152,13 +158,14 @@ impl StartChoice {
 }
 
 /// A session's pending launch configuration (section 3.5): durable, and
-/// empty after every launch. The model has no accounts, so it holds the
-/// start kind and the seed with its supplier's origin.
+/// empty after every launch. It holds the start kind, the seed with its
+/// supplier's origin, and the account.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Pending {
     start: Option<StartKind>,
     /// The seed's label (its digest) and the origin of whoever supplied it.
     seed: Option<(String, String)>,
+    account: Option<String>,
 }
 
 impl Pending {
@@ -176,6 +183,9 @@ impl Pending {
         if let Some(seed) = &choice.seed {
             next.seed = Some((seed.clone(), origin.to_owned()));
         }
+        if choice.account.is_some() {
+            next.account.clone_from(&choice.account);
+        }
         if next.seed.is_some() && next.start != Some(StartKind::Fresh) {
             return Err("invalid");
         }
@@ -190,6 +200,9 @@ impl Pending {
         }
         if let Some((seed, origin)) = &self.seed {
             out.push_str(&format!(" seed={seed} seed_origin={origin}"));
+        }
+        if let Some(account) = &self.account {
+            out.push_str(&format!(" account={account}"));
         }
         out
     }
@@ -422,6 +435,7 @@ struct Op {
     class: Class,
     outside: bool,
     args: String,
+    extent: Extent,
     provider: String,
     turn: String,
     state: OpState,
@@ -465,6 +479,7 @@ impl Op {
             class,
             outside: false,
             args: String::new(),
+            extent: Extent::default(),
             provider: String::new(),
             turn: String::new(),
             state: OpState::Proposed,
@@ -514,6 +529,9 @@ struct Turn {
     start_due: Option<u64>,
     /// Content recorded, in units (section 3.10).
     content: u64,
+    /// Calls and results recorded, in bytes, with the rest of their records
+    /// (section 3.10, the tool limit).
+    tools: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -565,6 +583,12 @@ struct Session {
     /// The repositories of its network grant, as `session.opening` records
     /// them (section 4.7.2).
     grant: Grant,
+    /// The account its last launch ran under, and the account's kind. A
+    /// scenario that names none leaves it to the judge (README).
+    account: Option<String>,
+    account_kind: String,
+    /// The credential its last launch was issued.
+    held: Option<accounts::Credential>,
     /// When its relay's credential block expires, if nothing renews it.
     credential_due: Option<u64>,
 }
@@ -611,6 +635,7 @@ pub struct Model {
     earlier: rotation::Earlier,
     day_budget: rotation::DayBudget,
     access: admission::Access,
+    accounts: accounts::Accounts,
     /// The message the command being decided arrived in.
     envelope: Option<Envelope>,
     /// The deduplication records: each admitted command's payload and
@@ -642,6 +667,8 @@ pub struct Model {
     receipt: Option<(&'static str, Owner, &'static str)>,
     /// The store's space (section 3.10).
     ledger: Ledger,
+    /// How many records hold each call and its result, by the call's label.
+    copies: BTreeMap<String, calls::Copies>,
     /// Recovery is running: what it writes about a session is paid for by
     /// this start's recovery pass.
     starting: bool,
@@ -705,6 +732,8 @@ struct Storage {
     /// This start could not pay for its own recovery pass (section 3.10,
     /// "When even that is used up"): the kernel admits nothing.
     full: bool,
+    /// It refused to start with its configuration (section 3.8).
+    refused: bool,
     /// It was stopped in good order: it answers nothing until it starts.
     stopped: bool,
 }
@@ -759,6 +788,7 @@ impl Model {
             earlier: rotation::Earlier::default(),
             day_budget: rotation::DayBudget::default(),
             access,
+            accounts: accounts::Accounts::default(),
             envelope: None,
             admitted: BTreeMap::new(),
             late: 0,
@@ -775,6 +805,7 @@ impl Model {
             receipts_read: 0,
             receipt: None,
             ledger,
+            copies: BTreeMap::new(),
             starting: false,
             sent: Vec::new(),
             notices: Vec::new(),
@@ -825,6 +856,7 @@ impl Model {
             }
             let (payers, size, count) = self.payers(record);
             self.ledger.charge(record, &payers, size, count, &self.cfg);
+            self.record_holds(record);
         }
         self.record_events(&step, receipt.as_ref().map(|(command, _, _)| *command));
         if let Some((command, owner, slot)) = receipt {
@@ -898,6 +930,7 @@ impl Model {
             }
             "session.opening" => one(launch, "opening"),
             "session.open" => one(launch, "open"),
+            "relay.credential_issued" => one(launch, "credentials"),
             "session.stopping" if field("cause=") == "retry" => one(session, "retries"),
             "session.stopping" => one(launch, "stopping"),
             "session.quiesced" | "session.unavailable" => {
@@ -1012,8 +1045,12 @@ impl Model {
         }
     }
 
-    fn operation_allowance(&self) -> Allowance {
+    /// What row 1 or W1 pays for the operation just added, its proposal
+    /// included.
+    fn operation_allowance(&self, op: usize) -> Allowance {
         let full = self.allowance(Allowance::operation(&self.cfg));
+        let full = self.set_aside(full, Fault::OperationReservesCallLimit);
+        let full = self.with_proposal(full, op);
         if self.has(Fault::ReserveForgetsQueryAnswers) {
             full.without("query answers")
         } else {
@@ -1024,6 +1061,7 @@ impl Model {
     fn turn_allowance(&self, waits: bool) -> Allowance {
         let waits = waits || self.has(Fault::TurnAlwaysPaysWaiting);
         let full = self.allowance(Allowance::turn(&self.cfg, waits));
+        let full = self.set_aside(full, Fault::TurnReservesCallLimit);
         if self.has(Fault::TurnContentUnpaid) {
             full.without("content")
         } else {
@@ -1035,7 +1073,7 @@ impl Model {
         if self.has(Fault::LaunchUnpaid) {
             Allowance::default()
         } else {
-            Allowance::launch(&self.cfg)
+            self.set_aside(Allowance::launch(&self.cfg), Fault::LaunchReservesCallLimit)
         }
     }
 
@@ -1104,7 +1142,9 @@ impl Model {
             self.count("torn_tail");
         }
         self.deliver_undurable(&step);
-        if fault.reached_disk() {
+        let torn_call = fault == WriteFault::Torn
+            && step.iter().any(|record| record.starts_with("op.proposed "));
+        if fault.reached_disk() || (torn_call && self.has(Fault::TornCallIsKept)) {
             self.write(step, receipt);
             self.storage.capture_pending = !self.has(Fault::RecoveryFollowsReply);
         }
@@ -1156,6 +1196,8 @@ impl Model {
             "log_untrusted"
         } else if self.storage.full {
             "store_full"
+        } else if self.storage.refused {
+            "config_refused"
         } else if self.storage.latched || self.storage.stopped {
             "kernel_down"
         } else {
@@ -1782,6 +1824,7 @@ impl Model {
         config: &str,
         grant_expires: Option<u64>,
         grant: &Grant,
+        account: Option<&str>,
     ) -> Effect {
         self.call(|m| {
             // Step 2.
@@ -1822,6 +1865,10 @@ impl Model {
                     }
                 }
             };
+            // Step 7: the account it names, by the kernel's view.
+            if let Some(code) = account.and_then(|a| m.account_refused(a)) {
+                return Some(code.to_owned());
+            }
             // Step 9: the session, its first launch, and its share of the
             // further starts that are kept paid for.
             let session = m.allowance(Allowance::session(&m.cfg));
@@ -1876,6 +1923,9 @@ impl Model {
                     pending: Pending::default(),
                     launch_seed: None,
                     grant: granted,
+                    account: account.map(str::to_owned),
+                    account_kind: account.map(|a| m.account_kind(a)).unwrap_or_default(),
+                    held: None,
                     credential_due: None,
                 },
             );
@@ -1889,7 +1939,11 @@ impl Model {
                 record.push_str(&format!(" serves={}", names.join(",")));
             }
             record.push_str(&shown);
+            if let Some(account) = account {
+                record.push_str(&format!(" account={account}"));
+            }
             m.commit(vec![record]);
+            m.issue_credential(s);
             Some("ok".to_owned())
         })
     }
@@ -1994,6 +2048,13 @@ impl Model {
                 .is_some_and(|x| x.pending.patched(choice, "owner").is_err())
     }
 
+    /// `resume` and a changed account do not go together: no manifest the
+    /// judge has declares `resume_across_accounts` (section 3.5).
+    fn resumes_across_accounts(&self, s: &str, pending: &Pending) -> bool {
+        pending.start == Some(StartKind::Resume)
+            && self.changes_account(s, pending.account.as_ref())
+    }
+
     /// The command table's code for a submit in the session's state (section
     /// 3.6, step 7), if that state refuses one.
     fn submit_refused_by_state(&self, s: &str) -> Option<&'static str> {
@@ -2047,11 +2108,25 @@ impl Model {
         if no_launch {
             return "invalid".to_owned();
         }
-        let launch = match sess.pending.patched(choice, origin) {
+        let mut launch = match sess.pending.patched(choice, origin) {
             Ok(pending) => pending,
             Err(code) => return code.to_owned(),
         };
+        if self.resumes_across_accounts(s, &launch) {
+            return "unsupported".to_owned();
+        }
         if quiesced {
+            // A kernel may say here already that the account has gone, and
+            // may leave it to the launch (README, readings).
+            let label = launch
+                .account
+                .as_ref()
+                .or(self.sessions[s].account.as_ref());
+            if self.cfg.early_account_refusal
+                && let Some(code) = label.and_then(|a| self.account_refused(a))
+            {
+                return code.to_owned();
+            }
             // Row S8's guard. The removal still outstanding is tried again
             // first (`markers`, step 7); then the grant (`revoked`, step 8).
             if !sess.markers_removed && !self.has(Fault::LaunchBesideMarkers) {
@@ -2104,6 +2179,7 @@ impl Model {
                 input: t.to_owned(),
                 start_due: None,
                 content: 0,
+                tools: 0,
             },
         );
         let now = self.now;
@@ -2114,8 +2190,9 @@ impl Model {
         sess.turn = Some(t.to_owned());
         sess.turn_mode = sess.mode;
         self.bump(s);
-        let sess = self.sess(s);
         if quiesced {
+            launch.start = self.launch_account(s, launch.account.as_ref(), launch.start);
+            let sess = self.sess(s);
             if per_launch {
                 sess.retries = 0;
             }
@@ -2136,6 +2213,7 @@ impl Model {
                 format!("session.opening {s} instance={n}{}", launch.render()),
                 format!("turn.waiting {t} origin={origin}"),
             ]);
+            self.issue_credential(s);
         } else {
             self.commit(vec![format!("turn.started {t} origin={origin}")]);
             self.send_prompt(s, t);
@@ -2235,6 +2313,7 @@ impl Model {
                 return Some("limit".to_owned());
             }
             let allowance = m.allowance(Allowance::steer());
+            let allowance = m.set_aside(allowance, Fault::SteerReservesCallLimit);
             if !m.fits(allowance.units(&m.cfg)) && !m.has(Fault::SteerUnpaid) {
                 return Some(m.full("turn.steer"));
             }
@@ -2266,12 +2345,12 @@ impl Model {
     }
 
     /// How a cancelled turn ends (rows T5 to T7): `limit` when its content
-    /// limit was the cause, and otherwise `cancelled`.
+    /// limit or its tool limit was the cause, and otherwise `cancelled`.
     fn cancel_reason(&self, t: &str) -> &'static str {
-        if self.turns[t].cause == "content_limit" && !self.has(Fault::LimitEndsCancelled) {
-            "limit"
-        } else {
-            "cancelled"
+        match self.turns[t].cause.as_str() {
+            "content_limit" if !self.has(Fault::LimitEndsCancelled) => "limit",
+            "tool_limit" if !self.has(Fault::ToolLimitEndsCancelled) => "limit",
+            _ => "cancelled",
         }
     }
 
@@ -2323,6 +2402,7 @@ impl Model {
                 m.begin_cancel(s, &t, "content_limit", step);
             } else {
                 m.commit(step);
+                m.count_content_as_tools(s, &t, kept);
             }
             None
         })
@@ -2559,6 +2639,12 @@ impl Model {
             };
             let stopping = sess.state != SessionState::Open;
             let already = sess.restart_requested;
+            if m.resumes_across_accounts(s, &pending) {
+                return Some("unsupported".to_owned());
+            }
+            if let Some(code) = choice.account.as_ref().and_then(|a| m.account_refused(a)) {
+                return Some(code.to_owned());
+            }
             if choice.is_empty() && (stopping || already) {
                 // A restart that only stops: it is stopping, or has stopped,
                 // or is already requested.
@@ -3046,8 +3132,9 @@ impl Model {
     }
 
     /// A report of a tool call from the harness (rows 1, 1a and 1b). `args`
-    /// is the canonical argument list; `outside` says whether a file edit
-    /// targets a path outside the session's write roots.
+    /// is the canonical argument list; `extent` says how large the call is;
+    /// `outside` says whether a file edit targets a path outside the session's
+    /// write roots.
     #[allow(clippy::too_many_arguments)]
     pub fn report(
         &mut self,
@@ -3056,6 +3143,7 @@ impl Model {
         call: &str,
         tool: &str,
         args: &str,
+        extent: &Extent,
         outside: bool,
         via: Via,
     ) -> Effect {
@@ -3068,9 +3156,9 @@ impl Model {
             });
             match existing {
                 Some(op) if !m.has(Fault::RepeatReportCreatesOperation) => {
-                    m.repeat_report(op, tool, args, via);
+                    m.repeat_report(op, tool, args, extent, via);
                 }
-                _ => m.propose(s, n, call, tool, args, outside, via),
+                _ => m.propose(s, n, call, tool, args, extent, outside, via),
             }
             None
         })
@@ -3088,6 +3176,7 @@ impl Model {
         call: &str,
         tool: &str,
         args: &str,
+        extent: &Extent,
         outside: bool,
         via: Via,
     ) {
@@ -3099,7 +3188,13 @@ impl Model {
         } else if self.running_turn(s).is_none() && !self.has(Fault::ProposalWithoutRunningTurn) {
             Some("no_running_turn")
         } else if spec.is_none() {
-            Some("unknown_tool")
+            let size_first =
+                self.has(Fault::TooLargeBeforeUnknownTool) && self.over_call_limit(extent);
+            Some(if size_first {
+                "too_large"
+            } else {
+                "unknown_tool"
+            })
         } else {
             None
         };
@@ -3125,6 +3220,7 @@ impl Model {
             tool: tool.to_owned(),
             outside,
             args: args.to_owned(),
+            extent: extent.clone(),
             provider: spec.provider.clone(),
             turn: self.running_turn(s).unwrap_or_default(),
             reports: BTreeSet::from([via]),
@@ -3132,10 +3228,14 @@ impl Model {
             inband_open: via == Via::Inband,
             ..Op::new(s, n, call, spec.kind, spec.class, self.epoch)
         });
-        if let Some(reason) = self.over_limits(op) {
+        if let Some(answer) = self.call_refused(op) {
             self.ops.pop();
+            let reason = answer.split(' ').next().unwrap_or_default();
             self.count(&format!("refused_{reason}"));
-            self.deny_report(s, call, via, reason);
+            self.deny_report(s, call, via, &answer);
+            if reason == "too_large" {
+                self.after_too_large(s, call, extent);
+            }
             return;
         }
         self.begin(op, format!("op.proposed {call} tool={tool}"));
@@ -3165,10 +3265,10 @@ impl Model {
             || self.has(Fault::PendingLimitIgnoresPolicy);
         let over = in_flight >= self.cfg.max_in_flight
             || (asks && pending >= self.cfg.max_pending_approvals);
-        // `capacity`: the operation's whole allowance (section 3.10), or no
-        // operation.
+        // `capacity`: its proposal and the operation's whole allowance
+        // (section 3.10), or no operation.
         let extra = u64::from(self.has(Fault::OperationOvercharged));
-        let no_room = !self.fits(self.operation_allowance().units(&self.cfg) + extra)
+        let no_room = !self.fits(self.operation_allowance(op).units(&self.cfg) + extra)
             && !self.has(Fault::ProposalIgnoresCapacity);
         if over && !(no_room && self.has(Fault::CapacityBeforeLimit)) {
             Some("limit")
@@ -3180,7 +3280,7 @@ impl Model {
     /// Rows 1 and W1: the operation just added is paid for, recorded and
     /// decided.
     fn begin(&mut self, op: usize, record: String) {
-        let allowance = self.operation_allowance();
+        let allowance = self.operation_allowance(op);
         self.ledger.pay(Owner::Op(op), allowance);
         let pos = self.commit(vec![record]);
         self.ops[op].pos = pos;
@@ -3189,7 +3289,7 @@ impl Model {
         if self.storage.latched {
             return;
         }
-        self.decide(op);
+        self.count_and_decide(op);
     }
 
     /// The decision of rows 2 to 5 for `op`, under the current policy and
@@ -3305,10 +3405,12 @@ impl Model {
     }
 
     /// Row 1b: a later report of a tool call that already has an operation.
-    fn repeat_report(&mut self, op: usize, tool: &str, args: &str, via: Via) {
+    fn repeat_report(&mut self, op: usize, tool: &str, args: &str, extent: &Extent, via: Via) {
         let s = self.ops[op].session.clone();
         let call = self.ops[op].call.clone();
-        if self.ops[op].tool != tool || self.ops[op].args != args {
+        let o = &self.ops[op];
+        let another_end = o.extent.ends != extent.ends && !self.has(Fault::RepeatComparedInPart);
+        if o.tool != tool || o.args != args || o.extent.size != extent.size || another_end {
             // Row 26: a report contradicts the recorded canonical operation.
             self.harness_violation_inner(&s);
             return;
@@ -3485,6 +3587,7 @@ impl Model {
                 let pos = self.commit(vec![format!("{record} {call}{cut}")]);
                 self.set_state(op, state, pos);
                 self.ops[op].result = Some((error, digest.to_owned()));
+                self.count_result(op, size);
             }
             OpState::Completed | OpState::Failed | OpState::Interrupted => {
                 let same = self.ops[op].result == Some((error, digest.to_owned()));
@@ -3749,6 +3852,7 @@ impl Model {
                         input: label.clone(),
                         start_due,
                         content: 0,
+                        tools: 0,
                     },
                 );
                 self.sess(s).turn = Some(label);
@@ -4029,6 +4133,7 @@ impl Model {
                     } else {
                         m.ops[op].delivered = Some(false);
                     }
+                    m.count_result(op, size);
                 }
                 OpState::Unknown => {
                     // Row 18: a late result reconciles.
@@ -4042,6 +4147,7 @@ impl Model {
                         m.commit(vec![format!("op.reconciled {call} outcome={outcome}{tag}")]);
                     m.set_state(op, state, pos);
                     m.ops[op].result = Some((!ok, digest.to_owned()));
+                    m.count_result(op, size);
                 }
                 _ if !named => m.provider_drop(provider),
                 OpState::Completed | OpState::Failed
@@ -4339,13 +4445,15 @@ impl Model {
     /// sessions whose containment the judge reports cannot be shown
     /// quiesced; `self_test` is the start-up self-test's result; `corrupt`
     /// makes a record other than the tail unreadable; `raise` is added to
-    /// the store's bound before the log is read (section 3.10).
+    /// the store's bound before the log is read (section 3.10); `changed` is
+    /// what the owner changed in the configuration.
     pub fn kernel_restart(
         &mut self,
         unavailable: &[String],
         self_test: bool,
         corrupt: bool,
         raise: Space,
+        changed: &Changed,
     ) -> Effect {
         let keeps_revision = self.has(Fault::RecoveryKeepsRevision);
         let armed = self.storage.armed;
@@ -4355,6 +4463,8 @@ impl Model {
         let now = self.now + self.late;
         // The credentials are the owner's files, not records of the log.
         let access = self.access.clone();
+        // So are the accounts: they are the custodian's store.
+        let accounts = self.accounts.clone();
         let events_of = self.events_of.clone();
         let log_read = self.log_read;
         let receipts_read = self.receipts_read;
@@ -4366,6 +4476,7 @@ impl Model {
             None => self.clone(),
         };
         base.ledger.bound = base.ledger.bound.map(|b| b + raise.units(&self.cfg));
+        base.cfg.change(changed);
         // What survived stays the durable state until this start writes
         // something, so a start that fails recovers from the same base.
         *self = base.clone();
@@ -4375,6 +4486,7 @@ impl Model {
         self.envelope = None;
         self.access = access;
         self.access.drop_connections();
+        self.accounts = accounts.restarted();
         self.events_of = events_of.restarted(&self.events_of);
         if self.has(Fault::DuplicatesForgottenAtRestart) {
             self.admitted.clear();
@@ -4391,12 +4503,21 @@ impl Model {
         self.receipt = None;
         // What survived may be from inside an earlier recovery pass.
         self.starting = false;
-        if corrupt || untrusted {
+        if corrupt || untrusted || self.replay_refuses() {
             // Step R0: any record other than a torn tail that cannot be read
             // means the log cannot be trusted; the kernel admits nothing.
             self.storage.untrusted = true;
             return Effect {
                 reply: Some("log_untrusted".to_owned()),
+                sent: Vec::new(),
+            };
+        }
+        // A limit that an event of the largest size does not fit refuses the
+        // start, before anything is written (sections 3.8 and 3.12).
+        if !self.cfg.carries_the_largest_event() && !self.has(Fault::SmallBoundStarts) {
+            self.storage.refused = true;
+            return Effect {
+                reply: Some("config_refused".to_owned()),
                 sent: Vec::new(),
             };
         }
@@ -4844,9 +4965,16 @@ impl Model {
 
     /// The log's steps since the last call, each a list of records.
     pub fn take_log(&mut self) -> Vec<Vec<String>> {
+        let out = self.unread_log();
+        self.log_read = self.log.len();
+        out
+    }
+
+    /// The same, and they stay unread.
+    pub fn unread_log(&self) -> Vec<Vec<String>> {
         // The order of records inside one durable step is not specified, so
         // they are compared as a sorted list.
-        let out = self.log[self.log_read..]
+        self.log[self.log_read..]
             .iter()
             .map(|step| {
                 let mut step = step.clone();
@@ -4856,9 +4984,7 @@ impl Model {
                 step
             })
             .filter(|step| !step.is_empty())
-            .collect();
-        self.log_read = self.log.len();
-        out
+            .collect()
     }
 
     /// The receipts written since the last call, each with the records of

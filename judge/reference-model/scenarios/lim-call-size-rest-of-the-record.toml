@@ -1,0 +1,30 @@
+format = 1
+id = "lim-call-size-rest-of-the-record"
+row = "LIM-call-size"
+title = "A small call whose tool-call ID is absurdly long is too_large too: the rest of its record keeps a control record's bound"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Read", long_id = true }
+expect = { sent = ["harness deny c1 hook too_large"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "running" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Read" }
+expect = { sent = ["harness allow c2 hook"] }

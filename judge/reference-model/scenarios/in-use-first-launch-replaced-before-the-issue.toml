@@ -1,0 +1,30 @@
+format = 1
+id = "in-use-first-launch-replaced-before-the-issue"
+row = "ENROL-in-use"
+title = "The same for a session's first launch, with the change made at the Mac"
+
+[[step]]
+action = "account.enrol"
+input = { makes = "k1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "account.replace"
+input = { credential = "k1", makes = "k2", at_issue = true }
+expect = {}
+
+[[step]]
+action = "session.open"
+input = { account = "main" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["session.opening s1 instance=1 mode=agent account=main"],
+  ["relay.credential_issued s1 label=main kind=anthropic-api-key profile=model credential=k2"],
+] }
+
+[[step]]
+action = "observe.relay"
+expect = { value = "k2" }

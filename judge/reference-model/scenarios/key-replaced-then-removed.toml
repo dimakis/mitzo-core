@@ -1,0 +1,60 @@
+format = 1
+id = "key-replaced-then-removed"
+row = "ENROL-change"
+title = "A replacement gives the account a new credential, with its own time and way, and keeps its kind and its models; a removal takes the account away"
+
+[[step]]
+action = "account.enrol"
+input = { kind = "openai-api-key", makes = "k1", models = ["m1"] }
+expect = { reply = "added" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=openai-api-key state=usable credential=k1 at=0 by=mac models=m1",
+], refreshed = true }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 1000 }
+expect = {}
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k2" }
+expect = { reply = "replaced" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=openai-api-key state=usable credential=k2 at=1000 by=client models=m1",
+], refreshed = true }
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "k2", makes = "k3", models = ["m2"] }
+expect = { reply = "replaced" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=openai-api-key state=usable credential=k3 at=1000 by=client models=m2",
+], refreshed = true }
+
+[[step]]
+action = "account.remove_key"
+input = { credential = "k3" }
+expect = { reply = "removed" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [], refreshed = true }
+
+# None of them is a command: the log has nothing of them.
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.receipts"
+expect = { receipts = [] }

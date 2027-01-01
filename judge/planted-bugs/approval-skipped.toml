@@ -1,0 +1,14 @@
+format = 1
+id = "approval-skipped"
+title = "A call that policy says to ask about runs without asking (row 3)"
+file = "crates/kernel/src/kernel/flow.rs"
+find = """
+        let decision = self.policy_decide(&o, &spec, &self.state.sessions[&sid]);
+"""
+replace = """
+        let decision = match self.policy_decide(&o, &spec, &self.state.sessions[&sid]) {
+            Decision::Ask { rule } => Decision::Allow { rule },
+            decided => decided,
+        };
+"""
+caught_by = ["op-policy-ask", "op-owner-rejects"]

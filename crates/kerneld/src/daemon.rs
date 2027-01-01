@@ -33,9 +33,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use mitzo_client_events::{Hub, HubConfig, ReadRules, SourceError};
+use mitzo_client_events::{CredentialRef, Hub, HubConfig, ReadRules, SourceError};
 use mitzo_client_transport::account::{
-    AddKeyParams, AddKeyRefusal, AddKeyRefusalCode, AddKeyResult, Member,
+    AddKeyParams, AddKeyRefusal, AddKeyRefusalCode, AddKeyResult, ChangeKeyRefusal,
+    ChangeKeyRefusalCode, ChangeMember, Member, RemoveKeyParams, RemoveKeyResult, ReplaceKeyParams,
+    ReplaceKeyResult,
 };
 use mitzo_client_transport::client::CLIENT_MAX_LINE;
 use mitzo_client_transport::ids::GeneralId;
@@ -48,10 +50,10 @@ use mitzo_client_transport::wire::{
 use mitzo_client_transport::{Authenticated, Server, ServerConfig, Service};
 use mitzo_journal::{FailStop, FileStorage};
 use mitzo_kernel::admission::{Answer, Caller, Refusal};
-use mitzo_kernel::ids::{Position, ProviderName, SessionId};
+use mitzo_kernel::ids::{CredentialRef as KernelCredential, Position, ProviderName, SessionId};
 use mitzo_kernel::log::{DataDirLock, LockError};
 use mitzo_kernel::ports::{
-    AccountState, Backend, Custodian, RandomSource, StepObserver, Transport,
+    AccountState, AddedBy, Backend, Custodian, RandomSource, StepObserver, Transport,
 };
 use mitzo_kernel::record::{Record, Step};
 use mitzo_kernel::reserve::ReserveConfig;
@@ -59,11 +61,11 @@ use mitzo_kernel::{Config, Kernel, Ports, StartError, StartReport};
 
 use crate::convert;
 use crate::credentials;
-use crate::custodian::{AccountStore, AddError, Enrolment};
+use crate::custodian::{AccountError, AccountStore, AddError, ChangeError, Enrolment, Replacement};
 use crate::events::Mapper;
 use crate::providers::{Links, ProviderTransport, Providers};
 use crate::source::EventStore;
-use crate::state;
+use crate::state::{self, credential_ref, kernel_credential};
 
 /// The socket's name in the data directory.
 pub const SOCKET: &str = "kernel.sock";
@@ -491,35 +493,88 @@ impl Service for KernelService {
             Err(AddKeyRefusal::bare(code))
         };
         match written {
-            Ok(()) => {}
-            Err(AddError::Label) => return Err(AddKeyRefusal::invalid(Some(Member::Label))),
-            Err(AddError::Kind) => return Err(AddKeyRefusal::invalid(Some(Member::Kind))),
-            Err(AddError::Value) => return Err(AddKeyRefusal::invalid(Some(Member::Value))),
+            Ok(credential) => Ok(self.added(label, credential)),
+            Err(AddError::Label) => Err(AddKeyRefusal::invalid(Some(Member::Label))),
+            Err(AddError::Kind) => Err(AddKeyRefusal::invalid(Some(Member::Kind))),
+            Err(AddError::Value) => Err(AddKeyRefusal::invalid(Some(Member::Value))),
             Err(AddError::LabelInUse(None)) => {
-                return Err(AddKeyRefusal::bare(AddKeyRefusalCode::LabelInUse));
+                Err(AddKeyRefusal::bare(AddKeyRefusalCode::LabelInUse))
             }
-            Err(AddError::LabelInUse(Some(e))) => {
-                return failed(
-                    AddKeyRefusalCode::LabelInUse,
-                    "unfinished_file_left",
-                    e.to_string(),
-                );
-            }
-            Err(AddError::NotSaved(e)) => {
-                return failed(
-                    AddKeyRefusalCode::StoreFailed,
-                    "store_failed",
-                    e.to_string(),
-                );
-            }
-            Err(AddError::Unknown(e)) => {
-                return failed(
-                    AddKeyRefusalCode::StoreUnknown,
-                    "store_unknown",
-                    e.to_string(),
-                );
-            }
+            Err(AddError::LabelInUse(Some(e))) => failed(
+                AddKeyRefusalCode::LabelInUse,
+                "unfinished_file_left",
+                e.to_string(),
+            ),
+            Err(AddError::NotSaved(e)) => failed(
+                AddKeyRefusalCode::StoreFailed,
+                "store_failed",
+                e.to_string(),
+            ),
+            Err(AddError::Unknown(e)) => failed(
+                AddKeyRefusalCode::StoreUnknown,
+                "store_unknown",
+                e.to_string(),
+            ),
         }
+    }
+
+    /// `account.replace_key` (section 4.3, `ENROL-change`): like
+    /// [`add_key`](Self::add_key), the store's write alone decides the
+    /// answer, and no diagnostic holds the value or names a param.
+    fn replace_key(&self, params: ReplaceKeyParams) -> Result<ReplaceKeyResult, ChangeKeyRefusal> {
+        let ReplaceKeyParams {
+            label,
+            credential,
+            models,
+            value,
+        } = params;
+        let new = Replacement {
+            models: models.map(|m| m.into_iter().collect()),
+            expiry_ms: None,
+            value,
+        };
+        let credential = self
+            .accounts
+            .replace(
+                &label,
+                kernel_credential(credential),
+                new,
+                (self.clock)(),
+                AddedBy::Client,
+            )
+            .and_then(|c| match credential_ref(c) {
+                CredentialRef::Id(id) => Ok(id),
+                CredentialRef::None => Err(ChangeError::Unknown(AccountError::Random(
+                    "the replaced key has none".into(),
+                ))),
+            })
+            .map_err(|e| self.not_changed("replace_key", e))?;
+        self.refresh(label);
+        Ok(ReplaceKeyResult { credential })
+    }
+
+    /// `account.remove_key` (section 4.3, `ENROL-change`).
+    fn remove_key(&self, params: RemoveKeyParams) -> Result<RemoveKeyResult, ChangeKeyRefusal> {
+        let RemoveKeyParams { label, credential } = params;
+        self.accounts
+            .remove(&label, kernel_credential(credential), AddedBy::Client)
+            .map_err(|e| self.not_changed("remove_key", e))?;
+        self.refresh(label);
+        Ok(RemoveKeyResult {})
+    }
+
+    fn providers(&self) -> Option<&dyn ProviderService> {
+        Some(&self.providers)
+    }
+}
+
+impl KernelService {
+    /// Refreshes the kernel's view of `label`, and says whether the account
+    /// can be used now. The store has been written whatever happens here:
+    /// without the kernel, or without the custodian's answer (which the
+    /// kernel reports), the view is refreshed at the next accounts read or
+    /// start.
+    fn refresh(&self, label: String) -> bool {
         let (tx, rx) = mpsc::channel();
         let drive: Drive = Box::new(move |k, _now| {
             let usable = k.account_changed(&label)
@@ -528,15 +583,41 @@ impl Service for KernelService {
                     .is_some_and(|a| a.state == AccountState::Usable);
             let _unheard = tx.send(usable);
         });
-        // The key is saved whatever happens here. Without the kernel, or
-        // without the custodian's answer (which the kernel reports), it
-        // cannot be used yet, and that is what the answer says.
-        let ready = self.kernel.drive(drive).is_ok() && rx.recv().unwrap_or(false);
-        Ok(AddKeyResult { ready })
+        self.kernel.drive(drive).is_ok() && rx.recv().unwrap_or(false)
     }
 
-    fn providers(&self) -> Option<&dyn ProviderService> {
-        Some(&self.providers)
+    /// The answer for a key that is saved. If it cannot be used yet, the
+    /// answer says so.
+    fn added(&self, label: String, credential: KernelCredential) -> AddKeyResult {
+        AddKeyResult {
+            ready: self.refresh(label),
+            credential: match credential_ref(credential) {
+                CredentialRef::Id(id) => Some(id),
+                CredentialRef::None => None,
+            },
+        }
+    }
+
+    /// The refusal of a change, with a diagnostic where the store failed.
+    fn not_changed(&self, stage: &'static str, e: ChangeError) -> ChangeKeyRefusal {
+        use ChangeKeyRefusalCode as C;
+        let (code, name, detail) = match e {
+            ChangeError::Label => return ChangeKeyRefusal::invalid(Some(ChangeMember::Label)),
+            ChangeError::Value => return ChangeKeyRefusal::invalid(Some(ChangeMember::Value)),
+            ChangeError::Missing => return ChangeKeyRefusal::bare(C::AccountMissing),
+            ChangeError::Kind => return ChangeKeyRefusal::bare(C::KindNotChangeable),
+            ChangeError::Stale(_) => return ChangeKeyRefusal::bare(C::Stale),
+            ChangeError::NotChanged(e) => (C::StoreFailed, "store_failed", e.to_string()),
+            ChangeError::Unknown(e) => (C::StoreUnknown, "store_unknown", e.to_string()),
+        };
+        (self.diag)(Diagnostic {
+            stage,
+            code: name,
+            session: None,
+            step: None,
+            detail,
+        });
+        ChangeKeyRefusal::bare(code)
     }
 }
 

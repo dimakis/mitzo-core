@@ -27,7 +27,6 @@
 //! is not shown here. That is a live check, run by hand on Haiku and named
 //! in the pull request, never in CI.
 
-use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -142,6 +141,7 @@ fn rig() -> Rig {
         tools: Vec::new(),
         mitzo_tools: Vec::new(),
         instructions: None,
+        instructions_dir: None,
     };
     let relay = RelaySection {
         base_url: format!("https://localhost:{}", stub.addr().port()),
@@ -163,7 +163,7 @@ fn request() -> IssueRequest {
         profile: CredentialProfile::Model,
         session: SessionId(1),
         instance: InstanceNo(1),
-        scope: BTreeSet::new(),
+        scope: None,
     }
 }
 
