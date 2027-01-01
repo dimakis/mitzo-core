@@ -11,7 +11,7 @@ use mitzo_journal::Storage;
 use super::Kernel;
 use crate::admission::Caller;
 use crate::ids::{Position, ProviderName, SessionId};
-use crate::op::OpState;
+use crate::op::{OpKind, OpState};
 use crate::ports::AccountState;
 use crate::read::{
     AccountView, AccountsView, AsOf, GrantAllView, InstallationView, ManifestView, NamePowers,
@@ -177,6 +177,12 @@ impl<S: Storage> Kernel<S> {
                 harness: harness.clone(),
                 capabilities: m.capabilities(),
                 accounts: m.accounts().clone(),
+                tools: m
+                    .tools()
+                    .iter()
+                    .filter(|(_, spec)| spec.kind() == OpKind::K)
+                    .map(|(name, spec)| (name.clone(), spec.clone()))
+                    .collect(),
                 approval_expiry_ms: self.manifest_approval_expiry_ms(m, None),
                 approval_expiry_by_tool: self
                     .cfg
@@ -195,7 +201,7 @@ impl<S: Storage> Kernel<S> {
     }
 
     /// One session's view. `owner` decides whether content (the pending
-    /// seed's text) is shown.
+    /// seed's text) and the overrides are shown.
     fn session_view(&self, s: &Session, owner: bool) -> SessionView {
         let turn = s.turn.and_then(|t| {
             self.state.turns.get(&t).map(|tu| TurnView {
@@ -228,6 +234,7 @@ impl<S: Storage> Kernel<S> {
             steer_pending,
             policy: s.policy,
             mode: s.mode,
+            overrides: owner.then(|| s.overrides.clone()),
             budget: s.budget,
             spent: self.budget.session(s.id),
             powers: self.powers(s),

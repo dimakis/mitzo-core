@@ -4,6 +4,8 @@
 
 mod common;
 
+use std::collections::BTreeSet;
+
 use common::{
     ACCOUNT, ACCOUNT_KIND, HARNESS, Rig, SERVICE, manifest_with, open_config, provider, receipt,
 };
@@ -273,6 +275,40 @@ fn read_state_a_pending_seed_is_content_and_a_service_sees_only_who_set_it() {
         .value;
     assert_eq!(svc.pending.seed_text, None, "content is the owner's");
     assert_eq!(svc.pending.seed_set_by, Some(Setter::Owner));
+}
+
+/// Revision 33: the owner reads the whole list with the policy revision a
+/// change of it names. A service is not told of it, in either read.
+#[test]
+fn r33_the_overrides_are_the_owners_to_read() {
+    let mut rig = Rig::new();
+    let (_, child) = provider_opened(&mut rig);
+    let owners = |rig: &Rig| {
+        let v = rig.kernel.read_session(&Caller::Owner, child).unwrap();
+        (v.value.policy, v.value.overrides)
+    };
+    let (before, none) = owners(&rig);
+    assert_eq!(none, Some(BTreeSet::new()), "a new session allows nothing");
+    receipt(
+        rig.send(json!({"method": "session.set_overrides", "session": child,
+        "expect_policy": before, "tools": ["mail", "post"]})),
+    );
+    let (after, allowed) = owners(&rig);
+    assert!(after > before);
+    let both = BTreeSet::from(["mail", "post"].map(ToolName::new));
+    assert_eq!(allowed, Some(both));
+
+    let svc = Caller::Service(provider());
+    let one = rig.kernel.read_session(&svc, child).unwrap().value;
+    assert_eq!(one.overrides, None);
+    assert_eq!(one.policy, after);
+    let listed = rig
+        .kernel
+        .read_sessions(&svc, SessionFilter::default())
+        .unwrap()
+        .value;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].overrides, None);
 }
 
 // ---- What the session read shows --------------------------------------------------
@@ -548,6 +584,13 @@ fn read_state_the_manifests_read() {
     assert!(m[0].accounts.contains_key(ACCOUNT_KIND));
     assert!(!m[0].prototype);
     assert_eq!(m[0].approval_expiry_ms, common::APPROVAL_EXPIRY);
+    // Its Mitzo tools, as the table has them, and no native one.
+    let mut mitzo = common::tools();
+    for native in ["Bash", "Read", "Edit", "Task"] {
+        assert!(mitzo.remove(&ToolName::new(native)).is_some());
+    }
+    assert!(!mitzo.is_empty());
+    assert_eq!(m[0].tools, mitzo);
 }
 
 /// Section 4.6 (decision D3): a prototype is marked, the mark is covered by

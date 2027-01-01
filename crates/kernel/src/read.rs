@@ -15,9 +15,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ids::{
     Epoch, Generation, InstanceNo, PolicyRevision, Position, ProviderName, SessionId,
-    SessionRevision, TurnId,
+    SessionRevision, ToolName, TurnId,
 };
 use crate::op::TurnState;
+use crate::policy::ToolTable;
 use crate::ports::{AccountState, Added, Capabilities};
 use crate::record::{Mode, Setter, StartKind, UnavailableReason, UpstreamReason};
 pub use crate::serve::Source as PowerSource;
@@ -112,6 +113,9 @@ pub struct SessionView {
     pub policy: PolicyRevision,
     /// The mode.
     pub mode: Mode,
+    /// The grant's named-tool overrides, as of `policy` (revision 33). `None`
+    /// for a service: only the owner's read shows them.
+    pub overrides: Option<BTreeSet<ToolName>>,
     /// The session's budget, in requests.
     pub budget: u64,
     /// What it has spent, in requests.
@@ -215,13 +219,16 @@ pub struct ManifestView {
     pub capabilities: Capabilities,
     /// The credential kinds it may be opened with, each with its models.
     pub accounts: BTreeMap<String, BTreeSet<String>>,
+    /// The Mitzo tools of its table, each with its class and its mark
+    /// (revision 33). The native tools are not in it.
+    pub tools: ToolTable,
     /// How long an approval of its sessions lasts: the configured expiry,
     /// capped at the hold its admission showed to work (sections 3.8 and
     /// 4.6).
     pub approval_expiry_ms: u64,
     /// The tools of its table with an expiry of their own (section 3.8),
     /// each as it applies: capped at the same hold.
-    pub approval_expiry_by_tool: BTreeMap<crate::ids::ToolName, u64>,
+    pub approval_expiry_by_tool: BTreeMap<ToolName, u64>,
     /// Whether it is marked a prototype (section 4.6, decision D3).
     pub prototype: bool,
 }

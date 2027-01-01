@@ -769,10 +769,7 @@ impl Mapper {
                     }
                 },
                 turn: turn_id(turn.ok_or(MapFailure::NotRecorded { field: "turn" })?)?,
-                class: match class {
-                    kop::EffectClass::ReadOnly => ce::EffectClass::ReadOnly,
-                    kop::EffectClass::Effectful => ce::EffectClass::Effectful,
-                },
+                class: effect_class(*class),
                 policy_revision: policy.0,
                 arguments_digest: digest(args_digest)?,
                 content: Some(ce::ArgumentsContent {
@@ -1240,6 +1237,14 @@ fn credential_profile(p: CredentialProfile) -> ce::CredentialProfile {
     match p {
         CredentialProfile::Model => ce::CredentialProfile::Model,
         CredentialProfile::Github => ce::CredentialProfile::Github,
+    }
+}
+
+/// An effect class, as the wire has it.
+pub(crate) fn effect_class(c: kop::EffectClass) -> ce::EffectClass {
+    match c {
+        kop::EffectClass::ReadOnly => ce::EffectClass::ReadOnly,
+        kop::EffectClass::Effectful => ce::EffectClass::Effectful,
     }
 }
 

@@ -14,7 +14,7 @@ use mitzo_client_transport::ids::{SessionId as WSession, TurnId as WTurn};
 use mitzo_client_transport::state::{
     AccountStateName, AccountView, AddedBy, CapabilitiesView, GrantAllView, InstallationView,
     ManifestView, PendingStart, PendingView, PowerSource, PowerView, SessionStateName, SessionView,
-    StateAnswer, StateRequest, TurnStateName, TurnView,
+    StateAnswer, StateRequest, ToolMark, ToolView, TurnStateName, TurnView,
 };
 use mitzo_client_transport::wire::{CallerName, Mode, ReadRefusal, ReadRefusalCode, StartKind};
 use mitzo_journal::Storage;
@@ -22,13 +22,14 @@ use mitzo_kernel::Kernel;
 use mitzo_kernel::admission::Caller;
 use mitzo_kernel::ids::{CredentialRef as KernelCredential, ProviderName, SessionId};
 use mitzo_kernel::op::TurnState;
+use mitzo_kernel::policy::{Mark, ToolSpec};
 use mitzo_kernel::ports::{self as kports, AccountState};
 use mitzo_kernel::read::{self as kread, AsOf, SessionFilter};
 use mitzo_kernel::record::{self as krec, Setter};
 use mitzo_kernel::serve::Source;
 use mitzo_kernel::state::SessionState;
 
-use crate::events::{unavailable_reason, upstream_reason};
+use crate::events::{effect_class, unavailable_reason, upstream_reason};
 
 /// Answers `request` for `caller` from the kernel's current state: the
 /// step's sequence number and the answer, or the read's refusal.
@@ -186,8 +187,9 @@ fn session(v: kread::SessionView) -> Result<SessionView, ReadRefusal> {
         steer_pending: v.steer_pending,
         policy_revision: v.policy.0,
         mode: mode(v.mode),
-        // Sent from a later change, once every reader takes it.
-        overrides: None,
+        overrides: v
+            .overrides
+            .map(|tools| tools.iter().map(ToString::to_string).collect()),
         budget: v.budget,
         spent: v.spent,
         powers,
@@ -272,7 +274,92 @@ fn manifest(v: kread::ManifestView) -> ManifestView {
             resume_across_accounts: v.capabilities.resume_across_accounts,
         },
         accounts: v.accounts,
-        // The same.
-        tools: None,
+        tools: Some(
+            v.tools
+                .into_iter()
+                .filter_map(|(name, spec)| tool(name.to_string(), &spec))
+                .collect(),
+        ),
+    }
+}
+
+/// A Mitzo tool as a client sees it. `None` for a native one, which no
+/// override may name. Every mark is named, so a new one does not build until
+/// it is decided here what a client is told of it.
+fn tool(name: String, spec: &ToolSpec) -> Option<ToolView> {
+    let (mark, opens_session) = match spec {
+        ToolSpec::NativeRead
+        | ToolSpec::NativeEdit { .. }
+        | ToolSpec::NativeShell
+        | ToolSpec::NativeSubagentStart => return None,
+        ToolSpec::MitzoReadOnly { .. } => (ToolMark::None, false),
+        ToolSpec::MitzoEffectful { mark, .. } => match mark {
+            Mark::None => (ToolMark::None, false),
+            Mark::AlwaysAsks => (ToolMark::AlwaysAsks, false),
+            Mark::AsksUntilAllowed => (ToolMark::AsksUntilAllowed, false),
+            Mark::OpensSession => (ToolMark::AlwaysAsks, true),
+        },
+    };
+    Some(ToolView {
+        name,
+        class: effect_class(spec.effect()),
+        mark,
+        opens_session,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use mitzo_client_events::event::EffectClass;
+
+    use super::*;
+
+    /// A tool that opens a session always asks, and the client is told both.
+    /// Native tools are left out.
+    #[test]
+    fn a_client_is_told_each_mitzo_tools_class_and_mark() {
+        let provider = || ProviderName::new("gmail");
+        let marked = |mark| ToolSpec::MitzoEffectful {
+            provider: provider(),
+            mark,
+        };
+        let shown = |spec: &ToolSpec| {
+            tool("t".into(), spec).map(|t| {
+                assert_eq!(t.name, "t");
+                (t.class, t.mark, t.opens_session)
+            })
+        };
+        let read = ToolSpec::MitzoReadOnly {
+            provider: provider(),
+        };
+        let changes = EffectClass::Effectful;
+        for (spec, expected) in [
+            (read, (EffectClass::ReadOnly, ToolMark::None, false)),
+            (marked(Mark::None), (changes, ToolMark::None, false)),
+            (
+                marked(Mark::AlwaysAsks),
+                (changes, ToolMark::AlwaysAsks, false),
+            ),
+            (
+                marked(Mark::AsksUntilAllowed),
+                (changes, ToolMark::AsksUntilAllowed, false),
+            ),
+            (
+                marked(Mark::OpensSession),
+                (changes, ToolMark::AlwaysAsks, true),
+            ),
+        ] {
+            assert_eq!(shown(&spec), Some(expected), "{spec:?}");
+        }
+        for native in [
+            ToolSpec::NativeRead,
+            ToolSpec::NativeEdit {
+                path: "file_path".into(),
+            },
+            ToolSpec::NativeShell,
+            ToolSpec::NativeSubagentStart,
+        ] {
+            assert_eq!(shown(&native), None, "{native:?}");
+        }
     }
 }

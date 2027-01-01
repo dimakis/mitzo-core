@@ -1587,6 +1587,7 @@ fn a_session_read_names_the_newest_event_as_its_cursor() {
     assert_eq!(r.session.state, SessionStateName::Open);
     assert_eq!(r.session.mode, Mode::Agent);
     assert_eq!(r.session.budget, 100);
+    assert_eq!(r.session.overrides, Some(BTreeSet::new()));
     let all = read_all(&c, After::Start);
     assert_eq!(r.cursor, Cursor::At(all.last().unwrap().position));
     // After the cursor: nothing yet.
