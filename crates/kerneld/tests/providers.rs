@@ -436,6 +436,14 @@ impl Rig {
         })
     }
 
+    /// The turn that the session's instance `no` runs comes to its end.
+    fn end_turn(&self, sid: SessionId, no: u64) {
+        let input = self.drive(move |k, _| k.state().sessions[&sid].turn.expect("a turn"));
+        let is_error = false;
+        self.instance(sid, no, vec![HarnessEvent::TurnResult { input, is_error }]);
+        assert!(!self.turn_runs(sid));
+    }
+
     /// What the harness was told of its in-band calls.
     fn told(&self) -> Vec<HarnessAction> {
         let in_band = |a: &HarnessAction| {
@@ -1157,10 +1165,7 @@ fn an_open_chat_goes_on_under_a_changed_tool_table() {
 
     let mut rig = Rig::started(TICK, installed(&without));
     let (idle, busy) = (rig.session("idle"), rig.session("busy"));
-    let input = rig.drive(move |k, _| k.state().sessions[&idle].turn.expect("a turn"));
-    let is_error = false;
-    rig.harness(idle, vec![HarnessEvent::TurnResult { input, is_error }]);
-    assert!(!rig.turn_runs(idle) && rig.turn_runs(busy));
+    rig.end_turn(idle, 1);
     rig.call(busy, "before", "work_update");
     let unknown = |call: &str| HarnessAction::InBandNotRun {
         call: call.into(),
@@ -1169,6 +1174,7 @@ fn an_open_chat_goes_on_under_a_changed_tool_table() {
     assert_eq!(rig.told(), [unknown("before")]);
 
     for (no, h) in [(2, &with_tools), (3, &without)] {
+        assert!(!rig.turn_runs(idle) && rig.turn_runs(busy));
         let before = rig.events();
         rig.restart_as(installed(h));
         let started = rig.events();
@@ -1184,7 +1190,8 @@ fn an_open_chat_goes_on_under_a_changed_tool_table() {
 
             rig.submit(&format!("{name}-{no}"), sid);
             let of = rig.events().into_iter().rev();
-            let mut openings = of.filter(|e| e["type"] == "session.opening");
+            let own = json!(sid.0.to_string());
+            let mut openings = of.filter(|e| e["type"] == "session.opening" && e["session"] == own);
             let opening = openings.next().expect("launched")["data"].clone();
             let wire = Digest(digest(h).0);
             assert_eq!(opening["instance"], json!(no), "{name}");
@@ -1206,6 +1213,7 @@ fn an_open_chat_goes_on_under_a_changed_tool_table() {
                 assert!(rig.events_of(i.op).contains(&"op.completed".to_owned()));
             }
         }
+        rig.end_turn(idle, no);
     }
 }
 
