@@ -8,10 +8,14 @@ use common::{
     ACCOUNT, ACCOUNT_KIND, HARNESS, Rig, SERVICE, manifest_with, open_config, provider, receipt,
 };
 use mitzo_kernel::admission::Caller;
-use mitzo_kernel::ids::{InstanceNo, PolicyRevision, ProviderName, SessionId, ToolName, TurnId};
+use mitzo_kernel::ids::{
+    CredentialRef, InstanceNo, PolicyRevision, ProviderName, SessionId, ToolName, TurnId,
+};
 use mitzo_kernel::op::{OpState, TurnState};
-use mitzo_kernel::ports::{Account, AccountState, Added, AddedBy, Capabilities, HarnessEvent};
-use mitzo_kernel::read::{PowerSource, ReadRefusal, SessionFilter};
+use mitzo_kernel::ports::{
+    Account, AccountState, Added, AddedBy, Capabilities, FileReason, HarnessEvent,
+};
+use mitzo_kernel::read::{AccountView, PowerSource, ReadRefusal, SessionFilter};
 use mitzo_kernel::record::{Admitted, Mode, Setter, StartKind, UpstreamReason};
 use mitzo_kernel::state::SessionState;
 use mitzo_kernel::{Answer, Refusal};
@@ -476,7 +480,7 @@ fn read_state_the_accounts_read_is_the_view_of_the_custodian_and_never_a_secret(
         .iter()
         .find(|a| a.label == ACCOUNT)
         .expect("listed");
-    assert_eq!(a.kind, ACCOUNT_KIND);
+    assert_eq!(a.kind.as_deref(), Some(ACCOUNT_KIND));
     assert_eq!(a.state, AccountState::Usable);
     assert_eq!(a.reason, None);
     assert!(!a.renews);
@@ -520,14 +524,28 @@ fn read_state_the_accounts_read_asks_the_custodian_first() {
     assert_eq!(find("old-key").state, AccountState::NotEnrolled);
     assert_eq!(find(ACCOUNT).added, None);
 
-    // The custodian does not answer: what was known, marked as such.
+    // The custodian does not answer: each is shown as one it could not
+    // read, and nothing of what was known before is (revision 27).
     rig.backend.script(|sc| {
         sc.accounts.clear();
         sc.status_fails = true;
     });
     let old = rig.kernel.read_accounts(&Caller::Owner).unwrap().value;
     assert!(!old.refreshed);
-    assert_eq!(old.accounts, v.accounts);
+    assert_eq!(old.accounts.len(), v.accounts.len());
+    for (a, before) in old.accounts.iter().zip(&v.accounts) {
+        let want = AccountView {
+            label: before.label.clone(),
+            kind: None,
+            state: AccountState::Unusable(FileReason::ReadFailed),
+            reason: None,
+            expiry: None,
+            renews: false,
+            added: None,
+            credential: CredentialRef::None,
+        };
+        assert_eq!(*a, want);
+    }
     // The next read that is answered is whole again.
     rig.backend.script(|sc| sc.status_fails = false);
     let v = rig.kernel.read_accounts(&Caller::Owner).unwrap().value;

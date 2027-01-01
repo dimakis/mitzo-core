@@ -12,10 +12,12 @@ use mitzo_journal::sim::{FlushFault, PowerCut, WriteFault};
 use mitzo_kernel::fake::BackendCall;
 use mitzo_kernel::ids::{CredentialRef, InstanceNo, SessionId};
 use mitzo_kernel::op::{TurnEndReason, TurnState};
-use mitzo_kernel::ports::{Account, AccountState, ContainOutcome, CredentialProfile, IssueError};
+use mitzo_kernel::ports::{
+    Account, AccountState, ContainOutcome, CredentialProfile, FileReason, IssueError,
+};
 use mitzo_kernel::record::{StopCause, UpstreamReason};
 use mitzo_kernel::state::SessionState;
-use mitzo_kernel::{Answer, Record, Refusal};
+use mitzo_kernel::{Answer, Caller, Record, Refusal};
 use serde_json::json;
 
 /// Every `relay.credential_issued` in the log, in order.
@@ -497,6 +499,72 @@ fn enrol_a_status_that_fails_is_reported_and_never_taken_for_not_enrolled() {
     rig.kernel.account_changed(ACCOUNT);
     assert_eq!(rig.kernel.accounts()[ACCOUNT].state, AccountState::Usable);
     opened(open_as(&mut rig, ACCOUNT));
+}
+
+// ---- An account whose file cannot be used (revision 27, ENROL-unreadable) ----------
+
+/// Nothing starts on one, whatever was known of it before; the read says
+/// why, and that the custodian answered; and it is reported once.
+#[test]
+fn enrol_nothing_starts_on_an_account_whose_file_cannot_be_used() {
+    for (reason, kind) in [
+        (FileReason::Exposed, Some(ACCOUNT_KIND)),
+        (FileReason::Newer, None),
+        (FileReason::Damaged, None),
+    ] {
+        let mut rig = Rig::new();
+        let s = opened(open_as(&mut rig, ACCOUNT));
+        rig.ready(s, InstanceNo(1));
+        rig.backend.script(|sc| {
+            sc.accounts
+                .insert(ACCOUNT.into(), Account::unusable(reason, kind));
+        });
+        for _ in 0..2 {
+            let v = rig.kernel.read_accounts(&Caller::Owner).unwrap().value;
+            assert!(v.refreshed);
+            let a = v.accounts.iter().find(|a| a.label == ACCOUNT).unwrap();
+            assert_eq!(a.state, AccountState::Unusable(reason));
+            assert_eq!(a.kind.as_deref(), kind);
+        }
+        let told: Vec<_> = rig
+            .kernel
+            .diagnostics()
+            .iter()
+            .filter(|d| d.code == "account_unusable")
+            .map(|d| d.detail.clone())
+            .collect();
+        assert_eq!(told, [format!("{ACCOUNT}: {}", reason.as_str())]);
+        // The chat that runs on it goes on.
+        let live = &rig.kernel.state().sessions[&s];
+        assert_eq!(live.state, SessionState::Open);
+        assert_eq!(open_as(&mut rig, ACCOUNT), Err(Refusal::AccountMissing));
+
+        // And once it can be used again, so can a chat.
+        rig.backend.script(|sc| sc.accounts = common::enrolled());
+        rig.kernel.account_changed(ACCOUNT);
+        opened(open_as(&mut rig, ACCOUNT));
+    }
+}
+
+/// One that could not be read just now is shown so, even if nothing was
+/// known of it, and opens go by what was known.
+#[test]
+fn enrol_an_account_that_cannot_be_read_is_shown_and_its_earlier_view_serves() {
+    let mut rig = Rig::new();
+    rig.backend.script(|sc| sc.status_fails = true);
+    rig.kernel.account_changed("never-read");
+    let v = rig.kernel.read_accounts(&Caller::Owner).unwrap().value;
+    assert!(!v.refreshed);
+    for label in [ACCOUNT, "never-read"] {
+        let a = v.accounts.iter().find(|a| a.label == label).unwrap();
+        assert_eq!(a.state, AccountState::Unusable(FileReason::ReadFailed));
+        assert_eq!(a.kind, None);
+    }
+    opened(open_as(&mut rig, ACCOUNT));
+    assert_eq!(
+        open_as(&mut rig, "never-read"),
+        Err(Refusal::AccountMissing)
+    );
 }
 
 // ---- Live sessions' labels at start (CEN-80F43E9F84A6) -----------------------------

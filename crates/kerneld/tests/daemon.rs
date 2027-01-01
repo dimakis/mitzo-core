@@ -18,7 +18,8 @@ use mitzo_client_transport::account::{
 };
 use mitzo_client_transport::ids::Digest;
 use mitzo_client_transport::state::{
-    AccountStateName, AccountsListResult, AddedBy, method as state_method,
+    AccountFileReason, AccountReason, AccountStateName, AccountView, AccountsListResult, AddedBy,
+    method as state_method,
 };
 use mitzo_client_transport::wire::{
     Admitted, CallerName, Command, CommandParams, CommandResult, Mode, ReadParams, ReadRefusalCode,
@@ -933,6 +934,11 @@ fn accounts(c: &Client) -> AccountsListResult {
 /// an Anthropic API key, and which never polls the account files: what the
 /// kernel learns of a key, it learns from the call.
 fn start_with_accounts(dir: &Path) -> Run {
+    start_with_accounts_polling(dir, Duration::from_secs(3_600))
+}
+
+/// The same, which looks at the account files every `poll`.
+fn start_with_accounts_polling(dir: &Path, poll: Duration) -> Run {
     let mut kernel = config();
     let old = &kernel.manifests[HARNESS];
     let manifest = Manifest::new(
@@ -948,7 +954,7 @@ fn start_with_accounts(dir: &Path) -> Run {
     start_asking(
         dir,
         kernel,
-        Duration::from_secs(3_600),
+        poll,
         |_| {},
         move |_| Box::new(FileCustodian::system(&data)),
     )
@@ -1066,7 +1072,9 @@ fn a_saved_key_the_kernel_cannot_look_up_is_usable_from_the_next_read() {
     assert!(dir.path().join("accounts").join("phone.json").exists());
     let l = accounts(&c);
     assert!(!l.refreshed);
-    assert!(l.accounts.iter().all(|a| a.label != "phone"));
+    let a = l.accounts.iter().find(|a| a.label == "phone").unwrap();
+    let why = AccountFileReason::ReadFailed;
+    assert_eq!(a.reason, Some(AccountReason::File(why)));
     // The kernel says which account it could not look up, and no more.
     {
         let diags = run.diags.lock().unwrap();
@@ -1224,19 +1232,9 @@ fn relaunch(
     sid: SessionId,
 ) -> Result<CommandResult, ClientError> {
     let session = sid.0.to_string();
-    let send = |id: &str, command: serde_json::Value| {
-        c.command(&CommandParams {
-            id: id.parse().unwrap(),
-            owner: OWNER.parse().unwrap(),
-            generation,
-            command: serde_json::from_value(command).unwrap(),
-        })
-    };
-    send(
-        "restart-1",
-        serde_json::json!({"method": "session.restart", "session": session, "instance": 1}),
-    )
-    .unwrap();
+    let restart =
+        serde_json::json!({"method": "session.restart", "session": session, "instance": 1});
+    send(c, generation, "restart-1", restart).unwrap();
     on_kernel(run, move |k, now| {
         k.containment_returned(
             sid,
@@ -1246,12 +1244,35 @@ fn relaunch(
         )
         .expect("quiesced");
     });
+    submit(run, c, generation, sid, "submit-1")
+}
+
+/// Submits a turn to a session whose agent has stopped.
+fn submit(
+    run: &Run,
+    c: &Client,
+    generation: u64,
+    sid: SessionId,
+    id: &str,
+) -> Result<CommandResult, ClientError> {
     let expect = on_kernel(run, move |k, _| k.state().sessions[&sid].revision.0);
-    send(
-        "submit-1",
-        serde_json::json!({"method": "turn.submit", "session": session, "expect": expect,
-            "prompt": "go on"}),
-    )
+    let command = serde_json::json!({"method": "turn.submit", "session": sid.0.to_string(),
+        "expect": expect, "prompt": "go on"});
+    send(c, generation, id, command)
+}
+
+fn send(
+    c: &Client,
+    generation: u64,
+    id: &str,
+    command: serde_json::Value,
+) -> Result<CommandResult, ClientError> {
+    c.command(&CommandParams {
+        id: id.parse().unwrap(),
+        owner: OWNER.parse().unwrap(),
+        generation,
+        command: serde_json::from_value(command).unwrap(),
+    })
 }
 
 /// Whether a launch ended because its credential could not be issued.
@@ -1341,8 +1362,7 @@ fn a_replaced_key_is_used_from_the_next_launch() {
         assert_eq!(change_refused(c.remove_key(&remove(named))), stale);
     }
     let word = change_refused(c.remove_key(&remove(AccountCredential::Unreadable)));
-    let invalid = ChangeKeyRefusal::invalid(Some(ChangeMember::Credential));
-    assert_eq!(word, invalid, "not taken before revision 27 is built");
+    assert_eq!(word, ChangeKeyRefusal::bare(ChangeKeyRefusalCode::Stale));
     assert_eq!(std::fs::read(&file).unwrap(), held);
 
     assert_eq!(holding(dir.path(), KEY), Vec::<std::path::PathBuf>::new());
@@ -1545,6 +1565,312 @@ fn a_change_the_store_cannot_write_says_so() {
     std::fs::remove_dir(&blocked).unwrap();
     assert_eq!(contents(&dir.path().join("accounts")), held);
     c.replace_key(&replace(id, NEW_KEY)).unwrap();
+}
+
+// ---- An account whose file cannot be used (revision 27, `ENROL-unreadable`) --
+
+/// Is in every file put here, and may be in nothing the kernel says.
+const MARK: &str = "sk-ant-api03-mitzo-daemon-marked-value-0003";
+
+/// Puts `bytes` under `label` as no command does.
+fn put_file(dir: &Path, label: &str, bytes: &[u8], mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let file = dir.join("accounts").join(format!("{label}.json"));
+    std::fs::write(&file, bytes).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// An account of `kind` as it is saved, with `more` fields after its kind.
+fn saved(kind: &str, more: &str) -> Vec<u8> {
+    format!("{{\"kind\": \"{kind}\", {more}\"value\": \"{MARK}\"}}").into_bytes()
+}
+
+/// One account whose file cannot be used: what the accounts read shows of
+/// it, and what a removal by the word is answered (none: removed).
+struct Unusable {
+    label: String,
+    bytes: Vec<u8>,
+    mode: u32,
+    reason: AccountFileReason,
+    kind: Option<&'static str>,
+    refusal: Option<ChangeKeyRefusalCode>,
+}
+
+/// Every case, for an API key and for a subscription.
+fn unusable() -> Vec<Unusable> {
+    use AccountFileReason::{Damaged, Exposed, Newer, ReadFailed};
+    use ChangeKeyRefusalCode::{KindNotChangeable, Stale, StoreFailed};
+    let mut all = Vec::new();
+    for kind in [KEY_KIND, "anthropic-oauth"] {
+        let mut put = |name: &str, bytes: Vec<u8>, mode, reason, shown: bool| {
+            let refusal = match reason {
+                ReadFailed => Some(StoreFailed),
+                Newer => Some(Stale),
+                Exposed | Damaged if shown && kind != KEY_KIND => Some(KindNotChangeable),
+                Exposed | Damaged => None,
+            };
+            all.push(Unusable {
+                label: format!("{name}.{kind}"),
+                bytes,
+                mode,
+                reason,
+                kind: shown.then_some(kind),
+                refusal,
+            });
+        };
+        let whole = saved(kind, "");
+        let cut = whole.len() - 3;
+        let noise = format!("\u{1}{MARK}\u{2}").into_bytes();
+        let later = format!("\"{MARK}\": 1, ");
+        put("empty", vec![], 0o600, Damaged, false);
+        put("cut-off", whole[..cut].to_vec(), 0o600, Damaged, false);
+        put("garbled", noise, 0o600, Damaged, false);
+        let no_value = format!("{{\"kind\": \"{kind}\"}}").into_bytes();
+        put("no-value", no_value, 0o600, Damaged, true);
+        put("exposed", whole.clone(), 0o644, Exposed, true);
+        put("new-field", saved(kind, &later), 0o600, Newer, true);
+        put("new-kind", saved(MARK, ""), 0o600, Newer, false);
+        put("not-read", whole, 0o000, ReadFailed, false);
+    }
+    all
+}
+
+/// Each account is shown as the rule has it, and the ones beside it as they
+/// are; the same after a restart. Neither an ID nor `none` names one, and
+/// the word removes only what it may. What is in the files is told nowhere.
+#[test]
+fn an_account_whose_file_cannot_be_used_is_shown_and_removed_by_the_rule() {
+    let (dir, secret) = data_dir();
+    let mut said = String::new();
+    let run = start_with_accounts(dir.path());
+    let (c, _) = run.owner(&secret);
+    let good = added(&c);
+    let all = unusable();
+    for u in &all {
+        put_file(dir.path(), &u.label, &u.bytes, u.mode);
+    }
+    let shown = |c: &Client| {
+        let l = accounts(c);
+        assert!(!l.refreshed, "one could not be read");
+        assert_eq!(l.accounts.len(), all.len() + 1);
+        for u in &all {
+            let a = l.accounts.iter().find(|a| a.label == u.label).unwrap();
+            let want = AccountView {
+                label: u.label.clone(),
+                kind: u.kind.map(str::to_owned),
+                state: u.reason.state(),
+                reason: Some(AccountReason::File(u.reason)),
+                expiry: None,
+                renews: false,
+                added_at: None,
+                added_by: None,
+                credential: (u.reason.state() == AccountStateName::Unreadable)
+                    .then_some(AccountCredential::Unreadable),
+            };
+            assert_eq!(*a, want);
+        }
+        let a = l.accounts.iter().find(|a| a.label == "phone").unwrap();
+        assert_eq!(a.state, AccountStateName::Usable);
+        format!("{l:?}")
+    };
+    said += &shown(&c);
+    said += &format!("{:?}", run.diags.lock().unwrap());
+    drop((c, run));
+
+    let run = start_with_accounts(dir.path());
+    let (c, _) = run.owner(&secret);
+    said += &shown(&c);
+    let there = |u: &Unusable| {
+        dir.path()
+            .join("accounts")
+            .join(format!("{}.json", u.label))
+    };
+    for u in &all {
+        let by_id = match u.reason {
+            AccountFileReason::ReadFailed => ChangeKeyRefusalCode::StoreFailed,
+            _ => ChangeKeyRefusalCode::Stale,
+        };
+        for named in [good, CredentialRef::None] {
+            let mut p = replace(named, NEW_KEY);
+            p.label = u.label.clone();
+            let r = change_refused(c.replace_key(&p));
+            assert_eq!(r, ChangeKeyRefusal::bare(by_id), "{}", u.label);
+            let mut p = remove(named);
+            p.label = u.label.clone();
+            let r = change_refused(c.remove_key(&p));
+            assert_eq!(r, ChangeKeyRefusal::bare(by_id), "{}", u.label);
+        }
+        if u.reason != AccountFileReason::ReadFailed {
+            assert_eq!(std::fs::read(there(u)).unwrap(), u.bytes, "{}", u.label);
+        }
+        let mut p = remove(AccountCredential::Unreadable);
+        p.label = u.label.clone();
+        let removed = c.remove_key(&p);
+        said += &format!("{removed:?}");
+        match u.refusal {
+            None => {
+                removed.unwrap_or_else(|e| panic!("{}: {e:?}", u.label));
+                let again = change_refused(c.remove_key(&p));
+                let missing = ChangeKeyRefusalCode::AccountMissing;
+                assert_eq!(again, ChangeKeyRefusal::bare(missing), "{}", u.label);
+            }
+            Some(code) => {
+                let r = change_refused(removed);
+                assert_eq!(r, ChangeKeyRefusal::bare(code), "{}", u.label);
+            }
+        }
+        assert_eq!(there(u).exists(), u.refusal.is_some(), "{}", u.label);
+    }
+    said += &format!("{:?}", run.diags.lock().unwrap());
+    said += &format!("{:?}", read_all(&c, After::Start));
+    drop((c, run));
+
+    // What was removed is gone after a restart too.
+    let run = start_with_accounts(dir.path());
+    let (c, _) = run.owner(&secret);
+    let l = accounts(&c);
+    let left: BTreeSet<&str> = l.accounts.iter().map(|a| a.label.as_str()).collect();
+    let kept = all.iter().filter(|u| u.refusal.is_some());
+    let want: BTreeSet<&str> = kept.map(|u| u.label.as_str()).chain(["phone"]).collect();
+    assert_eq!(left, want);
+    said += &format!("{l:?} {:?}", run.diags.lock().unwrap());
+    assert!(!said.contains(MARK), "{said}");
+}
+
+/// The removal looks again. What was mended, by its permission or by its
+/// contents, or put there since is `stale`, and is still there.
+#[test]
+fn a_file_mended_or_replaced_since_it_was_shown_is_not_removed() {
+    let (dir, secret) = data_dir();
+    let run = start_with_accounts(dir.path());
+    let (c, _) = run.owner(&secret);
+    added(&c);
+    let file = dir.path().join("accounts").join("phone.json");
+    let whole = std::fs::read(&file).unwrap();
+    let word = || c.remove_key(&remove(AccountCredential::Unreadable));
+    let shown = || accounts(&c).accounts[0].clone();
+    let stale = ChangeKeyRefusal::bare(ChangeKeyRefusalCode::Stale);
+
+    for (bytes, mode) in [(&whole[..], 0o644), (&whole[..9], 0o600)] {
+        put_file(dir.path(), "phone", bytes, mode);
+        assert_eq!(shown().state, AccountStateName::Unreadable);
+        put_file(dir.path(), "phone", &whole, 0o600);
+        assert_eq!(change_refused(word()), stale);
+        assert_eq!(std::fs::read(&file).unwrap(), whole);
+        assert_eq!(shown().state, AccountStateName::Usable);
+    }
+
+    // Removed, and a new key under the name: the late request is stale.
+    put_file(dir.path(), "phone", b"", 0o600);
+    word().unwrap();
+    let missing = ChangeKeyRefusal::bare(ChangeKeyRefusalCode::AccountMissing);
+    assert_eq!(change_refused(word()), missing);
+    let new = added(&c);
+    assert_eq!(change_refused(word()), stale);
+    assert_eq!(shown().credential, Some(new.into()));
+}
+
+/// A chat on the account goes on, and its next turn is refused: by the
+/// kernel's view, or at the launch if that is behind. Removing the account
+/// and adding a key under its name gives the chat the new key.
+#[test]
+fn nothing_starts_on_an_account_whose_file_cannot_be_used() {
+    for behind in [false, true] {
+        let (dir, secret) = data_dir();
+        let run = start_with_accounts(dir.path());
+        let (c, generation) = run.owner(&secret);
+        let old = added(&c);
+        let sid = open_on_phone(&run, &c, generation, "open-1");
+        put_file(dir.path(), "phone", &saved(KEY_KIND, ""), 0o644);
+        if !behind {
+            accounts(&c);
+        }
+        assert_eq!(state_of(&run, sid), (SessionState::Open, InstanceNo(1)));
+        if behind {
+            relaunch(&run, &c, generation, sid).unwrap();
+            assert!(credential_was_unavailable(&c));
+            assert_eq!(launched_with(&run), [(old, KEY.to_owned())]);
+            continue;
+        }
+        match relaunch(&run, &c, generation, sid) {
+            Err(ClientError::Command(r)) => assert_eq!(r.code.code(), "account_missing"),
+            other => panic!("{other:?}"),
+        }
+        c.remove_key(&remove(AccountCredential::Unreadable))
+            .unwrap();
+        let r = c.add_key(&add("phone", NEW_KEY)).unwrap();
+        let new = CredentialRef::Id(r.credential.unwrap());
+        submit(&run, &c, generation, sid, "submit-2").unwrap();
+        assert_eq!(
+            launched_with(&run),
+            [(old, KEY.to_owned()), (new, NEW_KEY.to_owned())]
+        );
+    }
+}
+
+/// The daemon's watch: a file opened to others, and closed again, is seen
+/// without a read; and while one cannot be read, a change at the Mac to
+/// another still is.
+#[test]
+fn the_watch_sees_a_files_permissions_and_is_not_stopped_by_one_it_cannot_read() {
+    use mitzo_kernel::ports::{AccountState, FileReason};
+    use mitzo_kerneld::custodian::{AccountStore, Enrolment};
+    let (dir, _) = data_dir();
+    let store = AccountStore::new(dir.path());
+    let enrolment = || Enrolment {
+        kind: KEY_KIND.into(),
+        models: BTreeSet::new(),
+        expiry_ms: None,
+        value: KeyValue::new(MARK),
+    };
+    store.enrol("phone", &enrolment(), 1).unwrap();
+    let whole = std::fs::read(dir.path().join("accounts").join("phone.json")).unwrap();
+    let run = start_with_accounts_polling(dir.path(), Duration::from_millis(40));
+    let is = |label: &str, state: AccountState| {
+        view_becomes(&run.daemon, label, |a| a.is_some_and(|a| a.state == state));
+    };
+    is("phone", AccountState::Usable);
+    put_file(dir.path(), "phone", &whole, 0o644);
+    is("phone", AccountState::Unusable(FileReason::Exposed));
+    put_file(dir.path(), "phone", &whole, 0o600);
+    is("phone", AccountState::Usable);
+
+    put_file(dir.path(), "phone", &whole, 0o000);
+    store.enrol("other", &enrolment(), 1).unwrap();
+    is("other", AccountState::Usable);
+    // What was known of it serves until the system lets it be read.
+    is("phone", AccountState::Usable);
+    let said = format!("{:?}", run.diags.lock().unwrap());
+    assert!(said.contains("account_unusable"), "{said}");
+    assert!(!said.contains(MARK), "{said}");
+}
+
+/// The Mac's command and a device remove one damaged account at once: it is
+/// removed once, and the other finds none.
+#[test]
+fn the_mac_and_a_device_remove_a_damaged_account_once() {
+    use mitzo_kernel::ports::AddedBy as By;
+    use mitzo_kerneld::custodian::{AccountStore, ChangeError, Named};
+    let (dir, secret) = data_dir();
+    let run = start_with_accounts(dir.path());
+    let (c, _) = run.owner(&secret);
+    let store = AccountStore::new(dir.path());
+    for _ in 0..10 {
+        put_file(dir.path(), "phone", MARK.as_bytes(), 0o600);
+        let (device, mac) = std::thread::scope(|s| {
+            let device = s.spawn(|| c.remove_key(&remove(AccountCredential::Unreadable)));
+            let mac = s.spawn(|| store.remove("phone", Named::Unreadable, By::Mac));
+            (device.join().unwrap(), mac.join().unwrap())
+        });
+        if device.is_ok() {
+            assert!(matches!(mac, Err(ChangeError::Missing)), "{mac:?}");
+        } else {
+            mac.unwrap();
+            let missing = ChangeKeyRefusal::bare(ChangeKeyRefusalCode::AccountMissing);
+            assert_eq!(change_refused(device), missing);
+        }
+        assert!(holding(dir.path(), MARK).is_empty());
+    }
 }
 
 // ---- The current-state reads (revision 21, section 3.12) ---------------------

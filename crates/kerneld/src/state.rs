@@ -10,11 +10,12 @@
 //! once the publisher has passed it.
 
 use mitzo_client_events::{CredentialId, CredentialRef, Name};
+use mitzo_client_transport::account::AccountCredential;
 use mitzo_client_transport::ids::{SessionId as WSession, TurnId as WTurn};
 use mitzo_client_transport::state::{
-    AccountReason, AccountStateName, AccountView, AddedBy, CapabilitiesView, GrantAllView,
-    InstallationView, ManifestView, PendingStart, PendingView, PowerSource, PowerView,
-    SessionStateName, SessionView, StateAnswer, StateRequest, TurnStateName, TurnView,
+    AccountFileReason, AccountReason, AccountStateName, AccountView, AddedBy, CapabilitiesView,
+    GrantAllView, InstallationView, ManifestView, PendingStart, PendingView, PowerSource,
+    PowerView, SessionStateName, SessionView, StateAnswer, StateRequest, TurnStateName, TurnView,
 };
 use mitzo_client_transport::wire::{CallerName, Mode, ReadRefusal, ReadRefusalCode, StartKind};
 use mitzo_journal::Storage;
@@ -223,19 +224,33 @@ fn installation(v: kread::InstallationView) -> Result<InstallationView, ReadRefu
     })
 }
 
+fn file_reason(r: kports::FileReason) -> AccountFileReason {
+    match r {
+        kports::FileReason::ReadFailed => AccountFileReason::ReadFailed,
+        kports::FileReason::Exposed => AccountFileReason::Exposed,
+        kports::FileReason::Newer => AccountFileReason::Newer,
+        kports::FileReason::Damaged => AccountFileReason::Damaged,
+    }
+}
+
 fn account(v: kread::AccountView) -> AccountView {
+    let unusable = match v.state {
+        AccountState::Unusable(why) => Some(file_reason(why)),
+        _ => None,
+    };
     AccountView {
         label: v.label,
-        kind: Some(v.kind),
+        kind: v.kind,
         state: match v.state {
             AccountState::Usable => AccountStateName::Usable,
             AccountState::Expired => AccountStateName::Expired,
             AccountState::Refused => AccountStateName::Refused,
             AccountState::NotEnrolled => AccountStateName::NotEnrolled,
+            AccountState::Unusable(why) => file_reason(why).state(),
         },
-        reason: v
+        reason: unusable.map(AccountReason::File).or(v
             .reason
-            .map(|r| AccountReason::Upstream(upstream_reason(r))),
+            .map(|r| AccountReason::Upstream(upstream_reason(r)))),
         expiry: v.expiry,
         renews: v.renews,
         added_at: v.added.map(|a| a.at),
@@ -243,7 +258,13 @@ fn account(v: kread::AccountView) -> AccountView {
             kports::AddedBy::Mac => AddedBy::Mac,
             kports::AddedBy::Client => AddedBy::Client,
         }),
-        credential: Some(credential_ref(v.credential).into()),
+        // What a removal names (`ENROL-unreadable`): the word for a file that
+        // can be removed from a device, and nothing for one that cannot.
+        credential: match unusable.map(AccountFileReason::state) {
+            None => Some(credential_ref(v.credential).into()),
+            Some(AccountStateName::Unreadable) => Some(AccountCredential::Unreadable),
+            Some(_) => None,
+        },
     }
 }
 

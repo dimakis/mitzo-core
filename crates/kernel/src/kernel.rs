@@ -274,6 +274,10 @@ pub struct Kernel<S: Storage> {
     /// Section 4.3 (R6): the kernel's view of the custodian's
     /// `account.status`, by label. The open's account checks read it.
     accounts: BTreeMap<String, Account>,
+    /// The labels the custodian could not answer for when it was last
+    /// asked. The accounts read shows them so; opens go by the earlier
+    /// entry in `accounts`, if there is one (`ENROL-unreadable`).
+    unread: BTreeSet<String>,
     /// The clock of the newest step, for records written as an action
     /// leaves the gate (`steer.written`).
     last_now: u64,
@@ -421,6 +425,7 @@ impl<S: Storage + Clone> Kernel<S> {
             random,
             custodian,
             accounts: BTreeMap::new(),
+            unread: BTreeSet::new(),
             command_id: None,
             last_now: now,
             failed: None,
@@ -1523,7 +1528,9 @@ impl<S: Storage> Kernel<S> {
     /// kind's list. Revision 21 (R6): checked against the kernel's view of
     /// the custodian's `account.status`; the launch's issue is the
     /// authority. A `refused` account passes: no code names it, and the
-    /// relay's upstream refusal reports it (row B3).
+    /// relay's upstream refusal reports it (row B3). Revision 27: one whose
+    /// file cannot be used is `account_missing`, and one that could not be
+    /// read just now goes by what was known before.
     fn check_account(
         &self,
         manifest: &Manifest,
@@ -1531,11 +1538,7 @@ impl<S: Storage> Kernel<S> {
         model: &str,
         now: u64,
     ) -> Result<(), Refusal> {
-        let Some(a) = self
-            .accounts
-            .get(account)
-            .filter(|a| a.state != AccountState::NotEnrolled)
-        else {
+        let Some(a) = self.accounts.get(account).filter(|a| a.is_held()) else {
             return Err(Refusal::AccountMissing);
         };
         if a.expired_at(now) {
@@ -1748,19 +1751,35 @@ impl<S: Storage> Kernel<S> {
     /// nor abandoned runs under or has pending, by the host when the owner
     /// enrols or removes an account at the Mac or adds an API key from a
     /// client, and before each accounts read (the last two from revision
-    /// 24). Writes nothing. Returns whether the custodian answered.
+    /// 24). Writes nothing. Returns whether the custodian answered: that a
+    /// file cannot be used is an answer (revision 27), and is reported when
+    /// it is new.
     ///
-    /// A custodian that cannot be asked leaves the label's earlier entry,
-    /// if any, and is reported as a diagnostic: it is never taken for "not
-    /// enrolled". A label with no entry is refused `account_missing` at the
-    /// open, and the diagnostic says why.
+    /// A custodian that cannot be asked, or cannot read the file just now,
+    /// leaves the label's earlier entry, if any, and is reported as a
+    /// diagnostic: it is never taken for "not enrolled". A label with no
+    /// entry is refused `account_missing` at the open, and the diagnostic
+    /// says why.
     pub fn account_changed(&mut self, label: &str) -> bool {
         match self.custodian.status(label) {
             Ok(status) => {
-                self.accounts.insert(label.to_owned(), status);
+                self.unread.remove(label);
+                let state = status.state;
+                let before = self.accounts.insert(label.to_owned(), status);
+                if let AccountState::Unusable(reason) = state
+                    && before.is_none_or(|a| a.state != state)
+                {
+                    self.diagnose(Diagnostic {
+                        stage: "account_status",
+                        code: "account_unusable",
+                        session: None,
+                        detail: bounded(&format!("{label}: {}", reason.as_str())),
+                    });
+                }
                 true
             }
             Err(e) => {
+                self.unread.insert(label.to_owned());
                 self.custodian_unavailable(&format!("{label}: {}", e.0));
                 false
             }
@@ -1779,6 +1798,7 @@ impl<S: Storage> Kernel<S> {
             }
         };
         labels.extend(self.accounts.keys().cloned());
+        labels.extend(self.unread.iter().cloned());
         for label in labels {
             all &= self.account_changed(&label);
         }

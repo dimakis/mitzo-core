@@ -141,43 +141,95 @@ fn an_account_a_device_added_is_changed_under_any_name() {
     }
 }
 
-/// A file that cannot be used is not written over or removed, and each
-/// command says where to read what to do. Once the file is gone the label is
-/// free again.
+/// `ENROL-unreadable` at the Mac: a file that cannot be used is never
+/// written over, `list` shows why, each command says where to read what to
+/// do, and `remove` takes the state that `list` shows and no other.
 #[test]
-fn a_file_that_cannot_be_used_is_left_and_the_way_out_is_told() {
+fn a_file_that_cannot_be_used_is_left_until_its_state_is_named() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
-    let enrol = ["enrol", "work", "--kind", "anthropic-api-key"];
-    done(&account(dir, &enrol, VALUE));
-    let id = listed(dir, "work").unwrap()[3].clone();
-    let file = dir.join("accounts").join("work.json");
-    let whole = std::fs::read(&file).unwrap();
-    let guide = include_str!("../../../docs/install.md");
     let heading = "An account file that cannot be used";
+    let guide = include_str!("../../../docs/install.md");
     assert!(guide.contains(&format!("### {heading}\n")));
+    let may_be_good = "may be good";
 
-    for (bytes, mode) in [(&whole[..], 0o644), (&whole[..whole.len() / 2], 0o600)] {
-        std::fs::write(&file, bytes).unwrap();
-        std::fs::set_permissions(&file, Permissions::from_mode(mode)).unwrap();
-        for args in [
-            &enrol[..],
-            &["replace", "work", "--credential", &id],
-            &["remove", "work", "--credential", &id],
+    for (kind, value, new) in [
+        ("anthropic-api-key", VALUE, NEW_VALUE),
+        ("anthropic-oauth", TOKEN, TOKEN),
+    ] {
+        let enrol = ["enrol", "work", "--kind", kind];
+        done(&account(dir, &enrol, value));
+        let id = listed(dir, "work").unwrap()[3].clone();
+        let file = dir.join("accounts").join("work.json");
+        let whole = std::fs::read(&file).unwrap();
+        let newer = [b"{\"later\": 1,", &whole[1..]].concat();
+        let put = |bytes: &[u8], mode| {
+            if file.exists() {
+                std::fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
+            }
+            std::fs::write(&file, bytes).unwrap();
+            std::fs::set_permissions(&file, Permissions::from_mode(mode)).unwrap();
+        };
+        for (bytes, mode, shown, reason) in [
+            (&whole[..], 0o644, kind, "unreadable: exposed"),
+            (&whole[..whole.len() / 2], 0o600, "-", "unreadable: damaged"),
+            (&newer, 0o600, kind, "unknown: newer"),
+            (&whole, 0o000, "-", "unknown: read_failed"),
         ] {
-            let said = refused(&account(dir, args, NEW_VALUE));
-            assert!(
-                said.contains("work.json") && said.contains(heading),
-                "{said}"
-            );
-        }
-        assert_eq!(std::fs::read(&file).unwrap(), bytes);
-        assert!(listed(dir, "work").unwrap()[1].starts_with("unreadable: "));
-    }
+            put(bytes, mode);
+            let (word, other) = if reason.starts_with("unreadable") {
+                ("unreadable", "unknown")
+            } else {
+                ("unknown", "unreadable")
+            };
+            assert_eq!(listed(dir, "work").unwrap()[1..], [shown, reason, word]);
+            for args in [
+                &enrol[..],
+                &["replace", "work", "--credential", &id],
+                &["remove", "work", "--credential", &id],
+                &["remove", "work", "--credential", "none"],
+                &["remove", "work", "--credential", other],
+            ] {
+                let said = refused(&account(dir, args, new));
+                assert!(
+                    said.contains(heading) && said.contains(&format!("--credential {word}")),
+                    "{args:?}: {said}"
+                );
+            }
+            for state in [word, other] {
+                let args = ["replace", "work", "--credential", state];
+                refused(&account(dir, &args, new));
+            }
+            if mode != 0 {
+                assert_eq!(std::fs::read(&file).unwrap(), bytes);
+            }
 
-    std::fs::remove_file(&file).unwrap();
-    done(&account(dir, &enrol, NEW_VALUE));
-    assert_eq!(listed(dir, "work").unwrap()[2], "Usable");
+            let o = account(dir, &["remove", "work", "--credential", word], "");
+            done(&o);
+            let noted = String::from_utf8(o.stderr).unwrap();
+            assert_eq!(noted.contains(may_be_good), reason != "unreadable: damaged");
+            assert_eq!(listed(dir, "work"), None);
+        }
+
+        // The label is free again. An account that works has no state to
+        // name, for either word.
+        done(&account(dir, &enrol, value));
+        for state in ["unreadable", "unknown"] {
+            let said = refused(&account(
+                dir,
+                &["remove", "work", "--credential", state],
+                "",
+            ));
+            assert!(!said.contains(may_be_good), "{said}");
+        }
+        let row = listed(dir, "work").unwrap();
+        assert_eq!(row[2], "Usable");
+        done(&account(
+            dir,
+            &["remove", "work", "--credential", &row[3]],
+            "",
+        ));
+    }
 }
 
 /// A subscription is renewed at the Mac, which no device can do.

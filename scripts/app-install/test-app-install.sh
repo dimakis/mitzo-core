@@ -430,7 +430,7 @@ called "a new account is enrolled, a subscription unless it says otherwise" \
 unsaid "enrol never shows the value"
 [ "$(cat "$h/enrolled-value")" = "$MARKED" ] && pass "the value goes on standard input" || fail "the value on standard input"
 
-printf 'personal\tanthropic-oauth\tExpired\tid-one\npersonal-two\topenai-api-key\tUsable\tid-two\nold\tanthropic-api-key\tUsable\tnone\nbroken\tunreadable: no such kind\nearlier\tanthropic-oauth\tUsable\n' >"$h/accounts"
+printf 'personal\tanthropic-oauth\tExpired\tid-one\npersonal-two\topenai-api-key\tUsable\tid-two\nold\tanthropic-api-key\tUsable\tnone\nbroken\t-\tunreadable: damaged\tunreadable\nlater\tanthropic-oauth\tunknown: newer\tunknown\nearlier\tanthropic-oauth\tUsable\n' >"$h/accounts"
 expect_ok "enrol an account that is there" run_typed "$MARKED" "$h" enrol personal
 called "its value is replaced, by the ID the kernel lists" "account replace personal --credential id-one"
 [[ "$LAST" == *"this replaces its value"* ]] && pass "enrol says that it replaces" || fail "enrol says that it replaces: $LAST"
@@ -459,10 +459,11 @@ for n in .hidden 'a b' 'a/b' "${long}L" ''; do
   expect_refused "enrol refuses the name '$n'" "needs a LABEL" run_typed "$MARKED" "$h" enrol "$n"
 done
 expect_refused "a missing name is not taken for one" "needs a LABEL" run_typed "$MARKED" "$h" enrol --kind
-printf 'personal\tanthropic-oauth\tExpired\tid-one\nbroken\tunreadable: no such kind\nearlier\tanthropic-oauth\tUsable\n' >"$h/accounts"
+printf 'personal\tanthropic-oauth\tExpired\tid-one\nbroken\t-\tunreadable: damaged\tunreadable\nlater\tanthropic-oauth\tunknown: newer\tunknown\nearlier\tanthropic-oauth\tUsable\n' >"$h/accounts"
 
 expect_refused "an account keeps its kind" "an account keeps its kind" run_typed "$MARKED" "$h" enrol personal --kind anthropic-api-key
-expect_refused "enrol does not write over an account it cannot read" "unreadable: no such kind" run_typed "$MARKED" "$h" enrol broken
+expect_refused "enrol does not write over a damaged account" "unreadable: damaged" run_typed "$MARKED" "$h" enrol broken
+expect_refused "nor over one that a newer version saved" "unknown: newer" run_typed "$MARKED" "$h" enrol later
 expect_refused "and says where to read what to do" "An account file that cannot be used" run_typed "$MARKED" "$h" enrol broken
 expect_refused "enrol needs a kernel that lists the IDs" "run install" run_typed "$MARKED" "$h" enrol earlier
 expect_refused "an empty value replaces nothing" "no value" run_typed "" "$h" enrol personal

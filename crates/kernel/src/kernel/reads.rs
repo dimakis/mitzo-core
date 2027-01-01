@@ -4,7 +4,7 @@
 //! later step reads, but for the accounts read, which first refreshes the
 //! kernel's view of the custodian.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mitzo_journal::Storage;
 
@@ -12,7 +12,7 @@ use super::Kernel;
 use crate::admission::Caller;
 use crate::ids::{Position, ProviderName, SessionId};
 use crate::op::OpState;
-use crate::ports::AccountState;
+use crate::ports::{Account, AccountState, FileReason};
 use crate::read::{
     AccountView, AccountsView, AsOf, GrantAllView, InstallationView, ManifestView, NamePowers,
     PendingView, ReadRefusal, SessionFilter, SessionView, TurnView,
@@ -135,21 +135,30 @@ impl<S: Storage> Kernel<S> {
 
     /// The accounts read, from the kernel's view of the custodian (section
     /// 4.3). It asks the custodian first, and says when it could not
-    /// (revision 24). Owner only. Never the secret.
+    /// (revision 24). Owner only. Never the secret. An account the custodian
+    /// could not answer for is shown as that, and not as it was known before
+    /// (revision 27, `ENROL-unreadable`).
     pub fn read_accounts(&mut self, caller: &Caller) -> Result<AsOf<AccountsView>, ReadRefusal> {
         self.owner_reads(caller)?;
         let refreshed = self.refresh_accounts();
-        let accounts = self
-            .accounts
-            .iter()
+        let unread = Account::unusable(FileReason::ReadFailed, None);
+        let mut shown: BTreeMap<&String, &Account> = self.accounts.iter().collect();
+        shown.extend(self.unread.iter().map(|label| (label, &unread)));
+        let accounts = shown
+            .into_iter()
             .map(|(label, a)| AccountView {
                 label: label.clone(),
-                kind: a.kind.clone(),
+                kind: match a.state {
+                    AccountState::Unusable(_) if a.kind.is_empty() => None,
+                    _ => Some(a.kind.clone()),
+                },
                 state: a.state,
                 reason: match a.state {
                     AccountState::Expired => Some(UpstreamReason::CredentialExpired),
                     AccountState::Refused => Some(UpstreamReason::CredentialRefused),
-                    AccountState::Usable | AccountState::NotEnrolled => None,
+                    AccountState::Usable
+                    | AccountState::NotEnrolled
+                    | AccountState::Unusable(_) => None,
                 },
                 expiry: a.expiry,
                 renews: false,

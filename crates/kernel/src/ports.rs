@@ -702,6 +702,45 @@ pub enum AccountState {
     Refused,
     /// No credential is enrolled under the label.
     NotEnrolled,
+    /// There is a file under the label and it cannot be used (revision 27,
+    /// `ENROL-unreadable`). Nothing starts on it. Shown as `unreadable` or
+    /// `unknown`, by the reason.
+    Unusable(FileReason),
+}
+
+/// Why an account's file cannot be used (revision 27, section 4.3, rule
+/// `ENROL-unreadable`): the first that fits, in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileReason {
+    /// The system did not let the custodian read it. A custodian answers
+    /// this with a [`StatusError`]; only the accounts read has it as a state.
+    ReadFailed,
+    /// Other users of the Mac may read or change it.
+    Exposed,
+    /// It is whole, and has something this version does not know: a newer
+    /// one saved it.
+    Newer,
+    /// What is there is not an account.
+    Damaged,
+}
+
+impl FileReason {
+    /// Whether the account is `unreadable`, and so can be removed from a
+    /// device. If not it is `unknown`: its key may be good.
+    pub fn is_unreadable(self) -> bool {
+        matches!(self, Self::Exposed | Self::Damaged)
+    }
+
+    /// Its name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadFailed => "read_failed",
+            Self::Exposed => "exposed",
+            Self::Newer => "newer",
+            Self::Damaged => "damaged",
+        }
+    }
 }
 
 /// One label's entry in the kernel's view of the custodian (section 4.3,
@@ -710,7 +749,9 @@ pub enum AccountState {
 /// [`issue`](Custodian::issue) is the authority (R6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
-    /// Its kind (for example `anthropic-api`). Empty when not enrolled.
+    /// Its kind (for example `anthropic-api`). Empty when not enrolled, and
+    /// when its file cannot be used and does not give a kind the custodian
+    /// knows.
     pub kind: String,
     /// Its state.
     pub state: AccountState,
@@ -773,6 +814,25 @@ impl Account {
             added: None,
             credential: CredentialRef::None,
         }
+    }
+
+    /// The answer for a file that cannot be used: its kind, if that can be
+    /// read, and nothing else of what is in it.
+    pub fn unusable(reason: FileReason, kind: Option<&str>) -> Self {
+        Self {
+            kind: kind.unwrap_or_default().to_owned(),
+            state: AccountState::Unusable(reason),
+            ..Self::not_enrolled()
+        }
+    }
+
+    /// Whether a session may be opened on it, as far as its state says: there
+    /// is an account, and its file can be used.
+    pub fn is_held(&self) -> bool {
+        !matches!(
+            self.state,
+            AccountState::NotEnrolled | AccountState::Unusable(_)
+        )
     }
 
     /// Whether its credential has expired at `now`: reported expired, or
@@ -864,7 +924,8 @@ pub enum IssueError {
     Unavailable(String),
 }
 
-/// The custodian could not be asked for an account's status. The text is a
+/// The custodian could not be asked for an account's status, or the system
+/// did not let it read the account's file (`read_failed`). The text is a
 /// diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusError(pub String);
@@ -881,9 +942,10 @@ pub trait Custodian {
 
     /// `account.status {label}`: the label's kind, state, expiry and allowed
     /// models, never the secret. A label with nothing enrolled is answered
-    /// [`Account::not_enrolled`]; a custodian that cannot be asked answers
-    /// an error, which the kernel reports and never mistakes for "not
-    /// enrolled".
+    /// [`Account::not_enrolled`], and one whose file it has read and cannot
+    /// use [`Account::unusable`]. A custodian that cannot be asked, or cannot
+    /// read the file just now, answers an error, which the kernel reports and
+    /// never mistakes for "not enrolled".
     fn status(&mut self, label: &str) -> Result<Account, StatusError>;
 
     /// `credential.issue`: one block of the enrolment frame. The custodian

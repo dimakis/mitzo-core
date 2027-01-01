@@ -180,9 +180,11 @@ pub struct GrantAllView {
 pub struct AccountView {
     /// Its label.
     pub label: String,
-    /// Its kind.
-    pub kind: String,
-    /// Its state.
+    /// Its kind. None only when its file cannot be used and does not give a
+    /// kind the custodian knows.
+    pub kind: Option<String>,
+    /// Its state. One whose file cannot be used has its reason in it, and
+    /// then nothing below says anything of the account.
     pub state: AccountState,
     /// The reason, from row B3's list, when it is `expired` or `refused`.
     pub reason: Option<UpstreamReason>,
@@ -201,8 +203,8 @@ pub struct AccountView {
 pub struct AccountsView {
     /// Every label the kernel knows of.
     pub accounts: Vec<AccountView>,
-    /// Whether the custodian answered for all of them. False: some of what
-    /// is shown may be old, and an account may be missing.
+    /// Whether the custodian answered for all of them. False: an account is
+    /// shown as one it could not read, or one may be missing.
     pub refreshed: bool,
 }
 

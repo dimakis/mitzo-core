@@ -24,9 +24,12 @@
 //! - **One copy.** A write goes through a file beside the account's own, and
 //!   one that a crash left there is removed by the next write and at the
 //!   daemon's start. What is read into memory is cleared after use.
-//! - **An unreadable store is never "not enrolled"**: `status` answers an
-//!   error and `issue` answers [`IssueError::Unavailable`], so the kernel
-//!   reports it rather than refusing the open as if nothing were enrolled.
+//! - **A file that cannot be used is never "not enrolled"**
+//!   (`ENROL-unreadable`): `status` says why it cannot, or answers an error
+//!   if the system did not let it be read, and `issue` answers
+//!   [`IssueError::Unavailable`]. Of what is in such a file only its kind is
+//!   told, and only a kind this version knows. It is removed by the word for
+//!   its state, and never written over.
 //!
 //! What this does not protect against, as for the callers' credentials: an
 //! unsandboxed process of the same user can read these files. The design's
@@ -34,7 +37,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -45,10 +48,11 @@ use mitzo_crypto_provider::rand;
 use mitzo_kernel::ids::CredentialRef;
 use mitzo_kernel::ports::{
     Account, AccountState, Added, AddedBy, CredentialBlock, CredentialProfile, Custodian,
-    IssueError, IssueRequest, Secret, StatusError,
+    FileReason, IssueError, IssueRequest, Secret, StatusError,
 };
 use mitzo_kernel::record::UpstreamReason;
-use serde::{Deserialize, Serialize};
+use serde::de::{self, IgnoredAny};
+use serde::{Deserialize, Deserializer, Serialize};
 use zeroize::Zeroizing;
 
 use crate::daemon::Clock;
@@ -73,6 +77,10 @@ pub const LABEL_MAX: usize = 64;
 /// How the name of a file that is still being written ends.
 const UNFINISHED: &str = ".json.new";
 
+/// The stage of an [`AccountError::Io`] that says the system did not let an
+/// account's file be read: `unknown`, `read_failed`.
+pub const READ: &str = "read";
+
 /// How long a write waits for another one.
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 
@@ -95,6 +103,174 @@ struct Stored {
     #[serde(default)]
     credential: CredentialRef,
     value: KeyValue,
+}
+
+impl Stored {
+    /// The account in `bytes`, or why there is none. The reason is all that
+    /// is kept of a parser's error: some of them quote the input.
+    fn read(bytes: &[u8]) -> Result<Self, FileReason> {
+        if is_newer(bytes) {
+            return Err(FileReason::Newer);
+        }
+        serde_json::from_slice::<Self>(bytes)
+            .ok()
+            .filter(|s| fields(bytes).is_some() && check_value(s.value.expose()).is_ok())
+            .ok_or(FileReason::Damaged)
+    }
+}
+
+/// The fields of [`Stored`].
+#[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(field_identifier, rename_all = "snake_case")]
+enum StoredField {
+    Kind,
+    Models,
+    ExpiryMs,
+    Added,
+    Credential,
+    Value,
+    #[serde(other)]
+    Unknown,
+}
+
+/// The fields of [`Added`].
+#[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(field_identifier, rename_all = "snake_case")]
+enum AddedField {
+    At,
+    By,
+    #[serde(other)]
+    Unknown,
+}
+
+/// The ways of [`AddedBy`].
+#[derive(Deserialize, PartialEq)]
+#[serde(field_identifier, rename_all = "snake_case")]
+enum Way {
+    Mac,
+    Client,
+    #[serde(other)]
+    Unknown,
+}
+
+/// The name in a file's kind field.
+#[derive(Clone, Copy, PartialEq)]
+enum KindName {
+    Known(&'static str),
+    /// A name this version does not know, which could be anything, so it is
+    /// not kept.
+    Unknown,
+}
+
+impl<'de> Deserialize<'de> for KindName {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Name;
+        impl de::Visitor<'_> for Name {
+            type Value = KindName;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a name")
+            }
+            fn visit_str<E: de::Error>(self, name: &str) -> Result<KindName, E> {
+                if name.is_empty() {
+                    return Err(E::custom("empty"));
+                }
+                let known = MODEL_KINDS.into_iter().find(|k| *k == name);
+                Ok(known.map_or(KindName::Unknown, KindName::Known))
+            }
+        }
+        d.deserialize_str(Name)
+    }
+}
+
+/// The fields of `bytes`, if they are one complete JSON object and nothing
+/// else. Like the looks below, it copies nothing of what is in the file.
+fn fields(bytes: &[u8]) -> Option<BTreeMap<StoredField, IgnoredAny>> {
+    serde_json::from_slice(bytes).ok()
+}
+
+/// The kind in `bytes`, if they are whole and it holds a name. It is never
+/// taken from a part of a file.
+fn kind_in(bytes: &[u8]) -> Option<KindName> {
+    #[derive(Deserialize)]
+    struct Kinded {
+        kind: KindName,
+    }
+    fields(bytes)?;
+    let kinded: Kinded = serde_json::from_slice(bytes).ok()?;
+    Some(kinded.kind)
+}
+
+/// Whether `bytes` are whole and have a field, a kind or a way in them that
+/// this version does not know: a newer one saved them.
+fn is_newer(bytes: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Dated<T> {
+        added: T,
+    }
+    #[derive(Deserialize)]
+    struct Put {
+        by: Way,
+    }
+    let Some(fields) = fields(bytes) else {
+        return false;
+    };
+    let added = serde_json::from_slice::<Dated<BTreeMap<AddedField, IgnoredAny>>>(bytes);
+    let way = serde_json::from_slice::<Dated<Put>>(bytes);
+    fields.contains_key(&StoredField::Unknown)
+        || kind_in(bytes) == Some(KindName::Unknown)
+        || added.is_ok_and(|d| d.added.contains_key(&AddedField::Unknown))
+        || way.is_ok_and(|d| d.added.by == Way::Unknown)
+}
+
+/// What was read of an account's file, cleared when dropped.
+struct Contents {
+    bytes: Zeroizing<Vec<u8>>,
+    mode: u32,
+}
+
+/// What is in an account's file that could be read.
+enum Found {
+    /// An account that can be used.
+    Account(Stored),
+    /// One that cannot, and its kind, if the file has one.
+    Unusable(FileReason, Option<KindName>),
+}
+
+/// What holds a label, for a change that did not get it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holds {
+    /// An account that can be used, with this credential.
+    Credential(CredentialRef),
+    /// A file that cannot be used.
+    Unusable(FileReason),
+}
+
+impl std::fmt::Display for Holds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Credential(c) => write!(f, "credential {c}"),
+            Self::Unusable(why) => write!(f, "a file that cannot be used ({})", why.as_str()),
+        }
+    }
+}
+
+/// What a removal names (`ENROL-change`, `ENROL-unreadable`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Named {
+    /// The credential of an account that can be used.
+    Credential(CredentialRef),
+    /// The state `unreadable`: the file is exposed or damaged.
+    Unreadable,
+    /// The state `unknown`: the file cannot be read just now, or a newer
+    /// version saved it. Its key may be good, so only the Mac's command
+    /// removes it.
+    Unknown,
+}
+
+impl From<CredentialRef> for Named {
+    fn from(c: CredentialRef) -> Self {
+        Self::Credential(c)
+    }
 }
 
 /// What a credential is put under a label with: when, by which way, and as
@@ -127,9 +303,8 @@ pub enum ChangeError {
     Missing,
     /// The account's kind is changed at the Mac only.
     Kind,
-    /// The account holds this credential, not the one named. It is
-    /// unchanged.
-    Stale(CredentialRef),
+    /// The label holds this, not what was named. It is unchanged.
+    Stale(Holds),
     /// Nothing was changed.
     NotChanged(AccountError),
     /// It may have been changed: it was, and that may not outlast a crash.
@@ -146,7 +321,7 @@ impl std::fmt::Display for ChangeError {
             Self::Value => f.write_str("the value is refused for the account's kind"),
             Self::Missing => f.write_str("nothing is enrolled under the label"),
             Self::Kind => f.write_str("this kind is changed at the Mac"),
-            Self::Stale(now) => write!(f, "the account now holds credential {now}"),
+            Self::Stale(now) => write!(f, "the label now holds {now}"),
             Self::NotChanged(e) => write!(f, "nothing was changed: {e}"),
             Self::Unknown(e) => write!(f, "it may not outlast a crash: {e}"),
         }
@@ -189,17 +364,14 @@ pub enum AccountError {
     Io(&'static str, io::Error),
     /// Writing failed, and then the unfinished file could not be removed.
     Leftover(&'static str, io::Error, io::Error),
-    /// A file is not an account, or is readable by others.
-    Corrupt(String),
     /// The label is not 1 to 64 of `[A-Za-z0-9._-]`.
     Label(String),
     /// The kind is not one the relay takes.
     Kind(String),
     /// The value is empty or not printable ASCII.
     Value(&'static str),
-    /// There is an account under the label, with this credential. It is
-    /// unchanged.
-    InUse(String, CredentialRef),
+    /// The label is in use, by this. It is unchanged.
+    InUse(String, Holds),
     /// There was no random number for a new identifier.
     Random(String),
 }
@@ -212,11 +384,10 @@ impl std::fmt::Display for AccountError {
                 f,
                 "account store {stage}: {e}; an unfinished file that holds the credential could not be removed: {left}"
             ),
-            Self::Corrupt(why) => write!(f, "account store: {why}"),
             Self::Label(l) => write!(f, "label {l:?} is not 1 to {LABEL_MAX} of [A-Za-z0-9._-]"),
             Self::Kind(k) => write!(f, "kind {k:?} is not one of {}", MODEL_KINDS.join(", ")),
             Self::Value(why) => write!(f, "credential value: {why}"),
-            Self::InUse(l, c) => write!(f, "{l:?} is in use, with credential {c}"),
+            Self::InUse(l, by) => write!(f, "{l:?} is in use, with {by}"),
             Self::Random(e) => write!(f, "no identifier for the credential: {e}"),
         }
     }
@@ -238,6 +409,17 @@ pub fn check_label(label: &str) -> Result<(), AccountError> {
     } else {
         Err(AccountError::Label(label.to_owned()))
     }
+}
+
+/// Checks what every kind's value is: printable ASCII, with no space.
+fn check_value(value: &str) -> Result<(), AccountError> {
+    if value.is_empty() {
+        return Err(AccountError::Value("empty"));
+    }
+    if !value.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return Err(AccountError::Value("not printable ASCII"));
+    }
+    Ok(())
 }
 
 /// What is enrolled. The value is kept out of `Debug`.
@@ -305,19 +487,17 @@ impl AccountStore {
         if !MODEL_KINDS.contains(&e.kind.as_str()) {
             return Err(AccountError::Kind(e.kind.clone()));
         }
-        let value = e.value.expose();
-        if value.is_empty() {
-            return Err(AccountError::Value("empty"));
-        }
-        if !value.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
-            return Err(AccountError::Value("not printable ASCII"));
-        }
+        check_value(e.value.expose())?;
         let _held = self.write_lock()?;
         self.sweep()?;
         // A file that cannot be read is in use too, and this says why it
         // cannot. The rename below decides.
-        if let Some(there) = self.load(label)? {
-            return Err(AccountError::InUse(label.to_owned(), there.credential));
+        if let Some(there) = self.look(label)? {
+            let holds = match there {
+                Found::Account(s) => Holds::Credential(s.credential),
+                Found::Unusable(why, _) => Holds::Unusable(why),
+            };
+            return Err(AccountError::InUse(label.to_owned(), holds));
         }
         let placed = Placed::new(now, AddedBy::Mac)?;
         let new = self.write_new(label, e, &placed)?;
@@ -414,17 +594,22 @@ impl AccountStore {
     }
 
     /// Removes the account under `label`, if it holds the credential `named`
-    /// (`ENROL-change`). An error says what is certain, as for
+    /// (`ENROL-change`), or if its file cannot be used and is in the state
+    /// `named` (`ENROL-unreadable`). An error says what is certain, as for
     /// [`add`](Self::add).
     pub fn remove(
         &self,
         label: &str,
-        named: CredentialRef,
+        named: impl Into<Named>,
         by: AddedBy,
     ) -> Result<(), ChangeError> {
         check_label(label).map_err(|_| ChangeError::Label)?;
         let _held = self.write_lock().map_err(ChangeError::NotChanged)?;
-        self.named(label, named, by)?;
+        match named.into() {
+            Named::Credential(c) => self.named(label, c, by).map(drop)?,
+            Named::Unreadable => self.unusable(label, true, by)?,
+            Named::Unknown => self.unusable(label, false, by)?,
+        }
         fs::remove_file(self.path(label))
             .map_err(|e| ChangeError::NotChanged(AccountError::Io("remove", e)))?;
         // Flushed, or a crash could bring it back.
@@ -436,17 +621,44 @@ impl AccountStore {
     /// compared here is what is changed.
     fn named(&self, label: &str, named: CredentialRef, by: AddedBy) -> Result<Stored, ChangeError> {
         self.sweep().map_err(ChangeError::NotChanged)?;
-        let there = self
-            .load(label)
-            .map_err(ChangeError::NotChanged)?
-            .ok_or(ChangeError::Missing)?;
+        let there = match self.look(label).map_err(ChangeError::NotChanged)? {
+            None => return Err(ChangeError::Missing),
+            Some(Found::Unusable(why, _)) => return Err(ChangeError::Stale(Holds::Unusable(why))),
+            Some(Found::Account(s)) => s,
+        };
         if by == AddedBy::Client && !is_api_key(&there.kind) {
             return Err(ChangeError::Kind);
         }
         if there.credential != named {
-            return Err(ChangeError::Stale(there.credential));
+            return Err(ChangeError::Stale(Holds::Credential(there.credential)));
         }
         Ok(there)
+    }
+
+    /// Whether the file under `label` cannot be used, is in the state
+    /// `unreadable` (or else `unknown`), and may be removed `by` this way.
+    /// For one who holds the lock, as [`named`](Self::named).
+    fn unusable(&self, label: &str, unreadable: bool, by: AddedBy) -> Result<(), ChangeError> {
+        self.sweep().map_err(ChangeError::NotChanged)?;
+        let (why, kind) = match self.look(label) {
+            Ok(None) => return Err(ChangeError::Missing),
+            Ok(Some(Found::Account(s))) => {
+                return Err(ChangeError::Stale(Holds::Credential(s.credential)));
+            }
+            Ok(Some(Found::Unusable(why, kind))) => (why, kind),
+            // That it cannot be read is the state named here.
+            Err(AccountError::Io(READ, _)) if !unreadable => (FileReason::ReadFailed, None),
+            Err(e) => return Err(ChangeError::NotChanged(e)),
+        };
+        if why.is_unreadable() != unreadable {
+            return Err(ChangeError::Stale(Holds::Unusable(why)));
+        }
+        // A kind this version does not know is not an API key's either.
+        let known = |k| matches!(k, KindName::Known(k) if is_api_key(k));
+        if by == AddedBy::Client && !(unreadable && kind.is_none_or(known)) {
+            return Err(ChangeError::Kind);
+        }
+        Ok(())
     }
 
     /// Removes the unfinished files a crash left behind: each may hold a
@@ -590,42 +802,55 @@ impl AccountStore {
         Ok(labels)
     }
 
-    /// The stored credential under `label`, if any. Refuses a file others
-    /// can read: its value may have been seen.
-    fn load(&self, label: &str) -> Result<Option<Stored>, AccountError> {
+    /// What is in the file under `label` and its permissions, both of one
+    /// file even if another is put in its place meanwhile. None: there is no
+    /// file. Any error is the system's, at the stage [`READ`].
+    fn contents(&self, label: &str) -> Result<Option<Contents>, AccountError> {
         check_label(label)?;
-        let path = self.path(label);
-        let bytes = match fs::read(&path) {
-            Ok(b) => Zeroizing::new(b),
+        let failed = |e| AccountError::Io(READ, e);
+        let mut f = match fs::File::open(self.path(label)) {
+            Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(AccountError::Io("read", e)),
+            Err(e) => return Err(failed(e)),
         };
-        let mode = fs::metadata(&path)
-            .map_err(|e| AccountError::Io("read", e))?
-            .permissions()
-            .mode();
-        if mode & 0o077 != 0 {
-            return Err(AccountError::Corrupt(format!(
-                "{label}.json is readable or writable by others"
-            )));
-        }
-        // serde_json's errors name a position, never the input's text.
-        let stored: Stored = serde_json::from_slice(&bytes)
-            .map_err(|e| AccountError::Corrupt(format!("{label}.json: {e}")))?;
-        if !MODEL_KINDS.contains(&stored.kind.as_str()) {
-            return Err(AccountError::Corrupt(format!(
-                "{label}.json: kind {:?} is not a model kind",
-                stored.kind
-            )));
-        }
-        Ok(Some(stored))
+        let mut bytes = Zeroizing::new(Vec::new());
+        f.read_to_end(&mut bytes).map_err(failed)?;
+        let mode = f.metadata().map_err(failed)?.permissions().mode();
+        Ok(Some(Contents { bytes, mode }))
     }
 
-    /// `account.status {label}` at `now`: never the value.
+    /// What is under `label`, if anything (`ENROL-unreadable`): the first of
+    /// the four cases that fits, in the rule's order. The first, a file that
+    /// could not be read just now, is an error at the stage [`READ`].
+    fn look(&self, label: &str) -> Result<Option<Found>, AccountError> {
+        let Some(Contents { bytes, mode }) = self.contents(label)? else {
+            return Ok(None);
+        };
+        let read = if mode & 0o077 != 0 {
+            Err(FileReason::Exposed)
+        } else {
+            Stored::read(&bytes)
+        };
+        Ok(Some(match read {
+            Ok(s) => Found::Account(s),
+            Err(why) => Found::Unusable(why, kind_in(&bytes)),
+        }))
+    }
+
+    /// `account.status {label}` at `now`: never the value. A file that
+    /// cannot be used is an answer; one that could not be read just now is an
+    /// error.
     pub fn status(&self, label: &str, now: u64) -> Result<Account, AccountError> {
-        Ok(match self.load(label)? {
+        Ok(match self.look(label)? {
             None => Account::not_enrolled(),
-            Some(s) => Account {
+            Some(Found::Unusable(why, kind)) => Account::unusable(
+                why,
+                match kind {
+                    Some(KindName::Known(k)) => Some(k),
+                    Some(KindName::Unknown) | None => None,
+                },
+            ),
+            Some(Found::Account(s)) => Account {
                 state: if s.expiry_ms.is_some_and(|e| e <= now) {
                     AccountState::Expired
                 } else {
@@ -640,22 +865,34 @@ impl AccountStore {
         })
     }
 
-    /// A digest of each label's file, to see an enrolment or removal at
-    /// the Mac (R6). The digest covers the value, and is kept in memory
-    /// only to compare.
-    pub fn fingerprints(&self) -> Result<BTreeMap<String, [u8; 32]>, AccountError> {
+    /// What to compare to see that a label's file changed (R6): an enrolment
+    /// or removal at the Mac, or a file opened to others or closed again. One
+    /// that cannot be read hides no other.
+    pub fn fingerprints(&self) -> Result<BTreeMap<String, Fingerprint>, AccountError> {
         let mut out = BTreeMap::new();
         for label in self.labels()? {
-            match fs::read(self.path(&label)) {
-                Ok(bytes) => {
-                    out.insert(label, sha256(&Zeroizing::new(bytes)));
-                }
+            let print = match self.contents(&label) {
+                Ok(Some(f)) => Fingerprint(Some((f.mode, sha256(&f.bytes)))),
                 // Removed between the listing and the read.
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(AccountError::Io("read", e)),
-            }
+                Ok(None) => continue,
+                // Whoever then asks for the label's status is told why.
+                Err(_) => Fingerprint(None),
+            };
+            out.insert(label, print);
         }
         Ok(out)
+    }
+}
+
+/// A label's file as the daemon's watch compares it: its permissions and the
+/// digest of what is in it, or none if the system did not let it be read.
+/// The digest covers the value, so it is kept in memory only and never shown.
+#[derive(PartialEq, Eq)]
+pub struct Fingerprint(Option<(u32, [u8; 32])>);
+
+impl std::fmt::Debug for Fingerprint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Fingerprint").finish_non_exhaustive()
     }
 }
 
@@ -706,8 +943,15 @@ impl Custodian for FileCustodian {
                 request.profile
             )));
         }
-        let stored = match self.store.load(&request.label) {
-            Ok(Some(s)) => s,
+        let stored = match self.store.look(&request.label) {
+            Ok(Some(Found::Account(s))) => s,
+            Ok(Some(Found::Unusable(why, _))) => {
+                return Err(IssueError::Unavailable(format!(
+                    "the file under {:?} cannot be used: {}",
+                    request.label,
+                    why.as_str()
+                )));
+            }
             Ok(None) => {
                 return Err(IssueError::Unavailable(format!(
                     "nothing is enrolled under {:?}",
@@ -864,30 +1108,302 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn an_unreadable_store_is_never_not_enrolled() {
+    /// Every form of a file that cannot be used, what it is found to be, and
+    /// whether its kind can be read.
+    fn unusable_files(kind: &str) -> Vec<(&'static str, Vec<u8>, u32, FileReason, bool)> {
+        use FileReason::{Damaged, Exposed, Newer};
         let dir = tempfile::tempdir().unwrap();
         let store = AccountStore::new(dir.path());
+        store.enrol("x", &enrolment(kind, None), 7).unwrap();
+        let whole = fs::read(store.path("x")).unwrap();
+        let with = |at: &str, v: serde_json::Value| {
+            let mut all: serde_json::Value = serde_json::from_slice(&whole).unwrap();
+            let (parent, name) = at.rsplit_once('/').unwrap();
+            let parent = all.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+            if v.is_null() {
+                parent.remove(name).unwrap();
+            } else {
+                parent.insert(name.into(), v);
+            }
+            all.to_string().into_bytes()
+        };
+        let text = String::from_utf8(whole.clone()).unwrap();
+        let cut = text.find("\"credential\"").unwrap();
+        let mut garbled = whole.clone();
+        garbled[0] = b'#';
+        let list = format!("[\"{kind}\",[],null,null,\"none\",\"{VALUE}\"]");
+        vec![
+            ("empty", vec![], 0o600, Damaged, false),
+            (
+                "cut off after its kind",
+                whole[..cut].to_vec(),
+                0o600,
+                Damaged,
+                false,
+            ),
+            ("garbled", garbled, 0o600, Damaged, false),
+            ("not text", vec![0xff, 0xfe, 0, 1], 0o600, Damaged, false),
+            (
+                "two objects",
+                [&whole[..], &whole].concat(),
+                0o600,
+                Damaged,
+                false,
+            ),
+            ("a list", list.into_bytes(), 0o600, Damaged, false),
+            ("no value", with("/value", ().into()), 0o600, Damaged, true),
+            (
+                "an empty value",
+                with("/value", "".into()),
+                0o600,
+                Damaged,
+                true,
+            ),
+            (
+                "a kind that is no name",
+                with("/kind", 7.into()),
+                0o600,
+                Damaged,
+                false,
+            ),
+            ("open to others", whole.clone(), 0o640, Exposed, true),
+            ("writable by others", whole.clone(), 0o602, Exposed, true),
+            (
+                "cut off, open",
+                whole[..cut].to_vec(),
+                0o644,
+                Exposed,
+                false,
+            ),
+            (
+                "newer, open",
+                with("/later", VALUE.into()),
+                0o644,
+                Exposed,
+                true,
+            ),
+            (
+                "a new field",
+                with("/later", VALUE.into()),
+                0o600,
+                Newer,
+                true,
+            ),
+            (
+                "a new kind",
+                with("/kind", VALUE.into()),
+                0o600,
+                Newer,
+                false,
+            ),
+            (
+                "a new way",
+                with("/added/by", VALUE.into()),
+                0o600,
+                Newer,
+                true,
+            ),
+            (
+                "a new field of a way",
+                with("/added/of", VALUE.into()),
+                0o600,
+                Newer,
+                true,
+            ),
+        ]
+    }
+
+    /// Puts `bytes` under `label` as no command does.
+    fn put_file(store: &AccountStore, label: &str, bytes: &[u8], mode: u32) {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&store.dir)
+            .unwrap();
+        let mode_of = |m| fs::set_permissions(store.path(label), fs::Permissions::from_mode(m));
+        if store.path(label).exists() {
+            mode_of(0o600).unwrap();
+        }
+        fs::write(store.path(label), bytes).unwrap();
+        mode_of(mode).unwrap();
+    }
+
+    /// `ENROL-unreadable`: which case a file is, what is told of it, and what
+    /// each change of it is answered. Nothing tells what is in it but a kind
+    /// this version knows.
+    #[test]
+    fn a_file_that_cannot_be_used_is_one_of_the_four_cases() {
+        for kind in MODEL_KINDS {
+            for (what, bytes, mode, reason, has_kind) in unusable_files(kind) {
+                let dir = tempfile::tempdir().unwrap();
+                let store = AccountStore::new(dir.path());
+                put_file(&store, "work", &bytes, mode);
+                let mut c = custodian(dir.path(), 10);
+                let mut said = String::new();
+
+                let a = c.status("work").unwrap();
+                let shown = has_kind.then_some(kind);
+                assert_eq!(a, Account::unusable(reason, shown), "{what}");
+                let e = c
+                    .issue(&request("work", CredentialProfile::Model))
+                    .unwrap_err();
+                assert!(matches!(e, IssueError::Unavailable(_)), "{what}: {e:?}");
+                said += &format!("{a:?} {e:?}");
+
+                // Neither an ID nor `none` names it, for either change.
+                let unusable = Holds::Unusable(reason);
+                for by in [AddedBy::Client, AddedBy::Mac] {
+                    for id in [CredentialRef::None, CredentialRef::Id(1)] {
+                        for r in [
+                            store
+                                .replace("work", id, replacement(VALUE), 9, by)
+                                .map(drop),
+                            store.remove("work", id, by),
+                        ] {
+                            assert!(
+                                matches!(&r, Err(ChangeError::Stale(h)) if *h == unusable),
+                                "{what}: {r:?}"
+                            );
+                            said += &format!("{r:?} {}", r.as_ref().unwrap_err());
+                        }
+                    }
+                    // Nor does the word for the other state.
+                    let other = if reason.is_unreadable() {
+                        Named::Unknown
+                    } else {
+                        Named::Unreadable
+                    };
+                    let r = store.remove("work", other, by);
+                    assert!(matches!(r, Err(ChangeError::Stale(_))), "{what}: {r:?}");
+                }
+                let e = store.enrol("work", &enrolment(kind, None), 9).unwrap_err();
+                assert!(matches!(&e, AccountError::InUse(_, h) if *h == unusable));
+                said += &format!("{e} {e:?}");
+                assert_eq!(fs::read(store.path("work")).unwrap(), bytes, "{what}");
+
+                let removed = store.remove("work", Named::Unreadable, AddedBy::Client);
+                let may = !has_kind || is_api_key(kind);
+                match removed {
+                    Ok(()) => assert!(reason.is_unreadable() && may, "{what}"),
+                    Err(ChangeError::Kind) => assert!(reason.is_unreadable() && !may, "{what}"),
+                    Err(ChangeError::Stale(_)) => assert_eq!(reason, FileReason::Newer, "{what}"),
+                    Err(e) => panic!("{what}: {e:?}"),
+                }
+                assert_eq!(store.path("work").exists(), removed.is_err(), "{what}");
+                assert!(!said.contains(VALUE), "{what}: {said}");
+
+                // At the Mac, every kind.
+                put_file(&store, "work", &bytes, mode);
+                let word = if reason.is_unreadable() {
+                    Named::Unreadable
+                } else {
+                    Named::Unknown
+                };
+                store.remove("work", word, AddedBy::Mac).unwrap();
+                let gone = store.remove("work", word, AddedBy::Mac);
+                assert!(matches!(gone, Err(ChangeError::Missing)), "{gone:?}");
+            }
+        }
+    }
+
+    /// A kind this version does not know is not an API key's: a device does
+    /// not remove it, and nothing says what it is.
+    #[test]
+    fn an_exposed_file_of_an_unknown_kind_is_left_to_the_mac() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::new(dir.path());
+        let bytes = format!("{{\"kind\":\"{VALUE}\"}}");
+        put_file(&store, "work", bytes.as_bytes(), 0o644);
+        let a = store.status("work", 9).unwrap();
+        assert_eq!(a, Account::unusable(FileReason::Exposed, None));
+        let r = store.remove("work", Named::Unreadable, AddedBy::Client);
+        assert!(matches!(r, Err(ChangeError::Kind)), "{r:?}");
         store
+            .remove("work", Named::Unreadable, AddedBy::Mac)
+            .unwrap();
+    }
+
+    /// A file the system does not let be read is an error and no answer, and
+    /// only the Mac's word removes it.
+    #[test]
+    fn a_file_that_cannot_be_read_just_now_is_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::new(dir.path());
+        let id = store
             .enrol("work", &enrolment("anthropic-api-key", None), 7)
             .unwrap();
-        let path = dir.path().join(DIR).join("work.json");
+        let whole = fs::read(store.path("work")).unwrap();
+        put_file(&store, "work", &whole, 0o000);
+        let mut c = custodian(dir.path(), 10);
+        let said = c.status("work").unwrap_err();
+        assert!(!said.0.contains(VALUE), "{said:?}");
+        let issued = c.issue(&request("work", CredentialProfile::Model));
+        assert!(matches!(issued, Err(IssueError::Unavailable(_))));
+        for by in [AddedBy::Client, AddedBy::Mac] {
+            for named in [id.into(), CredentialRef::None.into(), Named::Unreadable] {
+                let r = store.remove("work", named, by);
+                assert!(matches!(r, Err(ChangeError::NotChanged(_))), "{r:?}");
+            }
+            let r = store.replace("work", id, replacement(VALUE), 9, by);
+            assert!(matches!(r, Err(ChangeError::NotChanged(_))), "{r:?}");
+        }
+        let r = store.remove("work", Named::Unknown, AddedBy::Client);
+        assert!(r.is_err(), "no device names this state");
 
-        // Readable by others: refused, and the value is not shown.
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        let mut c = custodian(dir.path(), 0);
-        let e = c.status("work").unwrap_err();
-        assert!(!e.0.contains(VALUE), "{e:?}");
-        assert!(matches!(
-            c.issue(&request("work", CredentialProfile::Model)),
-            Err(IssueError::Unavailable(_))
-        ));
+        // It passed by itself, and is as it was. Then no word removes it.
+        put_file(&store, "work", &whole, 0o600);
+        assert_eq!(c.status("work").unwrap().credential, id);
+        for word in [Named::Unreadable, Named::Unknown] {
+            for by in [AddedBy::Client, AddedBy::Mac] {
+                let r = store.remove("work", word, by);
+                let held = Holds::Credential(id);
+                assert!(matches!(r, Err(ChangeError::Stale(h)) if h == held));
+            }
+        }
+        put_file(&store, "work", &whole, 0o000);
+        store.remove("work", Named::Unknown, AddedBy::Mac).unwrap();
+        assert!(store.labels().unwrap().is_empty());
+    }
 
-        // Not an account: an error that never echoes the file.
-        fs::write(&path, format!("{{\"value\":\"{VALUE}\"")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        let e = c.status("work").unwrap_err();
-        assert!(!e.0.contains(VALUE), "{e:?}");
+    /// The list of fields, kinds and ways that tells a newer file from a
+    /// damaged one is that of the files this version writes.
+    #[test]
+    fn what_this_version_writes_is_never_newer() {
+        for by in [AddedBy::Mac, AddedBy::Client] {
+            for kind in MODEL_KINDS {
+                let stored = Stored {
+                    kind: kind.into(),
+                    models: BTreeSet::from(["m".into()]),
+                    expiry_ms: Some(1),
+                    added: Some(Added { at: 1, by }),
+                    credential: CredentialRef::Id(1),
+                    value: KeyValue::new(VALUE),
+                };
+                let bytes = serde_json::to_vec(&stored).unwrap();
+                assert!(Stored::read(&bytes).is_ok());
+            }
+        }
+    }
+
+    /// The daemon's watch sees a file opened to others and closed again, and
+    /// one that cannot be read hides no other.
+    #[test]
+    fn a_fingerprint_covers_the_permissions_and_each_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::new(dir.path());
+        let key = enrolment("anthropic-api-key", None);
+        store.enrol("a", &key, 7).unwrap();
+        store.enrol("b", &key, 7).unwrap();
+        let whole = fs::read(store.path("a")).unwrap();
+        let closed = store.fingerprints().unwrap();
+        for mode in [0o644, 0o000] {
+            put_file(&store, "a", &whole, mode);
+            let now = store.fingerprints().unwrap();
+            assert!(now.get("a") != closed.get("a"), "{mode:o}");
+            assert!(now.get("b") == closed.get("b"), "{mode:o}");
+            fs::set_permissions(store.path("a"), fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(store.fingerprints().unwrap() == closed, "{mode:o}");
+        }
     }
 
     #[test]
@@ -935,7 +1451,7 @@ mod tests {
             .replace("a", id, replacement(VALUE), 7, AddedBy::Mac)
             .unwrap();
         let two = store.fingerprints().unwrap();
-        assert_ne!(one.get("a"), two.get("a"));
+        assert!(one.get("a") != two.get("a"));
         store.remove("a", id, AddedBy::Mac).unwrap();
         assert!(store.fingerprints().unwrap().is_empty());
     }
@@ -984,18 +1500,18 @@ mod tests {
         assert_eq!(block.value.expose(), VALUE);
         assert_eq!(c.status("phone").unwrap().added, by(7, AddedBy::Client));
 
-        // Nor does the command at the Mac, which says which credential is
-        // there, or that the file cannot be read (revision 26).
-        match store.enrol("phone", &second, 9) {
-            Err(AccountError::InUse(label, there)) => {
-                assert_eq!((label.as_str(), there), ("phone", a.credential));
+        // Nor does the command at the Mac, which says what is there.
+        let mode = fs::Permissions::from_mode(0o600);
+        fs::set_permissions(store.path("broken"), mode).unwrap();
+        for (name, there) in [
+            ("phone", Holds::Credential(a.credential)),
+            ("broken", Holds::Unusable(FileReason::Damaged)),
+        ] {
+            match store.enrol(name, &second, 9) {
+                Err(AccountError::InUse(label, by)) => assert_eq!((&*label, by), (name, there)),
+                other => panic!("{other:?}"),
             }
-            other => panic!("{other:?}"),
         }
-        assert!(matches!(
-            store.enrol("broken", &second, 9),
-            Err(AccountError::Corrupt(_))
-        ));
         assert_eq!(c.status("phone").unwrap(), a);
         assert_eq!(
             files(dir.path()),
@@ -1017,7 +1533,7 @@ mod tests {
         let put = |named, n: u8, by| store.replace("work", named, replacement(&value(n)), 8, by);
         let file = || fs::read(store.path("work")).unwrap();
         let stale = |r: Result<(), ChangeError>, there| match r {
-            Err(ChangeError::Stale(now)) => assert_eq!(now, there),
+            Err(ChangeError::Stale(now)) => assert_eq!(now, Holds::Credential(there)),
             other => panic!("{other:?}"),
         };
 
@@ -1087,6 +1603,11 @@ mod tests {
         assert_ne!(second.credential, first.credential);
         assert!(matches!(
             store.remove("work", second.credential, AddedBy::Client),
+            Err(ChangeError::Unknown(_))
+        ));
+        put_file(&store, "work", b"", 0o600);
+        assert!(matches!(
+            store.remove("work", Named::Unreadable, AddedBy::Client),
             Err(ChangeError::Unknown(_))
         ));
         FLUSH_FAILS.set(false);
@@ -1167,10 +1688,9 @@ mod tests {
     }
 
     /// An account saved before revision 26 has no identifier and is named
-    /// by `none`, until it is replaced. One whose file cannot be read is
-    /// left alone.
+    /// by `none`, until it is replaced.
     #[test]
-    fn an_older_account_is_named_by_none_and_an_unreadable_one_is_left() {
+    fn an_older_account_is_named_by_none() {
         let dir = tempfile::tempdir().unwrap();
         let store = AccountStore::new(dir.path());
         let mut c = custodian(dir.path(), 10);
@@ -1198,23 +1718,6 @@ mod tests {
             store.remove("work", CredentialRef::None, AddedBy::Client),
             Err(ChangeError::Stale(_))
         ));
-
-        fs::write(&path, format!("{{\"value\":\"{VALUE}\"")).unwrap();
-        let before = fs::read(&path).unwrap();
-        for named in [CredentialRef::None, id] {
-            for r in [
-                store
-                    .replace("work", named, replacement(VALUE), 9, AddedBy::Mac)
-                    .map(drop),
-                store.remove("work", named, AddedBy::Mac),
-            ] {
-                let Err(ChangeError::NotChanged(why)) = r else {
-                    panic!("{r:?}");
-                };
-                assert!(!why.to_string().contains(VALUE), "{why}");
-            }
-        }
-        assert_eq!(fs::read(&path).unwrap(), before);
     }
 
     /// Many writers name the same credential at once, from devices and at

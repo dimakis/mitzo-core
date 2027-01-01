@@ -1428,9 +1428,10 @@ item 7), in two steps:
 
 Revision 27, accepted on 2027-01-01, adds to the second step: **an account
 whose saved file is damaged** is shown as that, and can be removed from any
-device (kernel 4.3, rule `ENROL-unreadable`). It is not built. "An account
-whose file cannot be used", after "Replacing and removing", says what it asks
-of the application.
+device (kernel 4.3, rule `ENROL-unreadable`). The kernel's side and the
+Mac's commands are built; the application shows the state and the reason, and
+does not offer the removal yet. "An account whose file cannot be used", after
+"Replacing and removing", says what it asks of the application.
 
 Of the first step, the daemon's and the custodian's side is built (pull
 request 224): `mitzo-kerneld` serves `account.add_key` on its client
@@ -1534,7 +1535,8 @@ device. The owner accepted that, with the notice as the sign of it (kernel
 note, decision V26). A device unlock before a change can be added when the
 native application has one.
 
-**An account whose file cannot be used** (revision 27; not built). The
+**An account whose file cannot be used** (revision 27; the application's
+side is built only so far that it shows the state and the reason). The
 accounts read names the account, with a state and a reason. What the
 application makes of each:
 
@@ -1739,7 +1741,7 @@ listed; live runs are L1 and L2 only. The State column is as of
 | K4 | The enrolment run for a personal account (section 5.7): the vendor's sign-in driven by the custodian, reported as steps | With a scripted stand-in for the vendor's sign-in: the four steps are reported in order; a failed or abandoned sign-in stores nothing; the stored record has the declared kind and expiry; the secret is in no event | K2; for `chatgpt-oauth`, K3 | The backend's builder; the application's designer |
 | K5 | Adding an API key from the application (section 5.8): `account.add_key` on the client wire, the gateway's own route, and the custodian's side. The contract is accepted (kernel note, revision 24), and the client schema with its types in the client transport has landed (pull request 221). The daemon's and the custodian's side is built (pull request 224). The gateway's route and the application's screen are built: a new account only. | The marked-value test of section 5.8: found in the custodian's store and nowhere else, whether the request was answered, refused or lost its answer; a label in use is refused and its key stays; a caller without the owner's role, and a request that names a provider address, are refused | K2 | The backend's builder; the application's designer |
 | K6 | Replacing and removing an API key from the application (section 5.8): `account.replace_key` and `account.remove_key`, an ID for each credential, one lock for every change, the Mac's own commands included, the notice, and the line in the chat. The contract is accepted (kernel note, revision 26). The client schema with its types (pull request 241), the daemon's and the custodian's side and the Mac's commands (pull request 242) are built. The gateway's route, the screens, the notice and the line in the chat are not | Through the real daemon with a stub harness and a stub provider: a key replaced, and one removed, while a chat runs, then its next launch; a delayed or repeated change is `stale`, also after a removal and a new add; of two devices at once one is `stale`; a crash before and after the write; a marked value found nowhere but in the custodian's store | K5 | The backend's builder; the application's designer |
-| K7 | An account whose file cannot be used (section 5.8): the states `unreadable` and `unknown` in the accounts read, the removal that names `unreadable`, and the Mac's own commands. The contract is accepted (kernel note, revision 27). Not built | Kernel note, section 20.5: for each way a file can go bad, what the accounts read shows before and after a restart and what a removal answers; a file put right in between is `stale` and still there; a replacement never writes over a file that cannot be used; the other accounts are shown meanwhile; a marked value in a damaged file is found in no answer, notice, log or diagnostic | K6 | The backend's builder; the application's designer |
+| K7 | An account whose file cannot be used (section 5.8): the states `unreadable` and `unknown` in the accounts read, the removal that names `unreadable`, and the Mac's own commands. The contract is accepted (kernel note, revision 27). The client schema with its types (pull request 275), the daemon's and the custodian's side and the Mac's commands are built. The removal in the application, its warnings and the notice are not | Kernel note, section 20.5: for each way a file can go bad, what the accounts read shows before and after a restart and what a removal answers; a file put right in between is `stale` and still there; a replacement never writes over a file that cannot be used; the other accounts are shown meanwhile; a marked value in a damaged file is found in no answer, notice, log or diagnostic | K6 | The backend's builder; the application's designer |
 
 Order. S1, S2, S3, S6, R1, R2, C1 and C3 are merged, and S4 and S5 are
 done or superseded. C2, the first decision point, is passed: Codex needs

@@ -30,7 +30,9 @@
 //! replaces anything. `replace` and `remove` name the credential they change,
 //! which `list` shows; if the account holds another by then, nothing is
 //! changed. `replace` keeps the account's kind, and its models unless new
-//! ones are given. A running daemon also adds, replaces and removes an API
+//! ones are given. An account whose file cannot be used is never written
+//! over: `list` says why it cannot be used, and `remove` takes the word it
+//! shows, `unreadable` or `unknown`, in place of a credential. A running daemon also adds, replaces and removes an API
 //! key for the owner on a client connection (`account.add_key`,
 //! `account.replace_key`, `account.remove_key`). No command ever writes a
 //! core dump.
@@ -54,13 +56,14 @@ use mitzo_client_transport::ServerConfig;
 use mitzo_client_transport::account::KeyValue;
 use mitzo_journal::FailStop;
 use mitzo_kernel::Config;
-use mitzo_kernel::ids::{CredentialRef, OwnerId, ProviderName, SessionId, ToolName};
-use mitzo_kernel::ports::{AccountState, AddedBy};
+use mitzo_kernel::ids::{OwnerId, ProviderName, SessionId, ToolName};
+use mitzo_kernel::ports::{AccountState, AddedBy, FileReason};
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kerneld::admin::{Rotated, rotate};
 use mitzo_kerneld::credentials::Store;
 use mitzo_kerneld::custodian::{
-    AccountError, AccountStore, ChangeError, Enrolment, MODEL_KINDS, Replacement,
+    AccountError, AccountStore, ChangeError, Enrolment, Holds, MODEL_KINDS, Named, READ,
+    Replacement,
 };
 use mitzo_kerneld::daemon::{
     Daemon, Diagnostic, DiagnosticSink, EffectsFactory, Options, system_clock,
@@ -79,7 +82,7 @@ const USAGE: &str = "usage:
   mitzo-kerneld account enrol LABEL --kind KIND [--models M1,M2] [--expiry MS] --data-dir DIR  (value on stdin)
   mitzo-kerneld account list --data-dir DIR  (label, kind, state, credential)
   mitzo-kerneld account replace LABEL --credential ID [--models M1,M2] [--expiry MS] --data-dir DIR  (value on stdin)
-  mitzo-kerneld account remove LABEL --credential ID --data-dir DIR";
+  mitzo-kerneld account remove LABEL --credential ID|unreadable|unknown --data-dir DIR";
 
 /// The configured service names. Each maps to no sessions: revision 21's
 /// configuration grants nothing itself (section 3.5).
@@ -368,28 +371,60 @@ fn expiry(args: &[String]) -> Result<Option<u64>, String> {
         .transpose()
 }
 
-/// The LABEL and the credential that `replace` and `remove` name, and the
+/// The LABEL that `replace` and `remove` name, what they name of it, and the
 /// flags. The LABEL comes first whatever it looks like: a client can add a
 /// key under a name that starts with `--`.
-fn named(args: &[String]) -> Result<(&str, CredentialRef, &[String]), String> {
+fn named(args: &[String]) -> Result<(&str, Named, &[String]), String> {
     let [_, label, flags @ ..] = args else {
         return Err("name the account's LABEL".into());
     };
     let credential = flag(flags, "--credential").ok_or_else(|| {
         format!("--credential says which credential of {label} is meant; `account list` shows it")
     })?;
-    Ok((label, credential.parse()?, flags))
+    let named = match credential {
+        UNREADABLE => Named::Unreadable,
+        UNKNOWN => Named::Unknown,
+        id => Named::Credential(id.parse()?),
+    };
+    Ok((label, named, flags))
 }
 
-/// An error of the store, for the person at the Mac. Nothing here writes
-/// over or removes a file that cannot be used, because its key may be good
-/// (after a rollback, say), so it says where to read what to do.
-fn store_error(e: &AccountError) -> String {
+/// The states of an account whose file cannot be used, as `list` shows them
+/// and `remove` takes them (`ENROL-unreadable`).
+const UNREADABLE: &str = "unreadable";
+const UNKNOWN: &str = "unknown";
+
+/// The state that `why` is a reason of.
+fn state(why: FileReason) -> &'static str {
+    if why.is_unreadable() {
+        UNREADABLE
+    } else {
+        UNKNOWN
+    }
+}
+
+/// What to do about an account whose file cannot be used. Nothing here
+/// writes over such a file: its key may be good (after a rollback, say).
+fn way_out(label: &str, why: FileReason) -> String {
+    format!(
+        "Nothing was changed. What to do is in docs/install.md, under \"An account file that \
+         cannot be used\". If you are sure that it can go: account remove {label} --credential {}",
+        state(why)
+    )
+}
+
+/// An error of the store, for the person at the Mac.
+fn store_error(label: &str, e: &AccountError) -> String {
     match e {
-        AccountError::Corrupt(_) | AccountError::Io("read", _) => format!(
-            "{e}. Nothing was changed. What to do is in docs/install.md, under \"An account file \
-             that cannot be used\""
+        AccountError::InUse(_, Holds::Credential(credential)) => format!(
+            "{e}; nothing was enrolled. To put a new value in its place: account replace {label} \
+             --credential {credential}. To remove it: account remove {label} --credential \
+             {credential}"
         ),
+        AccountError::InUse(_, Holds::Unusable(why)) => format!("{e}. {}", way_out(label, *why)),
+        AccountError::Io(READ, _) => {
+            format!("{label}: {e}. {}", way_out(label, FileReason::ReadFailed))
+        }
         _ => e.to_string(),
     }
 }
@@ -397,9 +432,13 @@ fn store_error(e: &AccountError) -> String {
 /// A change that was not made, for the person at the Mac.
 fn not_changed(label: &str, e: &ChangeError) -> String {
     match e {
-        ChangeError::NotChanged(e) => format!("{label}: {}", store_error(e)),
+        ChangeError::NotChanged(e @ AccountError::Io(READ, _)) => store_error(label, e),
+        ChangeError::NotChanged(e) => format!("{label}: {e}"),
+        ChangeError::Stale(now @ Holds::Unusable(why)) => {
+            format!("{label} now holds {now}. {}", way_out(label, *why))
+        }
         ChangeError::Stale(now) => format!(
-            "{label} is unchanged: it now holds credential {now}, not the one named. \
+            "{label} is unchanged: it now holds {now}, not what was named. \
              Someone changed it since. Look at `account list` before you try again"
         ),
         ChangeError::Unknown(_) => format!("{label} was changed, but {e}"),
@@ -431,26 +470,27 @@ fn account(args: &[String], dir: &Path) -> Result<(), String> {
             };
             store
                 .enrol(label, &enrolment, (system_clock())())
-                .map_err(|e| match &e {
-                    AccountError::InUse(_, credential) => format!(
-                        "{e}; nothing was enrolled. To put a new value in its place: account \
-                         replace {label} --credential {credential}. To remove it: account remove \
-                         {label} --credential {credential}"
-                    ),
-                    _ => store_error(&e),
-                })?;
+                .map_err(|e| store_error(label, &e))?;
             println!("enrolled {label} ({kind})");
             Ok(())
         }
         Some("replace") => {
-            let (label, credential, flags) = named(args)?;
+            let (label, Named::Credential(credential), flags) = named(args)? else {
+                return Err(
+                    "a file that cannot be used is not replaced; remove the account, then enrol \
+                     it again"
+                        .into(),
+                );
+            };
             let expiry_ms = expiry(flags)?;
             let value = read_value()?;
-            // Told apart here from an account that is not there; the store
-            // looks again, under its lock.
+            // Only an account that can be used has a kind to check against;
+            // the store looks again, under its lock.
             let now = (system_clock())();
-            let there = store.status(label, now).map_err(|e| store_error(&e))?;
-            if there.state != AccountState::NotEnrolled {
+            let there = store
+                .status(label, now)
+                .map_err(|e| store_error(label, &e))?;
+            if there.is_held() {
                 check_model_value(&there.kind, value.expose(), expiry_ms)?;
             }
             let new = Replacement {
@@ -467,17 +507,45 @@ fn account(args: &[String], dir: &Path) -> Result<(), String> {
         Some("list") => {
             let now = (system_clock())();
             for label in store.labels().map_err(|e| e.to_string())? {
+                let unusable = |kind: &str, why: FileReason| {
+                    let (kind, state) = (if kind.is_empty() { "-" } else { kind }, state(why));
+                    println!("{label}\t{kind}\t{state}: {}\t{state}", why.as_str());
+                };
                 match store.status(&label, now) {
-                    Ok(a) => println!("{label}\t{}\t{:?}\t{}", a.kind, a.state, a.credential),
-                    Err(e) => println!("{label}\tunreadable: {e}"),
+                    Ok(a) => match a.state {
+                        AccountState::Unusable(why) => unusable(&a.kind, why),
+                        state => println!("{label}\t{}\t{state:?}\t{}", a.kind, a.credential),
+                    },
+                    Err(e) => {
+                        unusable("", FileReason::ReadFailed);
+                        eprintln!("mitzo-kerneld: {label}: {e}");
+                    }
                 }
             }
             Ok(())
         }
         Some("remove") => {
-            let (label, credential, _) = named(args)?;
+            let (label, named, _) = named(args)?;
+            if !matches!(named, Named::Credential(_)) {
+                // Before the removal, which looks again under the lock.
+                let why = match store.status(label, (system_clock())()).map(|a| a.state) {
+                    Ok(AccountState::Unusable(why)) => Some(why),
+                    Ok(_) => None,
+                    Err(_) => Some(FileReason::ReadFailed),
+                };
+                match why {
+                    Some(FileReason::Exposed) => eprintln!(
+                        "{label}: the key in this file may be good, and other users of this Mac \
+                         may have copied it. Cancel it at the provider: removing the file does not"
+                    ),
+                    Some(FileReason::Newer | FileReason::ReadFailed) => eprintln!(
+                        "{label}: the key in this file may be good. Once it is removed it is gone"
+                    ),
+                    Some(FileReason::Damaged) | None => {}
+                }
+            }
             store
-                .remove(label, credential, AddedBy::Mac)
+                .remove(label, named, AddedBy::Mac)
                 .map_err(|e| not_changed(label, &e))?;
             println!("removed {label}");
             Ok(())

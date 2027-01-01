@@ -411,7 +411,7 @@ ACCOUNT_LABEL='^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$'
 # replace, by the ID it lists. That is read before the question, so if a
 # device changes the account while the owner types, the kernel refuses.
 cmd_enrol() {
-  local account="${1:-}" kind="" value accounts line there_kind there_id
+  local account="${1:-}" kind="" value accounts line there_kind there_state there_id
   shift || true
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -427,7 +427,8 @@ cmd_enrol() {
   [ -e "$KD/kerneld.json" ] || die "the kernel is not configured; run: $0 kerneld"
   at_terminal || die "enrol reads the value from the terminal; run it in a Terminal window"
   accounts="$("$BIN/mitzo-kerneld" account list --data-dir "$KD")" || die "enrol: cannot list the accounts"
-  # LABEL, kind, state and credential ID, or LABEL and why it is unreadable.
+  # LABEL, kind, state, and the credential ID. For a file that cannot be
+  # used, the state has a reason after it and the last is its word.
   # Compared as text: awk would take the names 1 and 1.0 for one number.
   line="$(printf '%s\n' "$accounts" | awk -F '\t' -v label="$account" '($1 "") == (label "")')"
   if [ -z "$line" ]; then
@@ -437,8 +438,9 @@ cmd_enrol() {
     printf 'Paste the %s value for %s (not shown), then Return: ' "$kind" "$account" >&2
   else
     there_kind="$(printf '%s\n' "$line" | cut -f 2)"
+    there_state="$(printf '%s\n' "$line" | cut -f 3)"
     there_id="$(printf '%s\n' "$line" | cut -f 4)"
-    case "$there_kind" in unreadable:*) die "enrol: $account is there, and is $there_kind. Nothing was changed. What to do is in docs/install.md, under \"An account file that cannot be used\"" ;; esac
+    case "$there_state" in unreadable:* | unknown:*) die "enrol: $account is there, and its file cannot be used ($there_state). Nothing was changed. What to do is in docs/install.md, under \"An account file that cannot be used\"" ;; esac
     [ -n "$there_id" ] || die "enrol: the installed kernel does not say which credential $account holds; run: $0 install"
     [ "${kind:-$there_kind}" = "$there_kind" ] ||
       die "enrol: $account is there, of the kind $there_kind, and an account keeps its kind; enrol the $kind value under another label"

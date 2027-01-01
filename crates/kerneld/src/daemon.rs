@@ -61,7 +61,9 @@ use mitzo_kernel::{Config, Kernel, Ports, StartError, StartReport};
 
 use crate::convert;
 use crate::credentials;
-use crate::custodian::{AccountError, AccountStore, AddError, ChangeError, Enrolment, Replacement};
+use crate::custodian::{
+    AccountError, AccountStore, AddError, ChangeError, Enrolment, Fingerprint, Named, Replacement,
+};
 use crate::events::Mapper;
 use crate::providers::{Links, ProviderTransport, Providers};
 use crate::source::EventStore;
@@ -553,15 +555,16 @@ impl Service for KernelService {
         Ok(ReplaceKeyResult { credential })
     }
 
-    /// `account.remove_key` (section 4.3, `ENROL-change`). The word
-    /// `unreadable` (revision 27) is not taken yet.
+    /// `account.remove_key` (section 4.3, `ENROL-change`), of a credential or
+    /// of an account whose file cannot be used (`ENROL-unreadable`).
     fn remove_key(&self, params: RemoveKeyParams) -> Result<RemoveKeyResult, ChangeKeyRefusal> {
         let RemoveKeyParams { label, credential } = params;
-        let AccountCredential::Held(credential) = credential else {
-            return Err(ChangeKeyRefusal::invalid(Some(ChangeMember::Credential)));
+        let named = match credential {
+            AccountCredential::Held(c) => Named::Credential(kernel_credential(c)),
+            AccountCredential::Unreadable => Named::Unreadable,
         };
         self.accounts
-            .remove(&label, kernel_credential(credential), AddedBy::Client)
+            .remove(&label, named, AddedBy::Client)
             .map_err(|e| self.not_changed("remove_key", e))?;
         self.refresh(label);
         Ok(RemoveKeyResult {})
@@ -1247,12 +1250,13 @@ fn watch_credentials(
     }
 }
 
-/// Refreshes the kernel's view of each label whose account file changed,
-/// appeared or went away since the last poll (R6: "the view refreshes at
-/// enrol and remove at the Mac"). The first poll refreshes every enrolled
-/// label once, so an enrolment made while the daemon started is not
-/// missed. A refresh writes nothing. An unreadable store is reported and
-/// read again at the next poll, never taken for an empty one.
+/// Refreshes the kernel's view of each label whose account file changed, in
+/// what is in it or in who may open it, appeared or went away since the last
+/// poll (R6: "the view refreshes at enrol and remove at the Mac"). The first
+/// poll refreshes every enrolled label once, so an enrolment made while the
+/// daemon started is not missed. A refresh writes nothing. A file that
+/// cannot be read holds back no other; a store that cannot be listed is
+/// reported and read again at the next poll, never taken for an empty one.
 fn watch_accounts(
     accounts: &AccountStore,
     kernel: &KernelHandle,
@@ -1261,7 +1265,7 @@ fn watch_accounts(
     diag: &DiagnosticSink,
 ) {
     let step = Duration::from_millis(20).min(poll);
-    let mut seen: BTreeMap<String, [u8; 32]> = BTreeMap::new();
+    let mut seen: BTreeMap<String, Fingerprint> = BTreeMap::new();
     let mut waited = poll;
     while !stop.load(Ordering::SeqCst) {
         if waited < poll {

@@ -152,29 +152,33 @@ so.
 ### An account file that cannot be used
 
 Each account is one file, `~/.mitzo-app/kerneld/accounts/NAME.json`. If the
-kernel cannot use it, `S enrol NAME` and the `mitzo-kerneld account` commands
-say that it is `unreadable`, or why it is refused, and leave it as it is: the
-key in it may be good. No chat starts on that account meanwhile. What to do
-depends on the reason:
-
-| It says | What it means | What to do |
-|---|---|---|
-| `readable or writable by others` | Other users of this Mac may have read the key | Cancel the key at the provider and make a new one, then clear the file, below. If you are sure that nobody else uses this Mac, `chmod 600` on the file is enough |
-| `unknown field` or `unknown variant`, or a kind that `is not a model kind` | A newer version saved it, and you went back to an older one. The key is good | Install the newer version again. Do not delete the file |
-| `account store read`, with an error of the system | The Mac could not read the file just now | Try again, then look at the file's permissions and the disk. Do not delete it yet |
-| Anything else, with a line and a column | The file is damaged | Clear the file, below |
-
-To clear it, delete that one file and enrol again:
+kernel cannot use one, no chat starts on that account, and `S enrol NAME`
+leaves the file as it is: the key in it may be good. The list says what is
+wrong:
 
 ```
-rm ~/.mitzo-app/kerneld/accounts/NAME.json
+~/.mitzo-app/bin/mitzo-kerneld account list --data-dir ~/.mitzo-app/kerneld
+```
+
+| The list says | What it means | What to do |
+|---|---|---|
+| `unreadable: exposed` | Other users of this Mac may have read the key | Cancel the key at the provider and make a new one, then remove the account, below. If you are sure that nobody else uses this Mac, `chmod 600` on the file is enough |
+| `unreadable: damaged` | The file is empty, cut off or garbled. No version can use it | Remove the account, below |
+| `unknown: newer` | A newer version saved it, and you went back to an older one. The key is good | Install the newer version again. Do not remove the account |
+| `unknown: read_failed` | The Mac could not read the file just now. The reason is printed beside the list | Try again, then look at the file's permissions and the disk. Do not remove the account yet |
+
+To remove it, name the word that the list shows last, `unreadable` or
+`unknown`, and then enrol again:
+
+```
+~/.mitzo-app/bin/mitzo-kerneld account remove NAME --credential unreadable --data-dir ~/.mitzo-app/kerneld
 S enrol NAME
 ```
 
 Add `--kind` for an API key. Chats that use the account take the new value
-from their agent's next start. Deleting the file does not cancel the key at
-its provider. Revision 27 of the kernel contract puts a command in place of
-deleting the file by hand.
+from their agent's next start. The command looks at the file again first, and
+changes nothing if the account works by then. Removing an account does not
+cancel its key at the provider.
 
 ## 5. The certificate, and trusting it on the phone
 
