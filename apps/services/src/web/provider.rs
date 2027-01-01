@@ -38,7 +38,8 @@ pub(crate) const AT_ONCE: usize = 8;
 pub(crate) const WAITING_MAX: usize = 64;
 
 /// What the agent is told of a read that is one too many.
-const TOO_MANY: &str = "Too many pages are being read at once. Try again in a little while.";
+const TOO_MANY: &str =
+    "Too many pages and searches are under way at once. Try again in a little while.";
 
 /// How often a read that has ended is looked for.
 const TICK: Duration = Duration::from_millis(20);
@@ -85,6 +86,7 @@ async fn run(web: Arc<Web>, invoke: Invoke) -> Answer {
     let read = async {
         match (tool.action)(&invoke.args)? {
             Action::ReadWeb(ask) => web.read(ask).await,
+            Action::SearchWeb(ask) => web.search(ask).await,
             other => unreachable!("not this provider's: {other:?}"),
         }
     };

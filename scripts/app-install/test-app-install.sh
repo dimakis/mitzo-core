@@ -84,7 +84,7 @@ if [ "$(json_field "$kj" 'd["launcher"]["harness"]["model"]')" = claude-opus-5-5
   [ "$(json_field "$kj" 'd["launcher"]["root"]')" = "$h/.mitzo-app/launcher" ] &&
   [ "$(json_field "$kj" 'd["launcher"]["harness"]["instructions_dir"]')" = "$h/.mitzo-app/instructions" ] &&
   [ "$(mode_of "$h/.mitzo-app/instructions")" = 700 ]; then
-  pass "kerneld.json: the pinned harness copy, its model, the chat tools and the chats' texts"
+  pass "kerneld.json: the pinned harness copy, its model, the chat tools and a private instructions_dir"
 else
   fail "kerneld.json: $(cat "$kj")"
 fi
@@ -187,6 +187,14 @@ if [ "$(json_field "$gj" 'd["listen"]')" = "100.101.102.103:8643" ] &&
   pass "gateway.json: the tailnet address with TLS, the root's database socket, the client, a repository, a private state_dir"
 else
   fail "gateway.json: $(cat "$gj")"
+fi
+# The gateway writes what a chat is told where the daemon looks for it.
+if [ "$(json_field "$gj" 'd["instructions_dir"]')" = "$h/.mitzo-app/instructions" ] &&
+  [ "$(json_field "$gj" 'd["instructions_dir"]')" = "$(json_field "$kj" 'd["launcher"]["harness"]["instructions_dir"]')" ] &&
+  [ "$(mode_of "$h/.mitzo-app/instructions")" = 700 ]; then
+  pass "gateway.json and kerneld.json name one private instructions_dir"
+else
+  fail "instructions_dir: $(cat "$gj" "$kj")"
 fi
 expect_refused "gateway refuses an existing configuration" "already configured" run "$h" gateway
 h3="$(installed_home)"

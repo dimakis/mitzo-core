@@ -121,9 +121,9 @@ This copies the pinned Claude Code into `~/.mitzo-app/harness`, so that an
 update of your own Claude Code never changes what the kernel runs, and
 records its SHA-256. It makes two owner credentials, each kept in a file only
 you can read and never printed, then writes `kerneld.json` (tools: read,
-write, edit and shell, in each chat's own working copy). It also makes
-`~/.mitzo-app/instructions`, for the texts that chats are started with: a chat
-cannot be resumed without its own, so never delete one. If a step fails, run
+write, edit and shell, in each chat's own working copy, and
+`instructions_dir`, `~/.mitzo-app/instructions`, yours alone, where the kernel
+finds what each chat is told). If a step fails, run
 `S kerneld` again: credentials already kept are not made twice, and
 `kerneld.json` is only written once everything before it worked.
 
@@ -226,7 +226,10 @@ It asks for the passphrase you will type on the phone, and writes
 `gateway.json`: the tailnet address with TLS, the kernel's socket and
 credential, the database socket in the root, the built client, and
 `state_dir` (`~/.mitzo-app/gateway/state`, yours alone), where a stop's hold
-the database cannot take is kept across a restart.
+the database cannot take is kept across a restart, and `instructions_dir`,
+the same directory as in `kerneld.json`, where the gateway writes what each
+chat is told. Remove nothing from it: a chat cannot be opened again without
+its text.
 
 ```
 Choose the passphrase you will type on the phone to sign in.
@@ -292,8 +295,9 @@ What it writes:
 | File | What |
 |---|---|
 | `services/services.json` | The services' own configuration |
-| `kerneld/kerneld.json` | `mitzo_tools`, the table of those tools, and `providers`, who serves them. `instructions_dir`, if it was missing |
+| `kerneld/kerneld.json` | `mitzo_tools`, the table of those tools, and `providers`, who serves them |
 | `gateway/gateway.json` | `services`, the gateway's end of its channel to them |
+| both of those two | `instructions_dir`, where it is missing: an installation from before it cannot start a chat with your published knowledge |
 | `….json.backup-1`, `-2` and so on | Each of those three as it was before a change; 1 is the oldest. Nothing removes them |
 | `secrets/provider-mitzo`, `provider-web`, `services-channel` | Their credentials, made once, yours alone and never printed |
 

@@ -28,17 +28,22 @@ for case in "--knowledge here --tree t|absolute path" "--knowledge /x|needs --tr
   expect_refused "services refuses ${case%|*}" "${case#*|}" run "$h" services ${case%|*}
 done
 
-# $h is an installation from before the services process: three agents, and a
-# kernel configuration without a directory for the chats' texts.
+# $h is an installation from before the services process: three agents, and no
+# directory for the chats' texts in the kernel's or the gateway's configuration.
 r="$h/.mitzo-app"
-python3 - "$kj" <<'PY'
+# edit FILE CODE: runs CODE on the configuration in FILE, as `d`.
+edit() {
+  python3 - "$@" <<'PY'
 import json, sys
 with open(sys.argv[1]) as f:
-    c = json.load(f)
-del c["launcher"]["harness"]["instructions_dir"]
+    d = json.load(f)
+exec(sys.argv[2])
 with open(sys.argv[1], "w") as f:
-    json.dump(c, f)
+    json.dump(d, f)
 PY
+}
+edit "$kj" 'del d["launcher"]["harness"]["instructions_dir"]'
+edit "$gj" 'del d["instructions_dir"]'
 cp "$kj" "$WORK/kj-before"
 cp "$gj" "$WORK/gj-before"
 sums() { (cd "$r" && find . -type f ! -name setup.log ! -name '*.candidate' -exec cksum {} + | sort -k3); }
@@ -63,6 +68,7 @@ expect_ok "services adds itself to an installation that runs" run "$h" services
 said="$LAST"
 if [ "$(tools)" = "handover_read web_read" ] && [ "$(providers)" = "mitzo web" ] &&
   [ "$(json_field "$kj" 'd["launcher"]["harness"]["instructions_dir"]')" = "$r/instructions" ] &&
+  [ "$(json_field "$gj" 'd["instructions_dir"]')" = "$r/instructions" ] &&
   [ "$(json_field "$gj" 'd["services"]["socket"] + " " + d["services"]["credential_file"]')" = "$r/services/channel.sock $r/secrets/services-channel" ] &&
   [ "$(json_field "$sj" 'd["gateway"]["socket"] + " " + d["gateway"]["credential_file"]')" = "$r/services/channel.sock $r/secrets/services-channel" ] &&
   [ "$(json_field "$sj" 'd["listen"] + " " + d["database"]')" = "127.0.0.1:8644 host=$r/postgres/run port=5433 dbname=mitzo_app user=mitzo_services" ] &&
@@ -77,7 +83,7 @@ import json, sys
 kernel, kernel_before, gateway, gateway_before = (json.load(open(p)) for p in sys.argv[1:])
 for name in ("mitzo_tools", "instructions_dir"):
     del kernel["launcher"]["harness"][name]
-del kernel["providers"], gateway["services"]
+del kernel["providers"], gateway["services"], gateway["instructions_dir"]
 assert kernel == kernel_before and gateway == gateway_before
 PY
 cmp -s "$kj.backup-1" "$WORK/kj-before" && cmp -s "$gj.backup-1" "$WORK/gj-before" &&
@@ -107,14 +113,7 @@ expect_ok "knowledge is added on its own" run "$h" services --knowledge "$librar
 [ "$(tools)" = "handover_read knowledge_read web_read" ] && [ "$(json_field "$sj" 'd["knowledge"]["tree"]')" = texts ] &&
   pass "and its tool with it" || fail "knowledge: $(cat "$sj")"
 # A key of the section that this script does not write, as a later build's.
-python3 - "$sj" <<'PY'
-import json, sys
-with open(sys.argv[1]) as f:
-    c = json.load(f)
-c["knowledge"]["more"] = ["a"]
-with open(sys.argv[1], "w") as f:
-    json.dump(c, f)
-PY
+edit "$sj" 'd["knowledge"]["more"] = ["a"]'
 echo two >"$h/tool-text"
 cp "$sj" "$WORK/sj-before"
 expect_ok "a new build's tools are taken up with no argument" run "$h" services
@@ -191,10 +190,11 @@ order="$(grep -o 'bootout gui/[0-9]*/[^ ]*' "$h/calls" | sed 's/.*dev\.mitzo\.ap
 LOADED="$all" expect_ok "services --off" run "$h" services --off
 if [ "$(json_field "$kj" '"mitzo_tools" in d["launcher"]["harness"] or "providers" in d')" = False ] &&
   [ "$(json_field "$kj" 'd["launcher"]["harness"]["instructions_dir"]')" = "$r/instructions" ] &&
-  [ "$(json_field "$gj" '"services" in d')" = False ] && cmp -s <(json_field "$gj" d) <(json_field "$WORK/gj-before" d) &&
+  [ "$(json_field "$gj" 'd.pop("instructions_dir")')" = "$r/instructions" ] &&
+  cmp -s <(json_field "$gj" '[d.pop("instructions_dir"), d][1]') <(json_field "$WORK/gj-before" d) &&
   grep -q "bootout gui/[0-9]*/dev.mitzo.app.services" "$h/calls" && [ "$(grep -c bootout "$h/calls")" = 1 ] &&
   [ ! -e "$agents/dev.mitzo.app.services.plist" ] && [ ! -e "$sj" ] && [ -s "$r/secrets/provider-mitzo" ]; then
-  pass "both files are as before, its agent is gone, and its credentials and the chats' texts stay"
+  pass "both files are as before but for the chats' texts, its agent is gone, and its credentials stay"
 else
   fail "off: $(cat "$kj" "$gj" "$h/calls")"
 fi
@@ -224,6 +224,31 @@ done
 before="$(r="$hf/.mitzo-app"; sums)"
 LOADED="$all" expect_ok "a new installation: services again" run "$hf" services
 [ "$(r="$hf/.mitzo-app"; sums)" = "$before" ] && pass "changes nothing" || fail "a second run on a new installation: $LAST"
+
+# The kernel's other form: a list of harnesses, each with its kind. Only Claude
+# Code's has Mitzo's tools.
+kf="$hf/.mitzo-app/kerneld/kerneld.json"
+gf="$hf/.mitzo-app/gateway/gateway.json"
+edit "$kf" 'd["launcher"]["harnesses"] = [{"kind": "other"}, {"kind": "claude-code", **d["launcher"].pop("harness")}]'
+before="$(r="$hf/.mitzo-app"; sums)"
+expect_ok "a list of harnesses: services" run "$hf" services
+[ "$(r="$hf/.mitzo-app"; sums)" = "$before" ] && pass "changes nothing either" || fail "a list of harnesses: $LAST"
+edit "$kf" 'del d["launcher"]["harnesses"][1]["instructions_dir"]'
+edit "$gf" 'd["instructions_dir"] = "/elsewhere"'
+expect_ok "a list of harnesses: services --no-web" run "$hf" services --no-web
+[ "$(json_field "$kf" '[t["name"] for t in d["launcher"]["harnesses"][1]["mitzo_tools"]]')" = "['handover_read', 'knowledge_read']" ] &&
+  [ "$(json_field "$kf" 'd["launcher"]["harnesses"][1]["instructions_dir"]')" = /elsewhere ] &&
+  [ "$(json_field "$kf" '(d["launcher"]["harnesses"][0], "harness" in d["launcher"])')" = "({'kind': 'other'}, False)" ] &&
+  pass "only Claude Code's entry gets the tools, and the directory that the gateway names" || fail "a list of harnesses: $(cat "$kf")"
+edit "$gf" 'd["instructions_dir"] = "/another"'
+before="$(r="$hf/.mitzo-app"; sums)"
+expect_refused "two directories for the chats' texts are refused" "different directories" run "$hf" services --web
+[ "$(r="$hf/.mitzo-app"; sums)" = "$before" ] && pass "and nothing has changed" || fail "two directories: $LAST"
+expect_ok "a list of harnesses: services --off" run "$hf" services --off
+[ "$(json_field "$kf" '"mitzo_tools" in d["launcher"]["harnesses"][1] or "providers" in d')" = False ] &&
+  pass "takes the tools out of that entry" || fail "a list of harnesses, off: $(cat "$kf")"
+edit "$kf" 'd["launcher"]["harnesses"].pop()'
+expect_refused "a list without Claude Code is refused" "no claude-code harness" run "$hf" services
 
 expect_ok "the fourth agent is installed again" run "$h" plists
 LOADED="services" expect_refused "uninstall refuses while the services are loaded" "is loaded" run "$h" uninstall

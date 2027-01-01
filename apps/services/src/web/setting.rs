@@ -2,15 +2,21 @@
 //! that is read at every call, so that a change holds from the next one on.
 //!
 //! ```json
-//! {"pages": {"only": ["docs.rs", "rust-lang.org"]}, "never": ["example.com"]}
+//! {"pages": {"only": ["docs.rs", "rust-lang.org"]}, "never": ["example.com"],
+//!  "search": "tavily"}
 //! ```
 //!
 //! - `pages` is `"any"` (every public page), `"none"`, or `{"only": [...]}`:
 //!   pages on these sites and on the names under them.
 //! - `never` lists sites that are not read whatever `pages` says. It may be
 //!   left out.
+//! - `search` is the one source that searches are sent to, `"brave"` or
+//!   `"tavily"`, or `"none"` for no searches. Left out, it is `"brave"`. What
+//!   `pages` and `never` say does not change what a search finds, only what
+//!   can then be read.
 //!
-//! Without a file configured, every public page may be read. A file that is
+//! Without a file configured, every public page may be read, and searches go to
+//! Brave. A file that is
 //! configured and cannot be read, or does not fit, allows nothing: a mistake
 //! in it never makes access freer than the owner asked for.
 
@@ -21,6 +27,7 @@ use serde::Deserialize;
 use url::Url;
 
 use super::address::{is_under, site};
+use super::search::Source;
 
 /// The most bytes the file may have.
 const FILE_MAX: u64 = 64 << 10;
@@ -37,6 +44,17 @@ enum Pages {
     Only(Vec<String>),
 }
 
+/// Where searches go.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Search {
+    #[default]
+    Brave,
+    Tavily,
+    /// Nowhere.
+    None,
+}
+
 /// The owner's setting.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,6 +62,8 @@ pub(super) struct Setting {
     pages: Pages,
     #[serde(default)]
     never: Vec<String>,
+    #[serde(default)]
+    search: Search,
 }
 
 impl Setting {
@@ -52,6 +72,7 @@ impl Setting {
         Setting {
             pages: Pages::Any,
             never: Vec::new(),
+            search: Search::default(),
         }
     }
 
@@ -98,6 +119,16 @@ impl Setting {
             _ => Ok(()),
         }
     }
+
+    /// The one source that a search may be sent to. The error is told to the
+    /// agent.
+    pub(super) fn source(&self) -> Result<Source, String> {
+        match self.search {
+            Search::Brave => Ok(Source::Brave),
+            Search::Tavily => Ok(Source::Tavily),
+            Search::None => Err("The owner has turned web searches off.".into()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -126,6 +157,19 @@ mod tests {
         assert!(!allows(r#"{"pages": {"only": []}}"#, "https://docs.rs/"));
     }
 
+    /// Brave unless the file says otherwise, also in one from before there
+    /// were searches.
+    #[test]
+    fn searches_go_to_the_one_source_that_is_named() {
+        let source = |setting: &str| Setting::parse(setting).expect(setting).source();
+        assert_eq!(Setting::free().source(), Ok(Source::Brave));
+        assert_eq!(source(r#"{"pages": "none"}"#), Ok(Source::Brave));
+        let named = |name: &str| source(&format!(r#"{{"pages": "any", "search": "{name}"}}"#));
+        assert_eq!(named("brave"), Ok(Source::Brave));
+        assert_eq!(named("tavily"), Ok(Source::Tavily));
+        assert!(named("none").is_err_and(|why| why.contains("turned web searches off")));
+    }
+
     #[test]
     fn a_setting_that_does_not_fit_is_an_error() {
         for bad in [
@@ -133,6 +177,8 @@ mod tests {
             "{}",
             r#"{"pages": "all"}"#,
             r#"{"pages": "any", "nevr": ["a.com"]}"#,
+            r#"{"pages": "any", "search": "google"}"#,
+            r#"{"pages": "any", "search": ["brave", "tavily"]}"#,
             r#"{"pages": {"only": ["*.rs"]}}"#,
             r#"{"pages": "any", "never": ["https://a.com/b"]}"#,
         ] {

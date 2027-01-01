@@ -642,6 +642,9 @@ cmd_gateway() {
   private_dir "$GW"
   # Where a stop's hold the database cannot take is kept across a restart.
   private_dir "$GW/state"
+  # What each chat is told when it opens. kerneld.json names the same
+  # directory, unless it was written before there was one.
+  private_dir "$INSTRUCTIONS"
   if [ ${#repos[@]} -gt 0 ]; then private_dir "$COPIES"; fi
   say "Choose the passphrase you will type on the phone to sign in."
   hash="$("$BIN/mitzo-gateway" passphrase)" || die "gateway: passphrase failed"
@@ -651,9 +654,9 @@ cmd_gateway() {
   MITZO_PASSPHRASE_HASH="$hash" python3 - "$ip:$GATEWAY_PORT" "$TLS/gateway.crt" \
     "$TLS/gateway.key" "$KD/kernel.sock" "$SECRETS/gateway-owner" \
     "host=$PGRUN port=$PGPORT dbname=$DATABASE user=mitzo_gateway" \
-    "$CLIENT/current" "$GW/state" "$COPIES" ${repos[@]+"${repos[@]}"} <<'PY' | new_private_file "$GW/gateway.json"
+    "$CLIENT/current" "$GW/state" "$INSTRUCTIONS" "$COPIES" ${repos[@]+"${repos[@]}"} <<'PY' | new_private_file "$GW/gateway.json"
 import json, os, sys
-listen, cert, key, ksock, kcred, database, client, state, copies, *repos = sys.argv[1:]
+listen, cert, key, ksock, kcred, database, client, state, instructions, copies, *repos = sys.argv[1:]
 phash = os.environ["MITZO_PASSPHRASE_HASH"]
 config = {
     "listen": listen,
@@ -665,6 +668,7 @@ config = {
     "login_hours": 24,
     "client_dir": client,
     "state_dir": state,
+    "instructions_dir": instructions,
 }
 if repos:
     config["working_copies"] = {
@@ -855,7 +859,14 @@ def group(config, name, wanted, **values):
 
 
 kerneld = read(o["kerneld"])
-harness = kerneld["launcher"]["harness"]
+# The kernel reads two forms: one harness, or a list of them, each with its kind.
+launcher = kerneld["launcher"]
+if "harnesses" in launcher:
+    harness = next((h for h in launcher["harnesses"] if h["kind"] == "claude-code"), None)
+else:
+    harness = launcher.get("harness")
+if harness is None:
+    sys.exit("services: kerneld.json has no claude-code harness; nothing was changed")
 gateway = read(o["gateway"])
 
 if mode == "off":
@@ -886,6 +897,12 @@ else:
         "gateway": channel,
     }
     group(services, "knowledge", o["knowledge"], publications=o["knowledge"], tree=o["tree"])
+    # The gateway writes what a chat is told where the kernel looks for it. An
+    # installation from before that has the directory in neither file.
+    texts = harness.get("instructions_dir") or gateway.get("instructions_dir") or o["instructions"]
+    harness.setdefault("instructions_dir", texts)
+    if gateway.setdefault("instructions_dir", texts) != harness["instructions_dir"]:
+        sys.exit("services: kerneld.json and gateway.json name different directories as instructions_dir; nothing was changed")
 
     candidate = o["services"] + ".candidate"
     write(candidate, services)
@@ -896,7 +913,6 @@ else:
     if table.returncode != 0:
         sys.exit("services: mitzo-services gave no tool table; nothing was changed")
     harness["mitzo_tools"] = json.loads(table.stdout)
-    harness.setdefault("instructions_dir", o["instructions"])
     kerneld["providers"] = sorted({tool["provider"] for tool in harness["mitzo_tools"]})
     gateway["services"] = {**gateway.get("services", {}), **channel}
     replace(o["services"], services)
