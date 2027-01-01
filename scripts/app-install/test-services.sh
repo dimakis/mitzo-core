@@ -48,6 +48,12 @@ sj="$r/services/services.json"
 library="$h/library"
 
 before="$(sums)"
+mv "$r/bin/mitzo-services" "$WORK/mitzo-services"
+printf '#!/bin/sh\necho "the environment holds a variable that is not allowed" >&2\nexit 1\n' >"$r/bin/mitzo-services"
+chmod +x "$r/bin/mitzo-services"
+expect_refused "services refuses a program that does not start on this Mac" "It says: the environment holds" run "$h" services
+mv "$WORK/mitzo-services" "$r/bin/mitzo-services"
+[ "$(sums)" = "$before" ] && [ ! -e "$r/services" ] && pass "and has written nothing" || fail "after that: $(sums)"
 expect_refused "services refuses a publication that is not there" "nothing was changed" \
   run "$h" services --knowledge "$library" --tree texts
 [ ! -e "$sj" ] && cmp -s "$kj" "$WORK/kj-before" && cmp -s "$gj" "$WORK/gj-before" &&

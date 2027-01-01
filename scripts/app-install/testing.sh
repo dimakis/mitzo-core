@@ -66,6 +66,10 @@ EOF
 import json, os, sys
 what, flag, path = sys.argv[1:]
 assert flag == "--config"
+if what == "serve":
+    # FAIL is in the environment of every case here (see run).
+    assert "FAIL" not in os.environ, "not a clean start"
+    sys.exit(f"mitzo-services: {path}: No such file or directory")
 with open(path) as f:
     c = json.load(f)
 p = c["provider"]

@@ -282,9 +282,10 @@ a chat's running turn is cut off by the stop. Each chat goes on with the new too
 On a new installation, go on with step 8. On one that runs, run the line after
 `to run it:`.
 
-`mitzo-services` checks the configuration, the publication and the web setting
-before anything is replaced. If it refuses one, it says why, and no agent's
-configuration has changed.
+Before anything is written, the step checks that `mitzo-services` starts on this
+Mac at all, with an empty environment. Then `mitzo-services` checks the
+configuration, the publication and the web setting before anything is replaced.
+If one is refused, it says why, and no agent's configuration has changed.
 
 What it writes:
 

@@ -719,6 +719,7 @@ cmd_services() {
   fi
   need mitzo-kerneld
   need mitzo-services
+  services_start_here
   private_dir "$SV"
   private_dir "$SECRETS"
   private_dir "$INSTRUCTIONS"
@@ -746,6 +747,21 @@ cmd_services() {
     say "to run it: $0 plists && $0 stop && $0 start"
     say "a chat's running turn is cut off by the stop. Each chat goes on with the new tools from its next message"
   fi
+}
+
+# `serve` runs itself again with a short list of variables and refuses to go on
+# with any other, and the system may add one of its own. So before anything is
+# written, a start with an empty environment must get as far as looking for its
+# configuration, which is not there.
+services_start_here() {
+  local none="$SV/no-such-file.json" said
+  if said="$(env -i "$BIN/mitzo-services" serve --config "$none" 2>&1)"; then
+    die "services: mitzo-services started without a configuration; nothing was changed"
+  fi
+  case "$said" in
+    *"$none"*) ;;
+    *) die "services: mitzo-services does not start on this Mac; nothing was changed. It says: $said" ;;
+  esac
 }
 
 # Whether agents may read the web if the command does not say: as before, and
