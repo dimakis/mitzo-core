@@ -1304,8 +1304,9 @@ reported it, and where the proposal changes, this section changes with it.
   notice on every other signed-in device that cannot be switched off. It
   is not built; until it is, both are done at the machine.
   **An account whose saved file is damaged** is shown as that on every
-  device, and can be removed from any of them (revision 27; the same
-  section 5.8). That is not built either.
+  device, and can be removed from any of them, unless it can still be read
+  that it is a subscription: that one is removed at the machine (revision
+  27; the same section 5.8). That is not built either.
 - **For a chat, the harness, the account and the model are chosen when it
   is opened.** Version 1 of the kernel does not change the model
   mid-session.

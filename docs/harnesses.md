@@ -1384,7 +1384,7 @@ above.
 
 | Need | Answer |
 |---|---|
-| A list of accounts | A read of the custodian's records: label, kind, the kind's family for display (Anthropic or OpenAI), state, expiry if any, and whether it renews itself (never, in version 1); from revision 24, when and by which way (at the Mac or from a client) it was added; and from revision 26 the credential's ID, which a replacement or a removal names (section 5.8; not built). Never the secret. State is one of `usable`, `expired`, `refused`, `not_enrolled`, with a reason from a closed list: `credential_expired`, `credential_refused`, `permission_refused`, `limit_reached`. `refused` and `limit_reached` are the last thing a relay reported for that credential, and are cleared by a new enrolment, a replacement or a later success. From revision 27 (not built) the list has every account that has a file, and two more states, each with its own reasons: `unreadable` (`damaged`, `exposed`) and `unknown` (`newer`, `read_failed`), for a file the custodian cannot use. The kind is then left out when it cannot be read (section 5.8). |
+| A list of accounts | A read of the custodian's records: label, kind, the kind's family for display (Anthropic or OpenAI), state, expiry if any, and whether it renews itself (never, in version 1); from revision 24, when and by which way (at the Mac or from a client) it was added; and from revision 26 the credential's ID, which a replacement or a removal names (section 5.8; not built). Never the secret. State is one of `usable`, `expired`, `refused`, `not_enrolled`, with a reason from a closed list: `credential_expired`, `credential_refused`, `permission_refused`, `limit_reached`. `refused` and `limit_reached` are the last thing a relay reported for that credential, and are cleared by a new enrolment, a replacement or a later success. From revision 27 (not built) the list has every account that has a file, and two more states, each with its own reasons: `unreadable` (`damaged`, `exposed`) and `unknown` (`newer`, `read_failed`), for a file the custodian cannot use. The kind is then left out when it cannot be read, or is not one this version knows (section 5.8). |
 | The kinds to show | The four of section 5.3. A Claude credential through a cloud provider is a fifth kind, `google-oauth`, and is not offered in version 1 (section 5.4). |
 | Which choices are valid, before an open | A read of the admitted manifests: for each, its harness kind, its capabilities, and the credential kinds it may be opened with, each with its model list. Joined with the account list, that is every valid choice of harness, account and model. The application hard-codes none of it. The model list is the manifest's, not a live call to a provider. |
 | What an open names | The session's configuration at open names the **harness kind**, the **account** by its label, and the **model**. The harness kind selects the admitted manifest. All three are recorded in `session.opening`. A choice that is not valid is refused before anything is launched, with a typed reason. |
@@ -1526,8 +1526,8 @@ application makes of each:
 
 | State and reason | What the application says | What it offers |
 |---|---|---|
-| `unreadable`, `damaged` | The account's file is damaged. Nothing can start on it | Remove |
-| `unreadable`, `exposed` | Other users of the Mac can open the file, so the key may have been copied. Treat it as leaked: cancel it at the provider, make a new one and add that. For a subscription: sign that token out at the provider and sign in again at the Mac | Remove, for an API key. For a subscription, only the Mac can |
+| `unreadable`, `damaged` | The account's file is damaged. Nothing can start on it. For a subscription: sign in again at the Mac | Remove, for an API key or when the answer gives no kind. For a subscription, only the Mac can |
+| `unreadable`, `exposed` | Other users of the Mac can open the file, so the key may have been copied. Treat it as leaked: cancel it at the provider, make a new one and add that. For a subscription: sign that token out at the provider and sign in again at the Mac | Remove, for an API key or when the answer gives no kind. For a subscription, only the Mac can |
 | `unknown`, `newer` | A newer version of Mitzo saved this account. The key may be good, and works again when that version is back | Nothing here. It can be removed at the Mac |
 | `unknown`, `read_failed` | The Mac could not read the file just now. It often passes by itself | Nothing here, but to look again |
 
@@ -1535,6 +1535,11 @@ application makes of each:
   `unreadable`. `stale` means that the file was put right, or replaced, since
   the owner looked. The application reads the accounts again and shows what is
   there now.
+- **`kind_not_changeable`** means that the file is not an API key's, and
+  nothing was removed. It can come although the application offered Remove,
+  if the file changed since the owner looked. The application says "This is
+  not an API key. It can only be removed at your Mac", reads the accounts
+  again and shows what is there now.
 - **When the kind is not known**, it says before the owner confirms: "This may
   be a subscription sign-in. If it is, you can only set it up again at your
   Mac." If its own record shows that a key was added under that name from a
