@@ -59,7 +59,7 @@ describe('every page of the client', () => {
     ['/chats/1', 'Almost all the time goes into saving'],
     ['/chats/2', 'Write me a shopping list.'],
     ['/needs-you', 'Weekly backup check'],
-    ['/new', 'claude-code'],
+    ['/new', /^work-key · .+ · Agent$/],
     ['/work', 'Importing a big folder takes seconds, not minutes'],
     ['/work/outcome-1-feature-1-slice-2', 'Plan: the import index'],
     ['/pipelines', 'Nightly tidy'],
@@ -107,11 +107,19 @@ describe('what the owner does', () => {
 
   it('a new chat opens, and answers its first message', async () => {
     await open('/new');
-    await userEvent.click(await screen.findByRole('button', { name: /open|start/i }, SLOW));
     const box = await screen.findByRole('textbox', { name: /message/i }, SLOW);
     await userEvent.type(box, 'What can you do?');
-    await userEvent.click(screen.getByRole('button', { name: /send/i }));
+    // The first message opens the chat: there is nothing to press before it.
+    const start = screen.getByRole('button', { name: 'Start session' });
+    await waitFor(() => expect(start).toBeEnabled(), SLOW);
+    await userEvent.click(start);
     expect(await screen.findByText(/no agent runs in the preview/, undefined, SLOW)).toBeInTheDocument();
+    // In the chat it opened, with the message there once, and ready for the next.
+    expect(window.location.pathname).toMatch(/^\/chats\/\d+$/);
+    expect(await screen.findByRole('button', { name: 'Send message' }, SLOW)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getAllByText('What can you do?', { selector: '.chat-messages *' })).toHaveLength(1),
+    );
     await tab(/^Chats/);
     expect(await screen.findByText('What can you do?', undefined, SLOW)).toBeInTheDocument();
     expect(said).toEqual([]);

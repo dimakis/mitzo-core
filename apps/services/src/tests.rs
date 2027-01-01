@@ -38,6 +38,8 @@ use crate::service::{Registry, Timing};
 use crate::store::Store;
 
 mod channel;
+mod check;
+mod gws;
 mod inbox;
 mod knowledge;
 mod provider;
@@ -74,6 +76,34 @@ fn test_config(socket: &Path, services: &[(&str, &str)]) -> Config {
         knowledge: None,
         gateway: None,
     }
+}
+
+/// A configuration file that sets up every tool, over files in `dir`. Its
+/// knowledge is at `knowledge`.
+fn whole_config(dir: &Path, knowledge: &crate::knowledge::Source) -> serde_json::Value {
+    let secret = secret_file(dir, "credential", "secret\n");
+    let setting = dir.join("web.json");
+    std::fs::write(&setting, r#"{"pages": "any"}"#).expect("write");
+    let gws = secret_file(dir, "gws", "");
+    std::fs::set_permissions(&gws, std::fs::Permissions::from_mode(0o700)).expect("mode");
+    serde_json::json!({
+        "listen": "127.0.0.1:8444",
+        "database": "host=/run/postgresql dbname=mitzo user=mitzo_services",
+        "feed_socket": dir.join("feed.sock"),
+        "services": [],
+        "provider": {
+            "kernel_socket": dir.join("kernel.sock"),
+            "credential_file": secret,
+            "work_items": {"url": "http://127.0.0.1:1/work-items", "credential_file": secret},
+            "web": {
+                "credential_file": secret,
+                "setting_file": setting,
+                "search": {"brave_key_file": secret, "tavily_key_file": secret},
+            },
+            "gws": {"credential_file": secret, "program": gws},
+        },
+        "knowledge": {"publications": knowledge.publications, "tree": knowledge.tree},
+    })
 }
 
 /// Writes `text` to a file only its owner may read.
@@ -282,6 +312,35 @@ fn the_web_is_configured_with_its_own_credential_and_setting() {
     assert!(!shown.contains("web-secret"), "{shown}");
     load(serde_json::json!({"credential_file": own}), &[]).expect("no setting is needed");
 
+    // A key for searches need not be there yet. Only its place is shown.
+    let searching = |search: serde_json::Value| {
+        load(
+            serde_json::json!({"credential_file": own, "search": search}),
+            &[],
+        )
+    };
+    let key = secret_file(dir.path(), "brave", "brave-secret");
+    let cfg = searching(serde_json::json!({
+        "brave_key_file": key, "tavily_key_file": "/nonexistent/tavily",
+    }));
+    let shown = format!("{:?}", cfg.expect("loads"));
+    assert!(shown.contains("/nonexistent/tavily"), "{shown}");
+    assert!(!shown.contains("brave-secret"), "{shown}");
+    for (bad, why) in [
+        (
+            serde_json::json!({"tavily_key_file": "tavily"}),
+            "an absolute path",
+        ),
+        (
+            serde_json::json!({"google_key_file": "/a"}),
+            "unknown field",
+        ),
+        (serde_json::json!({"brave_key": "x"}), "unknown field"),
+    ] {
+        let err = searching(bad).expect_err("refused");
+        assert!(err.contains(why), "{err}");
+    }
+
     let err = load(web("web.json"), &[]).expect_err("a relative path");
     assert!(
         err.contains("setting_file must be an absolute path"),
@@ -289,6 +348,39 @@ fn the_web_is_configured_with_its_own_credential_and_setting() {
     );
     let err = load(web("/tmp/web.json"), &[("web", own.clone())]).expect_err("its name");
     assert!(err.contains("a tool provider's name"), "{err}");
+}
+
+/// The Google provider has a credential of its own and the name of its own
+/// service. The program is named by an absolute path, and there is no field for
+/// a Google credential.
+#[test]
+fn gws_is_configured_with_its_own_credential_and_program() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secret = secret_file(dir.path(), "provider", "provider-secret");
+    let own = secret_file(dir.path(), "gws", "gws-secret");
+    let load = |gws: serde_json::Value, services: &[(&str, PathBuf)]| {
+        let mut file: serde_json::Value =
+            serde_json::from_str(&config_json(Path::new("/tmp/feed.sock"), services))
+                .expect("JSON");
+        file["provider"] = serde_json::json!({
+            "kernel_socket": "/tmp/kernel.sock", "credential_file": secret, "gws": gws,
+        });
+        load_config(dir.path(), &file.to_string())
+    };
+    let gws = |program: &str| serde_json::json!({"credential_file": own, "program": program});
+    let cfg = load(gws("/opt/gws"), &[]).expect("loads");
+    let shown = format!("{cfg:?}");
+    assert!(shown.contains("/opt/gws"), "{shown}");
+    assert!(!shown.contains("gws-secret"), "{shown}");
+
+    let err = load(gws("gws"), &[]).expect_err("a relative path");
+    assert!(err.contains("program must be an absolute path"), "{err}");
+    let err = load(gws("/opt/gws"), &[("gws", own.clone())]).expect_err("its name");
+    assert!(err.contains("a tool provider's name"), "{err}");
+    let mut more = gws("/opt/gws");
+    more["token"] = "x".into();
+    let err = load(more, &[]).expect_err("no such field");
+    assert!(err.contains("unknown field `token`"), "{err}");
 }
 
 /// A credential file readable by others is refused.
@@ -1600,6 +1692,56 @@ mod pg_tests {
             assert_eq!(state, commits.then_some(State::Cancelled));
             let answer = again.inbox_cancel(&rooms, &id(key)).await;
             assert_eq!(answer, Ok(Withdrawn::Prevented));
+        }
+    }
+
+    /// The gateway's role reads what a new chat is told of the owner's
+    /// knowledge: one row, either a text or why there is none, and when that
+    /// was last looked at.
+    #[tokio::test]
+    #[ignore = "needs MITZO_SERVICES_TEST_DATABASE"]
+    async fn the_gateway_reads_what_a_new_chat_is_told() {
+        use crate::knowledge::part::Part;
+        let _one = serial().lock().await;
+        let (store, ours) = fresh().await;
+        let theirs = connect(&as_role("mitzo_gateway")).await;
+        let part = |text: &str| {
+            Ok(Part {
+                revision: "r".into(),
+                text: text.into(),
+            })
+        };
+        for found in [
+            Err("publication_broken"),
+            part("one"),
+            part("two"),
+            Err("knowledge_not_configured"),
+        ] {
+            // The second time it is the same, and only looked at again.
+            for _ in 0..2 {
+                ours.batch_execute(
+                    "UPDATE services.knowledge_part SET checked_at = now() - interval '1 hour'",
+                )
+                .await
+                .expect("ages it");
+                store.keep_part(&found).await.expect("kept");
+                let row = theirs
+                    .query_one(
+                        "SELECT revision, text, failure, \
+                         checked_at > now() - interval '1 minute' FROM services.knowledge_part",
+                        &[],
+                    )
+                    .await
+                    .expect("one row");
+                let (text, code) = match &found {
+                    Ok(p) => (Some((&*p.revision, &*p.text)), None),
+                    Err(code) => (None, Some(*code)),
+                };
+                assert_eq!(row.get::<_, Option<&str>>(0), text.map(|t| t.0));
+                assert_eq!(row.get::<_, Option<&str>>(1), text.map(|t| t.1));
+                assert_eq!(row.get::<_, Option<&str>>(2), code);
+                assert!(row.get::<_, bool>(3), "looked at just now");
+            }
         }
     }
 
