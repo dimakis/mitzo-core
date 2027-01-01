@@ -18,8 +18,8 @@
 //! command to the kernel, in any name.
 //!
 //! `tools` prints the table of Mitzo's own tools (see the `tools` module) as
-//! `kerneld.json` takes it, in `launcher.harness.mitzo_tools`. It reads no
-//! configuration.
+//! `kerneld.json` takes it, in `mitzo_tools` of a `launcher.harnesses` entry.
+//! It reads no configuration.
 
 use std::io::Write;
 use std::process::ExitCode;
