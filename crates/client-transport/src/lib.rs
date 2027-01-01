@@ -10,7 +10,8 @@
 //!   with a receipt once its record is durable, or `no_effect`, or a refusal;
 //! - `event.read`, `event.subscribe` and `event.unsubscribe`, with the
 //!   notifications `event.batch`, `event.end` and `kernel.failing`;
-//! - `account.add_key`, with which the owner adds an API key;
+//! - `account.add_key`, `account.replace_key` and `account.remove_key`, with
+//!   which the owner adds, replaces and removes an API key;
 //! - on a provider's connection, the tool calls it runs and their results.
 //!
 //! The framing is JSON-RPC 2.0, one message per line. Every refusal is
@@ -23,7 +24,8 @@
 //!   `mitzo-client-events`.
 //! - [`client`]: the client library.
 //! - [`provider`]: what a provider's connection carries besides commands.
-//! - [`account`]: `account.add_key`, which is not a command.
+//! - [`account`]: `account.add_key`, `account.replace_key` and
+//!   `account.remove_key`, which are not commands.
 //!
 //! # Going away changes nothing
 //!

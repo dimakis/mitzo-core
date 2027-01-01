@@ -255,10 +255,6 @@ impl Launcher {
             .to_str()
             .ok_or_else(|| ConfigError::Invalid("argv[0] is not UTF-8".into()))?
             .to_owned();
-        // `check_program` saw that these name the same program.
-        for argv in cfg.program.argv_for.values_mut() {
-            argv[0].clone_from(&cfg.program.argv[0]);
-        }
         for r in cfg.program.exec_roots.iter_mut() {
             *r = resolve("exec root", r)?;
         }
@@ -616,6 +612,15 @@ impl Inner {
             drop(listener);
             return Err(release(why));
         }
+        // Before anything is started: a session never runs without the
+        // instructions its `session.opening` names.
+        let argv = match self.cfg.program.argv_with(&launch.instructions) {
+            Ok(argv) => argv,
+            Err(why) => {
+                drop(listener);
+                return Err(release(why));
+            }
+        };
         let port = match listener.local_addr() {
             Ok(a) => a.port(),
             Err(e) => {
@@ -698,21 +703,6 @@ impl Inner {
         }
         env.extend(self.cfg.program.env.iter().cloned());
 
-        // Not a failed launch: the session runs, without the text, and the
-        // operator is told.
-        let (argv, known) = self.cfg.program.argv_with(&launch.instructions);
-        if !known {
-            self.diagnose(
-                "launch",
-                "instructions_unknown",
-                Some(session),
-                format!(
-                    "the open named instructions this installation has no text for: {:?}",
-                    launch.instructions
-                ),
-            );
-        }
-
         let id = match LaunchId::new(name.clone()) {
             Ok(id) => id,
             Err(e) => {
@@ -732,7 +722,7 @@ impl Inner {
         let request = LaunchRequest {
             session: id,
             profile,
-            argv: argv.to_vec(),
+            argv,
             env,
             cwd: Some(cwd),
             stdio: [
@@ -976,6 +966,12 @@ impl Backend for Launcher {
             worker.launch_worker(launch, listener, containment);
         });
     }
+
+    /// This launcher starts no network relay yet, so there is none to hand
+    /// the block to, and it is dropped. The kernel renews only for a launch
+    /// it issued a GitHub block, and no installed manifest names that
+    /// profile.
+    fn reenrol(&mut self, _session: SessionId, _instance: InstanceNo, _block: &CredentialBlock) {}
 
     fn stop(&mut self, session: SessionId, instance: InstanceNo) {
         let inner = &self.inner;

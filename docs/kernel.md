@@ -1,26 +1,37 @@
 # Mitzo kernel, version 1: scope and lifecycle
 
-**Public copy of kernel design note revision 26 (accepted). Pinned to
-the private source at commit 4c264187. Normative where it states rules.**
+**Public copy of kernel design note revision 27 (accepted). Pinned to
+the private source at commit 8a6e3605. Normative where it states rules.**
 
 The kernel design note is written and reviewed in the owner's private
-workspace. The owner accepted revision 26 on 2026-12-31 (decision
-V26; section 19.8). Revision 26 is the contract the builders code to. It replaces
-revision 24, which the owner accepted on 2026-12-30 (decision V23;
-section 17.9). Revision 25 is proposed separately and is not in this text;
-section 18 is kept for it. This file is a reviewed copy of revision 26, for this
+workspace. The owner accepted revision 27 on 2027-01-01 (decision
+V27; section 20.9). Revision 27 is the contract the builders code to. It replaces
+revision 26, which the owner accepted on 2026-12-31 (decision V26;
+section 19.8). Revision 25 is proposed separately and is not in this text;
+section 18 is kept for it. This file is a reviewed copy of revision 27, for this
 public repository, made under the owner's decision D10 (section 13.1), so
 that documents here can link to the contract instead of citing a private
 note by section number.
 
-**What revision 26 changes** is that an API key can be replaced or removed
-from any device the owner is signed in on, where until now both had to be
+**What revision 27 changes** is that an account whose saved key file is
+damaged can be removed from any device the owner is signed in on (section
+4.3, `ENROL-unreadable`). For that, every device is first shown that the
+file is damaged, which none is today. A file that only looks bad, after a
+rollback or a passing disk error, is told apart and cannot be removed from a
+device, because its key may be good. It also corrects one statement of
+revision 26: a turn sent to a chat whose account is gone is refused before
+anything is launched, as the kernel already does (row S8's guard). No row is
+added. Section 20 lists every change. None of it is built yet, but for that
+check.
+
+**What revision 26 changed** is that an API key can be replaced or removed
+from any device the owner is signed in on, where until then both had to be
 done at the Mac (section 4.3, `ENROL-change`, `ENROL-in-use` and
 `ENROL-notice`). Each credential has an ID, so a late or repeated request
 cannot undo a later change. A running chat keeps the key it was launched
 with, and its next launch uses the new one. The owner's other devices show
 every change. No row of the transition table changes. Section 19 lists
-every change. None of it is built yet.
+every change. It is being built (pull requests 241 and 242).
 
 **What revision 24 changed** is three things. An agent can write a normal
 file in one call: a tool call has a size limit of its own, 256 KiB, where
@@ -67,8 +78,8 @@ when a later revision of the note is accepted and a new copy is reviewed.
   from the public copy", below.
 - **Section numbers are the source's**, so a citation by section number
   holds for both. A reference to an omitted section (4.3.1, 4.3.2, 4.5, 10
-  to 12, 15.5, 15.6, 16.5, 16.6, 17.7, 17.8, 19.7, 19.9, and most of 13
-  and 14) points into the private source.
+  to 12, 15.5, 15.6, 16.5, 16.6, 17.7, 17.8, 19.7, 19.9, 20.7, 20.8, and
+  most of 13 and 14) points into the private source.
 - **"Contract"**, as in "contract 7.5" or "contract section 6.4", and
   "revision 4", refer to an earlier and fuller design that this note
   narrows. It is not public. Where the two disagree about version 1, this
@@ -103,8 +114,8 @@ when a later revision of the note is accepted and a new copy is reviewed.
   in a run, `[src]` read in source, `[doc]` read in documentation, `[NV]`
   not verified.
 
-**Nothing in revisions 22 to 24 and 26 had been modelled or run** when each was
-written. Section 9 lists what is
+**Nothing in revisions 22 to 24, 26 and 27 had been modelled or run** when each
+was written. Section 9 lists what is
 not verified.
 
 **How to read this note.** The parts that say what version 1 must do are
@@ -118,16 +129,16 @@ owner's decisions on revision 20's eleven questions, section 14 his
 decisions on revision 21's three, what was still open, and the per-tool
 approval expiry, section 15 his decisions on revision 22's three, what
 that revision changes and what is still open, section 16 the same for
-revision 23, section 17 the same for revision 24, and section 19 the same for
-revision 26. Each change revisions 21 to 26 made in sections 1 to 9 names its
+revision 23, section 17 the same for revision 24, section 19 the same for
+revision 26, and section 20 the same for revision 27. Each change revisions 21 to 27 made in sections 1 to 9 names its
 revision where it is made.
 
 ## Omitted from the public copy
 
 | Section | What was cut |
 |---|---|
-| Front matter | The provenance record: the list of sources, who verified what and when, and the change notes of revisions 1 to 26. |
-| Status preamble | The review milestones of revisions 16 to 26 and how each acceptance was relayed. This header replaces it. |
+| Front matter | The provenance record: the list of sources, who verified what and when, and the change notes of revisions 1 to 27. |
+| Status preamble | The review milestones of revisions 16 to 27 and how each acceptance was relayed. This header replaces it. |
 | 3.5 | One sentence on who orders the build work for the `fresh` start kind. |
 | 4.3 | One paragraph comparing the design with the existing application's network access, and a defect found in that application. |
 | 4.3.1, 4.3.2 | The record of experiment 3's terminal runs and of the live relay turn. |
@@ -143,6 +154,7 @@ revision where it is made.
 | 16 | The list of inputs; 16.5 (what this copy takes); 16.6 (the answers to the review of revision 23). In 16.7, where the acceptance was given, and a question the owner asked before it with the answer he got. Kept: the head of the section, 16.1 to 16.4 and 16.7. |
 | 17 | The list of inputs; 17.7 (what this copy takes); 17.8 (the answers to the reviews of revision 24). In 17.9, where the acceptance was given and who relayed the questions. Kept: the head of the section, 17.1 to 17.6 and 17.9. |
 | 19 | 19.7 (what this copy takes); 19.9 (the answers to the review of revision 26). In 19.8, where the acceptance was given and who relayed the questions. Kept: the head of the section, 19.1 to 19.6 and 19.8. |
+| 20 | 20.7 (what this copy takes); 20.8 (the answers to the review of revision 27). In 20.9, where the acceptance was given and who relayed the question. Kept: the head of the section, 20.1 to 20.6 and 20.9. |
 | Throughout | Identifiers of private conversations, messages, work items and reports, and the names of reviewers. |
 
 ## 1. What version 1 is
@@ -401,6 +413,9 @@ Revision 24 changes rows 1a, 4 and T4, and adds trace F8 (section 3.10).
 It adds no row and renumbers nothing (section 17).
 
 Revision 26 changes no row and adds none (section 19).
+
+Revision 27 writes into row S8's guard a check that the kernel as built
+already makes. It adds no row (section 20).
 
 **What the judge may build from first.** Rows 1 to 30 for native tools and
 in-band Mitzo tools, the turn rows, the session rows except S10,
@@ -990,7 +1005,7 @@ Rules that go with the turn rows:
 | S5 | `stopping` | Containment returns quiesced | — | `session.quiesced` | Do the backend's clean-up and record it (on macOS: remove the markers). Release the backend's reservation (the relay's port). If the removal fails, the session is still `quiesced`, and the removal is tried again at the next submit and at the next start (step R1). | `quiesced` |
 | S6 | `stopping` | Containment returns unavailable | — | `session.unavailable {reason}` | Tell the owner, naming the session and its marker directory. The backend's clean-up is not done and its reservation stays (on macOS: the markers stay, and the relay's port stays quarantined). | `unavailable` |
 | S7 | `unavailable` | The owner asks for a retry, or the kernel restarts (step R1) | For an owner's retry: the session is under its retry limit (section 3.8); past it the retry is refused `limit`. The session's allowance paid for each retry when the session opened (section 3.10), so a retry is never refused `capacity`. | `session.stopping {retry}` | End the session by containment again | `stopping` |
-| S8 | `quiesced` | A turn is submitted (row T1) | The grant is not revoked; no close was requested; the self-test passed in this epoch; no operation of the session is `outcome_unknown` (section 5); the earlier launch's markers are recorded removed; the session's budget and the daily cap have room (section 4.3); the backend's reservation is made. If the guard fails the submit is refused, with the reason, and the session offers playback only. | `session.opening {instance n+1, backend, manifest digest, the backend's launch parameters, the session instructions' digest}`, with `turn.waiting` | Start a new relay on that port; run the gated launch, with a new marker pair. The start kind is `resume`, where the new instance resumes the harness's saved state, or `fresh {seed}`, where it starts with no saved state and the seed, if there is one, in front of its first input. Which it is comes from the pending launch configuration (section 3.5, the start kind). | `opening` |
+| S8 | `quiesced` | A turn is submitted (row T1) | The grant is not revoked; no close was requested; the self-test passed in this epoch; no operation of the session is `outcome_unknown` (section 5); the harness, the account and the model that the launch would use pass the checks of an open (section 3.5, "What an open names"; stated in revision 27, as built); the earlier launch's markers are recorded removed; the session's budget and the daily cap have room (section 4.3); the backend's reservation is made. If the guard fails the submit is refused, with the reason, and the session offers playback only. | `session.opening {instance n+1, backend, manifest digest, the backend's launch parameters, the session instructions' digest}`, with `turn.waiting` | Start a new relay on that port; run the gated launch, with a new marker pair. The start kind is `resume`, where the new instance resumes the harness's saved state, or `fresh {seed}`, where it starts with no saved state and the seed, if there is one, in front of its first input. Which it is comes from the pending launch configuration (section 3.5, the start kind). | `opening` |
 | S9 | `quiesced` | A close was requested, or the owner closes now | — | `session.closed` | — | `closed` |
 | S10 | `unavailable`, or any launch not recorded quiesced. Never an `abandoned` session. | At start-up, the backend's restart evidence shows a restart since that launch (on macOS: the machine's boot identity differs from the one recorded) | The boot identity is one the start-up self-test has confirmed (section 4.4.1) | `session.quiesced {reboot}` | Remove the markers, and record that | `quiesced` |
 | S11 | `unavailable` | The owner abandons the session | Caller is the owner | `session.abandoned`, saying that its processes may still be running | Keep telling the owner which marker directory it was. The backend's reservation stays, across kernel restarts, until its restart evidence shows a restart (on macOS: the relay's port stays quarantined until a reboot). | `abandoned`. Final: no later row or recovery step changes it. After a reboot the kernel removes its markers, which ends the port's quarantine, and does nothing else. |
@@ -1038,8 +1053,8 @@ the order in which they are decided.
 | `outcome_unknown` | A submit, and an operation of the session is `outcome_unknown` (rows T1 and S8) | Step 7 |
 | `unsupported` | The command needs a capability that the session's manifest declares off (section 4.6): a steer where steering is off is one case; `resume` together with a changed account, where the manifest does not declare `resume_across_accounts`, is another | Step 7 |
 | `self_test` | An open or a reopen, and the start-up self-test has not passed in this epoch | Step 7 |
-| `harness_not_admitted` | An open, and no admitted launch manifest exists for the harness kind it names | Step 7 |
-| `account_missing`, `account_expired`, `account_kind_not_allowed`, `model_not_allowed` | An open, or a restart that names an account: the account's label is not enrolled; its credential has expired; its kind is not one the manifest allows; the model is not on the manifest's list for that kind | Step 7 |
+| `harness_not_admitted` | An open, and no admitted launch manifest exists for the harness kind it names; also, stated in revision 27, a restart that names an account and a submit that would start an instance (row S8), for the session's harness kind | Step 7 |
+| `account_missing`, `account_expired`, `account_kind_not_allowed`, `model_not_allowed` | An open, a restart that names an account, or (stated in revision 27) a submit that would start an instance (row S8): the account's label is not enrolled, or from revision 27 its file is `unreadable`, or `unknown` as `newer` (section 4.3, `ENROL-unreadable`); its credential has expired; its kind is not one the manifest allows; the model is not on the manifest's list for that kind | Step 7 |
 | `markers` | A reopen, and the earlier launch's markers cannot be removed | Step 7 |
 | `not_approved` | A provider's open that does not match an approved operation still in flight (rule 3 above) | Step 7 |
 | `revoked` | The grant the command relies on is revoked or expired | Step 8 |
@@ -1065,7 +1080,7 @@ Reading and subscribing have their own short list (section 3.12).
 
 | Role | May send |
 |---|---|
-| `owner` | Every command in the table above; approval answers and acknowledgements; grants and revocations; changes to mode, overrides, budgets and the daily cap; `session.open` without `opened_for`; from revision 21, `session.serve`, `service.grant_all` and `service.revoke_all` (below); and, at the Mac only, the daemon-local admin command that rotates the store (section 3.10). From revision 24 it may also add an API key, and from revision 26 replace or remove one; none of the three is a command (section 4.3) |
+| `owner` | Every command in the table above; approval answers and acknowledgements; grants and revocations; changes to mode, overrides, budgets and the daily cap; `session.open` without `opened_for`; from revision 21, `session.serve`, `service.grant_all` and `service.revoke_all` (below); and, at the Mac only, the daemon-local admin command that rotates the store (section 3.10). From revision 24 it may also add an API key, and from revision 26 replace or remove one; from revision 27 also remove an account whose file is damaged; none of these is a command (section 4.3) |
 | `provider:<name>` | Results and query answers for its own operations; `session.open` with `opened_for` (the rules above); `turn.submit` and `turn.steer`, each naming an operation it is serving so that the input's origin is that operation's session (the origin rule above), and only to a session where its name holds `deliver`. Its submit names no start kind and no seed. |
 | `service:<name>` | `turn.submit` and `turn.steer`, with the origin `service:<name>`, only to a session where it holds `deliver`. Its submit names no start kind and no seed. And one restart, on the conditions below. |
 
@@ -2543,7 +2558,11 @@ would wire its own wake path, as in Mitzo now.
     itself (never, in version 1); from revision 24, when it was added and
     whether at the Mac or from a client (section 4.3); from revision
     26, the credential's ID, and the time and way are those of the
-    credential that is there now. Never the secret.
+    credential that is there now. Never the secret. **From revision 27**
+    every account the custodian has a file for is in the list, whatever
+    is in the file. Two more states, `unreadable` and `unknown`, are for
+    one it cannot use, each with a reason of its own list; section 4.3
+    (`ENROL-unreadable`) says what is then left out.
   - **Admitted manifests.** For each: the harness kind, the
     capabilities, and the credential kinds it may be opened with, each
     with its models.
@@ -2833,7 +2852,8 @@ identifier: what a revocation and a policy change name is cited as
 `LIM-call-size` (section 3.8), `LIM-tool-content`, `CALL-one-copy` and
 `STO-call` (section 3.10), `EV-call-whole` (section 3.12), and `ENROL-key`
 and `RELAY-key-back` (section 4.3). Revision 26 adds `ENROL-change`,
-`ENROL-in-use` and `ENROL-notice` (section 4.3). The
+`ENROL-in-use` and `ENROL-notice` (section 4.3), and revision 27
+`ENROL-unreadable` (section 4.3). The
 byte bounds on pages and buffers are cited as `EV-read` and
 `EV-slow-subscriber`. `S8-fresh` was reserved in revision 19 and is not any more (section
 3.5); it is cited as `START-kind`.
@@ -3190,7 +3210,8 @@ it. In summary:
   local channel that only the owner's operating-system account can
   open. In version 1 the only host is the kernel.
   - **`account.status {label}`** returns the label's kind, state
-    (`usable`, `expired`, `refused`, `not_enrolled`), expiry and
+    (`usable`, `expired`, `refused`, `not_enrolled`; from revision 27
+    also `unreadable` and `unknown`, `ENROL-unreadable` below), expiry and
     allowed models, never the secret; from revision 24, also when and
     by which way it was added, and from revision 26 the credential's
     ID. The accounts read of section
@@ -3340,7 +3361,8 @@ it. In summary:
   they are not commands: they have no command ID, receipt, digest, record
   or event, so they work with the store at its bound. What `ENROL-key` says
   about the value holds here too, on its way, in the kernel's process and
-  in the store. They act on the two API key kinds only. The Mac's own
+  in the store. They act on the two API key kinds only (revision 27 adds
+  one case to removing: `ENROL-unreadable`, below). The Mac's own
   commands do both as well, and are the way when the kernel is not running.
   - **Each credential has an ID.** The custodian makes a new random one of
     128 bits whenever a credential is enrolled, added or replaced, at the
@@ -3357,7 +3379,8 @@ it. In summary:
     one met is not held against it.
   - **`account.remove_key {label, credential}`** removes the account. The
     application first says which chats use it, and asks the owner to
-    confirm.
+    confirm. From revision 27 `credential` can also be the word
+    `unreadable`, for an account that is shown so.
   - **Both are refused `stale`** when the credential under the label is not
     the one named. So a late or repeated replacement or removal cannot
     undo a later change, and two devices cannot overwrite each other
@@ -3411,10 +3434,12 @@ it. In summary:
     `fresh` [NV]. The application says at the field that a replacement is
     for a new key of the same provider account; to use another one, add it
     under a new name and switch the chats you choose.
-  - **After a removal, a chat's next launch fails** at row S3 with the
-    stop cause `credential_unavailable`, before anything reaches a relay,
-    as for any account that is gone. An open, or a restart, that names the
-    label is refused `account_missing`. The chat and its history stay. The
+  - **After a removal, a chat cannot start again on that account.** A turn
+    that would start it is refused `account_missing`, and so is an open, or
+    a restart, that names the label (corrected in revision 27: row S8).
+    If the kernel's view does not show the removal yet, the launch is tried
+    and fails at row S3 with the stop cause `credential_unavailable`, before
+    anything reaches a relay. The chat and its history stay. The
     owner continues it on another account, by a restart that names one,
     which starts `fresh` (section 3.5). An account added later under the
     same label is used by the chats that name it, if it is of a kind and
@@ -3461,6 +3486,116 @@ it. In summary:
     provider; the application says so, with a link to the provider's page.
   - **A gateway that has been taken over** could replace a key by itself
     and hide the first sign. The other two remain, on the Mac.
+- **An account whose file cannot be used is shown, and a damaged one can be
+  removed from any device** (`ENROL-unreadable`; revision 27). Until now such
+  an account could not be named, because its ID is in the file.
+  - **Four cases, and only two of them can be removed from a device.** The
+    custodian looks at the file and gives the first that fits:
+
+    | State and reason | What the custodian found | Can the key still be good? | Remove from a device? |
+    |---|---|---|---|
+    | `unknown`, `read_failed` | The system did not let it read the file: a disk error, a missing permission, too many open files | Yes. It often passes by itself | No |
+    | `unreadable`, `exposed` | Other users of the Mac may read or change the file | Yes, and someone else may have it | Yes |
+    | `unknown`, `newer` | The file is whole, and has a field, a kind or a way in it that this version does not know. A newer version saved it, before a rollback | Yes. It works again when the newer version is back | No |
+    | `unreadable`, `damaged` | It read the file, and what is there is not an account: empty, cut off or garbled | Not as it is. No version can use it | Yes |
+
+    A later version that changes the file adds a field or a kind when it
+    does, so that this version reads it as `newer` and never as `damaged`.
+    A file garbled in just that way reads as `newer` too. It is then removed
+    at the Mac: in doubt, the key is kept.
+  - **When the kind can be read.** Only when the whole file still has its
+    form (as built, one complete JSON object) and its kind field holds a
+    name. A file that is empty, cut off or garbled so that it has lost its
+    form has no kind, even if its first bytes still spell one: the custodian
+    never takes the kind from a part of a file. So a cut-off file of a
+    subscription is one whose kind cannot be read.
+  - **What the owner sees.** The label, the state and the reason; and the
+    kind, if it can be read and this version knows it. `credential` is the
+    word `unreadable` for
+    that state, and is left out for `unknown`. The ID, the time and way, the
+    expiry and the models are left out for both, even where part of the file
+    can be read: nothing in it but the kind is relied on. Nothing says what is in the
+    file, or how much. The custodian has answered for these accounts, so the
+    read counts as refreshed; only `read_failed` still makes it say that it
+    was not.
+  - **Nothing starts on such an account.** An open, a restart that names it,
+    or a turn that would start a chat on it is refused `account_missing`, and
+    the accounts read says why. If the view is behind, the launch ends
+    `credential_unavailable`. After
+    `read_failed` the kernel goes on checking all three against what it knew
+    before, if it knew anything, as before: the launch decides.
+  - **`account.remove_key {label, credential: unreadable}`** removes it. The
+    custodian looks at the file again, under the one lock and in the same
+    step as the removal, and goes by what it finds then:
+
+    | What is there | Answer |
+    |---|---|
+    | No account | `account_missing` |
+    | An account it can use, repaired or put there since; or one that is `newer` | `stale`. Nothing is removed |
+    | The file cannot be read just now (`read_failed`) | `store_failed`. Nothing is removed |
+    | `exposed` or `damaged`, and its kind can be read and is not one of the two API key kinds | `kind_not_changeable`. Nothing is removed |
+    | `exposed` or `damaged`, and its kind is an API key's or cannot be read | `removed` |
+
+    So an account that works is never removed by this word. A removal that
+    names an ID or `none` is `stale` when the file is `exposed`, `newer` or
+    `damaged`, because the custodian does not go by the ID in such a file,
+    and `store_failed` when it is `read_failed`. Nothing is removed.
+    The other refusals, and `store_unknown`, are as for any removal.
+  - **A subscription sign-in could be removed this way**, in one case: the
+    file is so damaged that its kind cannot be read, a cut-off file included. The custodian keeps a
+    subscription's token and an API key in the same place and the same form,
+    so then nothing tells them apart. Nothing else is kept there [src], and
+    the GitHub App's own key never is, so this call cannot reach it. No chat
+    could use the sign-in before the removal either. What is lost is the
+    chance to mend the file by hand at the Mac, and signing in to a
+    subscription again can only be done at the Mac. So when the kind is not
+    known, the application says before the owner confirms: "This may be a
+    subscription sign-in. If it is, you can only set it up again at your
+    Mac." If its own record shows that a key was added under that name from a
+    device, it may say so, as a hint: the account may have been changed at
+    the Mac since.
+  - **After `exposed`, removing the file is not enough.** Another user of the
+    Mac may have copied the key, and the kernel cannot tell whether one did.
+    The application tells the owner, where the account is shown and again
+    after the removal, to treat the key as leaked: cancel it at the provider,
+    make a new one and add that. For a subscription it says to sign that
+    token out at the provider and sign in again at the Mac. After `damaged`
+    it says what it says after any removal: the key is not cancelled at the
+    provider. If the kind is not known it cannot say which provider that is.
+  - **A late or repeated request.** The word names a state, not one
+    credential. So a request that comes late, after the account was removed
+    and added again, is `stale` if the new account works, and removes it only
+    if its file is `exposed` or `damaged` too. That is weaker than an ID, and
+    it is all that can be promised for a file whose ID cannot be relied on.
+  - **A lost answer is settled by reading the accounts**, as before: no
+    account means that it was removed, and `unreadable` that a file that
+    cannot be used is still there. Asking again is safe.
+  - **Chats and notices** are as after any removal (`ENROL-in-use`,
+    `ENROL-notice`). A running chat keeps the key it was launched with until
+    its launch ends, a leaked one too, so the application offers to restart
+    or stop those chats. The notice on the other devices also says that the
+    file could not be used, and why.
+  - **Replacing never touches a file that cannot be used.**
+    `account.replace_key` does not take the word: it is `invalid` there. One
+    that names an ID or `none` is decided by the same look, under the one
+    lock and in the same step as the write: `stale` when the file is
+    `exposed`, `newer` or `damaged`, `store_failed` when it is `read_failed`,
+    and nothing is written. So a replacement that comes late cannot write
+    over a good key that a newer version saved. The Mac's replace command
+    gets the same answers. Removing the account and adding a key under the same
+    name does the same, and the chats that name it use the new key from their
+    next start. Until the file is removed, its label is in use for an add and
+    for the Mac's command.
+  - **At the Mac**, the list of accounts shows the state and the reason, and
+    the remove command takes the state in place of an ID: `unreadable` or
+    `unknown`, for every kind. It looks again under the same lock and removes
+    only if the account is still in that state. For `unknown`, and for
+    `exposed`, it first says that the key may be good. That is the way to
+    enrol a key again under its old name after a rollback.
+  - **Known limit.** The lock holds back the kernel and the Mac's own
+    command. It does not hold back a person who mends the file by hand. A
+    mend that lands between the second look and the removal, which follow
+    each other at once, is lost.
 
 - **One fixed provider, over verified TLS.** A relay's **provider** is the
   model API it speaks, chosen at start with its base URL. It fixes the
@@ -4186,7 +4321,7 @@ protected paths, and the candidate's crate implements it.
 | # | Suite | What it shows | State on 2026-12-09 |
 |---|---|---|---|
 | 1 | Containment rows (section 4.4.1) | Membership, escapes, refusals, crash recovery | Pass on CI at mitzo-core `2e16bd46`, under the crate's profile, with test programs and not Claude Code |
-| 2 | Relay rows, model profile (section 4.3) | The request policy, refusals, the budget, no secrets in logs. **From revision 24** (`RELAY-key-back`), against the stub, for each provider and credential kind: a 401 that quotes the credential in its body or a header, whole or masked, reaches the harness only as the relay's fixed text; so does a 400, a 403, a 429 and a 500 that holds the whole value, eight characters in a row of it, or its last four; so does one over the size and one with an encoded body; and a clean one passes unchanged, byte for byte. After each, no part of the credential is in the log, the relay's access log or a diagnostic. **From revision 26** (`ENROL-in-use`), against the stub: a session that is running when its key is replaced, and one whose key is removed, go on with the credential they were launched with; the next launch after a replacement reaches the stub with the new one only; the next launch after a removal ends `credential_unavailable` and reaches nothing. | Pass on CI at `2e16bd46`, against a stub upstream. The test behind the Claude Code policy profile is marked ignored, so CI does not cover that profile's content. |
+| 2 | Relay rows, model profile (section 4.3) | The request policy, refusals, the budget, no secrets in logs. **From revision 24** (`RELAY-key-back`), against the stub, for each provider and credential kind: a 401 that quotes the credential in its body or a header, whole or masked, reaches the harness only as the relay's fixed text; so does a 400, a 403, a 429 and a 500 that holds the whole value, eight characters in a row of it, or its last four; so does one over the size and one with an encoded body; and a clean one passes unchanged, byte for byte. After each, no part of the credential is in the log, the relay's access log or a diagnostic. **From revision 26** (`ENROL-in-use`), against the stub: a session that is running when its key is replaced, and one whose key is removed, go on with the credential they were launched with; the next launch after a replacement reaches the stub with the new one only; the next launch after a removal ends `credential_unavailable` and reaches nothing, and from revision 27 that is run with a view that does not show the removal yet; with one that does, the turn is refused `account_missing` and nothing is launched. | Pass on CI at `2e16bd46`, against a stub upstream. The test behind the Claude Code policy profile is marked ignored, so CI does not cover that profile's content. |
 | 3 | Network rows (section 4.7) | `git`, `gh` and `npm` work from inside a session through the relay, with every write gated. The first rows, for reads: with no session certificate authority TLS is refused, and with it TLS succeeds; a certificate outside the authority's name limit is refused; the proxy target, the TLS name and the HTTP host must agree; `git` clone, fetch and ls-remote; `gh` REST and GraphQL reads; a redirect followed without the token; `npm ci` and `npm audit`; and every push and API write refused while the relay's write rows do not exist. The rows for gated writes come with those rows. **Revision 22 lists the suite in full, eighty-four rows, each tracing to an invariant (section 4.7.7).** | Designed (revision 22); not built |
 | 4 | Mediation matrix (sections 2, 4 and 4.1) | **First: the in-band route**, which was first observed on 2026-12-11 against a stub and without the profile (section 2). Every gate route the manifest claims, for each function on its list: every tool reaches the gate before its effect, with a witness outside the harness. Deny, no answer, a disconnect and a kill all fail closed. One tool call makes one operation of its own. An "allow" to the hook for a Mitzo tool executes nothing but delivery to the kernel. **An approval held for the manifest's approval expiry in full still works, once for a native tool and once for a Mitzo tool**; revision 19 said "for minutes". A manifest admitted on a shorter hold has its approval expiry capped at that hold. For a manifest that declares `interrupt_stops_tools`: a command interrupted while it runs does not go on to finish. For a Codex manifest: any approval policy but `untrusted` is refused. A resumed session is still mediated, and it starts with no queued input: a steer left in the old instance is not replayed. For steering: every input's identifier comes back in the adapter's events; a steer written while a tool runs is reported completed before the turn's result; one written after the reply's content starts a turn of its own; and an interrupt lists a queued steer as still queued. If the resume check fails, the manifest is admitted only with steering turned off. **From revision 24, a call at the call limit** (`LIM-call-size`), on each gate route the manifest claims: a call whose canonical operation is exactly the limit reaches the kernel whole, once for a native file write and once for a Mitzo tool, with the digest a witness outside the harness computes from the same arguments; it is held for approval, approved, and the bytes written, or received by the provider, are the bytes sent. One byte more is denied `too_large`, has no effect, and the turn goes on. A manifest that cannot show this on the pinned version is not admitted with that call limit. | Ran once, on 2.1.272, without the profile, from experiment 2's client and a stdio MCP server. Not run on the pinned version. |
 | 5 | A full session | A turn over the harness's own protocol with a gate request and an in-band tool, through the relay, under the profile, ending quiesced. Every event that launch and turn produce fits the closed list of section 3.12. And a session long enough to compact: the compaction is carried as content and the session is not stopped (section 3.12). For a harness whose handshake has more than one step: the first step succeeds, a later one fails, and the session stops by row S3 with no gate opened and no prompt written. | Not run. The crate has a terminal script for a `claude -p` turn under the generated profile against a stub; the author has no record of its result. |
@@ -5828,12 +5963,25 @@ covers sections 3.2 to 3.12.
 | V22 | Where an API key can be added | **Decided** by the owner, 2026-12-28, in these words: "We should be able to add api keys anywhere". This replaces the last part of D9 (API keys enrolled at the Mac). **How it is done is not the owner's wording:** that the key is write-only, goes straight to the custodian, and is never stored elsewhere, logged, journaled or shown back was a proposal, and section 4.3 (`ENROL-key`) is this note's text for it. That text was accepted with revision 24 (V23). |
 | V23 | Revision 24's three questions, and revision 24 as a whole | **Decided and accepted** by the owner, 2026-12-30, in three answers. To one recommendation for each question: "yes to all". Later, to the same three: "1. I don't want to be hamstrung, what ever file size is optimal they allows us to use the system without restraint in the most efficient manner. 2. 16mb. 3. yes, all three". To a proposal to do the key changes in two steps: "Yea split it". **J1 (a):** one tool call is at most 256 KiB to start with, a setting that can be raised without a new revision. The number was recommended twice and is not one the owner named (section 17.9). **J2 (a):** one turn's tool calls and results have a limit of their own, 16 MiB. **J3 (b), in two steps:** adding, replacing and removing a key are all to work from any device. This revision has adding only. Replacing and removing follow in a revision of their own, whose text the owner accepts separately; until then they stay at the Mac. Section 17.9 has the exchange, and what it did not cover. |
 | V26 | Replacing and removing an API key: what stands in between, and whether chats move by themselves; and revision 26 as a whole | **Decided and accepted** by the owner, 2026-12-31: "Yes to all", to a list whose second item was revision 26 with both choices spelled out. That both work from any device was decided before (V23, J3). **L1 (a):** a confirm button, a notice on the other devices that cannot be switched off, and a way back, which is entering a key again. **L2 (a):** each chat uses the new key from its next start, with a line in the chat. Section 19.8 has the exchange, and what it did not cover. |
+| V27 | Removing an account whose saved key file is damaged; and revision 27 as a whole | **Decided and accepted** by the owner. That it should work from any device: 2026-12-31, to "Should removing a damaged key work from any device too?": "Yep." The question said that it means a small change to this contract, which the owner would approve before it is built. **M1 (a) and M2 (a):** the same day, "Yes to both", to the two questions with their recommendations and the risk of the first. M1: a device may remove a file so damaged that nobody can tell what it held, after a warning that it may be a sign-in. M2: a device may remove an API key's file that other users of the Mac can open, and the application says to treat the key as leaked and cancel it at the provider. **Revision 27 as a whole:** 2027-01-01, "Yes. I accept.", to "Do you accept the damaged-key rules?" Section 20.9 has the exchange, and what it did not cover. |
 | K15 | Choosing a model account is shown as authorising disclosure | **Decided** by the owner, 2026-12-10: yes, as narrowed. Choosing an account consents to disclosing what the session can read when it opens; widening that asks again. |
 
 ## 9. Not verified
 
 Revision 16 listed "everything in section 6" here. Three of that section's
 rows had run evidence by then, so the list is now item by item.
+
+About revision 27:
+
+- **Nothing in revision 27 has been modelled, built or run.** Its author
+  read the custodian, the daemon's watch on the accounts and the kernel's
+  accounts read at mitzo-core `101f4c3`.
+- **How often a file is damaged or open to others, and by what,** is not
+  known. Nobody has measured it.
+- **Whether other users of the Mac could reach an `exposed` file.** The
+  store's directory is made for the owner alone [src], so the file's own
+  permission may not have been enough. The kernel does not look further, and
+  treats the key as seen.
 
 About revision 26:
 
@@ -6989,3 +7137,153 @@ account added later under a removed name is used by the chats that name it,
 that the Mac's command now refuses a name in use, or what going back to an
 older kernel does. They are part of the accepted text, and they are this
 note's wording, not a decision the owner was asked for.
+
+## 20. Revision 27: removing a damaged account from any device
+
+Proposed on 2026-12-31 and accepted on 2027-01-01 (section 20.9). The
+owner had said that removing a damaged key should
+work from any device (V27); this is the text for how. It is written on
+revision 26. Revision 25 is proposed at the same time and touches other
+rules; whichever is merged second takes the other's text in.
+
+### 20.1 Questions for the owner
+
+**Both were decided on 2026-12-31** (decision V27), as recommended: M1 (a)
+and M2 (a). The table is as it was written before the answers.
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| M1 | **A file can be so damaged that nobody can tell whether it held an API key or a subscription sign-in. May a device remove it?** | (a) Yes, after a warning that it may be a sign-in that can only be set up again at the Mac; (b) no, only at the Mac | **(a)**. **The risk:** away from the Mac, you remove what you think is an API key, and it was your Claude sign-in. That account then stays gone until you are at the Mac. But no chat could start on it before the removal either, and you can move those chats to another account. What you really lose is the chance to mend the file by hand. (b) would leave out the common damage, an empty or cut-off file, which is what you asked for. |
+| M2 | **A key file that other users of the Mac can open is not damaged: its key may work. May a device remove it?** | (a) Yes, and the app tells you to treat the key as leaked and cancel it at the provider; (b) no, only at the Mac | **(a)**. A device can already remove a working API key (revision 26), so this gives it no new power. Mitzo refuses to use the key in that state, and you should act on it soon. A subscription sign-in in such a file still cannot be removed from a device. |
+
+### 20.2 What was missing
+
+- **No device can see a damaged account.** If the file is damaged while the
+  kernel runs, the accounts read goes on showing what it knew before,
+  `usable` included. If the kernel starts with it damaged, the account is not
+  in the list. The one sign is that the read says it was not refreshed, and
+  that names no account [src; not run].
+- **Nothing could name it.** `account.remove_key` names an ID, and the ID is
+  in the file.
+- **"Cannot be read" was one case, and it is four.** The custodian as built
+  gives one kind of error for a garbled file, for one with a field it does not
+  know and for one that others may read, and another for a disk error; the
+  kernel treats all of them alike [src]. In three of the four the key may be good.
+- **Revision 26 said that a removal shows only when a chat's next launch
+  fails**, and section 19.4 lists refusing the turn before that as considered
+  and not taken. The kernel as built does refuse it, and did before revision
+  26: a turn that would start an instance goes through the same checks of
+  harness, account and model as an open [src]. That is the better behaviour,
+  because the owner is told at once and nothing is launched. So the text is
+  corrected and the kernel stays as it is.
+
+### 20.3 What revision 27 changes
+
+| Where | Change |
+|---|---|
+| Section 3.5 | Row S8's guard, and the codes `harness_not_admitted`, `account_missing`, `account_expired`, `account_kind_not_allowed` and `model_not_allowed`: also for a submit that would start an instance, as built. `account_missing` also when the account's file cannot be used. The owner's row |
+| Section 3.12 | The accounts read lists every account that has a file; states `unreadable` and `unknown` |
+| Section 3.13 | `ENROL-unreadable` |
+| Section 4.3 | The rule; the two states in `account.status`; the word `unreadable` in `account.remove_key`; what a removal or a replacement by ID gets when the file cannot be used; `ENROL-in-use` corrected for a chat whose account was removed |
+| Section 4.6 | Suite 2: the launch after a removal, with a view that is behind and with one that is not |
+| Section 8 | V27 |
+| Section 9 | What is not verified |
+
+**What stays as it was.** Every session and turn state, reserve and limit; every
+call and every refusal code; every row but the words of S8's guard; adding a key; replacing and removing one whose
+file can be used.
+
+**Older clients.** The list of account states is closed, so a client from
+before this revision cannot read an accounts answer that has one of the new
+states [src; not run]. The clients are updated first, then the kernel.
+
+**An older kernel** has neither the states nor the word. A removal that names
+the word is `invalid` there, and the account is as section 20.2 says.
+
+### 20.4 What was considered and not taken
+
+- **One state for all four cases**, removable while the file "cannot be
+  read". After a rollback every account that the newer version saved would
+  look damaged, sign-ins included, and one tap would lose a good key.
+- **Refusing whenever the kind is not known.** M1, option (b).
+- **Guessing the kind from the chats' logs**, which record the kind of each
+  credential issued. It is the kind of an earlier credential, and the account
+  may have been changed since.
+- **Reading the kind out of a cut-off file.** The first bytes often still say
+  it. But a rule that relies on a part of a file is one more thing to get
+  wrong. The kind is read only from a file that still has its whole form
+  (section 4.3). The answer to M1 stands without it.
+- **A name made from the file** (a digest, its time or its size), so that a
+  late request could not reach a second damaged file. A digest would be made
+  from the key. What it would prevent is the removal of another file that
+  nothing can use.
+- **Mending the file's permission** when it is `exposed`. The key would go on
+  being used after others may have copied it, and nobody would be told.
+- **Moving the file aside** in place of removing it. It keeps a copy of a
+  secret that the owner has asked to remove.
+- **Replacing a damaged key in one call.** Removing and adding does it, and
+  nothing is lost in between, because nothing could start on the account.
+
+### 20.5 What each builder changes
+
+| Builder | Changes |
+|---|---|
+| Client schema and transport | `unreadable` and `unknown` in the accounts read's states, with their reasons in a closed list of their own; `kind` left out when it is not known; `credential` can be the word `unreadable` there and in `account.remove_key`, and never in `account.replace_key` or in an event. In the same change, `schemas/client/v1/README.md` stops saying that no kernel serves `account.replace_key` and `account.remove_key`, which is wrong once mitzo-core pull request 242 lands |
+| Kernel core | The two states in its view, each with its reason; an open, a restart that names one and a turn that would start on one refused `account_missing`, by the check that is there; the earlier view kept for opens after `read_failed`; `refreshed` is false only when the custodian could not say |
+| The daemon and custodian | The four cases, in the order of the table; the second look and the removal, or the replacement, in one step under the lock; the Mac's list, remove and replace commands. As built, the daemon's watch on the accounts compares what is in the files and not their permissions, so it does not see a file opened to others or closed again; and one file that it cannot read stops it from noticing any change at the Mac [src]. Both are fixed |
+| The application | Shows the account as damaged, open to others, saved by a newer version, or not readable now; removal for the first two only; the warning when the kind is not known; what it says about a leaked key; the reason in the notice. mitzo-core `docs/harnesses.md` 5.7 and 5.8, and `docs/app.md`, brought to this text |
+| Relay, harness drivers | Nothing |
+| The Judge | That a removal that names `unreadable` never removes an account that can be used, one that is `newer` or one that cannot be read just now; that a replacement never writes over a file that cannot be used; that nothing launches on an account in either state; and row S8's guard as now stated |
+
+Tests go through the real daemon with a stub harness and a stub provider, and
+no test calls a model. For each of an empty file, a cut-off one, a garbled
+one, one open to others, one with a field and one with a kind that this
+version does not know, and one that the system will not let it read: what the
+accounts read shows, before and after a restart of the kernel, and what a
+removal answers. That the other accounts are shown as they are meanwhile, and
+that a change to one of them at the Mac is still noticed. A file mended, by
+its permission and by its contents, between the read and the removal is
+`stale` and is still there; so is one replaced at the Mac. A repeated removal
+is `account_missing`, and `stale` once a new key is there. A removal and a
+replacement, each by ID and by `none`, of an account whose file has since become
+`exposed`, `newer` or `damaged` are `stale`, and `store_failed` while it is
+`read_failed`; the file is the same, byte for byte, after each. A subscription's file is
+`kind_not_changeable` when it is `exposed` and whole, and when it is `damaged`
+but still has its form and its kind (its value is missing, say); one that is
+cut off after its kind is shown with no kind, and is removed (M1). A crash before and after the removal's answer. A
+chat that runs on the account goes on; once it has stopped, its next turn is
+refused `account_missing`, and with a view that is behind its launch ends
+`credential_unavailable`. Removing and
+adding under the same name, then the chat's next launch. The Mac's command
+against a device at once. A marked value in a damaged file is found in no
+answer, notice, log or diagnostic.
+
+### 20.6 Still open after this revision
+
+- **Telling the owner when an account's file goes bad**, before they look at
+  the accounts or a chat fails to start. The application can do it from the
+  accounts read, with no change to this text.
+
+### 20.9 What the owner said, and the acceptance
+
+- **On 2026-12-31** the owner said that removing a damaged key should work
+  from any device, and later the same day answered "Yes to both" to M1 and
+  M2, which were put with the recommendations and the risk of the first
+  (decision V27).
+- **The text was put to the owner on 2027-01-01**, in one question with a
+  link to it: "Do you accept the damaged-key rules? You could remove a
+  damaged key from any signed-in device. They include your two earlier
+  yeses, plus one correction: a message that would start a chat on a removed
+  account is refused before anything launches."
+- **The reply**, on this subject: "Yes. I accept."
+
+So revision 27 is accepted, with M1 (a) and M2 (a).
+
+**What the exchange did not cover.** The question did not repeat the risk of
+M1; the message of the day before had named it. Nor did it repeat two changes
+made after the review, when a kind can be read and what a replacement gets
+when the file cannot be used; the owner had been told of both the day before.
+The owner was not given the other details of the text, such as the four
+cases and their order, or that the clients have to be updated before the
+kernel. They are part of the accepted text, and they are this note's wording,
+not a decision the owner was asked for.

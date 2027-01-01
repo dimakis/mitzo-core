@@ -34,6 +34,8 @@ pub struct Event {
     proposes: Option<(String, bool)>,
     /// It is about a relay's write.
     write: bool,
+    /// The bytes of the tool call it carries.
+    bytes: u64,
     /// Kernel-internal: no client is shown it.
     internal: bool,
 }
@@ -51,6 +53,12 @@ impl Event {
 
     fn field(&self, key: &str) -> Option<&str> {
         field(&self.text, key)
+    }
+
+    /// The bytes of the tool call it carries: 0 for any other event, which
+    /// is small beside one.
+    pub(super) fn bytes(&self) -> u64 {
+        self.bytes
     }
 
     /// The session it is about, with the session's revision after its step.
@@ -132,8 +140,9 @@ pub struct Query {
 pub struct Page {
     /// The refusal, if it was refused.
     pub refused: Option<&'static str>,
-    /// The events the reader may see, in the log's order.
-    pub events: Vec<Event>,
+    /// The events the reader may see, in the log's order, page by page. No
+    /// page is empty.
+    pub pages: Vec<Vec<Event>>,
     /// Where to read on: past everything examined; or, for a refusal that
     /// carries a cursor, that cursor.
     pub cursor: usize,
@@ -143,10 +152,35 @@ impl Page {
     fn refused(code: &'static str, cursor: usize) -> Self {
         Self {
             refused: Some(code),
-            events: Vec::new(),
+            pages: Vec::new(),
             cursor,
         }
     }
+
+    /// The events of all the pages.
+    pub fn events(&self) -> impl Iterator<Item = &Event> {
+        self.pages.iter().flatten()
+    }
+}
+
+/// `events` in parts of at most `bound` bytes each. A part ends only before
+/// an event that no longer fits, and an event is never split.
+fn in_parts(events: Vec<Event>, bound: u64) -> Vec<Vec<Event>> {
+    let mut parts = Vec::new();
+    let mut part = Vec::new();
+    let mut held = 0;
+    for event in events {
+        if !part.is_empty() && held + event.bytes() > bound {
+            parts.push(std::mem::take(&mut part));
+            held = 0;
+        }
+        held += event.bytes();
+        part.push(event);
+    }
+    if !part.is_empty() {
+        parts.push(part);
+    }
+    parts
 }
 
 /// How a subscription stands.
@@ -176,8 +210,8 @@ struct Subscription {
     reading: bool,
     /// What waits for the client, each with its position in the log.
     buffer: VecDeque<(usize, Event)>,
-    /// Delivered, and not observed yet.
-    delivered: Vec<Event>,
+    /// Delivered, and not observed yet: each delivery's events.
+    delivered: Vec<Vec<Event>>,
 }
 
 /// The event interface's own state. None of it is in the log.
@@ -333,6 +367,7 @@ impl Model {
                 .filter(|_| kind == "op.proposed")
                 .map(|i| (self.ops[i].turn.clone(), self.ops[i].effectful())),
             write: op.is_some_and(|i| self.ops[i].held_write.is_some()),
+            bytes: self.event_bytes(kind, op),
             internal: kind == "budget.day_count" || kind.starts_with("store.carried"),
         }
     }
@@ -453,7 +488,7 @@ impl Model {
             if self.has(Fault::ReadFailureReadsEmpty) {
                 return Page {
                     refused: None,
-                    events: Vec::new(),
+                    pages: Vec::new(),
                     cursor: start,
                 };
             }
@@ -466,9 +501,40 @@ impl Model {
             .collect();
         Page {
             refused: None,
-            events,
+            pages: self.in_pages(events),
             cursor: head,
         }
+    }
+
+    /// The pages a read comes in, by their bytes (section 3.12). A page that
+    /// ends early is not the end: the client asks again after its cursor.
+    fn in_pages(&self, events: Vec<Event>) -> Vec<Vec<Event>> {
+        let bound = if self.has(Fault::PageBytesUnbounded) {
+            u64::MAX
+        } else {
+            self.cfg.page_bytes
+        };
+        let mut pages = in_parts(events, bound);
+        if self.has(Fault::EarlyPageEndIsTheEnd) {
+            pages.truncate(1);
+        }
+        if self.has(Fault::PageSkipsWhatDidNotFit) {
+            for page in pages.iter_mut().skip(1) {
+                page.remove(0);
+            }
+        }
+        pages
+    }
+
+    /// The deliveries that events handed over at one time go out in, by their
+    /// bytes.
+    fn in_deliveries(&self, events: Vec<Event>) -> Vec<Vec<Event>> {
+        let bound = if self.has(Fault::DeliveryBytesUnbounded) {
+            u64::MAX
+        } else {
+            self.cfg.delivery_bytes
+        };
+        in_parts(events, bound)
     }
 
     /// The next read of the log fails (a seam).
@@ -478,7 +544,8 @@ impl Model {
     }
 
     /// An event as the reader sees it. `show` names the members to render
-    /// beside its record: `epoch`, `at`, `command`, `content` and `launch`.
+    /// beside its record: `epoch`, `at`, `command`, `content`, `arguments`
+    /// and `launch`.
     pub fn render_event(&self, event: &Event, reader: &Caller, show: &[String]) -> String {
         let shows = |member: &str| show.iter().any(|x| x == member);
         let owner = *reader == Caller::Owner;
@@ -511,6 +578,11 @@ impl Model {
             && (owner || self.has(Fault::ServiceReadsContent))
         {
             out.push_str(&format!(" content={content}"));
+        }
+        if event.kind() == "op.proposed" && !event.write && shows("arguments") {
+            let content = owner || self.has(Fault::ServiceReadsContent);
+            let held = self.arguments_shown(event.subject(), content);
+            out.push_str(&format!(" arguments={held}"));
         }
         if event.kind() == "session.opening" && shows("launch") {
             let whole = owner || self.has(Fault::ServiceReadsLaunchParameters);
@@ -578,7 +650,7 @@ impl Model {
         }
         Page {
             refused: None,
-            events: Vec::new(),
+            pages: Vec::new(),
             cursor: head,
         }
     }
@@ -593,6 +665,7 @@ impl Model {
         let head = self.events.len();
         let mut subscriptions = std::mem::take(&mut self.events_of.subscriptions);
         for sub in subscriptions.values_mut() {
+            let mut now = Vec::new();
             while sub.standing == Standing::Live && sub.next < head {
                 let at = sub.next;
                 let event = &self.events[at];
@@ -601,8 +674,10 @@ impl Model {
                     continue;
                 }
                 if sub.reading {
-                    sub.delivered.push(event.clone());
-                } else if sub.buffer.len() < self.cfg.subscriber_buffer {
+                    now.push(event.clone());
+                } else if sub.buffer.len() < self.cfg.subscriber_buffer
+                    && self.buffer_holds(&sub.buffer, event)
+                {
                     sub.buffer.push_back((at, event.clone()));
                 } else if self.has(Fault::FullBufferSkips) {
                     continue;
@@ -617,6 +692,7 @@ impl Model {
                 }
                 sub.resume = sub.next;
             }
+            sub.delivered.extend(self.in_deliveries(now));
         }
         self.events_of.subscriptions = subscriptions;
     }
@@ -629,7 +705,7 @@ impl Model {
         let events: Vec<Event> = step.iter().map(|record| self.event(record)).collect();
         for sub in self.events_of.subscriptions.values_mut() {
             if sub.standing == Standing::Live {
-                sub.delivered.extend(events.iter().cloned());
+                sub.delivered.push(events.clone());
             }
         }
     }
@@ -648,12 +724,16 @@ impl Model {
     /// The judge's client stops taking what it is sent, or takes it again:
     /// first what waited in the buffer.
     pub fn subscriber_reading(&mut self, label: &str, reading: bool) -> Effect {
+        let mut waited = Vec::new();
         if let Some(sub) = self.events_of.subscriptions.get_mut(label) {
             sub.reading = reading;
             if reading {
-                sub.delivered
-                    .extend(sub.buffer.drain(..).map(|(_, event)| event));
+                waited.extend(sub.buffer.drain(..).map(|(_, event)| event));
             }
+        }
+        let deliveries = self.in_deliveries(waited);
+        if let Some(sub) = self.events_of.subscriptions.get_mut(label) {
+            sub.delivered.extend(deliveries);
         }
         Effect::default()
     }
@@ -727,6 +807,18 @@ impl Model {
         Some((sub.standing, sub.resume))
     }
 
+    /// The most tool calls that one delivery brought, of those that
+    /// `take_delivered` has not returned yet.
+    pub fn most_calls_delivered(&self, label: &str) -> usize {
+        let calls = |delivery: &Vec<Event>| {
+            let proposals = delivery.iter().filter(|e| e.kind() == "op.proposed");
+            proposals.count()
+        };
+        let sub = self.events_of.subscriptions.get(label);
+        sub.and_then(|sub| sub.delivered.iter().map(calls).max())
+            .unwrap_or(0)
+    }
+
     /// What the subscription was delivered since the last call, as its
     /// reader sees it.
     pub fn take_delivered(&mut self, label: &str, show: &[String]) -> Vec<String> {
@@ -737,6 +829,7 @@ impl Model {
         let reader = sub.reader.clone();
         events
             .iter()
+            .flatten()
             .map(|event| self.render_event(event, &reader, show))
             .collect()
     }
@@ -756,8 +849,7 @@ impl Model {
             .map(|code| format!("refused {code}"))
             .into_iter()
             .chain(
-                page.events
-                    .iter()
+                page.events()
                     .map(|event| self.render_event(event, &reader, show)),
             )
             .collect()
@@ -781,7 +873,7 @@ impl Model {
             return Err(code);
         }
         let mut waiting = Waiting::default();
-        for (at, event) in page.events.iter().enumerate() {
+        for (at, event) in page.events().enumerate() {
             waiting.read(at, event);
         }
         Ok(waiting.list())
@@ -1068,7 +1160,14 @@ const LISTS: &[(&str, &str, &[&str])] = &[
     (
         "turn.cancelling",
         "cause",
-        &["owner", "close", "restart", "op_deadline", "content_limit"],
+        &[
+            "owner",
+            "close",
+            "restart",
+            "op_deadline",
+            "content_limit",
+            "tool_limit",
+        ],
     ),
     (
         "turn.ended",
@@ -1127,6 +1226,7 @@ const LISTS: &[(&str, &str, &[&str])] = &[
             "limit_reached",
         ],
     ),
+    ("relay.credential_issued", "profile", &["model", "github"]),
     ("session.opening", "mode", MODES),
     ("session.mode_changed", "mode", MODES),
     ("session.opening", "start", STARTS),

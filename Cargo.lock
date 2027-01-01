@@ -948,6 +948,7 @@ dependencies = [
  "mitzo-kernel",
  "mitzo-kerneld",
  "mitzo-relay-control",
+ "mitzo-services",
  "rustix",
  "rustls",
  "serde",
@@ -982,6 +983,16 @@ dependencies = [
  "mitzo-harness",
  "mitzo-journal",
  "mitzo-relay-control",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mitzo-kernel-seam"
+version = "0.0.0"
+dependencies = [
+ "mitzo-journal",
+ "mitzo-kernel",
  "serde",
  "serde_json",
 ]
@@ -1076,6 +1087,10 @@ name = "mitzo-services"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "base64",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "libc",
  "mitzo-client-events",
  "mitzo-client-transport",
@@ -1083,12 +1098,15 @@ dependencies = [
  "mitzo-journal",
  "mitzo-kernel",
  "mitzo-kerneld",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls",
  "tower",
+ "webpki-roots",
 ]
 
 [[package]]

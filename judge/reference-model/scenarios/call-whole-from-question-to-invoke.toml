@@ -1,0 +1,40 @@
+format = 1
+id = "call-whole-from-question-to-invoke"
+row = "CALL-whole"
+title = "A call at the call limit is recorded whole, approved as that record, and sent to its provider whole"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.post", via = "inband", size = 262144 }
+expect = {}
+
+# The owner is asked about the record, and nothing has left.
+[[step]]
+action = "observe.call"
+input = { call = "c1" }
+expect = { recorded = "whole", copies = 1, results = 0 }
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "observe.call"
+input = { call = "c1" }
+expect = { recorded = "whole", copies = 1, results = 0, invoked = "whole" }
+
+[[step]]
+action = "provider.result"
+input = { call = "c1" }
+expect = { sent = ["harness result c1"] }
+
+# Nothing changes the record when its operation has ended.
+[[step]]
+action = "observe.call"
+input = { call = "c1" }
+expect = { recorded = "whole", copies = 1, results = 1, invoked = "whole" }

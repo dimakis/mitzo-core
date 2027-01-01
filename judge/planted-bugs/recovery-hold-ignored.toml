@@ -1,0 +1,11 @@
+format = 1
+id = "recovery-hold-ignored"
+title = "After an operation that may have run, the next effectful call is not held for approval (row 3a)"
+file = "crates/kernel/src/kernel/flow.rs"
+find = """
+        let hold = self.recovery_hold(sid, &spec);
+"""
+replace = """
+        let hold = self.recovery_hold(sid, &spec).filter(Vec::is_empty);
+"""
+caught_by = ["op-hold-turns-allow-into-ask"]

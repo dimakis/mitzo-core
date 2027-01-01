@@ -1,0 +1,45 @@
+format = 1
+id = "call-one-copy"
+row = "CALL-one-copy"
+title = "A call and its result, which the harness's output repeats, are each recorded once and never as content"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.echo"
+input = { call = "c1", size = 200000 }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit", size = 200000 }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1", size = 50 }
+expect = {}
+
+[[step]]
+action = "harness.echo"
+input = { call = "c1", size = 50, result = true }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.proposed c1 tool=Edit"], ["op.dispatching c1"], ["op.completed c1"]] }
+
+[[step]]
+action = "observe.call"
+input = { call = "c1" }
+expect = { recorded = "whole", copies = 1, results = 1 }
+
+[[step]]
+action = "event.read"
+input = { after = "start", groups = ["content"] }
+expect = { events = [] }

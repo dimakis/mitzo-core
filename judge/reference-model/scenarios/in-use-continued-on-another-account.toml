@@ -1,0 +1,76 @@
+format = 1
+id = "in-use-continued-on-another-account"
+row = "ENROL-in-use"
+title = "A chat whose account was removed goes on under another one, by a restart that names it, and starts fresh there"
+
+[[step]]
+action = "account.add_key"
+input = { makes = "k1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "account.add_key"
+input = { label = "backup", kind = "openai-api-key", makes = "b1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "start"
+input = { account = "main" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "account.remove_key"
+input = { credential = "k1" }
+expect = { reply = "removed" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "session.restart"
+input = { account = "main" }
+expect = { reply = "account_missing" }
+
+[[step]]
+action = "session.restart"
+input = { account = "backup", start = "resume" }
+expect = { reply = "unsupported" }
+
+[[step]]
+action = "session.restart"
+input = { account = "backup" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2", start = "resume" }
+expect = { reply = "unsupported" }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t3" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["session.restart_requested s1 account=backup"],
+  ["session.opening s1 instance=2 start=fresh account=backup", "turn.waiting t3 origin=owner"],
+  ["relay.credential_issued s1 label=backup kind=openai-api-key profile=model credential=b1"],
+] }
+
+[[step]]
+action = "observe.relay"
+expect = { value = "b1" }
