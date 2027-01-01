@@ -233,6 +233,13 @@ pub fn tools() -> BTreeMap<ToolName, ToolSpec> {
             },
         ),
         (
+            ToolName::new("mail"),
+            ToolSpec::MitzoEffectful {
+                provider: provider(),
+                mark: Mark::AsksUntilAllowed,
+            },
+        ),
+        (
             ToolName::new("open_session"),
             ToolSpec::MitzoEffectful {
                 provider: provider(),
@@ -254,8 +261,8 @@ pub struct Rig {
     pub report: StartReport,
     pub capacity: u64,
     /// The mode [`Rig::open`] opens sessions in. Auto by default, where every
-    /// tool of the test table but `publish`, `open_session` and an edit
-    /// outside the workspace is allowed (section 3.11).
+    /// tool of the test table but `publish`, `mail`, `open_session` and an
+    /// edit outside the workspace is allowed (section 3.11).
     pub open_mode: Mode,
     pub next_id: u64,
 }

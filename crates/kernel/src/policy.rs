@@ -16,6 +16,7 @@
 //! | K, read-only | allow | allow | allow | `POL-K-read-only` |
 //! | K, effectful | ask | ask | allow | `POL-K-effectful` |
 //! | K, effectful, marked "always asks" | ask | ask | ask | `POL-K-always-asks` |
+//! | K, effectful, marked "asks until allowed" | ask | ask | ask | `POL-K-asks-until-allowed` |
 //! | R, a push to branches, none deleted | ask | ask | allow | `POL-R-push` |
 //! | R, a push that deletes a branch | ask | ask | ask | `POL-R-push-delete` |
 //! | R, a push with a command on a tag | ask | ask | ask | `POL-R-push-tag` |
@@ -38,7 +39,7 @@ use crate::ids::{ProviderName, ToolName};
 use crate::op::{EffectClass, OpKind};
 use crate::record::Mode;
 
-/// The mark on an effectful Mitzo tool (decision V13).
+/// The mark on an effectful Mitzo tool (decisions V13 and V33).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mark {
@@ -47,6 +48,10 @@ pub enum Mark {
     /// "Always asks": asks the owner in every mode, and no override can name
     /// it.
     AlwaysAsks,
+    /// "Asks until allowed": asks the owner in every mode, like one that
+    /// always asks, but an override can name it, and then it is allowed in
+    /// that session.
+    AsksUntilAllowed,
     /// "Opens a session" (section 3.5, rules 1 to 5). A tool that opens a
     /// session is always marked "always asks", so this mark implies it.
     OpensSession,
@@ -129,7 +134,8 @@ impl ToolSpec {
         matches!(self, Self::NativeSubagentStart)
     }
 
-    /// Decision V13: asks the owner in every mode.
+    /// Decision V13: asks the owner in every mode, and no override changes
+    /// that.
     pub fn always_asks(&self) -> bool {
         matches!(
             self,
@@ -288,8 +294,25 @@ pub fn decide(view: &PolicyView<'_>) -> Decision {
             },
             _,
         ) => ask("POL-K-always-asks"),
-        (ToolSpec::MitzoEffectful { .. }, Ask | Agent) => ask("POL-K-effectful"),
-        (ToolSpec::MitzoEffectful { .. }, Auto) => allow("POL-K-effectful"),
+        (
+            ToolSpec::MitzoEffectful {
+                mark: Mark::AsksUntilAllowed,
+                ..
+            },
+            _,
+        ) => ask("POL-K-asks-until-allowed"),
+        (
+            ToolSpec::MitzoEffectful {
+                mark: Mark::None, ..
+            },
+            Ask | Agent,
+        ) => ask("POL-K-effectful"),
+        (
+            ToolSpec::MitzoEffectful {
+                mark: Mark::None, ..
+            },
+            Auto,
+        ) => allow("POL-K-effectful"),
     }
 }
 
