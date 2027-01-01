@@ -14,7 +14,8 @@ Its PostgreSQL tables (application spec, section 3.5):
   device's name, the SHA-256 of its login token and the login's expiry.
 - `gateway.push_devices` (`migrations/0002_push_devices.sql`), **owned**: a
   device's push registration, its phone shell's APNs token, which goes with
-  its login.
+  its login. With it, the SHA-256 of the phone's two notification secrets
+  (`migrations/0007_phone_answers.sql`), which end with the login too.
 - `gateway.owner_messages` (`migrations/0002_owner_messages.sql`), **owned**:
   the owner's messages waiting to be sent, under the device's ID for each,
   with the command last made for it. A finished one is kept for a week, so a
@@ -53,8 +54,10 @@ where the kernel's daemon finds it. None is ever removed: a chat cannot be
 opened again without its text. One that is missing is written again from the
 table when the gateway starts.
 
-The gateway's commands for a message have IDs `gw.<message id>.<n>`. A
-device's own command may not start with `gw.`. Sessions, turns, operations,
+The gateway's commands for a message have IDs `gw.<message id>.<n>`, and for
+an answer on a notification
+`phone.<session>.<operation>.<approval>.<approve|reject>`. A device's own
+command may not start with `gw.` or `phone.`. Sessions, turns, operations,
 approvals and content live only in the kernel's log; the gateway copies
 none of it, and the Needs-you index keeps only what the list shows, without
 content.
@@ -64,9 +67,12 @@ content.
 - Compose a command of its own. A command is made on the device (its command
   ID and the revision it expects) and forwarded as made; a lost answer is
   retried by the device with the same ID, and the kernel returns the original
-  receipt. The one exception is an owner's message (`POST /api/messages`):
-  the gateway holds its text until the session can take it and chooses only
-  whether it goes as a turn or a steer (the `deliver` module).
+  receipt. There are two exceptions. For an owner's message
+  (`POST /api/messages`) the gateway holds its text until the session can take
+  it and chooses only whether it goes as a turn or a steer (the `deliver`
+  module). For his answer on a notification (`POST /api/phone/answer`) it
+  makes the approve or the reject, only for the approval he was shown (the
+  `phone_answers` module).
 - Change a session when a device disconnects, or when a login expires or is
   signed out. That only ends the device's own requests and event stream.
 - Acknowledge, snapshot or resynchronise events. A device catches up from its
@@ -120,6 +126,11 @@ takes only a submit from this origin's own page with a one-use token
 `POST /api/accounts/key-tries/seen` notes that the owner has seen some on this
 device. The other devices' event streams get an `accounts` event, and those
 with push a notification.
+`POST /api/phone/request` and `POST /api/phone/answer` are for the phone's
+notification of a waiting approval (the `phone_answers` module): the first
+gives the whole request, in parts if it is long, and the second approves it
+once or rejects it. Each takes its own secret of the phone's as
+`Authorization: Bearer`, and no login; neither secret works anywhere else.
 The owner's messages and stops: `POST /api/messages`, `GET /api/messages`,
 `POST /api/messages/ID/take-back`, `POST /api/messages/ID/send`,
 `POST /api/stop` and `POST /api/holds/ID/lift`; their changes arrive on the
@@ -186,7 +197,8 @@ gateway sends notifications through the Apple Push Notification service to
 the phone shell (the `apns` module). The shell registers its device token
 with `POST /api/push/device` after signing in; signing the device out ends
 its push. A notification carries the item's kind, its chat's name and the
-route to open, and no content. The signing key is a file the owner downloads
+route to open, and no content. For a waiting approval it also asks iOS to run
+the shell's extension first, which fetches the request from the gateway. The signing key is a file the owner downloads
 from Apple and makes readable by himself only; the gateway reads it at
 start-up and it never leaves the machine.
 `mitzo-gateway push-test --config gateway.json` sends one test notification

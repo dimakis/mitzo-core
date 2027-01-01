@@ -18,9 +18,9 @@
 //! feed session ends, its cursor stays), and nothing here has ever sent a
 //! command to the kernel, in any name.
 //!
-//! `check` says what `FILE` sets up, and fails if the publication or the web
-//! setting it names cannot be used (see the `check` module). It starts
-//! nothing.
+//! `check` says what `FILE` sets up, and fails if the publication, the
+//! documents new chats start with or the web setting it names cannot be used
+//! (see the `check` module). It starts nothing.
 //!
 //! `tools` prints the table of Mitzo's own tools (see the `tools` module) as
 //! `kerneld.json` takes it, in `mitzo_tools` of a `launcher.harnesses` entry:
@@ -35,6 +35,7 @@ use mitzo_services::channel::{self, Channel, Server};
 use mitzo_services::check;
 use mitzo_services::config::{self, Config};
 use mitzo_services::http;
+use mitzo_services::knowledge::part;
 use mitzo_services::service::Registry;
 use mitzo_services::stderr_diagnostics;
 use mitzo_services::store::Store;
@@ -91,9 +92,10 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         _ = interrupt.recv() => return Ok(()),
     }
     let gateway = Channel::new();
-    // It ends with this function, and what it had not committed is rolled
-    // back: the gateway sends it again.
-    let mut served_gateway = tokio::task::JoinSet::new();
+    // These end with this function, and what they had not committed is
+    // rolled back: the gateway sends it again, and the publication is looked
+    // at again.
+    let mut background = tokio::task::JoinSet::new();
     if let Some(g) = cfg.gateway.take() {
         let listener = channel::listen(&g.socket).map_err(|e| format!("the channel: {e}"))?;
         eprintln!(
@@ -101,15 +103,17 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
             g.socket.display()
         );
         let server = Server::new(gateway.clone(), &g.credential, store.clone(), diag.clone());
-        served_gateway.spawn(async move { server.serve(listener).await });
+        background.spawn(async move { server.serve(listener).await });
     }
     let registry = Arc::new(Registry::new(
         &cfg,
         cfg.timing(),
         store.clone(),
         tokio::runtime::Handle::current(),
-        diag,
+        Arc::clone(&diag),
     ));
+    let knowledge = registry.knowledge();
+    background.spawn(part::keep(knowledge, store.clone(), diag, part::EVERY));
     // One that does not start is reported as a diagnostic.
     registry.start_all();
     for (name, status) in registry.statuses() {

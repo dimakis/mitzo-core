@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import type { Browser } from 'playwright-core';
+import type { Browser, Page } from 'playwright-core';
 import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MAX_BYTES } from './build';
@@ -56,6 +56,11 @@ describe('the file', () => {
     }
   });
 
+  it('leaves no room for a phone’s safe areas, which Mitzo’s viewer is already inside', () => {
+    expect(html).not.toContain('safe-area-inset');
+    expect(markup(html)).not.toContain('viewport-fit');
+  });
+
   it('names its commit', () => {
     const commit = execFileSync('git', ['log', '-1', '--format=%h'], { cwd: ROOT, encoding: 'utf8' }).trim();
     expect(html).toMatch(new RegExp(`class="preview-commit">${commit}[ <]`));
@@ -70,6 +75,8 @@ const CHROME =
 
 describe.skipIf(!CHROME)('in a browser (skipped without one: see PREVIEW_BROWSER in page.test.ts)', () => {
   let browser: Browser;
+  /** One for all the tests: a browser in a single process opens no second. */
+  let page: Page;
   /** The last the browser's own process said, which Playwright's errors leave out. */
   const log = () =>
     readFileSync(join(dir, 'browser.log'), 'utf8')
@@ -88,6 +95,8 @@ describe.skipIf(!CHROME)('in a browser (skipped without one: see PREVIEW_BROWSER
       executablePath: CHROME,
       args: process.env.PREVIEW_BROWSER_ARGS?.split(' ') ?? [],
     });
+    page = await browser.newPage();
+    page.setDefaultTimeout(10_000);
   }, 60_000);
   afterAll(() => browser?.close());
 
@@ -95,31 +104,91 @@ describe.skipIf(!CHROME)('in a browser (skipped without one: see PREVIEW_BROWSER
     try {
       await useIt();
     } catch (e) {
-      const why = e instanceof Error ? e.message : String(e);
-      throw new Error(`${why}\nChrome ${browser.version()}:\n${log()}`, { cause: e });
+      throw withLog(e);
     }
   });
 
-  async function useIt() {
-    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
-    page.setDefaultTimeout(10_000);
+  // Mitzo's viewer on an iPhone is about this big.
+  it('shows a chat and its whole composer in Mitzo’s small viewer', { timeout: 60_000 }, async () => {
+    try {
+      const { shell, app, wrong } = await openIt({ width: 358, height: 565 });
+      await app.getByRole('link', { name: /Plan the vegetable garden/ }).first().click();
+      const field = app.getByRole('textbox', { name: 'Message' });
+      await field.waitFor();
+      /** Where `part` is in the viewer, which a finger reaches without scrolling the shell. */
+      const box = async (part: typeof field) => {
+        const at = await part.boundingBox();
+        if (!at) throw new Error('not on the screen');
+        return at;
+      };
+      const messages = await box(app.locator('.chat-messages'));
+      expect(messages.height).toBeGreaterThan(250);
+      const composer = await box(app.locator('.chat-input'));
+      expect(composer.y).toBeGreaterThanOrEqual(messages.y + messages.height - 1);
+      expect(composer.y + composer.height).toBeLessThanOrEqual(565);
+      const scrolls = await shell.locator('html').evaluate((e) => e.scrollHeight - e.clientHeight);
+      expect(scrolls).toBe(0);
+      await field.click();
+      const writing = await box(app.locator('.chat-input'));
+      expect(writing.y + writing.height).toBeLessThanOrEqual(565);
+      expect(wrong).toEqual([]);
+    } catch (e) {
+      throw withLog(e);
+    }
+  });
+
+  // The app puts `window.webkit` in every frame, and no page can redefine it.
+  // Last, as the script stays with the page that the tests share.
+  it('opens in Mitzo’s own iPhone app, and does not think that it is the app', { timeout: 60_000 }, async () => {
+    try {
+      await page.addInitScript(() => {
+        Object.defineProperty(window, 'webkit', { value: { messageHandlers: { bridge: {} } } });
+      });
+      const { shell, app, wrong } = await openIt({ width: 358, height: 565 });
+      await app.getByRole('navigation', { name: 'Main navigation' }).waitFor();
+      expect(await shell.getByLabel('Example').locator('option').count()).toBe(STATES.length);
+      expect(await shell.getByRole('alert').isVisible()).toBe(false);
+      const seen = await app.locator('html').evaluate(() => {
+        const w = window as unknown as { webkit?: object; Capacitor: { getPlatform(): string } };
+        return { bridge: !!w.webkit, platform: w.Capacitor.getPlatform() };
+      });
+      expect(seen).toEqual({ bridge: true, platform: 'web' });
+      expect(wrong).toEqual([]);
+    } catch (e) {
+      throw withLog(e);
+    }
+  });
+
+  const withLog = (e: unknown) => {
+    const why = e instanceof Error ? e.message : String(e);
+    return new Error(`${why}\nChrome ${browser.version()}:\n${log()}`, { cause: e });
+  };
+
+  /** The preview in a frame as closed as Mitzo’s, and what goes wrong in it. */
+  async function openIt(viewport: { width: number; height: number }) {
+    await page.setViewportSize(viewport);
     // The page around it has an address, as Mitzo's has. Chrome 159 stops on
     // a sandboxed frame in a page that has none (`setContent` on about:blank).
     const host = join(dir, 'host.html');
     const framed = html.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
     writeFileSync(
       host,
-      `<!doctype html><meta charset="utf-8"><body style="margin:0"><iframe sandbox="allow-scripts" style="border:0;width:100%;height:100vh" srcdoc="${framed}"></iframe>`,
+      `<!doctype html><meta charset="utf-8"><body style="margin:0"><iframe sandbox="allow-scripts" style="display:block;border:0;width:100%;height:100vh" srcdoc="${framed}"></iframe>`,
     );
     const at = pathToFileURL(host).href;
     const wrong: string[] = [];
+    page.removeAllListeners();
     page.on('pageerror', (e) => wrong.push(`failed: ${e.message}`));
     page.on('request', (r) => {
       if (!/^(data|blob|about):/.test(r.url()) && r.url() !== at) wrong.push(`asked for ${r.url()}`);
     });
     await page.goto(at);
     const shell = page.frameLocator('iframe');
-    const app = shell.frameLocator('iframe');
+    return { shell, app: shell.frameLocator('iframe'), wrong };
+  }
+
+  async function useIt() {
+    const { shell, app, wrong } = await openIt({ width: 390, height: 844 });
     const said = shell.getByRole('alert');
 
     const nav = app.getByRole('navigation', { name: 'Main navigation' });
@@ -149,7 +218,6 @@ describe.skipIf(!CHROME)('in a browser (skipped without one: see PREVIEW_BROWSER
       expect(await said.isVisible(), label).toBe(false);
     }
     expect(wrong).toEqual([]);
-    await page.close();
   }
 });
 

@@ -30,7 +30,8 @@
 //!   },
 //!   "knowledge": {
 //!     "publications": "/path/to/publications",
-//!     "tree": "library"
+//!     "tree": "library",
+//!     "start_with": ["guides/first.md", "guides/second.md"]
 //!   },
 //!   "gateway": {
 //!     "socket": "/path/to/services/channel.sock",
@@ -90,6 +91,12 @@
 //!   name of the directory in each that holds its files. Every session may
 //!   read all of it. The directory need not exist yet: until it holds a
 //!   publication that passes its checks, `knowledge_read` says there is none.
+//! - `knowledge.start_with`, which may be left out, names the documents a new
+//!   chat is told without asking, in this order (`src/knowledge/part.rs`).
+//!   Each is named by its path in that directory, as `knowledge_read` lists
+//!   it. Together they may have a little under 100,000 bytes. If one is not in
+//!   the latest publication, none of them is told. Without it a new chat is
+//!   told nothing of the knowledge, and no problem is reported.
 //! - `gateway`, which may be left out, is the gateway's channel
 //!   (`src/channel.rs`). This process listens on `socket`, whose directory
 //!   must be its owner's alone, and accepts the one caller that shows the
@@ -120,7 +127,7 @@ use mitzo_client_events::Name;
 use serde::Deserialize;
 
 use crate::gws;
-use crate::knowledge::Source;
+use crate::knowledge::{self, Source};
 use crate::service::Timing;
 use crate::store;
 use crate::tools;
@@ -245,6 +252,8 @@ struct FileConfig {
 struct FileKnowledge {
     publications: PathBuf,
     tree: String,
+    #[serde(default)]
+    start_with: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -402,9 +411,22 @@ fn check(f: &FileConfig) -> Result<Config, String> {
             if ["", ".", ".."].contains(&k.tree.as_str()) || k.tree.contains('/') {
                 return Err("knowledge: tree must be the name of one directory".into());
             }
+            for (n, path) in k.start_with.iter().enumerate() {
+                if !knowledge::is_document(path) {
+                    return Err(format!(
+                        "knowledge: start_with names {path:?}, which cannot be a document: name \
+                         a .md file by its path from the tree, such as guides/first.md, in no \
+                         hidden directory"
+                    ));
+                }
+                if k.start_with[..n].contains(path) {
+                    return Err(format!("knowledge: start_with names {path:?} twice"));
+                }
+            }
             Some(Source {
                 publications: k.publications.clone(),
                 tree: k.tree.clone(),
+                start_with: k.start_with.clone(),
             })
         }
     };

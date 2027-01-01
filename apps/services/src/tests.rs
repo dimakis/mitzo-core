@@ -37,6 +37,7 @@ use crate::feed::News;
 use crate::service::{Registry, Timing};
 use crate::store::Store;
 
+mod attempts;
 mod channel;
 mod check;
 mod gws;
@@ -1640,11 +1641,36 @@ mod pg_tests {
     }
 
     rules! {
+        attempts:
+        an_attempt_has_three_moments
+        a_refusal_ends_one_attempt
+        a_lost_answer_repeats_the_same_command
+        another_callers_command_settles_nothing
+        a_stored_attempt_can_be_taken_back
+        a_hand_over_looks_again
+        a_row_waits_until_it_can_go
+        a_withdrawn_turn_settles_when_the_session_moves
+        a_withdrawn_steer_settles_when_its_turn_ends
+        a_steer_that_was_not_taken_goes_as_a_turn
+        a_rule_is_asked_before_every_attempt
+        a_rotation_loses_nothing_and_repeats_nothing
+        a_closed_session_refuses_what_waits
+    }
+
+    rules! {
         channel:
         a_session_follows_its_events
         every_state_replaces_what_was_known
         a_change_is_applied_once
         a_hand_over_needs_a_session_that_can_take_it
+    }
+
+    #[tokio::test]
+    #[ignore = "needs MITZO_SERVICES_TEST_DATABASE"]
+    async fn a_rule_that_fails_leaves_nothing_of_what_it_wrote() {
+        let _one = serial().lock().await;
+        let (store, _) = fresh().await;
+        attempts::a_rule_that_fails_leaves_nothing_of_what_it_wrote(store).await;
     }
 
     /// A hand-over whose transaction is still open when its key is cancelled.
@@ -1692,6 +1718,56 @@ mod pg_tests {
             assert_eq!(state, commits.then_some(State::Cancelled));
             let answer = again.inbox_cancel(&rooms, &id(key)).await;
             assert_eq!(answer, Ok(Withdrawn::Prevented));
+        }
+    }
+
+    /// The gateway's role reads what a new chat is told of the owner's
+    /// knowledge: one row, either a text or why there is none, and when that
+    /// was last looked at.
+    #[tokio::test]
+    #[ignore = "needs MITZO_SERVICES_TEST_DATABASE"]
+    async fn the_gateway_reads_what_a_new_chat_is_told() {
+        use crate::knowledge::part::Part;
+        let _one = serial().lock().await;
+        let (store, ours) = fresh().await;
+        let theirs = connect(&as_role("mitzo_gateway")).await;
+        let part = |text: &str| {
+            Ok(Part {
+                revision: "r".into(),
+                text: text.into(),
+            })
+        };
+        for found in [
+            Err("publication_broken"),
+            part("one"),
+            part("two"),
+            Err("knowledge_not_configured"),
+        ] {
+            // The second time it is the same, and only looked at again.
+            for _ in 0..2 {
+                ours.batch_execute(
+                    "UPDATE services.knowledge_part SET checked_at = now() - interval '1 hour'",
+                )
+                .await
+                .expect("ages it");
+                store.keep_part(&found).await.expect("kept");
+                let row = theirs
+                    .query_one(
+                        "SELECT revision, text, failure, \
+                         checked_at > now() - interval '1 minute' FROM services.knowledge_part",
+                        &[],
+                    )
+                    .await
+                    .expect("one row");
+                let (text, code) = match &found {
+                    Ok(p) => (Some((&*p.revision, &*p.text)), None),
+                    Err(code) => (None, Some(*code)),
+                };
+                assert_eq!(row.get::<_, Option<&str>>(0), text.map(|t| t.0));
+                assert_eq!(row.get::<_, Option<&str>>(1), text.map(|t| t.1));
+                assert_eq!(row.get::<_, Option<&str>>(2), code);
+                assert!(row.get::<_, bool>(3), "looked at just now");
+            }
         }
     }
 
