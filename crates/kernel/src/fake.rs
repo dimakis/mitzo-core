@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::ids::{InstanceNo, Position, ProviderName, SessionId};
+use crate::network::GITHUB_APP_TOKEN;
 use crate::op::ConnectionId;
 use crate::ports::{
     Account, AccountState, Backend, BackendError, ContainOutcome, CredentialBlock,
@@ -67,6 +68,9 @@ pub struct FakeScript {
     pub issue_profile: Option<CredentialProfile>,
     /// If set, issued blocks carry this expiry, whatever is enrolled.
     pub issue_expiry: Option<u64>,
+    /// When an issued installation token expires, unless `issue_expiry` says
+    /// otherwise. The App it is minted for never does.
+    pub token_expiry: Option<u64>,
     /// `account.status` cannot reach the custodian.
     pub status_fails: bool,
 }
@@ -85,6 +89,7 @@ impl Default for FakeScript {
             issue_kind: None,
             issue_profile: None,
             issue_expiry: None,
+            token_expiry: Some(3_600_000),
             status_fails: false,
         }
     }
@@ -96,6 +101,7 @@ struct Inner {
     calls: Vec<BackendCall>,
     next_port: u32,
     handed: Vec<(SessionId, InstanceNo, Vec<CredentialBlock>)>,
+    issues: Vec<IssueRequest>,
     roots: Vec<(SessionId, InstanceNo, BTreeSet<String>)>,
     instructions: Vec<(SessionId, InstanceNo, Digest)>,
     before_issue: IssueHook,
@@ -138,6 +144,11 @@ impl FakeHandle {
     /// Forget the calls so far.
     pub fn clear(&self) {
         self.inner().calls.clear();
+    }
+
+    /// Every `credential.issue` in full, in order.
+    pub fn issues(&self) -> Vec<IssueRequest> {
+        self.inner().issues.clone()
     }
 
     /// The credential blocks handed to each launch, in order.
@@ -205,6 +216,7 @@ impl Custodian for FakeCustodian {
             request.instance,
             request.profile,
         ));
+        i.issues.push(request.clone());
         if let Some(e) = &i.script.issue_fails {
             return Err(e.clone());
         }
@@ -220,8 +232,14 @@ impl Custodian for FakeCustodian {
                 .script
                 .issue_kind
                 .clone()
-                .unwrap_or_else(|| a.kind.clone()),
-            expiry: i.script.issue_expiry.or(a.expiry),
+                .unwrap_or_else(|| match request.profile {
+                    CredentialProfile::Model => a.kind.clone(),
+                    CredentialProfile::Github => GITHUB_APP_TOKEN.to_owned(),
+                }),
+            expiry: i.script.issue_expiry.or(match request.profile {
+                CredentialProfile::Model => a.expiry,
+                CredentialProfile::Github => i.script.token_expiry,
+            }),
             metadata: BTreeMap::new(),
             value: Secret::new(format!("fake-value-{}", request.label)),
         })

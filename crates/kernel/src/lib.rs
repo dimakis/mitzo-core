@@ -32,9 +32,11 @@
 //!   session rows, the operation rows 1 to 30, the turn rows T1 to T10a,
 //!   section 5's recovery hold (row 3a), opening a session from inside
 //!   another (section 3.5, rules `OPEN-*`), the budget rows B1 to B5 over
-//!   the relay's control channel, and log rotation with its closed carried
+//!   the relay's control channel, log rotation with its closed carried
 //!   list (section 3.10, rules `ROT-*`), and the record of a write that a
 //!   session's relay holds (section 4.7.1, rows W1 and W1a).
+//! - [`network`]: a session's network grant, and the reduction of write to
+//!   read where no check record counts (section 4.7.2, rule `GRANT-ruleset`).
 //! - [`serve`]: what a configured name may do in a session (revision 21,
 //!   rule `SERVE`): read, deliver and restart, and where each comes from.
 //!
@@ -53,6 +55,7 @@ pub mod gate;
 pub mod ids;
 mod kernel;
 pub mod log;
+pub mod network;
 pub mod op;
 pub mod policy;
 pub mod ports;

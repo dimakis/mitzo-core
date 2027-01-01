@@ -1597,6 +1597,8 @@ impl<S: Storage> Kernel<S> {
             config: Some(Box::new(config)),
             launched: None,
             serves: Vec::new(),
+            // A provider's open is given no network (see `network_grant`).
+            network: None,
         };
         Some(opening.encoded_len())
     }

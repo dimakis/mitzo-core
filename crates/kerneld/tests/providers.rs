@@ -87,6 +87,7 @@ fn config() -> Config {
             result_bound: 1024,
             ..ReserveConfig::default()
         },
+        network: None,
         manifests: BTreeMap::from([(
             HARNESS.to_owned(),
             Manifest::new(

@@ -14,7 +14,7 @@ use crate::ids::{
     CommandId, Epoch, InstanceNo, OwnerId, PolicyRevision, Position, ProviderName, SessionId,
     SessionRevision, ToolName, TurnId,
 };
-use crate::network::RepositoryId;
+use crate::network::{NetworkGrant, RepositoryId};
 use crate::op::{ApprovalId, OpId, OpKind, OpState, Origin, SteerState, TurnState};
 use crate::record::{
     CallerId, Digest, LaunchParams, LaunchStart, Mode, Opener, PendingLaunch, PendingSeed, Receipt,
@@ -130,9 +130,12 @@ pub struct Session {
     /// grants, by name, three-valued for each power. A name with no owner
     /// grant recorded is absent.
     pub served: BTreeMap<ProviderName, Served>,
+    /// The network grant its first `session.opening` recorded (section 4.7):
+    /// the same for every launch. None means no network.
+    pub network: Option<NetworkGrant>,
     /// Section 4.7.4: when the GitHub credential of the current launch
-    /// expires, as the kernel last issued it; `u64::MAX` for one that does
-    /// not. None if the launch was given none.
+    /// expires, as the kernel last issued it. None if the launch was given
+    /// none.
     pub github_expiry: Option<u64>,
 }
 
@@ -167,6 +170,7 @@ impl Session {
             revoked: true,
             grant_expiry: None,
             write_roots: BTreeSet::new(),
+            network: None,
             released_up_to: None,
             budget: 0,
             count_written: 0,
@@ -689,6 +693,7 @@ impl State {
                 config,
                 launched,
                 serves,
+                network,
                 ..
             } => {
                 if let Some(s) = self.sessions.get_mut(session) {
@@ -764,6 +769,7 @@ impl State {
                                     )
                                 })
                                 .collect(),
+                            network: network.as_deref().cloned(),
                             github_expiry: None,
                         },
                     );
@@ -1295,7 +1301,7 @@ impl State {
                     && s.instance == *instance
                     && *profile == crate::ports::CredentialProfile::Github
                 {
-                    s.github_expiry = Some(expiry.unwrap_or(u64::MAX));
+                    s.github_expiry = *expiry;
                 }
             }
             CarriedEpoch {
