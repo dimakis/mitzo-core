@@ -30,14 +30,17 @@ of the design as section 4.
 2e4f6ef0, which this document was written against; and revision 21,
 accepted on 2026-12-14 and amended on 2026-12-17, which replaces it. The
 note is kept in the owner's private workspace, and its public copy is
-`docs/kernel.md`, now of revision 27. Revision 22 added the
+`docs/kernel.md`, now of revision 31. Revision 22 added the
 network writes, revision 23 changed what a revocation and a change of
 mode name, revision 24 gave tool calls a size limit of their own and
 lets an API key be added from any device, revision 26 lets one be
 replaced or removed from any device, and revision 27 lets an account whose
-file is damaged be seen and removed from any device. A
+file is damaged be seen and removed from any device. Revision 25, accepted
+after them, lets a chat show a reply as it is written, the model's thinking
+and a sub-agent's work, and revision 31 lets an approval be answered from a
+notification. A
 citation here by section number is to that copy: the revisions
-number their sections alike, and where revisions 21 to 27 changed a rule the
+number their sections alike, and where revisions 21 to 27 and 31 changed a rule the
 copy marks it with that revision and governs (section 13). Where this document
 says what the kernel does, the note governs. The orchestration
 proposal (`docs/orchestration.md`, pull request 28). Three studies of the
@@ -2418,7 +2421,7 @@ says where this document follows it.
      by revision and commit, and by section where it needs one, until the
      public copy of the note exists. That copy has landed (pull request
      58, `docs/kernel.md`), and it is now the copy
-     of revision 27, which this document cites by section.
+     of revision 31, which this document cites by section.
 
   Three more were decided in revision 20 of the kernel design note:
 
@@ -2465,9 +2468,12 @@ says where this document follows it.
   and their results limits of their own and lets an API key be added from
   any device. Revision 26, accepted on 2026-12-31, lets one be replaced or
   removed from any device. Revision 27, accepted on 2027-01-01, lets an
-  account whose file is damaged be removed from any device too, and
-  `docs/kernel.md` is now its reviewed copy.
-  Revision 25 is proposed and not in the copy. The decision
+  account whose file is damaged be removed from any device too.
+  Revision 25, accepted the same day, adds the reply as it is written, the
+  thinking and sub-agents' work, a limit for a write at a stop and an
+  installation ID. Revision 31, accepted after it, lets an approval be
+  answered from a notification, and `docs/kernel.md` is now its reviewed
+  copy. The decision
   on the knowledge store's upkeep (section 12.2) is one of its options.
   This document was written against revision 20. Its citations by
   section number still find the same sections, and where revision 21
@@ -2479,7 +2485,9 @@ says where this document follows it.
   passages that say what a command names were checked (section 3.2). For
   revision 24, only the passages on approval cards (section 4.3) and on
   adding an API key (section 4.9) were. For revisions 26 and 27,
-  only the passage on replacing and removing one (section 4.9) was.
+  only the passage on replacing and removing one (section 4.9) was. For
+  revisions 25 and 31, none was; slice 35 and the passage on notifications
+  (section 4.3) follow in their own changes.
 - **That a seat's decisions and incidents become updates on its work item**
   is this document's reading of "the ledgers must work". The owner asked
   that they work, not how they are stored.

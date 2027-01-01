@@ -1768,7 +1768,7 @@ asked of the next revision, with a fifth that revision 21's approval
 expiry raises and a sixth from the owner's answer on API keys. **The sixth
 has been taken**: by revision 24 for adding a key, and by revision 26 for
 replacing and removing one. The other five were not checked
-against revisions 22 to 27. Line numbers are those of `docs/kernel.md` at revision 21.
+against revisions 22 to 27 and 31. Line numbers are those of `docs/kernel.md` at revision 21.
 
 | Section of the note | Asked of the next revision | State at revision 21 |
 |---|---|---|
