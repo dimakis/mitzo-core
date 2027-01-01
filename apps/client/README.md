@@ -30,6 +30,7 @@ signing out.
 | `src/components/Page.tsx`, `src/components/MainNav.tsx` | What the screens share: the frame of every page but a chat (a phone's masthead and the heading), and the one navigation, a phone's tab bar and a wide window's rail |
 | `src/appearance.ts`, `src/pages/Settings.tsx` | Today's Appearance settings: theme, accent and font, kept on this device and set before the first render |
 | `src/components/AppShell.tsx`, `src/components/desktop/` | The frame round the signed-in screens: on a phone the tab bar, and from 768 px today's navigation rail, and the chat list beside a chat. The screen itself is the phone's, over the same controller, with its wide spacing in its own sheet; it stays mounted when the window crosses that width. The panels' code and styles load only in a wide window |
+| `preview/` | The clickable preview (below): its made-up gateway and data, and its build. Never part of the app |
 | `src/styles/` | `tokens.css` (the design system, unchanged), `base.css` (the shell and sign-in), and one sheet per chat screen plus `chat-shared.css`, each loaded with its screen, and `work.css` with the Work screens |
 
 ## How the chats are read
@@ -162,9 +163,42 @@ npm run dev        # Vite, proxying /api to a gateway on loopback (MITZO_GATEWAY
 npm test           # vitest
 npm run typecheck
 npm run build      # dist/, for the gateway's client_dir
+npm run preview:page   # preview.html, the clickable preview (below)
 ```
 
 `NOTICE` records the ported code's origin and licence.
+
+## The clickable preview
+
+`npm run preview:page [-- OUT.html]` writes the whole client as one HTML file
+that loads nothing, for judging a change by clicking through it. It is the
+client's own `main.tsx` and styles over a made-up gateway, in `preview/`. The
+bar above it names the commit, opens the page in another example state, and
+starts it again. Commands change the made-up state until then: an approved
+request runs and leaves the Inbox, and a new chat answers its first message.
+No agent runs, and no key is kept.
+
+It opens in Mitzo's preview, which gives a page no network, no storage and no
+address of its own, and at most 5 MB. Anything the made-up gateway has no
+answer for, any failure and any link out of the client is said under the bar.
+
+To show a new screen or case:
+
+1. Add its data in `preview/data/`: `chats.ts`, `work.ts`, or `states.ts` for
+   the rest and for a new example state. The data has the client's own types,
+   so a change of those that breaks the preview fails `npm run typecheck`.
+   Times are offsets from now, and names are made up.
+2. If the screen asks for something new, answer it in `preview/gateway.ts`: a
+   request in `routes`, a command in `commands`. What needs the owner is read
+   off the chats where it can be (`needsYou`).
+3. Add its path to the list in `preview/app.test.tsx`, which opens every page
+   and fails on a request without an answer.
+
+`preview/page.test.ts` builds the file and checks its size and that it loads
+nothing. Where there is a browser (CI has Chrome; elsewhere name one in
+`PREVIEW_BROWSER`) it also opens every tab. `npm run build` fails if the app
+would hold any of the preview, a test's fixtures or the work stub
+(`preview/guard.ts`).
 
 ## The phone app (iOS, Capacitor)
 
