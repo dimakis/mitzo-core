@@ -22,11 +22,10 @@
 //!
 //! `account` is the owner's local enrolment interface for model credentials
 //! (section 4.3): `enrol` and `replace` read the value from standard input,
-//! refuse one
-//! the relay would refuse at launch (a shape that contradicts its kind, a
-//! bad length, an expiry already passed), and store it under
-//! `DIR/accounts`, readable by the owner alone; a running daemon
-//! refreshes its view of that label (R6). Kinds are the relay's spellings:
+//! refuse one the relay would refuse at launch (a shape that contradicts its
+//! kind, a bad length, an expiry already passed), and store it under
+//! `DIR/accounts`, readable by the owner alone; a running daemon refreshes
+//! its view of that label (R6). Kinds are the relay's spellings:
 //! `anthropic-api-key`, `anthropic-oauth`, `openai-api-key`. `enrol` never
 //! replaces anything. `replace` and `remove` name the credential they change,
 //! which `list` shows; if the account holds another by then, nothing is
