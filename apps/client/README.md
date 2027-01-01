@@ -377,7 +377,12 @@ reads it.
    | A file, in Ask mode | Approve, and look at the file |
    | Anything, then flight mode | Approve. It says that nothing was decided |
 
-8. **Answer from the Watch** (watchOS 11 or later). In the Watch app on the
+8. **Check the keyboard.** Open a chat with more than a screen of messages and
+   tap the message field. The chat's title and the buttons beside it stay at
+   the top, also while you drag the messages. Close the keyboard: no gap is
+   left at the bottom.
+
+9. **Answer from the Watch** (watchOS 11 or later). In the Watch app on the
    phone, install Mitzo Core if it is not on the Watch yet. Then lock the
    phone, and with the Watch on your wrist:
 

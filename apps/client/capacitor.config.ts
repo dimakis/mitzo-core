@@ -54,6 +54,9 @@ const config: CapacitorConfig = {
     contentInset: 'never',
   },
   plugins: {
+    // The web view gets shorter as the keyboard opens, so the top of the page
+    // stays on the screen. No client code calls the plugin.
+    Keyboard: { resize: 'native' },
     PushNotifications: { presentationOptions: ['banner', 'list', 'sound', 'badge'] },
   },
   server: { url: gatewayUrl(process.env.MITZO_GATEWAY_URL), cleartext: false },
