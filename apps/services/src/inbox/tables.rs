@@ -14,9 +14,11 @@ use std::sync::Arc;
 
 use mitzo_client_events::{Cursor, Name};
 use mitzo_client_transport::ids::{GeneralId, OpId, SessionId, TurnId};
+use mitzo_client_transport::state::SessionStateName;
 use tokio::sync::OwnedMutexGuard;
 use tokio_postgres::types::ToSql;
 
+use super::attempts::{Attempt, CLOSED};
 use super::{HandOver, Input, InputKind, Row, State, Withdrawn};
 use crate::channel::wire::{Answer, Change, SessionNow};
 use crate::store::Store;
@@ -40,9 +42,10 @@ const UNDELIVERED: &str = "state IN ('pending', 'unanswered')";
 pub struct MemoryInbox {
     /// Each creator's groups and their generations.
     groups: BTreeMap<(String, String), u64>,
-    /// The rows in the order they came, each with its creator and what was
-    /// answered of it when its group was removed.
-    rows: Vec<(String, Row, Option<Withdrawn>)>,
+    /// The rows, in the order they came.
+    pub(super) rows: Vec<Entry>,
+    /// The attempts to deliver them, oldest first.
+    pub(super) attempts: Vec<Attempt>,
     /// The cancelled keys and what was answered.
     cancels: BTreeMap<(String, String), Withdrawn>,
     /// What the gateway forwarded of each session (`channel/store.rs`).
@@ -53,12 +56,24 @@ pub struct MemoryInbox {
     pub(crate) changes: BTreeMap<GeneralId, (Change, Answer)>,
 }
 
+/// A row with what its creator is not told.
+#[derive(Debug, Clone)]
+pub(crate) struct Entry {
+    /// Who handed it over.
+    pub(crate) creator: Name,
+    pub(crate) row: Row,
+    /// What was answered of it when its group was removed, if it was.
+    removed: Option<Withdrawn>,
+    /// Whether it was withdrawn when it may have been delivered already.
+    pub(crate) withdrawn: bool,
+}
+
 /// The tables, for one transaction. What was written is there for others once
 /// [`Tables::commit`] has returned.
 ///
 /// In memory a write cannot fail, and the rules write nothing before their
 /// last check, so nothing there has to be taken back.
-pub(crate) enum Tables {
+pub enum Tables {
     /// A connection of its own. Dropping it rolls back what is open on it.
     Postgres(Arc<tokio_postgres::Client>),
     /// The tables themselves, held.
@@ -201,6 +216,16 @@ fn pair(creator: &Name, id: &GeneralId) -> (String, String) {
     (creator.as_str().to_owned(), id.as_str().to_owned())
 }
 
+impl std::fmt::Debug for Tables {
+    /// Which store they are in, and nothing of what they hold.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Tables::Postgres(_) => "Tables::Postgres",
+            Tables::Memory(_) => "Tables::Memory",
+        })
+    }
+}
+
 impl Tables {
     /// The tables, to read and write. No other transaction that writes them
     /// runs until this one is committed or dropped.
@@ -339,9 +364,120 @@ impl Tables {
             Tables::Memory(m) => Ok(m
                 .rows
                 .iter()
-                .find(|(by, row, _)| by == creator.as_str() && row.given.key == *key)
-                .map(|(_, row, _)| row.clone())),
+                .find(|e| e.creator == *creator && e.row.given.key == *key)
+                .map(|e| e.row.clone())),
         }
+    }
+
+    /// The row `id`, whoever its creator is.
+    pub(super) async fn entry(&self, id: &str) -> Result<Entry, String> {
+        let found = match self {
+            Tables::Postgres(c) => {
+                let sql = format!(
+                    "SELECT {COLUMNS}, creator, withdrawn, removal_answer \
+                     FROM services.inbox_rows WHERE id = $1"
+                );
+                c.query_opt(&sql, &[&id])
+                    .await
+                    .map_err(|e| format!("read a row: {e}"))?
+                    .map(|r| {
+                        let removed = r.get::<_, Option<&str>>("removal_answer");
+                        Ok::<_, String>(Entry {
+                            creator: Name::new(r.get::<_, &str>("creator"))
+                                .map_err(|e| format!("a stored creator: {e}"))?,
+                            row: decode(&r)?,
+                            removed: removed.map(withdrawn).transpose()?,
+                            withdrawn: r.get("withdrawn"),
+                        })
+                    })
+                    .transpose()?
+            }
+            Tables::Memory(m) => m.rows.iter().find(|e| e.row.id == id).cloned(),
+        };
+        found.ok_or_else(|| format!("there is no row {id}"))
+    }
+
+    /// The IDs of the rows that wait for `session`, in the order they came.
+    pub(super) async fn waiting(&self, session: SessionId) -> Result<Vec<String>, String> {
+        match self {
+            Tables::Postgres(c) => Ok(c
+                .query(
+                    "SELECT id FROM services.inbox_rows \
+                     WHERE session = $1 AND state = 'pending' ORDER BY seq",
+                    &[&session.to_string()],
+                )
+                .await
+                .map_err(|e| format!("read what waits for a session: {e}"))?
+                .iter()
+                .map(|r| r.get(0))
+                .collect()),
+            Tables::Memory(m) => Ok(m
+                .rows
+                .iter()
+                .filter(|e| e.row.given.session == session && e.row.state == State::Pending)
+                .map(|e| e.row.id.clone())
+                .collect()),
+        }
+    }
+
+    /// Records that the row `id` was withdrawn when it may have been delivered
+    /// already.
+    pub(super) async fn set_withdrawn(&mut self, id: &str) -> Result<(), String> {
+        match self {
+            Tables::Postgres(c) => {
+                write(
+                    c,
+                    "write a withdrawal",
+                    "UPDATE services.inbox_rows SET withdrawn = true WHERE id = $1",
+                    &[&id],
+                )
+                .await
+            }
+            Tables::Memory(m) => m.held(id).map(|e| e.withdrawn = true),
+        }
+    }
+
+    /// Refuses every row that waits for a session that is closed, or that is
+    /// not there any more: the log is rotated only once every session in it is
+    /// closed, and leaves them out. Services hear of a session before any row
+    /// for it is accepted, so one that is not known here is gone.
+    pub(crate) async fn refuse_closed(&mut self) -> Result<(), String> {
+        let ids: Vec<String> = match self {
+            Tables::Postgres(c) => c
+                .query(
+                    "SELECT r.id FROM services.inbox_rows r \
+                     LEFT JOIN services.sessions s ON s.session = r.session \
+                     WHERE r.state = 'pending' \
+                     AND (s.session IS NULL OR s.state IN ('closed', 'abandoned')) \
+                     ORDER BY r.seq",
+                    &[],
+                )
+                .await
+                .map_err(|e| format!("read what waits for a closed session: {e}"))?
+                .iter()
+                .map(|r| r.get(0))
+                .collect(),
+            Tables::Memory(m) => {
+                let gone = |session| {
+                    m.sessions.get(session).is_none_or(|now| {
+                        matches!(
+                            now.state,
+                            SessionStateName::Closed | SessionStateName::Abandoned
+                        )
+                    })
+                };
+                m.rows
+                    .iter()
+                    .filter(|e| e.row.state == State::Pending && gone(&e.row.given.session))
+                    .map(|e| e.row.id.clone())
+                    .collect()
+            }
+        };
+        for id in ids {
+            self.withdraw_stored(&id).await?;
+            self.set_state(&id, &State::Refused(CLOSED.into())).await?;
+        }
+        Ok(())
     }
 
     /// The state of the row `id`, whoever its creator is.
@@ -360,8 +496,8 @@ impl Tables {
             Tables::Memory(m) => Ok(m
                 .rows
                 .iter()
-                .find(|(_, row, _)| row.id == id)
-                .map(|(_, row, _)| row.state.clone())),
+                .find(|e| e.row.id == id)
+                .map(|e| e.row.state.clone())),
         }
     }
 
@@ -387,8 +523,8 @@ impl Tables {
             }
             Tables::Memory(m) => Ok(m
                 .of_group(creator, group)
-                .filter(|(_, row, _)| row.state.undelivered())
-                .map(|(_, row, _)| row.clone())
+                .filter(|e| e.row.state.undelivered())
+                .map(|e| e.row.clone())
                 .collect()),
         }
     }
@@ -415,7 +551,7 @@ impl Tables {
             }
             Tables::Memory(m) => Ok(m
                 .of_group(creator, group)
-                .filter(|(_, row, _)| row.given.session == session && row.state.undelivered())
+                .filter(|e| e.row.given.session == session && e.row.state.undelivered())
                 .count() as u64),
         }
     }
@@ -451,12 +587,12 @@ impl Tables {
                 .collect(),
             Tables::Memory(m) => Ok(m
                 .of_group(creator, group)
-                .filter(|(_, row, _)| row.given.generation == generation)
-                .map(|(_, row, removed)| Member {
-                    id: row.id.clone(),
-                    key: row.given.key.clone(),
-                    state: row.state.clone(),
-                    removed: *removed,
+                .filter(|e| e.row.given.generation == generation)
+                .map(|e| Member {
+                    id: e.row.id.clone(),
+                    key: e.row.given.key.clone(),
+                    state: e.row.state.clone(),
+                    removed: e.removed,
                 })
                 .collect()),
         }
@@ -496,8 +632,12 @@ impl Tables {
                 .await
             }
             Tables::Memory(m) => {
-                m.rows
-                    .push((creator.as_str().to_owned(), row.clone(), None));
+                m.rows.push(Entry {
+                    creator: creator.clone(),
+                    row: row.clone(),
+                    removed: None,
+                    withdrawn: false,
+                });
                 Ok(())
             }
         }
@@ -517,7 +657,7 @@ impl Tables {
                 )
                 .await
             }
-            Tables::Memory(m) => m.held(id).map(|(_, row, _)| row.state = state.clone()),
+            Tables::Memory(m) => m.held(id).map(|e| e.row.state = state.clone()),
         }
     }
 
@@ -533,27 +673,23 @@ impl Tables {
                 )
                 .await
             }
-            Tables::Memory(m) => m.held(id).map(|(_, _, removed)| *removed = Some(answer)),
+            Tables::Memory(m) => m.held(id).map(|e| e.removed = Some(answer)),
         }
     }
 }
 
 impl MemoryInbox {
     /// The rows of `creator`'s `group`, in the order they came.
-    fn of_group(
-        &self,
-        creator: &Name,
-        group: &GeneralId,
-    ) -> impl Iterator<Item = &(String, Row, Option<Withdrawn>)> {
+    fn of_group(&self, creator: &Name, group: &GeneralId) -> impl Iterator<Item = &Entry> {
         self.rows
             .iter()
-            .filter(move |(by, row, _)| by == creator.as_str() && row.given.group == *group)
+            .filter(move |e| e.creator == *creator && e.row.given.group == *group)
     }
 
-    fn held(&mut self, id: &str) -> Result<&mut (String, Row, Option<Withdrawn>), String> {
+    fn held(&mut self, id: &str) -> Result<&mut Entry, String> {
         self.rows
             .iter_mut()
-            .find(|(_, row, _)| row.id == id)
+            .find(|e| e.row.id == id)
             .ok_or_else(|| format!("there is no row {id}"))
     }
 }
