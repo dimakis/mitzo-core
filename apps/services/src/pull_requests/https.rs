@@ -10,6 +10,7 @@ use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 
+use super::content::DIFF;
 use super::{Answer, Answering, Request, Transport};
 
 /// Where GitHub's API is.
@@ -96,6 +97,11 @@ where
             }
             asked.body(Full::default())
         }
+        Request::Diff { path } => asked
+            .method(Method::GET)
+            .uri(path)
+            .header(header::ACCEPT, DIFF)
+            .body(Full::default()),
         Request::Query(document) => {
             let body = serde_json::json!({ "query": document }).to_string();
             asked

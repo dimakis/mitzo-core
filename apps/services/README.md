@@ -68,7 +68,9 @@ crate: nothing under `crates/` may depend on it.
   repository's open ones with a conditional read, and what each is like,
   several in one query. It can send only a `GET` or a query, and it refuses a
   credential that GitHub says can write. What could not be read whole is an
-  error and never an empty answer. The watch keeps the last reading of each,
+  error and never an empty answer. It also reads what a commit changed since it
+  left its base branch, and a file in it, at that exact commit, for the flow
+  runner; nothing asks for these yet. The watch keeps the last reading of each,
   with its time, and makes one wake for each change, for the session whose
   working copy pushed the branch. See "The pull-request watch" below.
   **Nothing starts it yet**: the gateway does not say which working copies the

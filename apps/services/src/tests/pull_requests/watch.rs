@@ -51,7 +51,7 @@ impl Hub {
             .map(|(request, credential)| {
                 assert_eq!(credential, CREDENTIAL);
                 match request {
-                    Request::Get { path, .. } => path,
+                    Request::Get { path, .. } | Request::Diff { path } => path,
                     Request::Query(document) => document,
                 }
             })
@@ -87,6 +87,7 @@ impl Hub {
                 }
                 answer(200, &[("etag", &tag)], &list)
             }
+            Request::Diff { path } => panic!("the watch reads no diff: {path}"),
             Request::Query(document) => {
                 well_formed(document);
                 let found: Vec<(u64, Value)> = pulls

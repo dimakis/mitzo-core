@@ -61,6 +61,8 @@ pub enum Failure {
     /// The repository does not exist, or the credential does not reach it.
     /// GitHub does not say which.
     NotVisible,
+    /// There is no such commit or file, or GitHub does not send it.
+    NoContent(String),
     /// A list is longer than is read.
     TooLong,
     /// GitHub cannot be reached, or has a failure of its own.
@@ -79,6 +81,7 @@ impl Failure {
             Failure::Limited { .. } => "github_limited",
             Failure::NotAllowed(_) => "github_not_allowed",
             Failure::NotVisible => "github_repository_not_visible",
+            Failure::NoContent(_) => "github_no_content",
             Failure::TooLong => "github_list_too_long",
             Failure::Unavailable(_) => "github_unavailable",
             Failure::Unexpected(_) => "github_unexpected",
@@ -106,6 +109,7 @@ impl fmt::Display for Failure {
             Failure::NotVisible => {
                 f.write_str("the repository does not exist, or the credential does not reach it")
             }
+            Failure::NoContent(why) => f.write_str(why),
             Failure::TooLong => write!(f, "the list is longer than {PAGES} pages"),
             Failure::Unavailable(why) => write!(f, "github is unavailable: {why}"),
             Failure::Unexpected(why) => write!(f, "github answered something unexpected: {why}"),
@@ -285,7 +289,7 @@ impl Github {
 
     /// Sends one request. The answer is one that GitHub gave to this
     /// credential, and no limit or failure of its own.
-    async fn ask(&self, request: &Request) -> Result<Answer, Failure> {
+    pub(super) async fn ask(&self, request: &Request) -> Result<Answer, Failure> {
         let credential = read_secret(&self.credential.0).map_err(Failure::NoCredential)?;
         let answer = self
             .transport
@@ -411,7 +415,7 @@ fn wait(headers: &HeaderMap, now: SystemTime) -> SystemTime {
         .clamp(WAIT_MIN, WAIT_MAX)
 }
 
-fn unexpected_status(answer: &Answer) -> Failure {
+pub(super) fn unexpected_status(answer: &Answer) -> Failure {
     Failure::Unexpected(format!("status {}: {}", answer.status, message(answer)))
 }
 

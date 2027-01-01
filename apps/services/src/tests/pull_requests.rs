@@ -16,6 +16,7 @@ use crate::pull_requests::{
     exchange, limited_until,
 };
 
+mod content;
 pub(super) mod watch;
 
 /// Answers with what it was given, in order, and keeps what it was asked.
@@ -990,6 +991,19 @@ async fn a_request_goes_out_as_http() {
     assert_eq!(answer.status, 200);
     assert_eq!(answer.headers["etag"], "\"x\"");
     assert_eq!(answer.body, "[]");
+
+    let diff = Request::Diff {
+        path: "/repos/example/project/compare/a...b".into(),
+    };
+    let (got, _) = exchanged(diff, reply.clone()).await;
+    assert!(
+        got.starts_with("GET /repos/example/project/compare/a...b HTTP/1.1\r\n"),
+        "{got}"
+    );
+    assert!(
+        got.contains("\r\naccept: application/vnd.github.diff\r\n"),
+        "{got}"
+    );
 
     let (got, _) = exchanged(Request::Query("query{a{b}}".into()), reply).await;
     assert!(got.starts_with("POST /graphql HTTP/1.1\r\n"), "{got}");

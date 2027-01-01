@@ -432,7 +432,9 @@ fn trouble(failure: &Failure, since: SystemTime, now: SystemTime) -> Trouble {
     let retry_at = match failure {
         Failure::Limited { until } => *until,
         Failure::NoCredential(_) | Failure::Refused | Failure::CanWrite(_) => now + REFUSED_WAIT,
-        Failure::NotAllowed(_) | Failure::NotVisible | Failure::TooLong => now + REPOSITORY_WAIT,
+        Failure::NotAllowed(_) | Failure::NotVisible | Failure::NoContent(_) | Failure::TooLong => {
+            now + REPOSITORY_WAIT
+        }
         Failure::Unavailable(_) | Failure::Unexpected(_) => now + LIST_EVERY,
     };
     let detail = match failure {

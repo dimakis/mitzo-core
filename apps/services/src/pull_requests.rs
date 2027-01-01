@@ -19,7 +19,10 @@
 //! - **A failure is never an empty answer.** A pull request that could not be
 //!   read whole is named with the reason, and has no reading. A limit that
 //!   GitHub sets says until when to wait ([`Failure::Limited`]).
+//! - **What a commit changed, and a file in it**, are read at that exact
+//!   commit ([`Github::diff`], [`Github::file`]), for the flow runner.
 
+mod content;
 mod github;
 mod https;
 mod news;
@@ -130,6 +133,11 @@ pub enum Request {
         /// The tag of the answer the caller has. GitHub answers 304 if that
         /// is still the answer.
         etag: Option<String>,
+    },
+    /// `GET` of a path, as a diff.
+    Diff {
+        /// The path.
+        path: String,
     },
     /// A GraphQL query: the whole document. It is always made by this module,
     /// and is never a mutation.
