@@ -16,6 +16,10 @@
 //!   and its read rules. A service reads only the sessions the configuration
 //!   names for it, and every event of them **without content**: the hub's
 //!   service visibility. No installation events.
+//! - **`sessions.list`**: the current state of those same sessions, without
+//!   content, as of a cursor. A service whose cursor the kernel's log no
+//!   longer reaches asks for it, and reads on from there (application spec,
+//!   section 3.4). Every other current-state read is refused `forbidden`.
 //! - **Every command is refused `forbidden`.** A service sends its commands
 //!   to the kernel itself, under its own name; this listener composes and
 //!   forwards none (the application's rule 5).
@@ -38,7 +42,9 @@ use mitzo_client_events::{
     ServiceGrant, SessionId, SourceError,
 };
 use mitzo_client_transport::ids::GeneralId;
-use mitzo_client_transport::state::{StateRequest, StateResult};
+use mitzo_client_transport::state::{
+    SessionsListParams, SessionsListResult, StateAnswer, StateRequest, StateResult, method,
+};
 use mitzo_client_transport::wire::{
     CallerName, CommandParams, CommandRefusal, CommandRefusalCode, CommandResult, ReadParams,
     ReadRefusal, ReadRefusalCode,
@@ -192,10 +198,20 @@ impl EventSource for KernelSource {
     }
 }
 
+/// One of the feed's callers.
+struct Caller {
+    key: CredentialKey,
+    /// The digest of its credential.
+    credential: [u8; 32],
+    /// The sessions whose state it receives.
+    sessions: BTreeSet<SessionId>,
+}
+
 /// The feed's callers: configured services only, and no commands.
 pub struct FeedCallers {
-    services: BTreeMap<Name, (CredentialKey, [u8; 32])>,
+    services: BTreeMap<Name, Caller>,
     kernel: Kernel,
+    diag: DiagnosticSink,
 }
 
 impl std::fmt::Debug for FeedCallers {
@@ -212,15 +228,26 @@ fn sha256(s: &str) -> [u8; 32] {
 
 impl FeedCallers {
     /// The callers `config` names, answering with `kernel`'s owner and
-    /// generation.
-    pub fn new(config: &FeedConfig, kernel: Kernel) -> Self {
+    /// generation. A failed read of the kernel is reported to `diag`.
+    pub fn new(config: &FeedConfig, kernel: Kernel, diag: DiagnosticSink) -> Self {
         let services = config
             .services
             .iter()
             .zip(1u64..)
-            .map(|((name, s), n)| (name.clone(), (CredentialKey(n), sha256(&s.credential))))
+            .map(|((name, s), n)| {
+                let caller = Caller {
+                    key: CredentialKey(n),
+                    credential: sha256(&s.credential),
+                    sessions: s.sessions.clone(),
+                };
+                (name.clone(), caller)
+            })
             .collect();
-        Self { services, kernel }
+        Self {
+            services,
+            kernel,
+            diag,
+        }
     }
 }
 
@@ -229,12 +256,12 @@ impl Service for FeedCallers {
         let CallerName::Service(name) = caller else {
             return None;
         };
-        let (key, digest) = self.services.get(name)?;
+        let known = self.services.get(name)?;
         // Digests of equal length, compared whole.
         let given = sha256(credential);
         if given
             .iter()
-            .zip(digest)
+            .zip(&known.credential)
             .fold(0u8, |acc, (a, b)| acc | (a ^ b))
             != 0
         {
@@ -247,7 +274,7 @@ impl Service for FeedCallers {
             return None;
         };
         Some(Authenticated {
-            credential: *key,
+            credential: known.key,
             owner: owner.parse::<GeneralId>().ok()?,
             generation: *generation,
         })
@@ -261,15 +288,51 @@ impl Service for FeedCallers {
         Err(CommandRefusal::new(CommandRefusalCode::Forbidden))
     }
 
-    /// The current-state reads are the kernel's, under its read rules,
-    /// which do not widen for a forwarded name. This listener forwards
-    /// events only, so it refuses them as it refuses commands.
+    /// `sessions.list` only, and of it the sessions the configuration names
+    /// for the caller. The kernel answers the gateway as the owner, so what
+    /// is content there is taken out here.
     fn state(
         &self,
-        _caller: &CallerName,
-        _request: StateRequest,
+        caller: &CallerName,
+        request: StateRequest,
     ) -> Result<StateResult, ReadRefusal> {
-        Err(ReadRefusal::bare(ReadRefusalCode::Forbidden))
+        let forbidden = || ReadRefusal::bare(ReadRefusalCode::Forbidden);
+        let (CallerName::Service(name), StateRequest::Sessions { live_only }) = (caller, request)
+        else {
+            return Err(forbidden());
+        };
+        let known = self.services.get(name).ok_or_else(forbidden)?;
+        let all: SessionsListResult = self
+            .kernel
+            .state(method::SESSIONS_LIST, &SessionsListParams { live_only })
+            .map_err(|e| {
+                let (detail, refusal) = match e {
+                    ReadError::Refused(r) => (r.code.code().to_owned(), r),
+                    ReadError::Gateway(code) => (
+                        code_str(code).to_owned(),
+                        ReadRefusal::bare(ReadRefusalCode::ReadFailed),
+                    ),
+                };
+                (self.diag)(Diagnostic {
+                    stage: "service_feed",
+                    code: "kernel_state_failed",
+                    detail,
+                });
+                refusal
+            })?;
+        let mut sessions = all.sessions;
+        sessions.retain(|s| {
+            known
+                .sessions
+                .contains(&SessionId::from_number(s.session.0))
+        });
+        for s in &mut sessions {
+            s.pending.seed = None;
+        }
+        Ok(StateResult {
+            cursor: all.cursor,
+            answer: StateAnswer::Sessions(sessions),
+        })
     }
 }
 
@@ -292,7 +355,7 @@ pub fn start(config: &FeedConfig, kernel: Kernel, diag: DiagnosticSink) -> Resul
         config.rules(),
         HubConfig::default(),
     );
-    let callers = Arc::new(FeedCallers::new(config, kernel));
+    let callers = Arc::new(FeedCallers::new(config, kernel, diag.clone()));
     let server = Server::bind(
         &config.socket,
         callers,

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use mitzo_client_events::{After, Event, Filter, Group, LoggedEvent, Name};
+use mitzo_client_transport::state::{SessionsListParams, SessionsListResult, method};
 use mitzo_client_transport::wire::{
     CommandRefusalCode, EndReason, ReadParams, ReadRefusalCode, SubscribeParams,
 };
@@ -166,6 +167,43 @@ async fn only_configured_services_with_their_credential_get_in<R: TestRig>() {
             owner.authenticate(CallerName::Owner, OWNER_SECRET),
             Err(ClientError::Caller(_))
         ));
+    });
+}
+
+both!(a_service_reads_the_current_state_of_its_sessions_alone);
+/// What a service goes on from after the log was rotated past its cursor:
+/// its own sessions as the kernel has them now, and the cursor that is as of.
+async fn a_service_reads_the_current_state_of_its_sessions_alone<R: TestRig>() {
+    let rig = R::start(Setup::default());
+    let one = rig.open_session().await;
+    rig.open_session().await;
+    let f = feed(&rig, &one);
+    tokio::task::block_in_place(|| {
+        let c = service(&f.socket, "maintenance", FEED_SECRET).unwrap();
+        let all = SessionsListParams::default();
+        let now: SessionsListResult = c.state(method::SESSIONS_LIST, &all).unwrap();
+        let named: Vec<String> = now.sessions.iter().map(|s| s.session.to_string()).collect();
+        assert_eq!(named, [one.clone()]);
+        assert!(now.sessions.iter().all(|s| s.pending.seed.is_none()));
+        // It can go on from there.
+        c.read(&ReadParams {
+            after: After::from(now.cursor),
+            filter: None,
+            limit: None,
+        })
+        .unwrap();
+        // No other current-state read, of its own session either.
+        let params = serde_json::json!({ "session": one });
+        for (read, params) in [
+            (method::SESSION_STATE, params),
+            (method::INSTALLATION_STATE, serde_json::json!({})),
+            (method::ACCOUNTS_LIST, serde_json::json!({})),
+        ] {
+            match c.state::<Value>(read, &params) {
+                Err(ClientError::Read(r)) => assert_eq!(r.code, ReadRefusalCode::Forbidden),
+                other => panic!("{read}: {other:?}"),
+            }
+        }
     });
 }
 
