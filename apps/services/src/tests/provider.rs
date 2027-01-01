@@ -67,11 +67,13 @@ impl Kerneld {
     /// The same, where a provider has `provider_deadline_ms` for a call.
     fn with_deadline(mitzo_tools: Value, provider_deadline_ms: u64) -> Self {
         let section: HarnessSection = serde_json::from_value(json!({
+            "kind": "claude-code",
             "program": "/opt/claude",
             "digest": format!("sha256:{}", "0".repeat(64)),
             "model": MODEL,
             "tools": ["read"],
             "mitzo_tools": mitzo_tools,
+            "relay": {"base_url": "https://provider.example"},
         }))
         .expect("the harness section");
         let providers = [tools::PROVIDER, crate::web::PROVIDER, crate::gws::PROVIDER];

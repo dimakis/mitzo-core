@@ -23,8 +23,8 @@
 //! nothing.
 //!
 //! `tools` prints the table of Mitzo's own tools (see the `tools` module) as
-//! `kerneld.json` takes it, in `launcher.harness.mitzo_tools`: those that
-//! `FILE` sets up, or all of them without one.
+//! `kerneld.json` takes it, in `mitzo_tools` of a `launcher.harnesses` entry:
+//! those that `FILE` sets up, or all of them without one.
 
 use std::io::Write;
 use std::process::ExitCode;
