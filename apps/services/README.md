@@ -20,7 +20,7 @@ crate: nothing under `crates/` may depend on it.
   recorded versions it does not know. Every connection is checked: a role
   that is not `mitzo_services`, or that has gained an administrator's right
   or a membership in another role, is refused.
-- **It hosts named services**: the two tool providers, the pull-request watch
+- **It hosts named services**: the tool providers, the pull-request watch
   and the flow runner (decision F1). All but the tool providers follow the
   gateway's channel — the feed of content-free session state
   (`apps/gateway/src/service_feed.rs`) — reading and subscribing as
@@ -61,6 +61,11 @@ crate: nothing under `crates/` may depend on it.
   same provider: `web_search` asks nobody either. Searches go to Brave Search,
   or to Tavily if the owner chooses it, with the owner's own key there. See
   "Searching the web" below.
+- **It runs `gws` on the owner's Google Workspace for agents** (slice P3,
+  `src/gws.rs`), if its configuration has `provider.gws`: to read and to
+  write, in Drive, Docs, Sheets, Slides, Calendar and Gmail. The owner is
+  asked before each command. It is a provider of its own too,
+  `provider:gws`. See "Google Workspace" below.
 - **It keeps the session inbox** (slice 18, `src/inbox.rs`; `docs/app.md`
   section 5.1): the one queue of input for existing sessions that did not
   come from the owner. A creator hands a row over under a key of its own and
@@ -307,6 +312,42 @@ set at the source.
 that a page has misled could put something it knows into a search. `"none"`
 ends that.
 
+## Google Workspace
+
+`gws_run` runs the [`gws`](https://github.com/googleworkspace/cli) program that
+is on the owner's Mac, with the sign-in it has there. An agent names the
+command as a list of arguments, for example `["calendar", "+agenda", "--today"]`.
+It may read and write, for any account and any address, as far as the sign-in
+allows. `gws_read` reads on in a long result without running the command again.
+
+**The kernel asks the owner before each `gws_run`, in every mode.** Allowing it
+once for a whole chat needs a mark that the kernel does not have yet.
+
+**What it refuses, whatever the owner answers**: `gws auth`, and every command
+and flag that is not on the lists in `src/gws/command.rs`. None on them prints
+or changes the sign-in, or reads or writes a file on the Mac, so attachments,
+uploads and downloads to a file are not possible. An exported document comes
+back as its text.
+
+**The sign-in stays out of reach.** This process exports it from `gws` in
+memory, renews it at Google and gives each command only the token that comes of
+it, which lasts for about an hour. So no command opens the saved sign-in, which
+`gws` 0.18.1 deletes if it cannot decrypt it. A program that is missing, a
+locked keychain, no sign-in and one that has ended are told apart.
+
+**A change whose answer is lost is not reported as failed.** That is one that
+was cut short, or that Google answered with a failure of its own. The agent is
+told that the outcome is not known, and nothing here makes the change again.
+
+**The risks that remain**:
+
+- A mail or a document can mislead an agent that may write. Its text is marked
+  as information, which is a label and no barrier. What holds is the owner's
+  answer to each command.
+- After the owner signs out of `gws`, a token can still be used for up to an
+  hour. Taking the access away in the Google account ends it sooner.
+- A long result stays in memory for 30 minutes, for the chat that asked for it.
+
 ## Running
 
 ```text
@@ -319,8 +360,9 @@ mitzo-services tools [--config FILE]
 `launcher.harness.mitzo_tools`. With `--config` it has only the tools that
 `FILE` sets up: no `knowledge_read` without `knowledge`, no `web_read` without
 `provider.web`, no `web_search` without a key file under `provider.web.search`,
-and none of those for work items without `provider.work_items`. So an agent is not told of a tool that could only say
-that it is not set up. `providers` in `kerneld.json` must name each provider
+neither `gws_run` nor `gws_read` without `provider.gws`, and none of those for
+work items without `provider.work_items`. So an agent is not told of a tool that
+could only say that it is not set up. `providers` in `kerneld.json` must name each provider
 in the table: the kernel refuses a table with one that is not named there.
 Print it again after an update that changes a tool, or a change to what
 `FILE` sets up, and make no other edit by hand. Any change to it, a
@@ -328,11 +370,13 @@ description included, changes the launch manifest's digest.
 
 `check` prints the tools that `FILE` sets up, the knowledge's revision, how
 much of it new chats start with, whether a setting says how free the web is,
-and which source searches go to. It fails if the publication that `knowledge`
-names does not pass its checks, if the documents of `knowledge.start_with` make
-no text (one is missing, or they are too long), if the web setting cannot be
-read, or if `FILE` names a key file for searching and the chosen source's key
-cannot be read. `serve` starts all the same and says so when it matters, so run
+which source searches go to, and that the `gws` program is there. It fails if
+the publication that `knowledge` names does not pass its checks, if the
+documents of `knowledge.start_with` make no text (one is missing, or they are
+too long), if the web setting cannot be read, if `FILE` names a key file for
+searching and the chosen source's key cannot be read, or if there is no such
+program. It does not run `gws`, so it does not say whether the owner is signed
+in. `serve` starts all the same and says so when it matters, so run
 `check` before a start with a new configuration. It reads files only: it does
 not say whether the store, the kernel or the work-item service answers.
 
@@ -348,7 +392,11 @@ this process's own credential there; without it those tools answer
 `unavailable`. To read the web, `provider.web` names the file with the
 credential that `mitzo-kerneld credential add provider:web` made and, if the
 owner wants one, the setting's file, and under `search` the files with the keys
-for the search sources. For the gateway's channel
+for the search sources. To use Google Workspace, `provider.gws`
+names the file with the credential that `mitzo-kerneld credential add
+provider:gws` made and the absolute path of the `gws` program, in which the
+owner is signed in (`gws auth login`). If `gws` came from npm it is a script, so
+`node` has to be on this process's `PATH`. For the gateway's channel
 it names, under `gateway`, the socket to listen on (in a directory only its
 owner can open) and the file with the credential the gateway shows there;
 `gateway.json`'s `services` names the same two. SIGTERM, which launchd sends,
@@ -370,9 +418,9 @@ runs as the owner's operating-system account, and what that account can open
 `cargo test -p mitzo-services` runs the configuration, migration-shape,
 feed-session and control-surface tests against an in-process transport
 server, runs the tools for the real daemon in this process, against a stub of
-the work-item service and a stub of the internet, and starts the built
-program to check what it inherits; no model is called, no page is read and
-nothing is searched for. The PostgreSQL
+the work-item service, a stub of the internet and a stub of `gws`, and starts
+the built program to check what it inherits; no model is called, no page is
+read, nothing is searched for and no Google sign-in is opened. The PostgreSQL
 store and the role rights run
 with `MITZO_SERVICES_TEST_DATABASE` set to a connection string whose role
 may create roles and schemas:

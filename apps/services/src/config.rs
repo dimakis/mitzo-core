@@ -22,6 +22,10 @@
 //!         "brave_key_file": "/path/brave-key",
 //!         "tavily_key_file": "/path/tavily-key"
 //!       }
+//!     },
+//!     "gws": {
+//!       "credential_file": "/path/gws-provider-credential",
+//!       "program": "/path/to/gws"
 //!     }
 //!   },
 //!   "knowledge": {
@@ -76,6 +80,12 @@
 //!   key can be added, renewed or taken away while the process runs. Until the
 //!   chosen source has one, `web_search` says that it is not set up. An
 //!   installation that names no file here does not offer `web_search`.
+//! - `provider.gws`, which may be left out, lets agents use the owner's Google
+//!   Workspace, to read and to write (`src/gws.rs`). It is a provider of its
+//!   own, `provider:gws`, with its own credential, and `kerneld.json` must name
+//!   `gws` in `providers` too. It is the named service `gws`. `program` is the
+//!   `gws` program, which holds the owner's sign-in: there is no field for a
+//!   Google credential. If it is not there, the tool says so at each call.
 //! - `knowledge`, which may be left out, names the owner's published knowledge
 //!   (`src/knowledge.rs`): the directory that holds the publications, and the
 //!   name of the directory in each that holds its files. Every session may
@@ -116,6 +126,7 @@ use std::sync::Arc;
 use mitzo_client_events::Name;
 use serde::Deserialize;
 
+use crate::gws;
 use crate::knowledge::{self, Source};
 use crate::service::Timing;
 use crate::store;
@@ -167,6 +178,26 @@ pub struct Provider {
     pub work_items: Option<WorkService>,
     /// The web provider, if agents may read the web.
     pub web: Option<Web>,
+    /// The Google provider, if agents may use the owner's Google Workspace.
+    pub gws: Option<Gws>,
+}
+
+/// How agents use the owner's Google Workspace.
+pub struct Gws {
+    /// The Google provider's credential at the kernel.
+    pub credential: String,
+    /// The `gws` program.
+    pub program: PathBuf,
+    /// How its sign-in is renewed.
+    pub(crate) renews: Arc<dyn gws::Renews>,
+}
+
+impl std::fmt::Debug for Gws {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Gws")
+            .field("program", &self.program)
+            .finish_non_exhaustive()
+    }
 }
 
 /// How agents read the web.
@@ -196,6 +227,7 @@ impl std::fmt::Debug for Provider {
             .field("kernel_socket", &self.kernel_socket)
             .field("work_items", &self.work_items)
             .field("web", &self.web)
+            .field("gws", &self.gws)
             .finish_non_exhaustive()
     }
 }
@@ -240,6 +272,15 @@ struct FileProvider {
     work_items: Option<FileWorkItems>,
     #[serde(default)]
     web: Option<FileWeb>,
+    #[serde(default)]
+    gws: Option<FileGws>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileGws {
+    credential_file: PathBuf,
+    program: PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
@@ -303,6 +344,17 @@ fn web_of(w: &FileWeb) -> Result<Web, String> {
     })
 }
 
+fn gws_of(g: &FileGws) -> Result<Gws, String> {
+    if !g.program.is_absolute() {
+        return Err("provider.gws: program must be an absolute path".into());
+    }
+    Ok(Gws {
+        credential: read_secret(&g.credential_file)?,
+        program: g.program.clone(),
+        renews: Arc::new(gws::Https::new()?),
+    })
+}
+
 /// The checks, on the parsed file, so a test can run them on a value.
 fn check(f: &FileConfig) -> Result<Config, String> {
     if !f.listen.ip().is_loopback() {
@@ -331,6 +383,7 @@ fn check(f: &FileConfig) -> Result<Config, String> {
             for (name, taken) in [
                 (tools::provider_name(), true),
                 (web::provider_name(), p.web.is_some()),
+                (gws::provider_name(), p.gws.is_some()),
             ] {
                 if taken && services.contains_key(&name) {
                     return Err(format!("service {name} has a tool provider's name"));
@@ -345,6 +398,7 @@ fn check(f: &FileConfig) -> Result<Config, String> {
                     .map(|w| WorkService::new(&w.url, &read_secret(&w.credential_file)?))
                     .transpose()?,
                 web: p.web.as_ref().map(web_of).transpose()?,
+                gws: p.gws.as_ref().map(gws_of).transpose()?,
             })
         }
     };

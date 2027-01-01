@@ -16,7 +16,7 @@ use std::time::Duration;
 use crate::config::Config;
 use crate::knowledge::part::MAX_BYTES;
 use crate::knowledge::{Library, Source};
-use crate::{tools, web};
+use crate::{gws, tools, web};
 
 /// What `config` sets up, a line for each thing, or the first thing that
 /// cannot be used.
@@ -67,6 +67,11 @@ pub fn report(config: &Config) -> Result<String, String> {
                 searches.map_err(|e| format!("search: {e}"))?
             ));
         }
+    }
+    // Nor does anything run `gws` without it.
+    if let Some(google) = config.provider.as_ref().and_then(|p| p.gws.as_ref()) {
+        gws::check_program(&google.program).map_err(|e| format!("gws: {e}"))?;
+        lines.push("gws: the program is there, and its sign-in is not looked at".into());
     }
     Ok(lines.join("\n"))
 }
