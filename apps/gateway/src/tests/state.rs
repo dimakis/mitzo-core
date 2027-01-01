@@ -647,7 +647,10 @@ both!(an_index_behind_the_answer_is_refused);
 /// An index that has not reached the kernel's answer is refused, never
 /// answered with a name it cannot vouch for.
 async fn an_index_behind_the_answer_is_refused<R: TestRig>() {
-    let rig = R::start(Setup::default());
+    let rig = R::start(Setup {
+        short_index_wait: true,
+        ..Setup::default()
+    });
     let cookie = rig.sign_in().await;
     let one = rig.open_session().await;
     let e = rig.turn(&one, "Hello").await;

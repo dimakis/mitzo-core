@@ -25,6 +25,9 @@
 //!   as `service:<name>`, from its own stored cursor, and persists that
 //!   cursor. Each has its own connection, so one starting or stopping does
 //!   not touch another.
+//! - **It keeps the session inbox** ([`inbox`]): the queue of input for
+//!   existing sessions that did not come from the owner. Nothing hands a row
+//!   over or delivers one yet.
 //! - **It reports health and takes local control** ([`http`]): one loopback
 //!   listener, `GET /health` and a start and stop for each named service.
 //!   This is the process's own control surface for its operator, not one of
@@ -32,15 +35,16 @@
 //!   channel and the orchestrator's hand-over interface), which arrive with
 //!   the slices that own them.
 //!
-//! Nothing here sends a command to the kernel, in any name: that begins with
-//! the inbox (slice 18). Stopping this process, or any named service in it,
-//! stops no turn. While the tool provider is stopped, the kernel denies a
-//! call to one of its tools as `provider_unavailable`.
+//! Nothing here sends a command to the kernel, in any name: that begins when
+//! the inbox delivers (slice 18). Stopping this process, or any named service
+//! in it, stops no turn. While the tool provider is stopped, the kernel denies
+//! a call to one of its tools as `provider_unavailable`.
 
 pub mod boundary;
 pub mod config;
 pub mod feed;
 pub mod http;
+pub mod inbox;
 pub mod operations;
 pub mod provider;
 pub mod service;

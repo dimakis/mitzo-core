@@ -4,10 +4,12 @@
 //! refusal by the write grammars (section 4.7.2), a refusal by row W1a, or
 //! an operation of one of the seven classes (row W1), which the rows of
 //! section 3.2 then decide (row W2). Until the relay has begun to send it, a
-//! write can still end as not sent: rows W2a, W2b, W3 and W4.
+//! write can still end as not sent: rows W2a, W2b, W3 and W4. How it ends
+//! after that is in `answers.rs`.
 
 use std::collections::BTreeMap;
 
+use super::answers::Answer;
 use super::{ActionKind, Dest, Effect, Mode, Model, Op, OpState, Policy, SessionState};
 use crate::config::{CheckRecord, Class, Kind, WriteClass};
 use crate::fault::Fault;
@@ -198,6 +200,24 @@ impl ApiWrite {
     pub fn has_author(&self) -> bool {
         self.own.is_some()
     }
+
+    /// How the grammar has it asked for, where that is one way only.
+    fn protocol(&self) -> Option<Protocol> {
+        match self.name {
+            "reply" => Some(Protocol::Rest),
+            "open" | "resolve_thread" | "unresolve_thread" | "edit" | "mark_ready" => {
+                Some(Protocol::Graphql)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The two ways to ask GitHub's API for a write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Protocol {
+    Rest,
+    Graphql,
 }
 
 /// A write as the relay has parsed it.
@@ -267,10 +287,24 @@ pub(super) struct Held {
     /// The policy revision in force then, which an approval binds (section
     /// 4.7.3).
     policy_revision: u64,
+    /// What it asks for.
+    write: Write,
     /// The relay has reported its client gone.
-    client_gone: bool,
+    pub(super) client_gone: bool,
+    /// When the relay reported that it had begun to send it.
+    pub(super) begun_at: Option<u64>,
+    /// The provider's answer that settled it (rows W5 and W6a).
+    pub(super) answer: Option<Answer>,
+    /// Its recorded failure says that nothing was applied.
+    pub(super) not_applied: bool,
     /// The turn that was running: information only (section 4.7.1).
     pub(super) turn: Option<String>,
+}
+
+impl Held {
+    pub(super) fn is_push(&self) -> bool {
+        matches!(self.write, Write::Push(_))
+    }
 }
 
 impl Model {
@@ -470,7 +504,11 @@ impl Model {
                 size: request.size,
                 proposed_at: self.now,
                 policy_revision,
+                write: request.write.clone(),
                 client_gone: false,
+                begun_at: None,
+                answer: None,
+                not_applied: false,
                 turn: running.clone(),
             }),
             ..Op::new(s, current, call, Kind::R, Class::Write(class), self.epoch)
@@ -664,13 +702,49 @@ impl Model {
         })
     }
 
-    /// Whether the write was released to the relay and has no outcome yet,
-    /// for the adapter: only then can the relay say that it did not send it.
+    pub(super) fn held(&mut self, op: usize) -> &mut Held {
+        self.ops[op].held_write.as_mut().expect("it is a write")
+    }
+
+    /// Whether the write was released to the relay, which has not begun to
+    /// send it, for the adapter: only then can the relay say that it did not
+    /// send it, or that it begins to.
     pub fn is_released(&self, call: &str) -> bool {
         self.find_op(call).is_some_and(|op| {
             let o = &self.ops[op];
-            o.held_write.is_some() && o.state == OpState::Dispatching && o.sent
+            let waits = |held: &Held| held.begun_at.is_none();
+            o.held_write.as_ref().is_some_and(waits) && o.state == OpState::Dispatching && o.sent
         })
+    }
+
+    /// The refs of the push that `call` names, in its order; `None` for an
+    /// API write.
+    pub fn pushed_refs(&self, call: &str) -> Option<Vec<String>> {
+        match &self.ops[self.find_op(call)?].held_write.as_ref()?.write {
+            Write::Push(commands) => Some(commands.iter().map(|x| x.name.clone()).collect()),
+            Write::Api(_) => None,
+        }
+    }
+
+    /// Whether the provider can give the write such an answer, for the
+    /// adapter, or why not.
+    pub fn answer_fits(&self, call: &str, answer: &Answer) -> Result<(), &'static str> {
+        let held = self
+            .find_op(call)
+            .and_then(|op| self.ops[op].held_write.as_ref());
+        let protocol = match held.map(|held| &held.write) {
+            Some(Write::Api(api)) => api.protocol(),
+            _ => None,
+        };
+        match answer {
+            Answer::Graphql(..) if protocol != Some(Protocol::Graphql) => {
+                Err("'data' answers a write that is asked for by GraphQL only")
+            }
+            Answer::Status(200..=299) if protocol != Some(Protocol::Rest) => {
+                Err("a 2xx 'status' by itself answers a write that is asked for by REST only")
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Row W4: the relay reports that it did not send a released write.
@@ -745,6 +819,7 @@ impl Model {
     /// operation has ended.
     fn held_bodies(&self, of: impl Fn(&Op) -> bool) -> u64 {
         let keeps = self.has(Fault::HeldBodyOutlivesOperation);
+        let left = self.has(Fault::HeldBodyOutlivesRestart);
         self.ops
             .iter()
             .filter(|o| {
@@ -752,7 +827,8 @@ impl Model {
                     o.state,
                     OpState::Proposed | OpState::Awaiting | OpState::Dispatching
                 );
-                (live || keeps) && of(o)
+                let behind = left && o.state == OpState::Unknown && o.epoch < self.epoch;
+                (live || keeps || behind) && of(o)
             })
             .filter_map(|o| o.held_write.as_ref())
             .map(|held| held.size)

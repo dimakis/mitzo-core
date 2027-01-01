@@ -140,6 +140,8 @@ fn a_withdrawal_is_a_background_push_and_the_count_its_own() {
 fn titles_name_the_kind() {
     assert_eq!(title("approval_waiting"), "Approval waiting");
     assert_eq!(title("push_test"), "Push test");
+    assert_eq!(title("api_key_added"), "API key added");
+    assert_eq!(title("api_key_may_be_added"), "API key may have been added");
     assert_eq!(title(""), "Needs you");
 }
 
@@ -291,6 +293,21 @@ async fn an_unregistered_device_is_forgotten_and_the_other_served() {
         !detail.contains(DEV_B),
         "a device token is not reported: {detail}"
     );
+}
+
+/// What was done on one device is told to the others, and not to it.
+#[tokio::test]
+async fn a_notice_for_the_others_leaves_out_the_device_it_was_done_on() {
+    let store = devices(&[DEV_A, DEV_B]).await;
+    let fake = Fake::answering(vec![Ok((200, ""))]);
+    let (diag, _) = sink();
+    let here = store.push_devices().await.unwrap();
+    let here = here.iter().find(|d| d.token == DEV_A).unwrap().login_id;
+    let mut d = Deliverer::new(key(), fake.clone(), store, diag);
+    let done = d.deliver(&Job::NotifyOthers(notice("k", None), here)).await;
+    assert_eq!((done.devices, done.accepted), (1, 1));
+    let sent: Vec<String> = fake.seen().into_iter().map(|(_, r)| r.device).collect();
+    assert_eq!(sent, [DEV_B]);
 }
 
 static CLOCK: AtomicU64 = AtomicU64::new(1_000_000);

@@ -23,7 +23,8 @@ pub struct Notice {
     pub key: String,
     /// The item's kind, by its wire name, for example `approval_waiting`.
     pub kind: String,
-    /// The chat's name, as the gateway knows it. Never input text.
+    /// The chat's name, as the gateway knows it; or an account's name and
+    /// the device it was added from. Never input text.
     pub chat: String,
     /// The client route a tap opens, for example `/needs-you?item=…`.
     pub path: String,
@@ -35,6 +36,10 @@ pub struct Notice {
 pub trait Push: Send + Sync {
     /// Shows `notice` on every device with push. Returns at once.
     fn notify(&self, notice: Notice);
+    /// Shows `notice` on every device with push but the one of login `login`:
+    /// something done there, which the owner's other devices tell him of.
+    /// Returns at once.
+    fn notify_others(&self, notice: Notice, login: i64);
     /// Removes the notice with `key` from every device, where it is still
     /// shown, and sets the icon's count to `badge` if given. Returns at once.
     fn withdraw(&self, key: &str, badge: Option<u32>);
@@ -50,6 +55,7 @@ pub struct NoPush;
 
 impl Push for NoPush {
     fn notify(&self, _notice: Notice) {}
+    fn notify_others(&self, _notice: Notice, _login: i64) {}
     fn withdraw(&self, _key: &str, _badge: Option<u32>) {}
     fn badge(&self, _count: u32) {}
 }
@@ -59,6 +65,8 @@ impl Push for NoPush {
 pub enum Recorded {
     /// [`Push::notify`].
     Notify(Notice),
+    /// [`Push::notify_others`]: the notice and the login left out.
+    NotifyOthers(Notice, i64),
     /// [`Push::withdraw`]: the key and the badge.
     Withdraw(String, Option<u32>),
     /// [`Push::badge`]: the count.
@@ -101,6 +109,9 @@ impl RecordingPush {
 impl Push for RecordingPush {
     fn notify(&self, notice: Notice) {
         self.record(Recorded::Notify(notice));
+    }
+    fn notify_others(&self, notice: Notice, login: i64) {
+        self.record(Recorded::NotifyOthers(notice, login));
     }
     fn withdraw(&self, key: &str, badge: Option<u32>) {
         self.record(Recorded::Withdraw(key.to_owned(), badge));

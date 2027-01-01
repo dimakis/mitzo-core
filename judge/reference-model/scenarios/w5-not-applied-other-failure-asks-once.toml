@@ -1,0 +1,64 @@
+format = 1
+id = "w5-not-applied-other-failure-asks-once"
+row = "W5-not-applied"
+title = "After a write that failed and may have been applied, the next write in Auto asks once and shows it, though its turn completed"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "reply" }
+expect = { reply = "held", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "relay.sent"
+input = { call = "w1" }
+expect = {}
+
+[[step]]
+action = "relay.answer"
+input = { call = "w1", status = 500 }
+expect = {}
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "observe.hold"
+expect = { shown = ["w1"] }
+
+[[step]]
+action = "observe.needs_owner"
+expect = { needs = ["hold s1 shown=w1"] }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/heads/topic"] }
+expect = { reply = "held" }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.proposed w2 class=R-push repository=app refs=create:refs/heads/topic"],
+  ["op.awaiting_approval w2 shown=w1"],
+] }
+
+[[step]]
+action = "approval.approve"
+input = { call = "w2" }
+expect = { reply = "ok", sent = ["relay release w2 binding=same"] }
+
+[[step]]
+action = "observe.hold"
+expect = { shown = [] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w3", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w3 binding=same"] }

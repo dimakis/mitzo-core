@@ -673,6 +673,129 @@ fn a_relays_report_is_about_a_write_it_holds() {
     );
 }
 
+/// The relay says that it sends a write once, and only then how it ended.
+#[test]
+fn a_write_is_answered_after_it_is_sent() {
+    let mut adapter = ModelAdapter::new();
+    let start = "mode = \"auto\"\ngrant = { app = \"write\" }";
+    step(&mut adapter, "start", start).expect("the session starts");
+    let sent = "call = \"w1\"";
+    let updated = "call = \"w1\"\nrefs = { \"refs/heads/a\" = \"ok\" }";
+    let reports = [
+        ("relay.sent", sent),
+        ("relay.answer", updated),
+        ("relay.upstream_lost", sent),
+    ];
+    for (action, input) in reports {
+        refused(
+            step(&mut adapter, action, input),
+            "no write the relay holds",
+        );
+    }
+    step(&mut adapter, "relay.reading", "reading = false").expect("it stops reading");
+    let push = "call = \"w1\"\npush = [\"create refs/heads/a\"]";
+    step(&mut adapter, "relay.write", push).expect("the write is held");
+    // Its release has not left the gate.
+    refused(step(&mut adapter, "relay.sent", sent), "still to be sent");
+    step(&mut adapter, "relay.reading", "reading = true").expect("it reads");
+    refused(
+        step(&mut adapter, "relay.answer", updated),
+        "has not begun to send it",
+    );
+    refused(
+        step(&mut adapter, "relay.upstream_lost", sent),
+        "not a write that is being sent",
+    );
+    step(&mut adapter, "relay.sent", sent).expect("it begins to send");
+    let gone = "call = \"w1\"\ncause = \"client_gone\"";
+    for (action, input) in [("relay.sent", sent), ("relay.not_sent", gone)] {
+        refused(step(&mut adapter, action, input), "still to be sent");
+    }
+    step(&mut adapter, "relay.answer", updated).expect("it is answered");
+    refused(
+        step(&mut adapter, "relay.upstream_lost", sent),
+        "not a write that is being sent",
+    );
+    // Once its launch has ended nothing arrives from that relay.
+    step(&mut adapter, "harness.exit", "").expect("the session stops");
+    refused(step(&mut adapter, "relay.answer", updated), "runs no more");
+}
+
+/// An answer is of a kind that the provider can give to that write.
+#[test]
+fn an_answer_fits_its_write() {
+    let mut adapter = ModelAdapter::new();
+    let start = "mode = \"auto\"\ngrant = { app = \"write\" }";
+    step(&mut adapter, "start", start).expect("the session starts");
+    for (call, what) in [
+        (
+            "push",
+            "push = [\"create refs/heads/a\", \"create refs/heads/b\"]",
+        ),
+        ("rest", "operation = \"reply\""),
+        ("graphql", "operation = \"open\""),
+        ("either", "operation = \"comment\""),
+    ] {
+        let input = format!("call = \"{call}\"\n{what}");
+        step(&mut adapter, "relay.write", &input).expect("the write is released");
+        let input = format!("call = \"{call}\"");
+        step(&mut adapter, "relay.sent", &input).expect("it begins to send");
+    }
+    let one_of = "one of 'refs', 'data' or 'status'";
+    let final_status = "a final HTTP status";
+    let each_ref = "git reports on each ref";
+    for (call, answer, why) in [
+        ("push", "", one_of),
+        ("rest", "status = 201\ndata = \"result\"", one_of),
+        (
+            "rest",
+            "status = 201\nerrors = [\"INTERNAL\"]",
+            "goes with 'data'",
+        ),
+        ("rest", "status = 201\nbody = \"x\"", "no input 'body'"),
+        ("rest", "status = 100", final_status),
+        ("rest", "status = 600", final_status),
+        ("rest", "status = 70000", final_status),
+        ("rest", "data = \"result\"", "by GraphQL only"),
+        (
+            "rest",
+            "refs = { \"refs/heads/a\" = \"ok\" }",
+            "answers a push",
+        ),
+        ("push", "refs = \"ok\"", "must be a table"),
+        ("push", "refs = { \"refs/heads/a\" = \"ok\" }", each_ref),
+        (
+            "push",
+            "refs = { \"refs/heads/a\" = \"ok\", \"refs/heads/c\" = \"ok\" }",
+            "'refs/heads/b' needs a result",
+        ),
+        (
+            "push",
+            "refs = { \"refs/heads/a\" = \"ok\", \"refs/heads/b\" = \"no\" }",
+            "'refs/heads/b' needs a result",
+        ),
+        ("push", "status = 200", "by REST only"),
+        ("push", "data = \"result\"", "by GraphQL only"),
+        ("graphql", "status = 200", "by REST only"),
+        ("graphql", "data = \"none\"", "'data' is"),
+        ("graphql", "data = \"null\"", "has an error"),
+        ("graphql", "data = \"absent\"", "has an error"),
+        (
+            "graphql",
+            "data = \"absent\"\nerrors = [\"listed\"]",
+            "no error 'listed'",
+        ),
+        // GitHub has a route of each kind for these.
+        ("either", "status = 200", "by REST only"),
+        ("either", "data = \"result\"", "by GraphQL only"),
+    ] {
+        let input = format!("call = \"{call}\"\n{answer}");
+        refused(step(&mut adapter, "relay.answer", &input), why);
+    }
+    let refusal = "call = \"either\"\nstatus = 403";
+    step(&mut adapter, "relay.answer", refusal).expect("any API write can be refused");
+}
+
 /// The configuration names check records, and a grant is the owner's.
 #[test]
 fn a_network_grant_is_the_owners() {
