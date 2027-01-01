@@ -56,6 +56,11 @@ impl Kerneld {
     }
 
     fn with(mitzo_tools: Value) -> Self {
+        Self::with_deadline(mitzo_tools, DEADLINE_MS)
+    }
+
+    /// The same, where a provider has `provider_deadline_ms` for a call.
+    fn with_deadline(mitzo_tools: Value, provider_deadline_ms: u64) -> Self {
         let section: HarnessSection = serde_json::from_value(json!({
             "program": "/opt/claude",
             "digest": format!("sha256:{}", "0".repeat(64)),
@@ -83,7 +88,7 @@ impl Kerneld {
             max_grant_all_ms: 3_600_000,
             launch_deadline_ms: DEADLINE_MS,
             providers,
-            provider_deadline_ms: DEADLINE_MS,
+            provider_deadline_ms,
             native_deadline_ms: DEADLINE_MS,
             cancel_deadline_ms: DEADLINE_MS,
             approval_expiry_ms: DEADLINE_MS,

@@ -8,7 +8,10 @@ use crate::gws;
 use crate::tests::gws::{Google, Program};
 
 fn rig() -> (Kerneld, Program, Services) {
-    let k = Kerneld::new();
+    rig_on(Kerneld::new())
+}
+
+fn rig_on(k: Kerneld) -> (Kerneld, Program, Services) {
     let program = Program::new();
     let services = k.services_of(
         Store::memory(),
@@ -136,11 +139,11 @@ fn the_sign_in_is_out_of_reach_also_with_the_owners_yes() {
     assert_eq!(program.ran(), Vec::<String>::new());
 }
 
-/// A change that ends with its connection has an unknown outcome, and nobody
-/// makes it again.
+/// A change that ends with its connection is not reported as failed. Once its
+/// time is over its outcome is unknown, and nobody makes it again.
 #[test]
 fn a_change_cut_short_is_unknown_and_is_not_made_again() {
-    let (k, program, services) = rig();
+    let (k, program, services) = rig_on(Kerneld::with_deadline(tools::configured(), 4_000));
     let a = k.session("a");
     answers(&k, a);
     program.does("exec sleep 60");
