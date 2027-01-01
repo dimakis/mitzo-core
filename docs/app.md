@@ -960,7 +960,8 @@ application adds no timer and holds no pending card in memory.
   submits a standard turn asking the agent to repeat the request) and **Not
   needed**. Approving after expiry is not offered: the kernel has no such
   command in version 1.
-- **A notification** goes to the phone when an approval starts waiting.
+- **A notification** goes to the phone when an approval starts waiting, and
+  can be answered from there ("Answering from a notification", below).
 
 | How long an approval waits | For | Against |
 |---|---|---|
@@ -977,6 +978,54 @@ different**: a push or a pull-request write waits only as long as the
 manifest says, whatever is configured. That is at most nine minutes, because
 the client waits inside a shell command that ends at ten, and is under the
 same cap. The card shows the expiry the kernel recorded for its operation.
+
+**Answering from a notification** (the owner, 2027-01-01: every approval,
+on the iPhone and on the Apple Watch). The push that passes through Apple
+still carries no content. An extension of the phone app, run by iOS before
+the notification is shown, fetches the request from the gateway and puts it
+in the notification on the device.
+
+| What the phone could fetch | The notification shows | It offers |
+|---|---|---|
+| A request that fits | The whole request, and when it expires | Approve, Decline |
+| A longer one | A summary, marked as one, with the size of the whole | Approve, Decline, Review. **Waiting for a revision of the kernel note**, which today has the owner answer only where the whole request is shown. Until the owner accepts it: Review only |
+| One whose target or warnings do not fit | That it is too long to show | Review |
+| Nothing: the gateway could not be reached | The item's kind and its chat, as the push carries them | Review |
+
+- **Decline** is the card's Reject. **Review** opens the item in the
+  application. Allowing something for longer than once is not offered: it
+  stays in the application.
+- **The gateway writes the text, by fixed rules** over the operation's own
+  fields; never a model, and never a description the session wrote. A
+  summary never shortens or leaves out the kind of action, its target, or a
+  warning the kernel note requires. For what it does cut, it says how much.
+  A character that would hide or reorder text is shown as its code.
+- **The phone holds two secrets of its own for this, and not its login.** It
+  makes them, and registers only their digests, signed in. One can read a
+  waiting approval and do nothing else; the extension has it. The other can
+  approve once or decline a waiting approval and do nothing else; only the
+  app has it. Both end with the device's login: when it expires, is signed
+  out or is removed.
+- **The unlock rule is iOS's own.** Both answers are marked as needing an
+  unlocked device, and iOS asks for it before it gives the app the answer.
+  The secrets are in the Keychain for this device only, and can be read from
+  the first unlock after a restart. They cannot be held to "only while
+  unlocked": an answer from the Watch runs on a phone that is locked.
+- **An answer names the approval and the digest of the arguments the
+  notification showed.** The gateway refuses it if either differs. The
+  gateway makes the command, and its ID from the approval and the answer, so
+  the same answer delivered again has one effect and gets the first receipt.
+- **What became of an answer is said there.** One that worked takes the
+  notification away. One that was too late, for a request that had changed,
+  or from a device that must sign in again, is replaced by a notification
+  that says so. So is one that could not be sent, "nothing was decided", and
+  one whose reply was lost, "not known if your answer arrived". An answer is
+  never kept and sent later.
+- **On the Watch.** iOS sends a notification to the Watch when the phone is
+  locked or its screen is off and the Watch is unlocked on the wrist, with
+  the buttons the phone app registered. So no watch application is needed.
+  **Not verified**, and to be tried on the owner's devices: that the Watch
+  shows the text the extension fetched, and what the unlock rule does there.
 
 **A question** is a tool call that does not wait. The agent calls it, gets
 "asked" at once and goes on or ends its turn. The question is an owned row:
@@ -2059,7 +2108,7 @@ the cut-over; then the client's screens, built once, as parity screens.
 | 56 | Commands and skills typed in the composer | 2 | Not designed | Slice 50, proposed | none | Slice 50, proposed |
 | 57 | Briefings, the daily quote and the hub's inbox, shown in the app | 3 | Not designed | Slice 48, proposed | none | Slice 48, proposed |
 | 74 | The Inbox's past: read marks, archive and undo, and search over it | 2 | The Inbox | Slice 42, proposed. Needs you lists what waits now | none | Slice 42, proposed |
-| 75 | Notification settings, an alert when a turn ends, and answering from a notification | 2 | Settings | Slice 42, proposed. An approval is answered only where the whole request is shown (section 4.3) | none | Slice 42, proposed |
+| 75 | Notification settings, an alert when a turn ends, and answering from a notification | 2 | Settings | Section 4.3 and slice 64 for answering from a notification; slice 42, proposed, for the rest | none | Slice 64; slice 42, proposed |
 | 76 | Signing in to a model account, and adding, replacing and removing one, from any device | 2 | Accounts | Section 4.9; the harness proposal, sections 5.7 and 5.8 | built | 221, 224, 239: adding a key; 241, 242: the kernel's side of replacing and removing one; K6 for the gateway's route and the screens; K7 for a damaged account; K4 for a personal account |
 | 77 | The watch app: what needs the owner, and a chat | 3 | Not designed | Slice 62, proposed | none | Slice 62, proposed |
 | 78 | Settings kept for every device: the defaults of a new chat, the models the picker shows | 2 | Settings | Slice 43, proposed | none | Slice 43, proposed |
@@ -2239,8 +2288,9 @@ the kernel's contract starts with a revision of the kernel design note.
 | 59 | **A design for the other engines**: the hosted sandbox backend, agent loops on other providers' interfaces, and the account kinds they need | 8, 9, 10 | A document with its own slices, reviewed and put to the owner. It says what each engine costs to admit, and what the switch would lose without it. | The kernel's contract |
 | 60 | **Lists the owner manages**: timers, watched pull requests, seats | 26, 29, 30, 31 | A paused timer wakes nothing. Stopping a watch leaves the pull request's own state readable. An archived seat keeps its ledgers and can be restored. | Slices 18, 21 and 25 |
 | 61 | **Agent tasks**: a list of tasks, approval of a breakdown, and a loop with a goal | 71 | To be written once the flow runner's picker (`docs/flows.md`, slice 9a) exists, for what it does not cover. | The flow runner |
-| 62 | **The watch app** | 77 | It shows the same Needs-you list and count as the phone. It offers Approve only where it shows the whole request. | A native application; a login it can hold |
+| 62 | **The watch app** | 77 | It shows the same Needs-you list and count as the phone. It answers an approval by the rules of section 4.3 for a notification. | A native application; a login it can hold. Answering from a mirrored notification needs neither (slice 64) |
 | 63 | **An item's chats**: its lead and worker, opening and choosing them, and holding an item's work | 36 | An item names the chats assigned to it, and each chat its item. Choosing another chat is refused on a stale revision. A hold names every chat it reached and every chat it did not. | Slices 16, 21 and 22; the work-item service's interface |
+| 64 | **Answering from a notification** (asked for by the owner, 2027-01-01) | 75 | The push carries no content. The reading secret cannot answer, the answering secret can only approve once or decline, and both end with the login. An answer is refused, and the phone says why, when the request expired, was answered already, or is not the one that was shown. The same answer delivered twice has one effect. With the gateway out of reach the phone says that nothing was decided; with a lost reply, that it is not known. A request that does not fit offers Review and no Approve until the kernel note allows a summary. | The gateway; the native shell. For a summary, a revision of the kernel note |
 
 Rooms are not sliced here.
 
