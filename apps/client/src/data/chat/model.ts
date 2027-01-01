@@ -113,11 +113,15 @@ export type TranscriptItem =
       kind: 'op';
       key: string;
       op: string;
-      turn: string;
+      /** Its turn. A write to GitHub made while no turn ran has none. */
+      turn?: string;
       tool: string;
       native: boolean;
       effectful: boolean;
+      /** What it asks to do, whole. For a write to GitHub, what it does and its text. */
       arguments?: unknown;
+      /** A write to GitHub, which the session's relay holds. */
+      write?: true;
       status: OpStatus;
       /** Set while the operation waits for the owner. */
       approval?: { id: string; expiresAt: number };
@@ -212,6 +216,18 @@ function contentOf(data: Data): Data | undefined {
   return typeof data.content === 'object' && data.content !== null
     ? (data.content as Data)
     : undefined;
+}
+
+/**
+ * What an operation asks to do. A write's is what it does and the text it
+ * carries, and is not there at all unless both are: half a request is never
+ * shown as the whole of it.
+ */
+function requestOf(content: Data | undefined, isWrite: boolean): unknown {
+  if (!content || !('arguments' in content)) return undefined;
+  if (!isWrite) return content.arguments;
+  if (typeof content.write !== 'object' || content.write === null) return undefined;
+  return { ...content.write, text: content.arguments };
 }
 
 function firstLineOf(text: string | undefined): string | undefined {
@@ -506,18 +522,21 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number, comman
     }
     case 'op.proposed': {
       const op = str(data.op);
-      if (!op || !turn) return;
-      const args = contentOf(data);
+      // A write belongs to its session: only a tool call always has a turn.
+      const isWrite = data.kind === 'relay';
+      if (!op || (!turn && !isWrite)) return;
+      const args = requestOf(contentOf(data), isWrite);
       d.push(
         {
           kind: 'op',
           key: e.cursor,
           op,
-          turn,
+          ...(turn ? { turn } : {}),
           tool: str(data.tool) ?? '(unnamed tool)',
           native: data.kind === 'native',
           effectful: data.class === 'effectful',
-          ...(args && 'arguments' in args ? { arguments: args.arguments } : {}),
+          ...(args === undefined ? {} : { arguments: args }),
+          ...(isWrite ? { write: true as const } : {}),
           status: 'proposed',
           at,
         },

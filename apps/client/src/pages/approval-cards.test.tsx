@@ -17,6 +17,7 @@ import {
   opening,
   prompt,
   proposed,
+  proposedPush,
   script,
   TURN_1,
   waitingSession,
@@ -178,6 +179,36 @@ const expiredItem = (): NeedsYouItem => ({
     { by: 'application', action: 'ask_again' },
     { by: 'application', action: 'not_needed' },
   ],
+});
+
+describe('a write to GitHub', () => {
+  const waiting = (content: unknown) => {
+    const s = script();
+    return [
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('op.proposed', { ...proposedPush('g1.1'), content }),
+      s.ev('op.awaiting_approval', { op: 'g1.1', approval: '1', expires_at: 1, shown: {} }),
+    ];
+  };
+
+  it('shows all of it, and is approved like any request', async () => {
+    await open('/chats/1', waiting(proposedPush('g1.1').content));
+    const shown = within(card()!);
+    for (const part of ['octo', 'refs/heads/a', '1'.repeat(40), '2'.repeat(40), 'title']) {
+      expect(shown.getByText(new RegExp(part))).toBeVisible();
+    }
+    await userEvent.click(shown.getByRole('button', { name: 'Approve' }));
+    expect(commands[0].command).toMatchObject({ method: 'op.approve', op: 'g1.1' });
+  });
+
+  it('can only be rejected when what it does did not arrive', async () => {
+    await open('/chats/1', waiting({ arguments: { body: null, title: null } }));
+    const shown = within(card()!);
+    expect(shown.getByText(/can only be rejected here/)).toBeVisible();
+    expect(shown.getByRole('button', { name: 'Approve' })).toBeDisabled();
+    expect(shown.getByRole('button', { name: 'Reject' })).toBeEnabled();
+  });
 });
 
 describe('the approval card', () => {

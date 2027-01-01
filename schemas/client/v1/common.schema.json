@@ -47,6 +47,11 @@
       "type": "string",
       "pattern": "^sha256:[0-9a-f]{64}$"
     },
+    "git_object": {
+      "type": "string",
+      "pattern": "^(?!0{40}$)[0-9a-f]{40}$",
+      "description": "A Git object's SHA-1 ID. Never the all-zero one that stands for none in Git's own protocol."
+    },
     "origin": {
       "type": "string",
       "pattern": "^(owner|agent:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}|service:[a-z0-9][a-z0-9_-]{0,62})$",
@@ -204,10 +209,11 @@
       ]
     },
     "op_kind": {
-      "description": "K (a Mitzo tool) or N (a native tool), section 2.",
+      "description": "K (a Mitzo tool), N (a native tool) or R (a GitHub write that the session's network relay holds), section 2.",
       "enum": [
         "kernel",
-        "native"
+        "native",
+        "relay"
       ]
     },
     "effect_class": {
@@ -217,28 +223,43 @@
         "effectful"
       ]
     },
+    "write_class": {
+      "description": "The class of a write to GitHub (section 4.7.2).",
+      "enum": [
+        "R-push",
+        "R-push-delete",
+        "R-push-tag",
+        "R-pr-open",
+        "R-pr-write",
+        "R-pr-review",
+        "R-pr-other"
+      ]
+    },
     "deny_reason": {
-      "description": "Why an operation was denied (section 3.1).",
+      "description": "Why an operation was denied (section 3.1). credential_expired: a write only (section 4.7.3, check one).",
       "enum": [
         "policy",
         "approver",
         "expired",
         "stale_authority",
         "provider_unavailable",
-        "kernel_restart"
+        "kernel_restart",
+        "credential_expired"
       ]
     },
     "cancelled_reason": {
-      "description": "Why an operation was cancelled before dispatch (row 10).",
+      "description": "Why an operation was cancelled before dispatch (row 10). client_gone (row W3) and authority_changed (row W2b): a write only.",
       "enum": [
         "turn_cancelled",
         "turn_ended",
         "session_stopped",
-        "withdrawn"
+        "withdrawn",
+        "client_gone",
+        "authority_changed"
       ]
     },
     "not_sent_cause": {
-      "description": "Why the send gate took back a dispatched action before it left (row 29). gate_closed whenever the gate closed, whatever closed it.",
+      "description": "Why a dispatched action never left: the send gate took it back (row 29), or the relay did not send the write (rows W2a and W4). gate_closed whenever the gate closed, whatever closed it. client_gone, binding_mismatch, out_of_scope and credential_expired: a write only.",
       "enum": [
         "turn_cancelled",
         "turn_ended",
@@ -247,7 +268,11 @@
         "deadline",
         "provider_disconnected",
         "gate_closed",
-        "result_before_send"
+        "result_before_send",
+        "client_gone",
+        "binding_mismatch",
+        "out_of_scope",
+        "credential_expired"
       ]
     },
     "discard_cause": {
@@ -260,7 +285,7 @@
       ]
     },
     "unknown_reason": {
-      "description": "Why an operation's outcome is unknown. External (K): timeout, provider_protocol, kernel_restart. Local (N): the rest and kernel_restart.",
+      "description": "Why an operation's outcome is unknown. External (K): timeout, provider_protocol, kernel_restart. Remote (R): relay_no_answer, session_stopped, kernel_restart. Local (N): the rest, session_stopped and kernel_restart.",
       "enum": [
         "timeout",
         "provider_protocol",
@@ -269,14 +294,16 @@
         "revoked",
         "protocol_violation",
         "session_stopped",
-        "kernel_restart"
+        "kernel_restart",
+        "relay_no_answer"
       ]
     },
     "locality": {
-      "description": "Where an unknown outcome's effect may be.",
+      "description": "Where an unknown outcome's effect may be: local, in the session (N); external, at a provider (K); remote, at GitHub (R).",
       "enum": [
         "local",
-        "external"
+        "external",
+        "remote"
       ]
     },
     "outcome": {

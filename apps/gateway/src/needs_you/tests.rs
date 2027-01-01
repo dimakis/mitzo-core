@@ -102,15 +102,47 @@ impl Log {
             s,
             vec![Event::OpProposed(OpProposed {
                 op: op(o),
-                turn: turn(t),
+                turn: Some(turn(t)),
                 instance: 1,
-                tool_call_id: format!("call-{o}"),
+                tool_call_id: Some(format!("call-{o}")),
                 tool: tool.into(),
                 kind,
                 class,
                 policy_revision: 1,
                 arguments_digest: digest(4),
+                binding_digest: None,
                 content: None,
+            })],
+        );
+    }
+
+    /// A push held by the session's relay, while turn `t` runs if one does.
+    fn hold(&self, s: u32, t: Option<u32>, o: u32) {
+        self.session(
+            s,
+            vec![Event::OpProposed(OpProposed {
+                op: op(o),
+                turn: t.map(turn),
+                instance: 1,
+                tool_call_id: None,
+                tool: "R-push".into(),
+                kind: OpKind::Relay,
+                class: EffectClass::Effectful,
+                policy_revision: 1,
+                arguments_digest: digest(4),
+                binding_digest: Some(digest(5)),
+                content: None,
+            })],
+        );
+    }
+
+    fn unknown(&self, s: u32, o: u32, reason: UnknownReason, locality: Locality) {
+        self.session(
+            s,
+            vec![Event::OpOutcomeUnknown(OpOutcomeUnknown {
+                op: op(o),
+                reason,
+                locality,
             })],
         );
     }
@@ -890,4 +922,76 @@ fn every_item_kind_has_a_wire_name_and_a_group() {
         let wire = serde_json::to_value(k).unwrap();
         assert_eq!(wire, json!(k.as_str()));
     }
+}
+
+// ----- Writes: an operation of its session, not of a turn -----
+
+#[test]
+fn a_write_waits_for_its_answer_with_or_without_a_turn() {
+    for t in [None, Some(1)] {
+        let l = Log::new();
+        l.open(1, 1);
+        l.hold(1, t, 1);
+        l.awaiting(1, 1, 5);
+        l.turn_ended(1, 1, TurnEndReason::Cancelled);
+        let items = l.items();
+        assert_eq!(items.len(), 1, "{t:?}");
+        assert_eq!(items[0].kind, ItemKind::ApprovalWaiting);
+        assert_eq!(items[0].detail["tool"], "R-push");
+        assert_eq!(items[0].detail["op_kind"], "relay");
+        assert_eq!(items[0].detail["turn"], json!(t.map(turn)));
+    }
+}
+
+/// Case (c) of the hold is about a turn's operations: a write still on its way
+/// when the turn ends is not at risk for that.
+#[test]
+fn a_turns_end_does_not_put_a_write_at_risk() {
+    let l = Log::new();
+    l.open(1, 1);
+    l.hold(1, Some(1), 1);
+    l.dispatching(1, 1);
+    l.turn_ended(1, 1, TurnEndReason::Cancelled);
+    assert_eq!(kinds(&l), []);
+}
+
+/// Case (b) for a write: it counts whenever it failed, unless it was never
+/// applied, and whatever became of the turn.
+#[test]
+fn a_failed_write_is_at_risk_until_released() {
+    for (not_applied, held) in [(false, true), (true, false)] {
+        let l = Log::new();
+        l.open(1, 1);
+        l.hold(1, Some(1), 1);
+        l.dispatching(1, 1);
+        l.turn_ended(1, 1, TurnEndReason::Completed);
+        l.session(1, vec![failed_result(1, not_applied)]);
+        let want: &[ItemKind] = if held { &[ItemKind::RecoveryHold] } else { &[] };
+        assert_eq!(kinds(&l), want);
+        // Nothing can raise an item from it again once it is covered.
+        if held {
+            release(&l, 1, 1);
+            assert_eq!(kinds(&l), []);
+        }
+        let stored = serde_json::to_value(l.fold()).unwrap();
+        assert_eq!(stored["sessions"]["1"]["ops"], json!({}), "let go");
+    }
+}
+
+/// Row W7: the owner acknowledges a write whose outcome is unknown, also after
+/// its session has closed.
+#[test]
+fn a_writes_unknown_outcome_is_listed_until_acknowledged() {
+    let l = Log::new();
+    l.open(1, 1);
+    l.hold(1, None, 1);
+    l.dispatching(1, 1);
+    l.session(1, vec![Event::SessionClosed(Empty {})]);
+    l.unknown(1, 1, UnknownReason::SessionStopped, Locality::Remote);
+    let items = l.items();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, ItemKind::OutcomeUnknown);
+    assert_eq!(items[0].detail["locality"], "remote");
+    l.session(1, vec![Event::OpUnknownAcknowledged(OpRef { op: op(1) })]);
+    assert!(l.items().is_empty());
 }

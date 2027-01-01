@@ -75,6 +75,7 @@ export const DENY_REASONS: Table = {
   stale_authority: 'the chat’s permissions changed first',
   provider_unavailable: 'the tool’s provider was unavailable',
   kernel_restart: 'the kernel restarted first',
+  credential_expired: 'the chat’s access to GitHub had expired',
 };
 
 /** `common.schema.json` `discard_cause`. */
@@ -95,6 +96,7 @@ export const UNKNOWN_REASONS: Table = {
   protocol_violation: 'the agent broke its protocol',
   session_stopped: 'the chat stopped first',
   kernel_restart: 'the kernel restarted',
+  relay_no_answer: 'GitHub’s answer did not arrive',
 };
 
 /** What became of a steer (docs/app.md section 4.5, the table of steer outcomes). */

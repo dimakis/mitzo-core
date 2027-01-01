@@ -604,14 +604,15 @@ pub(super) async fn a_session_follows_its_events(store: Store) {
     use TurnStateName as T;
     let proposed = Event::OpProposed(OpProposed {
         op: OperationId::from_parts(1, 3),
-        turn: EvTurnId::from_bits(5),
+        turn: Some(EvTurnId::from_bits(5)),
         instance: 1,
-        tool_call_id: "t1".into(),
+        tool_call_id: Some("t1".into()),
         tool: "Read".into(),
         kind: OpKind::Native,
         class: EffectClass::ReadOnly,
         policy_revision: 1,
         arguments_digest: sha(),
+        binding_digest: None,
         content: None,
     });
     let cancelling = Event::TurnCancelling(TurnCancelling {

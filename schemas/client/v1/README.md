@@ -19,7 +19,7 @@ background services (timers, pull-request triggers, pipelines).
 | `account-methods.schema.json` | `account.add_key`, `account.replace_key` and `account.remove_key`: params, results and refusals |
 | `command.schema.json` | `command`: the envelope and the closed list of seventeen commands, the result (a receipt or `no_effect`), and the closed list of refusal codes |
 | `provider-methods.schema.json` | What a provider's connection carries besides commands: the notifications `provider.invoke`, `provider.cancel` and `provider.query`, and the requests `provider.result` and `provider.query_answer` |
-| `examples/` | Accepted and refused samples of every command (`commands.json`), of `caller.authenticate` (`caller.json`), of read refusals (`read-refusals.json`), of the provider methods (`provider.json`) and of the account methods (`accounts.json`), each refused one with its reason |
+| `examples/` | Accepted and refused samples of every command (`commands.json`), of `caller.authenticate` (`caller.json`), of read refusals (`read-refusals.json`), of the provider methods (`provider.json`) of the account methods (`accounts.json`) and of an operation's events (`operations.json`), each refused one with its reason |
 
 **What implements this, and what checks it.** The Rust crate
 `crates/client-events` implements the event half; its `tests/schema.rs`
@@ -32,7 +32,8 @@ caller authentication, of read refusals, of the provider methods and of the
 account methods, each refused one with its reason. They were validated against these schemas with a
 draft 2020-12 validator when they were written, and the transport crate's
 tests decode every one, those of `provider.json` from the change that
-implements the provider methods.
+implements the provider methods. Those of `operations.json` are events, and
+`crates/client-events`'s tests decode them.
 
 ## An event
 
@@ -81,6 +82,7 @@ unchanged and never makes one up.
 | `approval_id` | The approval's number, in decimal: `3` | `approval` |
 | `turn_id` | The input's 128 random bits as 32 lower-case hex digits (rule `INPUT-ID`) | `turn`, `steer`, `from_steer`, `new_turn` |
 | `credential_id` | A credential's 128 random bits as 32 lower-case hex digits (rule `ENROL-change`) | `credential`, which may also be `none` |
+| `git_object` | A Git object's ID, 40 lower-case hex digits and not all zeros. It is GitHub's or the session's, not the kernel's | `old` and `new` in a push |
 | `digest` | `sha256:` and 64 lower-case hex digits | Every digest, such as `input_digest`, and `session.open`'s `instructions` |
 
 A subscription's identifier and a command's ID keep the general `id` form:
@@ -99,7 +101,9 @@ those too:
 - `op.cancelled` carries `reason` (row 10) when `not_sent` is false, and
   `cause` (row 29) when it is true.
 - An `op.outcome_unknown` reason matches its `locality`: `external` for a
-  Mitzo tool, `local` for a native one.
+  Mitzo tool, `local` for a native one, `remote` for a write to GitHub.
+- An `op.proposed` of kind `relay` has the members of a write, and no other
+  kind has them ("A write to GitHub", below).
 - `op.reconciled` has `not_applied` only with `failed`.
 - `relay.upstream_refused` has `resets_at` only with `limit_reached`.
 
@@ -122,6 +126,64 @@ Filters use the groups.
 Content is the model's output and tool results, plus tool arguments and the
 text of prompts, steers and `fresh` seeds. It lives **only** in a
 `data.content` member, or as a whole `turn.content` event.
+
+What a write to GitHub does is content too: its repository, its size, its
+branches and tags, the numbers it acts on and its text. A reader without
+content learns that there is a write, its class and its digests.
+
+## A write to GitHub
+
+A push, a pull request or a comment that a session makes is one operation,
+of kind `relay` (kernel note section 4.7). The session's network relay holds
+it until the kernel answers. Its events are an operation's, and differ from a
+tool call's as follows.
+
+**`op.proposed`** (row W1):
+
+| Member | For a write |
+|---|---|
+| `kind` | `relay` |
+| `tool` | Its class, one of `write_class`. There is no second member for it |
+| `class` | `effectful`, always |
+| `turn` | The turn that was running, if one was. It is information only: a write belongs to its session and outlives the turn |
+| `tool_call_id` | Absent. No tool call makes a write |
+| `binding_digest` | Always there. It is what an approval binds, and the release repeats it |
+| `content.write` | What it does, below |
+| `content.arguments` | The text it carries, whole. `{"body", "title"}`, each null if it has none. `arguments_digest` is over exactly this |
+
+```json
+{"repository": {"id": 101, "owner": "octo", "name": "app"},
+ "body_bytes": 512,
+ "request": {"push": {"commands": [{"ref": "refs/heads/a", "old": "1f0c…", "new": "93ab…"}]}}}
+```
+
+- `request` is `push` for the classes that start with `R-push`, and `api` for
+  the others: `{"operation", "targets": [{"kind", "number", "author"?}]}`.
+- A push command without `old` creates its branch or tag, and one without
+  `new` deletes it. Git's all-zero ID is never sent.
+- Every target is in the write's own repository.
+- **A client shows all of it before it offers to approve**: every command,
+  every target, and every member of `arguments`, also one it does not know. A
+  later kernel may add members to `arguments`, such as the base branch of a
+  new pull request. If `content.write` is missing, the client does not offer
+  to approve.
+- `old` and `new` do not say whether a push rewrites history. The kernel
+  cannot know that (section 4.7.3), and a client does not guess.
+
+**The rest of its life:**
+
+- `op.dispatching` has the target `{"relay": n}`, the relay of the session's
+  launch `n`, and always a `deadline` (rows W2 and W6).
+- `op.outcome_unknown` has the locality `remote`: the effect, if there was
+  one, is at GitHub.
+- `op.completed` and `op.failed` carry GitHub's own answer as
+  `content.result`, which is text, as a tool's is. The text is JSON:
+  `{"status": 200, "refs": [{"ref", "ok", "message"?}]}`, with `refs` for a
+  push only. It can be read as JSON only if `truncated` is false, and a
+  reader ignores members it does not know.
+- `op.failed` with `not_applied` changed nothing at GitHub. Without it the
+  write may have been applied in part, and it counts for the recovery hold
+  (section 5), whether or not a turn was running.
 
 ## Who may read
 
@@ -574,6 +636,15 @@ and `credential` on `relay.credential_issued`, on an account and in the result
 of `account.add_key`. Names the note leaves to this schema: the form of an
 identifier, and the second refusal's `member`.
 
+Revision 21 also adds writes to GitHub (section 4.7), which this schema did
+not have a form for until now: the operation kind `relay` and the seven
+`write_class`es; the deny reason `credential_expired`; the cancel reasons
+`client_gone` and `authority_changed`; the not-sent causes `client_gone`,
+`binding_mismatch`, `out_of_scope` and `credential_expired`; the unknown
+reason `relay_no_answer`; and the locality `remote`. Names the note leaves to
+this schema: `binding_digest`, the members of `content.write`, the dispatch
+target `relay`, and the form of a result's text.
+
 The command lists follow kernel note revision 20, which spells them out: the
 refusal codes are section 3.5's code table, in its order, and the methods and
 their members are those of `crates/kernel` (`admission.rs`). The kernel's
@@ -624,3 +695,11 @@ the three when it carries the member, so **clients are updated before the
 kernel**. A client from this change on reads both: the member is optional, and
 an event or an account without it is read as `none`. The kernel sends it from
 the change that serves the two new methods.
+
+**Writes to GitHub add to version 1**, by the same exception: the accepted
+contract has had them in version 1's own closed lists since revision 21, and
+every reader is in this repository and changes with the schema. `turn` and
+`tool_call_id` on `op.proposed` are now optional in form, but every tool call
+still has both. A client from before this change refuses the events of a
+write, so **clients are updated before a relay may hold one**. No relay may
+yet.

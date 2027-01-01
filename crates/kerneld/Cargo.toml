@@ -26,6 +26,7 @@ mitzo-journal = { path = "../journal" }
 mitzo-kernel = { path = "../kernel" }
 mitzo-launcher = { path = "../launcher" }
 mitzo-relay = { path = "../relay" }
+mitzo-relay-control = { path = "../relay-control" }
 # The rename that never replaces, and no core dumps.
 rustix = { version = "1", features = ["fs", "process"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }

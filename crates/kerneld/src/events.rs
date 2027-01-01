@@ -42,8 +42,8 @@ use std::fmt;
 
 use mitzo_client_events::event::{self as ce, Event, Scope};
 use mitzo_client_events::ids::{
-    ApprovalId, CommandId, Day, Digest, InvalidValue, Name, OperationId, Origin, Principal,
-    SessionId, SteerId, TurnId,
+    ApprovalId, CommandId, Day, Digest, GitObject, InvalidValue, Name, OperationId, Origin,
+    Principal, SessionId, SteerId, TurnId,
 };
 use mitzo_client_events::{InvalidEvent, LoggedEvent, Position};
 use mitzo_kernel::ids::{self as kid, InstanceNo, OwnerId, ProviderName};
@@ -52,6 +52,7 @@ use mitzo_kernel::ports::{CredentialProfile, Manifest};
 use mitzo_kernel::record::{self as krec, Opener, Record, Step};
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kernel::state::{Session, State};
+use mitzo_relay_control::write::{BoundCommand, NO_OBJECT, WireBinding};
 
 /// Why a record could not be made into a client event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +69,8 @@ pub enum MapFailure {
     /// The record names something the mapper's state does not hold: the
     /// mapper was not given every step from the start of the log.
     Unknown {
-        /// What it names: `session`, `turn`, `steer` or `approval`.
+        /// What it names: `session`, `turn`, `steer`, `approval` or
+        /// `repository`.
         what: &'static str,
         /// Its identifier, in the kernel's form.
         id: String,
@@ -470,6 +472,72 @@ impl Mapper {
         })
     }
 
+    /// Whether an operation is a write (kind R). Its dispatch and its
+    /// unknown outcome are recorded as any operation's, and only its kind
+    /// says that they are about the relay and GitHub.
+    fn is_write(&self, op: OpId) -> bool {
+        self.state
+            .ops
+            .get(&op)
+            .is_some_and(|o| o.kind == kop::OpKind::R)
+    }
+
+    /// What a write does, for the owner to read before answering (section
+    /// 4.7.3, "What the owner sees"): read from the wire binding, which is
+    /// what an approval binds, with the repository's name from the session's
+    /// grant.
+    fn write_content(
+        &self,
+        sid: kid::SessionId,
+        write: &krec::WriteProposal,
+    ) -> Result<ce::WriteContent, MapFailure> {
+        // The kernel records no write whose binding it could not read.
+        let binding = WireBinding::parse(&write.binding)
+            .map_err(|_| MapFailure::NotRecorded { field: "write" })?;
+        let repository = self
+            .session(sid)?
+            .network
+            .as_ref()
+            .and_then(|grant| grant.repository(write.repository))
+            .ok_or_else(|| MapFailure::Unknown {
+                what: "repository",
+                id: write.repository.0.to_string(),
+            })?;
+        let request = match (binding.commands, binding.operation) {
+            (Some(commands), None) => ce::WriteRequest::Push(ce::PushRequest {
+                commands: commands
+                    .into_iter()
+                    .map(push_command)
+                    .collect::<Result<_, _>>()?,
+            }),
+            (None, Some(operation)) => ce::WriteRequest::Api(ce::ApiRequest {
+                operation,
+                // Each is in the write's own repository, or the binding is
+                // refused (`BIND-repo-fence`).
+                targets: binding
+                    .targets
+                    .into_iter()
+                    .flatten()
+                    .map(|t| ce::WriteTarget {
+                        kind: t.kind,
+                        number: t.number,
+                        author: t.author,
+                    })
+                    .collect(),
+            }),
+            _ => return Err(MapFailure::NotRecorded { field: "write" }),
+        };
+        Ok(ce::WriteContent {
+            repository: ce::WriteRepository {
+                id: repository.id.0,
+                owner: repository.owner.clone(),
+                name: repository.name.clone(),
+            },
+            body_bytes: write.body_len,
+            request,
+        })
+    }
+
     /// The client event a record is, if it is one.
     fn event(&self, step: &Step, record: &Record) -> Result<Option<Event>, MapFailure> {
         use Record as R;
@@ -738,7 +806,7 @@ impl Mapper {
             }
             R::OpProposed {
                 op,
-                session: _,
+                session,
                 instance,
                 turn,
                 op_kind,
@@ -750,35 +818,48 @@ impl Mapper {
                 class,
                 policy,
                 held: _,
-                write: _,
-            } => Event::OpProposed(ce::OpProposed {
-                op: op_id(*op)?,
-                instance: instance_no(*instance)?,
-                tool_call_id: tool_call.clone(),
-                tool: tool.0.clone(),
-                kind: match op_kind {
-                    kop::OpKind::K => ce::OpKind::Kernel,
-                    kop::OpKind::N => ce::OpKind::Native,
-                    // The client schema has no form for a write yet. No relay
-                    // can hold one until it has.
-                    kop::OpKind::R => {
-                        return Err(MapFailure::NoClientValue {
-                            field: "kind",
-                            value: "relay",
-                        });
+                write,
+            } => {
+                let turn = turn.map(turn_id).transpose()?;
+                let missing = |field| MapFailure::NotRecorded { field };
+                let (kind, tool_call_id, write) = match op_kind {
+                    kop::OpKind::K | kop::OpKind::N => {
+                        if turn.is_none() {
+                            return Err(missing("turn"));
+                        }
+                        let kind = match op_kind {
+                            kop::OpKind::K => ce::OpKind::Kernel,
+                            _ => ce::OpKind::Native,
+                        };
+                        (kind, Some(tool_call.clone()), None)
                     }
-                },
-                turn: turn_id(turn.ok_or(MapFailure::NotRecorded { field: "turn" })?)?,
-                class: match class {
-                    kop::EffectClass::ReadOnly => ce::EffectClass::ReadOnly,
-                    kop::EffectClass::Effectful => ce::EffectClass::Effectful,
-                },
-                policy_revision: policy.0,
-                arguments_digest: digest(args_digest)?,
-                content: Some(ce::ArgumentsContent {
-                    arguments: args.clone(),
-                }),
-            }),
+                    // Row W1. The turn is the one that was running, if one
+                    // was, and no tool call made it.
+                    kop::OpKind::R => {
+                        let write = write.as_deref().ok_or_else(|| missing("write"))?;
+                        (ce::OpKind::Relay, None, Some(write))
+                    }
+                };
+                Event::OpProposed(ce::OpProposed {
+                    op: op_id(*op)?,
+                    turn,
+                    instance: instance_no(*instance)?,
+                    tool_call_id,
+                    tool: tool.0.clone(),
+                    kind,
+                    class: match class {
+                        kop::EffectClass::ReadOnly => ce::EffectClass::ReadOnly,
+                        kop::EffectClass::Effectful => ce::EffectClass::Effectful,
+                    },
+                    policy_revision: policy.0,
+                    arguments_digest: digest(args_digest)?,
+                    binding_digest: write.map(|w| digest(&w.binding_digest)).transpose()?,
+                    content: Some(ce::ArgumentsContent {
+                        arguments: args.clone(),
+                        write: write.map(|w| self.write_content(*session, w)).transpose()?,
+                    }),
+                })
+            }
             R::OpAwaitingApproval {
                 op,
                 approval,
@@ -805,6 +886,10 @@ impl Mapper {
                 policy_revision: policy.0,
                 target: match provider {
                     Some(p) => ce::DispatchTarget::Provider(name_of(p)?),
+                    // Row W2: a relay's launch is its session's instance.
+                    None if self.is_write(*op) => {
+                        ce::DispatchTarget::Relay(instance_no(*instance)?)
+                    }
                     None => ce::DispatchTarget::Instance(instance_no(*instance)?),
                 },
                 approval: approval.map(approval_id).transpose()?,
@@ -847,7 +932,11 @@ impl Mapper {
             } => Event::OpOutcomeUnknown(ce::OpOutcomeUnknown {
                 op: op_id(*op)?,
                 reason: unknown_reason(*reason),
-                locality: if *local {
+                // Rows W6 and W8: a write's effect is at GitHub, and the
+                // record says only that it is not in the session.
+                locality: if self.is_write(*op) {
+                    ce::Locality::Remote
+                } else if *local {
                     ce::Locality::Local
                 } else {
                     ce::Locality::External
@@ -1343,6 +1432,22 @@ fn unknown_reason(r: kop::UnknownReason) -> ce::UnknownReason {
         K::SessionStopped => ce::UnknownReason::SessionStopped,
         K::KernelRestart => ce::UnknownReason::KernelRestart,
     }
+}
+
+/// One command of a push. Git names "no object" by an all-zero ID, and the
+/// client wire leaves the member out.
+fn push_command(c: BoundCommand) -> Result<ce::PushCommand, MapFailure> {
+    let object = |id: String| {
+        (id != NO_OBJECT)
+            .then(|| GitObject::new(id))
+            .transpose()
+            .map_err(MapFailure::Identifier)
+    };
+    Ok(ce::PushCommand {
+        name: c.name,
+        old: object(c.old)?,
+        new: object(c.new)?,
+    })
 }
 
 /// A bounded result: what is known of it, and its stored text as content.

@@ -1,0 +1,793 @@
+{
+  "$comment": "Accepted and refused events of an operation: a tool call, and a write to GitHub. $TURN stands for a turn's ID, $DIGEST for a digest, $OLD and $NEW for two Git objects and $NONE for Git's all-zero ID.",
+  "valid": [
+    {
+      "about": "a native tool call",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "turn": "$TURN",
+        "instance": 1,
+        "tool_call_id": "toolu_1",
+        "tool": "Bash",
+        "kind": "native",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {"arguments": {"command": "ls"}}
+      }
+    },
+    {
+      "about": "a Mitzo tool call",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "turn": "$TURN",
+        "instance": 1,
+        "tool_call_id": "toolu_1",
+        "tool": "recall",
+        "kind": "kernel",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {"arguments": {"command": "ls"}}
+      }
+    },
+    {
+      "about": "a tool call as a service reads it, without content",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "turn": "$TURN",
+        "instance": 1,
+        "tool_call_id": "toolu_1",
+        "tool": "Bash",
+        "kind": "native",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST"
+      }
+    },
+    {
+      "about": "a push made while no turn ran",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-push",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": null, "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {
+              "push": {"commands": [{"ref": "refs/heads/a", "old": "$OLD", "new": "$NEW"}]}
+            }
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "about": "a push made during a turn",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "turn": "$TURN",
+        "instance": 1,
+        "tool": "R-push",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": null, "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {
+              "push": {
+                "commands": [
+                  {"ref": "refs/heads/a", "old": "$OLD", "new": "$NEW"},
+                  {"ref": "refs/heads/b", "new": "$NEW"}
+                ]
+              }
+            }
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "about": "a push that also deletes a branch",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-push-delete",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": null, "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {
+              "push": {
+                "commands": [
+                  {"ref": "refs/heads/a", "old": "$OLD", "new": "$NEW"},
+                  {"ref": "refs/heads/c", "old": "$OLD"}
+                ]
+              }
+            }
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "about": "a push of a tag",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-push-tag",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": null, "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {"push": {"commands": [{"ref": "refs/tags/v1", "new": "$NEW"}]}}
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "about": "a comment on a pull request",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-pr-write",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": "All of it.", "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {
+              "api": {
+                "operation": "comment",
+                "targets": [{"kind": "pull_request", "number": 9, "author": "agent"}]
+              }
+            }
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "about": "opening a pull request, which acts on nothing that is there yet",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-pr-open",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": "What and why", "title": "A title"},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {"api": {"operation": "create_pull_request", "targets": []}}
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "about": "a later kernel shows more of a write's text",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-pr-open",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": null, "title": "A title", "base": "main"},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {"api": {"operation": "create_pull_request", "targets": []}}
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "about": "a write the relay named no author for",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-pr-other",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": null, "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {
+              "api": {"operation": "close", "targets": [{"kind": "issue", "number": 9}]}
+            }
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "about": "a write as a service reads it, without content",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-push",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "about": "a write released to its launch's relay",
+      "type": "op.dispatching",
+      "data": {
+        "op": "g1.1",
+        "policy_revision": 1,
+        "target": {"relay": 2},
+        "approval": "3",
+        "deadline": 9000
+      }
+    },
+    {
+      "about": "the relay had no answer from GitHub",
+      "type": "op.outcome_unknown",
+      "data": {"op": "g1.1", "reason": "relay_no_answer", "locality": "remote"}
+    },
+    {
+      "about": "the kernel restarted while a write was on its way",
+      "type": "op.outcome_unknown",
+      "data": {"op": "g1.1", "reason": "kernel_restart", "locality": "remote"}
+    },
+    {
+      "about": "a write denied because its credential expired",
+      "type": "op.denied",
+      "data": {"op": "g1.1", "reason": "credential_expired"}
+    },
+    {
+      "about": "the program that asked for a write went away",
+      "type": "op.cancelled",
+      "data": {"op": "g1.1", "not_sent": false, "reason": "client_gone"}
+    },
+    {
+      "about": "a release refused because the write was not the one approved",
+      "type": "op.cancelled",
+      "data": {"op": "g1.1", "not_sent": true, "cause": "binding_mismatch"}
+    }
+  ],
+  "refused": [
+    {
+      "why": "a tool call has a turn",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool_call_id": "toolu_1",
+        "tool": "Bash",
+        "kind": "native",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {"arguments": {"command": "ls"}}
+      }
+    },
+    {
+      "why": "a tool call has the harness's ID of it",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "turn": "$TURN",
+        "instance": 1,
+        "tool": "Bash",
+        "kind": "native",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {"arguments": {"command": "ls"}}
+      }
+    },
+    {
+      "why": "only a write has a binding digest",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "turn": "$TURN",
+        "instance": 1,
+        "tool_call_id": "toolu_1",
+        "tool": "Bash",
+        "kind": "native",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {"arguments": {"command": "ls"}},
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "why": "only a write has content.write",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "turn": "$TURN",
+        "instance": 1,
+        "tool_call_id": "toolu_1",
+        "tool": "Bash",
+        "kind": "native",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {
+              "push": {"commands": [{"ref": "refs/heads/a", "old": "$OLD", "new": "$NEW"}]}
+            }
+          }
+        }
+      }
+    },
+    {
+      "why": "a write's tool is its class",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "Bash",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": null, "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {
+              "push": {"commands": [{"ref": "refs/heads/a", "old": "$OLD", "new": "$NEW"}]}
+            }
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "why": "a write is effectful",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-push",
+        "kind": "relay",
+        "class": "read_only",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": null, "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {
+              "push": {"commands": [{"ref": "refs/heads/a", "old": "$OLD", "new": "$NEW"}]}
+            }
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "why": "a write has a binding digest",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-push",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": null, "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {
+              "push": {"commands": [{"ref": "refs/heads/a", "old": "$OLD", "new": "$NEW"}]}
+            }
+          }
+        }
+      }
+    },
+    {
+      "why": "no tool call makes a write",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-push",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": null, "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {
+              "push": {"commands": [{"ref": "refs/heads/a", "old": "$OLD", "new": "$NEW"}]}
+            }
+          }
+        },
+        "binding_digest": "$DIGEST",
+        "tool_call_id": "toolu_1"
+      }
+    },
+    {
+      "why": "a write's content says what it does",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-push",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {"arguments": {"body": null, "title": null}},
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "why": "a push class has commands",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-push",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": "All of it.", "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {
+              "api": {
+                "operation": "comment",
+                "targets": [{"kind": "pull_request", "number": 9, "author": "agent"}]
+              }
+            }
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "why": "another class has an operation",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-pr-write",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": null, "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {
+              "push": {"commands": [{"ref": "refs/heads/a", "old": "$OLD", "new": "$NEW"}]}
+            }
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "why": "a push has a command",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-push",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": null, "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {"push": {"commands": []}}
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "why": "a command has an old object, a new one or both",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-push",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": null, "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {"push": {"commands": [{"ref": "refs/heads/a"}]}}
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "why": "no object is a member left out, never zeros",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-push",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": null, "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {
+              "push": {"commands": [{"ref": "refs/heads/a", "old": "$NONE", "new": "$NEW"}]}
+            }
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "why": "a command is on a branch or a tag",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-push",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": null, "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {
+              "push": {"commands": [{"ref": "refs/notes/a", "old": "$OLD", "new": "$NEW"}]}
+            }
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "why": "a branch has a name",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-push",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": null, "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {
+              "push": {"commands": [{"ref": "refs/heads/", "old": "$OLD", "new": "$NEW"}]}
+            }
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "why": "a request is one thing",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-push",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": null, "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {
+              "push": {"commands": [{"ref": "refs/heads/a", "old": "$OLD", "new": "$NEW"}]},
+              "api": {"operation": "comment", "targets": []}
+            }
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "why": "an operation has a name",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-pr-write",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": "All of it.", "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {"api": {"operation": "", "targets": []}}
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "why": "a target says what it is",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-pr-write",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": "All of it.", "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {"api": {"operation": "comment", "targets": [{"kind": "", "number": 9}]}}
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "why": "an author is named or left out",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-pr-write",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": "All of it.", "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "octo", "name": "app"},
+            "body_bytes": 512,
+            "request": {
+              "api": {
+                "operation": "comment",
+                "targets": [{"kind": "pull_request", "number": 9, "author": ""}]
+              }
+            }
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "why": "a repository has an owner",
+      "type": "op.proposed",
+      "data": {
+        "op": "g1.1",
+        "instance": 1,
+        "tool": "R-push",
+        "kind": "relay",
+        "class": "effectful",
+        "policy_revision": 1,
+        "arguments_digest": "$DIGEST",
+        "content": {
+          "arguments": {"body": null, "title": null},
+          "write": {
+            "repository": {"id": 101, "owner": "", "name": "app"},
+            "body_bytes": 512,
+            "request": {
+              "push": {"commands": [{"ref": "refs/heads/a", "old": "$OLD", "new": "$NEW"}]}
+            }
+          }
+        },
+        "binding_digest": "$DIGEST"
+      }
+    },
+    {
+      "why": "a dispatch is to one",
+      "type": "op.dispatching",
+      "data": {
+        "op": "g1.1",
+        "policy_revision": 1,
+        "target": {"relay": 1, "instance": 1}
+      }
+    },
+    {
+      "why": "only the relay has no answer from GitHub",
+      "type": "op.outcome_unknown",
+      "data": {"op": "g1.1", "reason": "relay_no_answer", "locality": "local"}
+    },
+    {
+      "why": "a provider's loss is not a write's",
+      "type": "op.outcome_unknown",
+      "data": {"op": "g1.1", "reason": "provider_lost", "locality": "remote"}
+    }
+  ]
+}

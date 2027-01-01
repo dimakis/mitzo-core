@@ -83,6 +83,10 @@ pub struct BoundBody {
     pub sha256: String,
 }
 
+/// The object ID that stands for none: a creation's old one, a deletion's
+/// new one.
+pub const NO_OBJECT: &str = "0000000000000000000000000000000000000000";
+
 /// One command of a push.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -97,11 +101,17 @@ pub struct BoundCommand {
 
 impl BoundCommand {
     fn is_tag(&self) -> bool {
-        self.name.starts_with("refs/tags/")
+        self.is_under("refs/tags/")
     }
 
     fn is_branch(&self) -> bool {
-        self.name.starts_with("refs/heads/")
+        self.is_under("refs/heads/")
+    }
+
+    fn is_under(&self, prefix: &str) -> bool {
+        self.name
+            .strip_prefix(prefix)
+            .is_some_and(|name| !name.is_empty())
     }
 
     fn deletes(&self) -> bool {
@@ -273,7 +283,12 @@ impl WireBinding {
             // which RFC 8785 sorts by, than here.
             && self.headers.keys().all(|name| name.is_ascii())
             && numbers.into_iter().all(|n| n <= LARGEST_INTEGER)
-            && targets.all(|t| t.number <= LARGEST_INTEGER)
+            // What the owner is shown of it is never blank.
+            && targets.all(|t| {
+                t.number <= LARGEST_INTEGER
+                    && !t.kind.is_empty()
+                    && t.author.as_deref() != Some("")
+            })
     }
 }
 
@@ -286,10 +301,8 @@ fn is_object_id(text: &str) -> bool {
     text.len() == 40 && is_hex(text)
 }
 
-/// The object ID that stands for none: a creation's old one, a deletion's
-/// new one.
 fn is_no_object(text: &str) -> bool {
-    text.bytes().all(|b| b == b'0')
+    text == NO_OBJECT
 }
 
 fn is_hex(text: &str) -> bool {
@@ -466,17 +479,24 @@ mod tests {
             change(&mut binding.commands.as_mut().unwrap()[0]);
             binding
         };
-        let mut elsewhere = comment();
-        elsewhere.targets.as_mut().unwrap()[0].repository += 1;
+        let target = |change: fn(&mut BoundTarget)| {
+            let mut binding = comment();
+            change(&mut binding.targets.as_mut().unwrap()[0]);
+            binding
+        };
         for (n, binding) in [
             // Another kind of ref is refused, and so never held.
             command(|c| c.name = "refs/notes/x".into()),
+            command(|c| c.name = "refs/heads/".into()),
+            command(|c| c.name = "refs/tags/".into()),
             // Neither creates, updates nor deletes.
             command(|c| c.new = c.old.clone()),
             command(|c| c.new = "1".repeat(39)),
             command(|c| c.new = String::new()),
             // Its target is in another repository than the one it is bound to.
-            elsewhere,
+            target(|t| t.repository += 1),
+            target(|t| t.kind = String::new()),
+            target(|t| t.author = Some(String::new())),
         ]
         .iter()
         .enumerate()

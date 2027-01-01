@@ -46,8 +46,10 @@ export function groupActivity(items: TranscriptItem[]): Row[] {
   const replied = new Set<string>();
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i];
-    if (row.type === 'activity') row.replied = replied.has(row.ops[0].turn);
-    else if (row.item.kind === 'content' && row.item.contentKind === 'assistant') {
+    if (row.type === 'activity') {
+      const { turn } = row.ops[0];
+      row.replied = turn !== undefined && replied.has(turn);
+    } else if (row.item.kind === 'content' && row.item.contentKind === 'assistant') {
       replied.add(row.item.turn);
     }
   }

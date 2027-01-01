@@ -69,6 +69,12 @@ describe('gathering tool calls', () => {
     ).toEqual(['1 calls', '1 calls, replied', 'content']);
   });
 
+  it('a write made while no turn ran is no turn’s, and no reply folds it', () => {
+    expect(
+      shape([op(), op({ turn: undefined, write: true }), content('assistant', 'Done')]),
+    ).toEqual(['1 calls, replied', '1 calls', 'content']);
+  });
+
   it('a turn that completed shows no row, and one that did not does', () => {
     const end = (reason: string): TranscriptItem => {
       made += 1;

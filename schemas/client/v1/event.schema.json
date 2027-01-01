@@ -1209,16 +1209,19 @@
                 "$ref": "common.schema.json#/$defs/op_id"
               },
               "turn": {
-                "$ref": "common.schema.json#/$defs/turn_id"
+                "$ref": "common.schema.json#/$defs/turn_id",
+                "description": "The turn that made the call. For a write, the turn that was running when the relay held it, if one was: information only, because a write belongs to its session and outlives the turn (section 4.7.1)."
               },
               "instance": {
                 "$ref": "common.schema.json#/$defs/u32"
               },
               "tool_call_id": {
-                "type": "string"
+                "type": "string",
+                "description": "The harness's ID of the call. A write has none: no tool call makes it."
               },
               "tool": {
-                "type": "string"
+                "type": "string",
+                "description": "The tool's name. For a write, its class."
               },
               "kind": {
                 "$ref": "common.schema.json#/$defs/op_kind"
@@ -1232,11 +1235,165 @@
               "arguments_digest": {
                 "$ref": "common.schema.json#/$defs/digest"
               },
+              "binding_digest": {
+                "$ref": "common.schema.json#/$defs/digest",
+                "description": "A write only: the digest of the wire binding, which an approval binds and the release repeats (section 4.7.3)."
+              },
               "content": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                  "arguments": {}
+                  "arguments": {},
+                  "write": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "repository": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "id": {
+                            "$ref": "common.schema.json#/$defs/u64"
+                          },
+                          "owner": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "owner"
+                        ],
+                        "description": "The one repository it reaches: GitHub's number for it, which decides, and its name in the session's grant."
+                      },
+                      "body_bytes": {
+                        "$ref": "common.schema.json#/$defs/u64",
+                        "description": "The size of the request as it will be sent: for a push, about its pack's."
+                      },
+                      "request": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "push": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                  "commands": {
+                                    "type": "array",
+                                    "minItems": 1,
+                                    "items": {
+                                      "type": "object",
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "ref": {
+                                          "type": "string",
+                                          "pattern": "^refs/(heads|tags)/.",
+                                          "description": "The full name of the branch or tag."
+                                        },
+                                        "old": {
+                                          "$ref": "common.schema.json#/$defs/git_object",
+                                          "description": "The object it named. Absent when the push creates it."
+                                        },
+                                        "new": {
+                                          "$ref": "common.schema.json#/$defs/git_object",
+                                          "description": "The object it is to name. Absent when the push deletes it."
+                                        }
+                                      },
+                                      "required": [
+                                        "ref"
+                                      ],
+                                      "anyOf": [
+                                        {
+                                          "required": [
+                                            "old"
+                                          ]
+                                        },
+                                        {
+                                          "required": [
+                                            "new"
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "commands"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "push"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "api": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                  "operation": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "The operation's name (section 4.7.2). An open set."
+                                  },
+                                  "targets": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "description": "What it is, such as pull_request. An open set."
+                                        },
+                                        "number": {
+                                          "$ref": "common.schema.json#/$defs/u64"
+                                        },
+                                        "author": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "description": "The GitHub login of whoever opened it. Absent when the relay did not say."
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "number"
+                                      ]
+                                    },
+                                    "description": "What it acts on, each in the write's repository. Empty when it acts on nothing that is there yet."
+                                  }
+                                },
+                                "required": [
+                                  "operation",
+                                  "targets"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "api"
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "body_bytes",
+                      "repository",
+                      "request"
+                    ],
+                    "description": "A write only: what it does, as the relay read it and as an approval binds it."
+                  }
                 },
                 "required": [
                   "arguments"
@@ -1251,9 +1408,106 @@
               "kind",
               "op",
               "policy_revision",
-              "tool",
-              "tool_call_id",
-              "turn"
+              "tool"
+            ],
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "kind": {
+                      "const": "relay"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "tool": {
+                      "$ref": "common.schema.json#/$defs/write_class"
+                    },
+                    "class": {
+                      "const": "effectful"
+                    },
+                    "content": {
+                      "required": [
+                        "write"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "binding_digest"
+                  ],
+                  "not": {
+                    "required": [
+                      "tool_call_id"
+                    ]
+                  },
+                  "if": {
+                    "properties": {
+                      "tool": {
+                        "enum": [
+                          "R-push",
+                          "R-push-delete",
+                          "R-push-tag"
+                        ]
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "content": {
+                        "properties": {
+                          "write": {
+                            "properties": {
+                              "request": {
+                                "required": [
+                                  "push"
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "else": {
+                    "properties": {
+                      "content": {
+                        "properties": {
+                          "write": {
+                            "properties": {
+                              "request": {
+                                "required": [
+                                  "api"
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "content": {
+                      "not": {
+                        "required": [
+                          "write"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "tool_call_id",
+                    "turn"
+                  ],
+                  "not": {
+                    "required": [
+                      "binding_digest"
+                    ]
+                  }
+                }
+              }
             ]
           }
         },
@@ -1368,14 +1622,28 @@
                     "required": [
                       "instance"
                     ]
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "relay": {
+                        "$ref": "common.schema.json#/$defs/u32"
+                      }
+                    },
+                    "required": [
+                      "relay"
+                    ]
                   }
-                ]
+                ],
+                "description": "Who was told: a provider; a harness instance; or, for a write, the relay of that launch, by its instance number."
               },
               "approval": {
                 "$ref": "common.schema.json#/$defs/approval_id"
               },
               "deadline": {
-                "$ref": "common.schema.json#/$defs/millis"
+                "$ref": "common.schema.json#/$defs/millis",
+                "description": "When the kernel stops waiting for an answer: for a Mitzo tool (row 13) or a write (row W6)."
               }
             },
             "required": [
@@ -1487,7 +1755,7 @@
               },
               "not_applied": {
                 "type": "boolean",
-                "description": "The provider never applied it, on a durable no-apply record (row 12)."
+                "description": "It was never applied: on the provider's durable no-apply record (row 12), or for a write on the evidence W5-not-applied lists (section 4.7.1)."
               },
               "result": {
                 "type": "object",
@@ -1735,6 +2003,29 @@
                 "if": {
                   "properties": {
                     "locality": {
+                      "const": "local"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "reason": {
+                      "enum": [
+                        "no_result",
+                        "harness_lost",
+                        "revoked",
+                        "protocol_violation",
+                        "session_stopped",
+                        "kernel_restart"
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "locality": {
                       "const": "external"
                     }
                   }
@@ -1749,17 +2040,23 @@
                       ]
                     }
                   }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "locality": {
+                      "const": "remote"
+                    }
+                  }
                 },
-                "else": {
+                "then": {
                   "properties": {
                     "reason": {
                       "enum": [
-                        "no_result",
-                        "harness_lost",
-                        "revoked",
-                        "protocol_violation",
                         "session_stopped",
-                        "kernel_restart"
+                        "kernel_restart",
+                        "relay_no_answer"
                       ]
                     }
                   }
@@ -1844,7 +2141,7 @@
               },
               "not_applied": {
                 "type": "boolean",
-                "description": "The provider never applied it, on a durable no-apply record (row 18). Only with failed."
+                "description": "It was never applied: on the provider's durable no-apply record (row 18), or for a write on the evidence W5-not-applied lists (row W6a). Only with failed."
               },
               "result": {
                 "type": "object",

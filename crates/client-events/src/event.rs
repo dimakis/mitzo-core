@@ -26,7 +26,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::cursor::Position;
 use crate::ids::{
-    ApprovalId, CredentialRef, Day, Digest, Name, OperationId, Origin, Principal, SteerId, TurnId,
+    ApprovalId, CredentialRef, Day, Digest, GitObject, Name, OperationId, Origin, Principal,
+    SteerId, TurnId,
 };
 
 /// Decodes an optional member that, when present, is never `null`: the
@@ -217,6 +218,9 @@ closed_enum!(
         Kernel = "kernel",
         /// N: a tool built into the harness; the kernel answers allow or deny.
         Native = "native",
+        /// R: a write to GitHub that the session's network relay holds
+        /// (section 4.7.1).
+        Relay = "relay",
     }
 );
 
@@ -229,6 +233,34 @@ closed_enum!(
         Effectful = "effectful",
     }
 );
+
+closed_enum!(
+    /// The class of a write to GitHub (section 4.7.2): an `op.proposed`'s
+    /// `tool`, for a write.
+    WriteClass {
+        /// A push that creates or updates branches only.
+        Push = "R-push",
+        /// A push that deletes a branch.
+        PushDelete = "R-push-delete",
+        /// A push that creates, moves or deletes a tag.
+        PushTag = "R-push-tag",
+        /// Opening a pull request.
+        PrOpen = "R-pr-open",
+        /// A comment on, or an edit of, a pull request the agent opened.
+        PrWrite = "R-pr-write",
+        /// A review, never an approval, of a pull request the agent opened.
+        PrReview = "R-pr-review",
+        /// Either of the last two on a pull request someone else opened.
+        PrOther = "R-pr-other",
+    }
+);
+
+impl WriteClass {
+    /// Whether it is a push, and not a write through the API.
+    pub const fn is_push(self) -> bool {
+        matches!(self, Self::Push | Self::PushDelete | Self::PushTag)
+    }
+}
 
 closed_enum!(
     /// Why an operation was denied (section 3.1).
@@ -245,6 +277,9 @@ closed_enum!(
         ProviderUnavailable = "provider_unavailable",
         /// The kernel restarted before it was decided (step R2).
         KernelRestart = "kernel_restart",
+        /// The session's GitHub credential had expired (R; section 4.7.3,
+        /// check one).
+        CredentialExpired = "credential_expired",
     }
 );
 
@@ -260,12 +295,17 @@ closed_enum!(
         SessionStopped = "session_stopped",
         /// The harness withdrew the request.
         Withdrawn = "withdrawn",
+        /// The program that made the write went away (R, row W3).
+        ClientGone = "client_gone",
+        /// The session's mode or overrides changed (R, row W2b).
+        AuthorityChanged = "authority_changed",
     }
 );
 
 closed_enum!(
-    /// Why the send gate took back a dispatched action before it left
-    /// (`op.cancelled {cause}` with `not_sent` true, row 29).
+    /// Why a dispatched action never left (`op.cancelled {cause}` with
+    /// `not_sent` true): the send gate took it back (row 29), or the relay
+    /// did not send the write (rows W2a and W4).
     NotSentCause {
         /// Its turn was cancelled.
         TurnCancelled = "turn_cancelled",
@@ -283,6 +323,15 @@ closed_enum!(
         GateClosed = "gate_closed",
         /// Its sender reported a result for an action still queued.
         ResultBeforeSend = "result_before_send",
+        /// The program that made the write went away (R).
+        ClientGone = "client_gone",
+        /// The held write is not the one that was approved (R; section
+        /// 4.7.3, check two).
+        BindingMismatch = "binding_mismatch",
+        /// The relay holds no token for its repository (R).
+        OutOfScope = "out_of_scope",
+        /// The relay's token for its repository had expired (R).
+        CredentialExpired = "credential_expired",
     }
 );
 
@@ -302,7 +351,8 @@ closed_enum!(
 );
 
 closed_enum!(
-    /// Why an operation's outcome is unknown (rows 13, 16a, 17, 22, 24, 26 and 30, steps R3 and R4).
+    /// Why an operation's outcome is unknown (rows 13, 16a, 17, 22, 24, 26
+    /// and 30, steps R3 and R4; rows W6 and W8).
     UnknownReason {
         /// The provider's deadline passed (row 13).
         Timeout = "timeout",
@@ -320,6 +370,8 @@ closed_enum!(
         SessionStopped = "session_stopped",
         /// The kernel restarted while it was dispatching (steps R3 and R4).
         KernelRestart = "kernel_restart",
+        /// The relay had no answer to a write it may have sent (row W6).
+        RelayNoAnswer = "relay_no_answer",
     }
 );
 
@@ -330,23 +382,29 @@ closed_enum!(
         Local = "local",
         /// At a provider: it may still finish there. A Mitzo tool.
         External = "external",
+        /// At GitHub: it may have reached it. A write.
+        Remote = "remote",
     }
 );
 
 impl UnknownReason {
     /// Whether this reason can go with `locality`: `external` (a Mitzo
     /// tool) takes `timeout`, `provider_protocol` or `kernel_restart`;
-    /// `local` (a native tool) takes the others or `kernel_restart`.
+    /// `remote` (a write) takes `relay_no_answer`, `session_stopped` or
+    /// `kernel_restart`; `local` (a native tool) takes the others,
+    /// `session_stopped` or `kernel_restart`.
     pub const fn fits(self, locality: Locality) -> bool {
-        let external = matches!(locality, Locality::External);
         match self {
             UnknownReason::KernelRestart => true,
-            UnknownReason::Timeout | UnknownReason::ProviderProtocol => external,
+            UnknownReason::SessionStopped => !matches!(locality, Locality::External),
+            UnknownReason::Timeout | UnknownReason::ProviderProtocol => {
+                matches!(locality, Locality::External)
+            }
+            UnknownReason::RelayNoAnswer => matches!(locality, Locality::Remote),
             UnknownReason::NoResult
             | UnknownReason::HarnessLost
             | UnknownReason::Revoked
-            | UnknownReason::ProtocolViolation
-            | UnknownReason::SessionStopped => !external,
+            | UnknownReason::ProtocolViolation => matches!(locality, Locality::Local),
         }
     }
 }
@@ -888,21 +946,38 @@ pub struct DisplayContent {
 
 // ----- Operation -----
 
-/// `op.proposed` (row 1).
+/// `op.proposed` (rows 1 and W1).
+///
+/// A tool call ([`OpKind::Kernel`], [`OpKind::Native`]) has a `turn` and a
+/// `tool_call_id`. A write ([`OpKind::Relay`]) has a `binding_digest`, and its
+/// content has what it does. [`Event::check`] holds the two apart.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpProposed {
     /// The operation.
     pub op: OperationId,
-    /// Its turn.
-    pub turn: TurnId,
-    /// The harness instance that proposed it.
+    /// Its turn. For a write, the turn that was running, if one was, as
+    /// information only: a write belongs to its session and outlives it.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub turn: Option<TurnId>,
+    /// The harness instance that proposed it. For a write, the one whose
+    /// relay holds it.
     pub instance: u32,
-    /// The harness's tool-call ID (the proposal key, with session and instance).
-    pub tool_call_id: String,
-    /// The tool's name.
+    /// The harness's tool-call ID (the proposal key, with session and
+    /// instance). A write has none.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tool_call_id: Option<String>,
+    /// The tool's name. For a write, its [`WriteClass`].
     pub tool: String,
-    /// Mitzo tool or native tool.
+    /// Mitzo tool, native tool or write.
     pub kind: OpKind,
     /// Its effect class.
     pub class: EffectClass,
@@ -910,6 +985,14 @@ pub struct OpProposed {
     pub policy_revision: u64,
     /// The digest of the canonical arguments.
     pub arguments_digest: Digest,
+    /// A write only: the digest of its wire binding, which an approval binds
+    /// and the release repeats (section 4.7.3).
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub binding_digest: Option<Digest>,
     /// The canonical arguments. Content.
     #[serde(
         default,
@@ -919,12 +1002,181 @@ pub struct OpProposed {
     pub content: Option<ArgumentsContent>,
 }
 
-/// A tool call's canonical arguments. Content.
+impl OpProposed {
+    /// The first rule between its members that it breaks, if any.
+    fn broken(&self) -> Option<&'static str> {
+        let write = self.content.as_ref().map(|c| c.write.as_ref());
+        if self.kind != OpKind::Relay {
+            return if self.turn.is_none() || self.tool_call_id.is_none() {
+                Some("a tool call has turn and tool_call_id")
+            } else if self.binding_digest.is_some() || matches!(write, Some(Some(_))) {
+                Some("binding_digest and content.write only with kind relay")
+            } else {
+                None
+            };
+        }
+        let Some(class) = WriteClass::ALL
+            .iter()
+            .find(|c| c.as_str() == self.tool.as_str())
+        else {
+            return Some("a write's tool is its class");
+        };
+        if self.class != EffectClass::Effectful {
+            return Some("a write is effectful");
+        }
+        if self.tool_call_id.is_some() || self.binding_digest.is_none() {
+            return Some("a write has binding_digest and no tool_call_id");
+        }
+        match write {
+            None => None,
+            Some(None) => Some("a write's content has write"),
+            Some(Some(w)) => w.broken(class.is_push()),
+        }
+    }
+}
+
+/// An operation's canonical arguments. Content.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArgumentsContent {
-    /// The arguments.
+    /// The arguments. For a write, the text it carries, whole: its `title`
+    /// and its `body`, each null if it has none.
     pub arguments: serde_json::Value,
+    /// A write only: what it does.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub write: Option<WriteContent>,
+}
+
+/// What a write does, as the relay read it and as an approval binds it
+/// (section 4.7.3). Content.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteContent {
+    /// The one repository it reaches.
+    pub repository: WriteRepository,
+    /// The size of the request as it will be sent: for a push, about its
+    /// pack's.
+    pub body_bytes: u64,
+    /// What it asks GitHub to do.
+    pub request: WriteRequest,
+}
+
+impl WriteContent {
+    fn broken(&self, push: bool) -> Option<&'static str> {
+        let named = !self.repository.owner.is_empty() && !self.repository.name.is_empty();
+        if !named {
+            return Some("a write's repository has an owner and a name");
+        }
+        match &self.request {
+            WriteRequest::Push(p) if push => {
+                (p.commands.is_empty() || !p.commands.iter().all(PushCommand::is_whole)).then_some(
+                    "a push has commands, each on a branch or a tag with an old object, a new \
+                     one or both",
+                )
+            }
+            WriteRequest::Api(a) if !push => (a.operation.is_empty()
+                || a.targets
+                    .iter()
+                    .any(|t| t.kind.is_empty() || t.author.as_deref() == Some("")))
+            .then_some("an API write's operation, kinds and authors are not empty"),
+            _ => Some("a write's request fits its class"),
+        }
+    }
+}
+
+/// The repository a write reaches.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteRepository {
+    /// GitHub's number for it, which decides which repository it is.
+    pub id: u64,
+    /// Its owner's name, in the session's grant.
+    pub owner: String,
+    /// Its name, in the session's grant.
+    pub name: String,
+}
+
+/// What a write asks GitHub to do.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub enum WriteRequest {
+    /// A push.
+    Push(PushRequest),
+    /// A write through the API.
+    Api(ApiRequest),
+}
+
+/// A push: all of its commands, in order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PushRequest {
+    /// Its commands.
+    pub commands: Vec<PushCommand>,
+}
+
+/// One command of a push. It creates its ref with no `old`, deletes it with
+/// no `new`, and otherwise updates it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PushCommand {
+    /// The branch's or tag's full name.
+    #[serde(rename = "ref")]
+    pub name: String,
+    /// The object it named.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub old: Option<GitObject>,
+    /// The object it is to name.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub new: Option<GitObject>,
+}
+
+impl PushCommand {
+    fn is_whole(&self) -> bool {
+        let named = ["refs/heads/", "refs/tags/"]
+            .iter()
+            .any(|p| self.name.strip_prefix(p).is_some_and(|n| !n.is_empty()));
+        named && (self.old.is_some() || self.new.is_some())
+    }
+}
+
+/// A write through the API.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiRequest {
+    /// The operation's name (section 4.7.2). An open set.
+    pub operation: String,
+    /// What it acts on, each in the write's repository. Empty when it acts on
+    /// nothing that is there yet.
+    pub targets: Vec<WriteTarget>,
+}
+
+/// One thing an API write acts on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteTarget {
+    /// What it is, such as `pull_request`. An open set.
+    pub kind: String,
+    /// Its number in the repository.
+    pub number: u64,
+    /// The GitHub login of whoever opened it, if the relay said.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub author: Option<String>,
 }
 
 /// `op.awaiting_approval` (rows 3 and 3a).
@@ -941,7 +1193,7 @@ pub struct OpAwaitingApproval {
     pub shown: Vec<OperationId>,
 }
 
-/// Who an operation was dispatched to (row 4).
+/// Who an operation was dispatched to (rows 4 and W2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub enum DispatchTarget {
@@ -949,6 +1201,8 @@ pub enum DispatchTarget {
     Provider(Name),
     /// A native tool, allowed to this harness instance.
     Instance(u32),
+    /// A write, released to the relay of this launch: its instance number.
+    Relay(u32),
 }
 
 /// `op.dispatching` (rows 4 and 6).
@@ -968,7 +1222,8 @@ pub struct OpDispatching {
         skip_serializing_if = "Option::is_none"
     )]
     pub approval: Option<ApprovalId>,
-    /// A Mitzo tool's deadline, in milliseconds since the Unix epoch.
+    /// When the kernel stops waiting for a Mitzo tool's or a write's answer,
+    /// in milliseconds since the Unix epoch.
     #[serde(
         default,
         deserialize_with = "present",
@@ -1000,8 +1255,8 @@ pub struct OpResult {
 pub struct OpFailed {
     /// The operation.
     pub op: OperationId,
-    /// The provider said it never applied the operation, on the strength of
-    /// a durable no-apply record (row 12).
+    /// It was never applied: on the provider's durable no-apply record (row
+    /// 12), or for a write on the evidence `W5-not-applied` lists.
     pub not_applied: bool,
     /// What is known about the result.
     pub result: ResultMeta,
@@ -1494,6 +1749,8 @@ impl Event {
     /// [`LoggedEvent::check`](crate::LoggedEvent::check) runs it on what
     /// the kernel emits.
     ///
+    /// - `op.proposed`: a tool call and a write each have their own members,
+    ///   and a write's fit its class;
     /// - `op.outcome_unknown`: the reason fits the locality ([`UnknownReason::fits`]);
     /// - `op.reconciled`: `not_applied` only with outcome `failed`;
     /// - `relay.upstream_refused`: `resets_at` only with `limit_reached`;
@@ -1508,8 +1765,10 @@ impl Event {
         let broken = match self {
             Event::OpOutcomeUnknown(d) => (!d.reason.fits(d.locality)).then_some(
                 "reason fits locality: external takes timeout, provider_protocol or \
-                 kernel_restart; local takes the others or kernel_restart",
+                 kernel_restart; remote takes relay_no_answer, session_stopped or \
+                 kernel_restart; local takes the others, session_stopped or kernel_restart",
             ),
+            Event::OpProposed(d) => d.broken(),
             Event::OpReconciled(d) => (d.not_applied && d.outcome != Outcome::Failed)
                 .then_some("not_applied is true only with outcome failed"),
             Event::RelayUpstreamRefused(d) => (d.resets_at.is_some()
@@ -1752,17 +2011,21 @@ mod tests {
 
     #[test]
     fn outcome_unknown_reason_fits_locality() {
-        let external = [
-            UnknownReason::Timeout,
-            UnknownReason::ProviderProtocol,
-            UnknownReason::KernelRestart,
-        ];
         for &reason in UnknownReason::ALL {
             for &locality in Locality::ALL {
+                use UnknownReason as R;
                 let fits = match locality {
-                    Locality::External => external.contains(&reason),
+                    Locality::External => {
+                        matches!(reason, R::Timeout | R::ProviderProtocol | R::KernelRestart)
+                    }
+                    Locality::Remote => {
+                        matches!(
+                            reason,
+                            R::RelayNoAnswer | R::SessionStopped | R::KernelRestart
+                        )
+                    }
                     Locality::Local => {
-                        reason == UnknownReason::KernelRestart || !external.contains(&reason)
+                        !matches!(reason, R::Timeout | R::ProviderProtocol | R::RelayNoAnswer)
                     }
                 };
                 assert_eq!(reason.fits(locality), fits, "{reason:?} {locality:?}");
@@ -2058,16 +2321,18 @@ mod tests {
     fn strip_content_removes_only_content() {
         let mut e = Event::OpProposed(OpProposed {
             op: op(),
-            turn: turn(),
+            turn: Some(turn()),
             instance: 1,
-            tool_call_id: "toolu_1".into(),
+            tool_call_id: Some("toolu_1".into()),
             tool: "Bash".into(),
             kind: OpKind::Native,
             class: EffectClass::Effectful,
             policy_revision: 3,
             arguments_digest: digest(),
+            binding_digest: None,
             content: Some(ArgumentsContent {
                 arguments: json!({"command": "ls"}),
+                write: None,
             }),
         });
         assert!(e.has_content());
@@ -2088,6 +2353,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(DispatchTarget::Instance(2)).unwrap(),
             json!({"instance": 2})
+        );
+        assert_eq!(
+            serde_json::to_value(DispatchTarget::Relay(2)).unwrap(),
+            json!({"relay": 2})
         );
     }
 

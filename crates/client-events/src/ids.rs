@@ -12,6 +12,7 @@
 //! | [`CommandId`] | the general `id` form; the caller chooses it |
 //! | [`CredentialId`] | the credential's 128 random bits as 32 lower-case hex digits |
 //! | [`Digest`] | `sha256:` and 64 lower-case hex digits |
+//! | [`GitObject`] | 40 lower-case hex digits, not all zero |
 //!
 //! Numbers have no leading zeros and fit in 64 bits. Each type checks its
 //! form when it is built or decoded, so a value that reached a client has the
@@ -152,6 +153,19 @@ fn check_input(what: &'static str, s: &str) -> Result<(), InvalidValue> {
     }
 }
 
+/// A Git object's form (`common.schema.json`, `git_object`).
+fn check_git_object(what: &'static str, s: &str) -> Result<(), InvalidValue> {
+    let hex = s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if s.len() == 40 && hex && s.bytes().any(|b| b != b'0') {
+        Ok(())
+    } else {
+        Err(InvalidValue {
+            what,
+            rule: "must be 40 lower-case hexadecimal digits, not all zero",
+        })
+    }
+}
+
 macro_rules! string_id {
     ($(#[$doc:meta])* $name:ident, $what:literal, $check:ident) => {
         $(#[$doc])*
@@ -235,6 +249,13 @@ string_id!(
     CommandId,
     "command ID",
     check_id
+);
+string_id!(
+    /// A Git object's SHA-1 ID. Git's own protocol writes 40 zeros for "no
+    /// object"; here the member is left out instead.
+    GitObject,
+    "Git object ID",
+    check_git_object
 );
 
 impl SessionId {

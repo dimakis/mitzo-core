@@ -401,14 +401,16 @@ impl TestRig for Rig {
                 op: op(),
                 turn,
                 instance: 1,
-                tool_call_id: "call-1".into(),
+                tool_call_id: Some("call-1".into()),
                 tool: "Bash".into(),
                 kind: OpKind::Native,
                 class: EffectClass::Effectful,
                 policy_revision: 1,
                 arguments_digest: digest(4),
+                binding_digest: None,
                 content: Some(ArgumentsContent {
                     arguments: json!({ "command": SECRET_ARGS }),
+                    write: None,
                 }),
             })],
         );
