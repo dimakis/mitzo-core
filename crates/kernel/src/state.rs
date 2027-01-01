@@ -127,6 +127,9 @@ pub struct Session {
     /// grants, by name, three-valued for each power. A name with no owner
     /// grant recorded is absent.
     pub served: BTreeMap<ProviderName, Served>,
+    /// The network grant its first `session.opening` recorded (section 4.7):
+    /// the same for every launch. None means no network.
+    pub network: Option<crate::network::NetworkGrant>,
 }
 
 impl Session {
@@ -160,6 +163,7 @@ impl Session {
             revoked: true,
             grant_expiry: None,
             write_roots: BTreeSet::new(),
+            network: None,
             released_up_to: None,
             budget: 0,
             count_written: 0,
@@ -639,6 +643,7 @@ impl State {
                 config,
                 launched,
                 serves,
+                network,
                 ..
             } => {
                 if let Some(s) = self.sessions.get_mut(session) {
@@ -713,6 +718,7 @@ impl State {
                                     )
                                 })
                                 .collect(),
+                            network: network.as_deref().cloned(),
                         },
                     );
                 }

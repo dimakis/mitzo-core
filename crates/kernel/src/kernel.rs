@@ -23,6 +23,9 @@ use crate::ids::{
     Epoch, Generation, InstanceNo, OwnerId, Position, ProviderName, SessionId, ToolName, TurnId,
 };
 use crate::log::{CommitError, DataDirLock, KernelLog, OpenError};
+use crate::network::{
+    AppId, GITHUB_APP_TOKEN, InstallationId, NetworkConfig, NetworkGrant, NetworkProfile,
+};
 use crate::op::{
     ConnectionId, OpId, OpKind, OpState, ReportKind, TurnEndReason, TurnState, UnknownReason,
 };
@@ -31,10 +34,11 @@ use crate::ports::{
     IssueRequest, Manifest, RandomSource, SelfTestReport, StepObserver, Transport,
 };
 use crate::record::{
-    Admitted, Digest, LaunchParams, Opener, Receipt, Record, Step, StopCause, UnavailableReason,
-    Unit,
+    Admitted, Digest, LaunchParams, Mode, Opener, Receipt, Record, SessionConfig, Step, StopCause,
+    UnavailableReason, Unit,
 };
 use crate::reserve::{Ledger, Payer, ReserveConfig};
+use crate::serve::ServeEntry;
 use crate::state::{Session, SessionState, State};
 
 /// The kernel's configuration.
@@ -49,6 +53,10 @@ pub struct Config {
     /// Admitted launch manifests, by harness kind (sections 2 and 4.6;
     /// revision 20, "What an open names").
     pub manifests: BTreeMap<String, Manifest>,
+    /// Section 4.7: the repositories sessions may reach, and the App they
+    /// reach them through. None: no session is given a network grant. Given
+    /// only to sessions of a manifest that names a network profile.
+    pub network: Option<NetworkConfig>,
     /// Labels of the owner's enrolled credentials that the kernel asks the
     /// custodian about at each start (revision 21, section 4.3 and R6). The
     /// kernel's view of each comes from `account.status`, refreshed at each
@@ -309,6 +317,13 @@ impl<S: Storage + Clone> Kernel<S> {
             return Err(StartError::Config(format!(
                 "approval_expiry_by_tool names {tool}, which no admitted manifest's tool table has"
             )));
+        }
+        // Section 4.7: a network configuration that cannot be used stops the
+        // start, rather than every open.
+        if let Some(network) = &cfg.network {
+            network
+                .check(grant_room(&cfg, backend.as_ref()))
+                .map_err(StartError::Config)?;
         }
         // Section 3.10: every charge includes a step's framing for this owner.
         cfg.reserve.step_framing = Step::framing(&cfg.owner);
@@ -1284,6 +1299,7 @@ impl<S: Storage> Kernel<S> {
         let session = self.state.next_session();
         let instance = InstanceNo(1);
         let backend = self.backend.kind().to_owned();
+        let network = self.network_grant(&manifest, &opener);
         let opening = |launch: LaunchParams| Record::SessionOpening {
             session,
             instance,
@@ -1296,6 +1312,7 @@ impl<S: Storage> Kernel<S> {
             config: Some(Box::new(config.clone())),
             launched: None,
             serves: serves.to_vec(),
+            network: network.clone().map(Box::new),
         };
         let probe = vec![
             admitted(Admitted::Opened { session }),
@@ -1303,8 +1320,10 @@ impl<S: Storage> Kernel<S> {
         ];
         // A record over its bound (a long command ID, a large overrides
         // list) does not fit the schema, and is refused before anything is
-        // reserved.
-        if probe
+        // reserved: the opening is measured with the backend's launch
+        // parameters at their largest, as row 1 measures a child's.
+        let largest = opening(self.backend.largest_launch());
+        if [&probe[0], &largest]
             .iter()
             .any(|r| r.encoded_len() > self.cfg.reserve.record_bound)
         {
@@ -1332,6 +1351,20 @@ impl<S: Storage> Kernel<S> {
         }
         self.launch(session, instance, &launch, now)?;
         Ok(Answer::Admitted(receipt))
+    }
+
+    /// Section 4.7: the network grant a session opened under `manifest` is
+    /// given, already reduced by `GRANT-ruleset`. None without a network
+    /// profile in the manifest, or a network in the configuration.
+    ///
+    /// Interim: an open cannot name repositories, so the approval that a
+    /// provider's open answers never showed the owner any. Such a session
+    /// is given none.
+    fn network_grant(&self, manifest: &Manifest, opener: &Opener) -> Option<NetworkGrant> {
+        if *opener != Opener::Owner || !manifest.network().contains(&NetworkProfile::Github) {
+            return None;
+        }
+        self.cfg.network.as_ref()?.grant()
     }
 
     /// Section 3.5, rule 3: a provider's open names an operation of a tool
@@ -1754,15 +1787,31 @@ impl<S: Storage> Kernel<S> {
         let instructions = s.instructions;
         let manifest = self.cfg.manifests.get(&s.harness).cloned();
         let view_kind = self.accounts.get(&label).map(|a| a.kind.clone());
-        // Version 1 relays serve one profile, the model account. The
-        // network profiles (section 4.7) add `github` with its scope.
-        let requests = [IssueRequest {
-            label: label.clone(),
+        // Section 4.7: the grant `session.opening` recorded, if the manifest
+        // this launch runs under still names the profile.
+        let network = s.network.clone().filter(|_| {
+            manifest
+                .as_ref()
+                .is_some_and(|m| m.network().contains(&NetworkProfile::Github))
+        });
+        // One block for each profile the relay serves: the model account,
+        // and the grant's tokens.
+        let mut requests = vec![IssueRequest {
+            label,
             profile: CredentialProfile::Model,
             session,
             instance,
-            scope: BTreeSet::new(),
+            scope: None,
         }];
+        if let Some(grant) = network {
+            requests.push(IssueRequest {
+                label: grant.label.clone(),
+                profile: CredentialProfile::Github,
+                session,
+                instance,
+                scope: Some(grant),
+            });
+        }
         let mut blocks = Vec::with_capacity(requests.len());
         for request in &requests {
             let issued = self.custodian.issue(request);
@@ -1789,6 +1838,17 @@ impl<S: Storage> Kernel<S> {
                 {
                     Some(("block_mismatch", "kind or model not as admitted".to_owned()))
                 }
+                // A GitHub block holds installation tokens, which always
+                // expire (section 4.3).
+                Ok(b)
+                    if request.profile == CredentialProfile::Github
+                        && (b.kind != GITHUB_APP_TOKEN || b.expiry.is_none()) =>
+                {
+                    Some((
+                        "block_mismatch",
+                        "not an installation token with an expiry".to_owned(),
+                    ))
+                }
                 Ok(b) if b.expiry.is_some_and(|e| e <= now) => {
                     Some(("block_expired", "issued an expired block".to_owned()))
                 }
@@ -1808,12 +1868,13 @@ impl<S: Storage> Kernel<S> {
                 blocks.push(b);
             }
         }
-        let records = blocks
+        let records = requests
             .iter()
-            .map(|b| Record::CredentialIssued {
+            .zip(&blocks)
+            .map(|(r, b)| Record::CredentialIssued {
                 session,
                 instance,
-                label: label.clone(),
+                label: r.label.clone(),
                 credential_kind: b.kind.clone(),
                 profile: b.profile,
                 expiry: b.expiry,
@@ -2122,6 +2183,75 @@ fn untrusted_exit(backend: &mut dyn Backend) {
     if backend.self_test(&[]).passed {
         backend.kill_all();
     }
+}
+
+/// What [`grant_room`] leaves in `session.opening` for what each open
+/// chooses freely, in bytes: its account's label, its overrides and its
+/// write roots. None of them has a limit of its own, so an open that names
+/// more than this may pass the record's bound, and is refused `invalid`.
+pub const OPEN_CHOICES_ROOM: u64 = 512;
+
+/// The largest encoded network grant, in bytes, that leaves room in
+/// `session.opening` for the rest of an owner's open: the launch parameters
+/// at their largest, the longest names the configuration has for a harness,
+/// a model and as many `serves` entries as an open may have, and
+/// [`OPEN_CHOICES_ROOM`]. `session.opening` stays a control record (section
+/// 3.10).
+fn grant_room(cfg: &Config, backend: &dyn Backend) -> u64 {
+    fn longest<'a>(names: impl Iterator<Item = &'a String>) -> String {
+        names.max_by_key(|n| n.len()).cloned().unwrap_or_default()
+    }
+    let manifests = || {
+        cfg.manifests
+            .iter()
+            .filter(|(_, m)| m.network().contains(&NetworkProfile::Github))
+    };
+    let names: BTreeSet<&ProviderName> = cfg.services.keys().chain(&cfg.providers).collect();
+    let mut serves: Vec<ServeEntry> = names
+        .into_iter()
+        .map(|name| ServeEntry {
+            name: name.clone(),
+            deliver: false,
+            restart: false,
+        })
+        .collect();
+    serves.sort_by_key(|e| std::cmp::Reverse(e.name.0.len()));
+    serves.truncate(cfg.max_served_names);
+    let launch = backend.largest_launch();
+    let none = NetworkGrant {
+        label: String::new(),
+        app: AppId(0),
+        installation: InstallationId(0),
+        repositories: Vec::new(),
+    };
+    let without = none.encoded_len();
+    let opening = Record::SessionOpening {
+        session: SessionId(u64::MAX),
+        instance: InstanceNo(1),
+        backend: backend.kind().to_owned(),
+        manifest: Digest::of(b""),
+        launch_digest: launch.digest(),
+        launch,
+        instructions: Digest::of(b""),
+        opener: Some(Opener::Owner),
+        config: Some(Box::new(SessionConfig {
+            harness: longest(manifests().map(|(harness, _)| harness)),
+            account: String::new(),
+            model: longest(manifests().flat_map(|(_, m)| m.accounts().values().flatten())),
+            instructions: Digest::of(b""),
+            mode: Mode::Agent,
+            overrides: BTreeSet::new(),
+            budget: u64::MAX,
+            grant_expiry: Some(u64::MAX),
+            write_roots: BTreeSet::new(),
+        })),
+        launched: None,
+        serves,
+        network: Some(Box::new(none)),
+    };
+    (cfg.reserve.record_bound + without)
+        .saturating_sub(opening.encoded_len())
+        .saturating_sub(OPEN_CHOICES_ROOM)
 }
 
 /// The most diagnostics kept in memory.

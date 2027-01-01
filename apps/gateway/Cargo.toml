@@ -50,6 +50,9 @@ mitzo-kernel = { path = "../../crates/kernel" }
 mitzo-kerneld = { path = "../../crates/kerneld" }
 # What a session's relay asks and reports, for slice 24's tests.
 mitzo-relay-control = { path = "../../crates/relay-control" }
+# The other end of the channel to services, for its tests
+# (src/tests/services.rs). Neither process has the other's code outside tests.
+mitzo-services = { path = "../services" }
 tempfile = "3"
 # The paused clock, for tests of a deadline.
 tokio = { version = "1", features = ["test-util"] }

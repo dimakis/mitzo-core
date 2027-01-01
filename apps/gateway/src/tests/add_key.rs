@@ -7,7 +7,7 @@
 //! that are sent and can hold or lose the answer to one.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::io::{Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::Shutdown;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -54,21 +54,23 @@ impl Wire {
         self.sent.load(Ordering::SeqCst)
     }
 
-    /// Passes on what `from` says to `to` for as long as `each` agrees, and
-    /// then closes both.
+    /// Passes on each line that `from` says to `to` for as long as `each`
+    /// agrees, and then closes both.
     fn pass(
-        mut from: UnixStream,
+        from: UnixStream,
         mut to: UnixStream,
         mut each: impl FnMut(&[u8]) -> bool + Send + 'static,
     ) {
         std::thread::spawn(move || {
-            let mut b = vec![0; 64 * 1024];
-            while let Ok(n) = from.read(&mut b) {
-                if n == 0 || !each(&b[..n]) || to.write_all(&b[..n]).is_err() {
+            let mut from = BufReader::new(from);
+            let mut line = Vec::new();
+            while let Ok(n) = from.read_until(b'\n', &mut line) {
+                if n == 0 || !each(&line) || to.write_all(&line).is_err() {
                     break;
                 }
+                line.clear();
             }
-            for s in [from, to] {
+            for s in [from.get_ref(), &to] {
                 // It may be closed already.
                 let _ = s.shutdown(Shutdown::Both);
             }
@@ -81,18 +83,22 @@ impl Wire {
             let (gateway, near) = UnixStream::pair()?;
             let (far, kernel) = UnixStream::pair()?;
             server.attach(kernel)?;
-            let asked = Arc::new(AtomicBool::new(false));
+            // The ID of the request that holds the key. The gateway's
+            // subscription is on this connection too, so what the kernel
+            // says next need not be the answer to the key.
+            let asked = Arc::new(Mutex::new(None));
             let (w, a) = (wire.clone(), asked.clone());
-            Self::pass(near.try_clone()?, far.try_clone()?, move |b| {
-                if holds(b, b"account.add_key") {
-                    a.store(true, Ordering::SeqCst);
+            Self::pass(near.try_clone()?, far.try_clone()?, move |line| {
+                if holds(line, b"account.add_key") {
+                    *a.lock().unwrap() = id_of(line);
                     w.sent.fetch_add(1, Ordering::SeqCst);
                 }
                 true
             });
             let w = wire.clone();
-            Self::pass(far, near, move |_| {
-                if !asked.swap(false, Ordering::SeqCst) {
+            Self::pass(far, near, move |line| {
+                let id = id_of(line);
+                if id.is_none() || *asked.lock().unwrap() != id {
                     return true;
                 }
                 while w.hold.load(Ordering::SeqCst) {
@@ -103,6 +109,12 @@ impl Wire {
             Ok(gateway)
         })
     }
+}
+
+/// The ID of a request or an answer. A notification has none.
+fn id_of(line: &[u8]) -> Option<Value> {
+    let message: Value = serde_json::from_slice(line).ok()?;
+    message.get("id").cloned()
 }
 
 /// Whether `all` has `part` in it.
