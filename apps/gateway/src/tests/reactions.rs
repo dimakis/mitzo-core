@@ -5,12 +5,12 @@
 
 use std::path::{Path, PathBuf};
 
-use mitzo_client_events::{Cursor, LoggedEvent, Position, TurnId};
+use mitzo_client_events::{Cursor, LoggedEvent, TurnId};
 
 use super::backends::{ACCOUNT, MODEL, turn_of};
+use super::state::{AbortOnDrop, follow_index as follow};
 use super::*;
-use crate::needs_you::{self, IndexStore};
-use crate::push::NoPush;
+use crate::needs_you::IndexStore;
 
 fn get(session: &str, cookie: Option<&str>) -> Request<Body> {
     let mut r = Request::get(format!("/api/reactions?session={session}"));
@@ -32,6 +32,15 @@ fn change(id: &str, says: &LoggedEvent, level: Option<i16>) -> Value {
         "at": says.position,
         "level": level,
     })
+}
+
+/// The gateway's index, kept from the rig's kernel.
+fn follow_index<R: TestRig>(rig: &R) -> AbortOnDrop {
+    follow(
+        rig,
+        rig.app().needs_you.clone(),
+        Arc::new(IndexStore::memory()),
+    )
 }
 
 /// The routes, on either kernel.
@@ -72,6 +81,7 @@ impl<R: TestRig> ReactionsRig for R {}
 both!(a_reaction_is_kept_changed_and_removed_on_every_device);
 async fn a_reaction_is_kept_changed_and_removed_on_every_device<R: TestRig>() {
     let rig = R::start(Setup::default());
+    let _index = follow_index(&rig);
     let phone = rig.sign_in().await;
     let laptop = rig.sign_in().await;
     let (session, turn, says) = rig.message().await;
@@ -130,6 +140,7 @@ async fn a_reaction_is_kept_changed_and_removed_on_every_device<R: TestRig>() {
 both!(only_an_agents_message_takes_a_reaction);
 async fn only_an_agents_message_takes_a_reaction<R: TestRig>() {
     let rig = R::start(Setup::default());
+    let _index = follow_index(&rig);
     let cookie = rig.sign_in().await;
     let (session, _, says) = rig.message().await;
     let elsewhere = rig.open_session().await;
@@ -191,6 +202,7 @@ async fn only_an_agents_message_takes_a_reaction<R: TestRig>() {
 both!(a_reaction_needs_the_owners_signed_in_device);
 async fn a_reaction_needs_the_owners_signed_in_device<R: TestRig>() {
     let rig = R::start(Setup::default());
+    let _index = follow_index(&rig);
     let (session, _, says) = rig.message().await;
     let good = change("r1", &says, Some(1));
     for cookie in [None, Some("mitzo_login=forged")] {
@@ -224,6 +236,7 @@ async fn a_reaction_needs_the_owners_signed_in_device<R: TestRig>() {
 both!(a_reaction_that_cannot_be_kept_says_so);
 async fn a_reaction_that_cannot_be_kept_says_so<R: TestRig>() {
     let rig = R::start(Setup::default());
+    let _index = follow_index(&rig);
     let cookie = rig.sign_in().await;
     let (session, _, says) = rig.message().await;
     rig.react(&cookie, &change("r1", &says, Some(1))).await;
@@ -254,6 +267,7 @@ async fn a_reaction_that_cannot_be_kept_says_so<R: TestRig>() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reaction_outlasts_a_rotation_of_the_log() {
     let rig = Rig::new();
+    let _index = follow_index(&rig);
     let cookie = rig.sign_in().await;
     let (session, turn, says) = rig.message().await;
     let other = rig.says(&session, &turn, "Fixed.").await;
@@ -280,38 +294,61 @@ async fn a_reaction_outlasts_a_rotation_of_the_log() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reaction_is_kept_with_the_account_and_the_model() {
     let rig = RealRig::start(Setup::default());
-    let index = tokio::spawn(needs_you::follow(
-        rig.app().needs_you.clone(),
-        rig.app().kernel.clone(),
-        Arc::new(IndexStore::memory()),
-        Arc::new(NoPush),
-        Arc::new(|_| {}),
-    ));
+    let _index = follow_index(&rig);
     let cookie = rig.sign_in().await;
     let session = rig.open_from_device(&cookie).await;
     let turn = turn_of(&rig.turn(&session, "Go on").await);
     let says = rig.says(&session, &turn, "Done.").await;
-    read_up_to(rig.app(), says.position).await;
     rig.react(&cookie, &change("r1", &says, Some(1))).await;
     // One that no device opened through the gateway: its model is not known.
     let (_, _, unknown) = rig.message().await;
-    read_up_to(rig.app(), unknown.position).await;
     rig.react(&cookie, &change("r2", &unknown, Some(1))).await;
-    index.abort();
 
     let rows = rig.app().reactions.rows();
     assert_eq!(rows.len(), 2);
     for r in &rows {
         assert_eq!(r.message.account.as_deref(), Some(ACCOUNT));
     }
-    assert_eq!(rows[0].model.as_deref(), Some(MODEL));
-    assert_eq!(rows[1].model, None);
+    assert_eq!(rows[0].message.model.as_deref(), Some(MODEL));
+    assert_eq!(rows[1].message.model, None);
 }
 
-/// Waits until the gateway's index has read past `at`.
-async fn read_up_to(app: &App, at: Position) {
-    let view = app.needs_you.view_after(Cursor::At(at), WAIT).await;
-    assert!(view.kernel_cursor() >= Cursor::At(at), "{view:?}");
+/// On the real kernel, whose log says which account a launch had: while the
+/// index has not reached the message, its account is not known. A reaction
+/// kept then would be without it for good, so it is refused, and the same
+/// request goes through once the index is there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reaction_waits_for_the_index_to_know_the_account() {
+    let rig = RealRig::start(Setup {
+        short_index_wait: true,
+        ..Setup::default()
+    });
+    let cookie = rig.sign_in().await;
+    let (_, _, says) = rig.message().await;
+    let good = change("r1", &says, Some(1));
+    let (s, b) = rig.react(&cookie, &good).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "index_behind")
+    );
+    assert!(rig.app().reactions.rows().is_empty());
+    let told = rig.diags().lock().unwrap().clone();
+    assert!(
+        told.iter()
+            .any(|d| d.stage == "reaction_message" && d.code == "index_behind"),
+        "{told:?}"
+    );
+
+    let _index = follow_index(&rig);
+    let view = rig
+        .app()
+        .needs_you
+        .view_after(Cursor::At(says.position), WAIT)
+        .await;
+    assert!(view.kernel_cursor() >= Cursor::At(says.position));
+    assert_eq!(rig.react(&cookie, &good).await.0, StatusCode::OK);
+    let rows = rig.app().reactions.rows();
+    assert_eq!(rows[0].message.account.as_deref(), Some(ACCOUNT));
 }
 
 both!(nothing_of_a_reaction_reaches_the_kernel_or_an_agent);
@@ -321,6 +358,7 @@ both!(nothing_of_a_reaction_reaches_the_kernel_or_an_agent);
 async fn nothing_of_a_reaction_reaches_the_kernel_or_an_agent<R: TestRig>() {
     const WHY: &str = "flattery of the plainest kind";
     let rig = R::start(Setup::default());
+    let _index = follow_index(&rig);
     let cookie = rig.sign_in().await;
     let (session, turn, says) = rig.message().await;
     let handed = rig.received().map(|r| r.len());

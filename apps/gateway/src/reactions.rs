@@ -31,7 +31,7 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use mitzo_client_events::event::{ContentKind, Event};
-use mitzo_client_events::{After, Filter, Position, SessionId, TurnId};
+use mitzo_client_events::{After, Cursor, Filter, Position, SessionId, TurnId};
 use mitzo_client_transport::wire::{ReadParams, ReadRefusalCode};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
@@ -128,14 +128,16 @@ pub struct Reaction {
     pub why: Option<String>,
 }
 
-/// What the gateway knows of a message, kept with each change to its
-/// reaction. Its model is the store's own ([`Reactions::opened`]).
+/// What the gateway knows of a message. It is looked up for the message's
+/// first reaction, and each later change is kept with the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
     /// The kernel's clock when it was written, in milliseconds.
     pub at: i64,
     /// The model account that wrote it, by its label.
     pub account: Option<String>,
+    /// The model its chat was opened with ([`Reactions::opened`]).
+    pub model: Option<String>,
 }
 
 /// What the store has for a change before it is made.
@@ -186,8 +188,6 @@ pub struct Row {
     pub change: Change,
     /// What was known of its message.
     pub message: Message,
-    /// The model its chat was opened with.
-    pub model: Option<String>,
 }
 
 /// A session's number, as the table keeps it. One past its range is refused
@@ -246,6 +246,28 @@ impl Reactions {
         Ok(())
     }
 
+    /// The model `session` was opened with, if it was noted.
+    pub async fn model(&self, session: &SessionId) -> Result<Option<String>, ReactionsError> {
+        let session = number(session)?;
+        match self {
+            Self::Postgres(conn) => {
+                let c = conn.client().await.map_err(ReactionsError)?;
+                let noted = c
+                    .query_opt(
+                        "SELECT model FROM gateway.chat_models WHERE session = $1",
+                        &[&session],
+                    )
+                    .await
+                    .map_err(|e| ReactionsError(format!("find the model: {e}")))?;
+                Ok(noted.map(|r| r.get(0)))
+            }
+            Self::Memory(kept, unavailable) => {
+                let kept = Self::kept(kept, unavailable)?;
+                Ok(kept.models.get(&session).cloned())
+            }
+        }
+    }
+
     /// What is kept already of `change` or of its message.
     pub async fn find(&self, change: &Change) -> Result<Found, ReactionsError> {
         let session = number(&change.session)?;
@@ -280,7 +302,7 @@ impl Reactions {
                 }
                 let message = c
                     .query_opt(
-                        "SELECT message_at, account FROM gateway.message_reactions \
+                        "SELECT message_at, account, model FROM gateway.message_reactions \
                          WHERE session = $1 AND turn = $2 AND at = $3 ORDER BY seq LIMIT 1",
                         &[&session, &turn, &at],
                     )
@@ -290,6 +312,7 @@ impl Reactions {
                     Found::Message(Message {
                         at: r.get(0),
                         account: r.get(1),
+                        model: r.get(2),
                     })
                 }))
             }
@@ -322,8 +345,7 @@ impl Reactions {
                     .execute(
                         "INSERT INTO gateway.message_reactions \
                            (id, session, turn, at, level, tags, why, message_at, account, model) \
-                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, \
-                           (SELECT model FROM gateway.chat_models WHERE session = $2)) \
+                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
                          ON CONFLICT (id) DO NOTHING",
                         &[
                             &change.id,
@@ -335,6 +357,7 @@ impl Reactions {
                             &change.why,
                             &message.at,
                             &message.account,
+                            &message.model,
                         ],
                     )
                     .await
@@ -346,11 +369,9 @@ impl Reactions {
                 if kept.rows.iter().any(|r| r.change.id == change.id) {
                     return Ok(false);
                 }
-                let model = kept.models.get(&session).cloned();
                 kept.rows.push(Row {
                     change: change.clone(),
                     message: message.clone(),
-                    model,
                 });
                 Ok(true)
             }
@@ -480,15 +501,24 @@ async fn message(app: &Arc<App>, change: &Change) -> Result<Message, Response> {
     let Some(written) = written else {
         return Err(refusal(GatewayCode::UnknownMessage));
     };
+    // What is kept now stays with every later change, so the index is waited
+    // for: one that is behind knows no account yet.
+    let at = Cursor::At(change.at);
+    let Some(chats) = app.needs_you.chats_after(at, app.index_wait).await else {
+        app.report(
+            "reaction_message",
+            "index_behind",
+            format!("the index has not reached {}", change.at),
+        );
+        return Err(refusal(GatewayCode::IndexBehind));
+    };
+    let model = app.reactions.model(&change.session).await;
     Ok(Message {
         at: i64::try_from(written.at).unwrap_or(i64::MAX),
-        // As far as the index has read: a chat's account is issued before
-        // it writes anything.
-        account: app
-            .needs_you
-            .chats()
+        account: chats
             .account_at(&change.session, change.at)
             .map(str::to_owned),
+        model: model.map_err(|e| unavailable(app, &e))?,
     })
 }
 
@@ -598,9 +628,12 @@ mod tests {
         let known = Message {
             at: 1_700_000_000_123,
             account: Some("work".into()),
+            model: Some("model-a".into()),
         };
+        assert_eq!(store.model(&seven).await.unwrap(), None);
         store.opened(&seven, "model-before").await.unwrap();
         store.opened(&seven, "model-a").await.unwrap();
+        assert_eq!(store.model(&seven).await.unwrap(), known.model);
 
         let first = change("r1", 1, 10, Some(2));
         assert_eq!(store.find(&first).await.unwrap(), Found::Nothing);
@@ -620,7 +653,9 @@ mod tests {
             assert_eq!(store.find(&other).await.unwrap(), Found::IdReused);
         }
 
-        // Another message of the chat, then the first one's changes.
+        // Another message of the chat, then the first one's changes. The
+        // number may be another log's chat by now: what was known stays.
+        store.opened(&seven, "model-b").await.unwrap();
         let second = change("r2", 1, 12, Some(1));
         assert!(store.keep(&second, &known).await.unwrap());
         let worse = Change {
