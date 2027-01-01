@@ -359,12 +359,14 @@ impl Custodian for PipeCustodian {
                 kind,
                 expiry,
                 metadata,
+                credential,
                 value,
             } => Ok(CredentialBlock {
                 profile,
                 kind,
                 expiry,
                 metadata,
+                credential,
                 value: Secret::new(value),
             }),
             IssueAnswer::Refused { reason } => Err(IssueError::Refused(reason)),
@@ -412,9 +414,10 @@ mod tests {
 
     #[test]
     fn a_block_is_what_the_judge_made_it() {
-        let (pipe, _) = scripted(
-            r#"{"answer": {"block": {"profile": "github", "kind": "k", "expiry": 9, "metadata": {"a": "b"}, "value": "v"}}}"#,
-        );
+        let block = serde_json::json!({ "profile": "github", "kind": "k", "expiry": 9,
+            "metadata": { "a": "b" }, "credential": format!("{:032x}", 10), "value": "v" });
+        let answer = serde_json::json!({ "answer": { "block": block } });
+        let (pipe, _) = scripted(&answer.to_string());
         let request = IssueRequest {
             label: "account".to_owned(),
             profile: CredentialProfile::Model,
@@ -423,9 +426,7 @@ mod tests {
             scope: None,
         };
         // The kernel asked for another profile, and has to notice.
-        let block = PipeCustodian(pipe).issue(&request).unwrap();
-        let expected = serde_json::json!({ "profile": "github", "kind": "k", "expiry": 9,
-            "metadata": { "a": "b" }, "value": "v" });
-        assert_eq!(credential(&block), expected);
+        let issued = PipeCustodian(pipe).issue(&request).unwrap();
+        assert_eq!(credential(&issued), block);
     }
 }

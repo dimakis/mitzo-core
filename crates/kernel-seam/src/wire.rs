@@ -8,7 +8,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mitzo_journal::FlushStamp;
-use mitzo_kernel::ids::{InstanceNo, OwnerId, ProviderName, SessionId, ToolName, TurnId};
+use mitzo_kernel::ids::{
+    CredentialRef, InstanceNo, OwnerId, ProviderName, SessionId, ToolName, TurnId,
+};
 use mitzo_kernel::network::{
     AppId, CheckRecord, ConfiguredRepository, InstallationId, NetworkConfig, NetworkGrant,
     NetworkProfile, Permission, RepositoryId,
@@ -582,7 +584,7 @@ pub enum Ask<'a> {
 /// A block of the enrolment frame, as the kernel hands it to a launch.
 pub fn credential(block: &CredentialBlock) -> Value {
     json!({ "profile": block.profile, "kind": block.kind, "expiry": block.expiry,
-        "metadata": block.metadata, "value": block.value.expose() })
+        "metadata": block.metadata, "credential": block.credential, "value": block.value.expose() })
 }
 
 /// What left the send gate, by the kernel's own names.
@@ -748,6 +750,7 @@ pub struct StatusAnswer {
     models: BTreeSet<String>,
     #[serde(deserialize_with = "Option::deserialize")]
     added: Option<Added>,
+    credential: CredentialRef,
 }
 
 impl StatusAnswer {
@@ -759,6 +762,7 @@ impl StatusAnswer {
             expiry: self.expiry,
             models: self.models,
             added: self.added,
+            credential: self.credential,
         }
     }
 }
@@ -773,6 +777,7 @@ pub enum IssueAnswer {
         #[serde(deserialize_with = "Option::deserialize")]
         expiry: Option<u64>,
         metadata: BTreeMap<String, String>,
+        credential: CredentialRef,
         value: String,
     },
     Refused {
