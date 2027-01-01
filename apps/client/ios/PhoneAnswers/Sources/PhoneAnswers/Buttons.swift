@@ -1,11 +1,19 @@
 import Foundation
 
 /// The notification category of a waiting approval, as the gateway sends it.
-/// Only Review is registered for it with iOS; the app's own view adds the
-/// answers.
+/// Only Review is registered for it with iOS: while nothing is fetched, there
+/// is no approval to name in an answer.
 public let approvalCategory = "approval"
 
+/// The category once the request is in the notification. Reject and Review are
+/// registered for it. Approve never is: only the app's own view adds it, for
+/// it needs the whole request shown, and a rejection lets nothing run.
+public let requestCategory = "approval-request"
+
 public let reviewButton = "review"
+
+/// The Reject that is registered. It is for the notification it came with.
+public let rejectButton = Choice.reject.rawValue
 
 /// The identifier of an answer's button: the answer, and which request the
 /// view showed when it offered it. One view can be handed a second
@@ -24,6 +32,10 @@ public enum Press: Equatable, Sendable {
     case other
 
     public init(_ identifier: String, on request: Carried?) {
+        if identifier == rejectButton {
+            self = request == nil ? .answerToAnother(.reject) : .answer(.reject)
+            return
+        }
         let parts = identifier.split(separator: ":", maxSplits: 1).map { String($0) }
         guard parts.count == 2, let choice = Choice(rawValue: parts[0]) else {
             self = .other

@@ -261,7 +261,7 @@ module.
 |---|---|---|
 | The package | `ios/PhoneAnswers` | The secrets, fetching and checking a request, sending an answer, and every word the phone says about them. No interface and no Capacitor, so `swift test` runs there |
 | The service extension | `ios/App/NotificationService` | iOS runs it before the notification is shown. It fetches the request and puts it in the notification |
-| The view | `ios/App/NotificationView` | The opened notification. Reject is there once it holds the whole request; Approve once the end has been on the screen. `RequestText.swift` is the one place that knows whether a long text is scrolled or paged |
+| The view | `ios/App/NotificationView` | The opened notification. Approve is there once it holds the whole request and the end has been on the screen; Reject needs neither. `RequestText.swift` is the one place that knows whether a long text is scrolled or paged |
 | The answer | `ios/App/App/NotificationAnswers.swift` | The app's notification delegate. It sends the answer in the background, within about 25 seconds, and replaces the notification if it did not work |
 | The digests | `ios/App/App/PhoneAnswersPlugin.swift` | Gives the client the digests of both secrets, which it registers with the push token |
 
@@ -270,16 +270,19 @@ module.
   both extensions have it, in a shared Keychain group. The other can only
   approve once or reject: it is in the app's own group, which the extensions
   cannot open. Both stay on this device.
-- **Nothing is offered unless all of the text is there.** Its length and its
-  SHA-256 must be the ones the gateway names. Up to 16 KB travels in the
+- **No Approve unless all of the text is there.** Its length and its SHA-256
+  must be the ones the gateway names. Up to 16 KB travels in the
   notification; the view fetches a longer one, and checks that it is the same.
 - **A button names the request it was offered for.** iOS can hand one open view
   a second notification, and does not say which one a button is then for.
 - **An answer is never kept to be sent later.** The phone says "nothing was
   decided" only when that is certain. A lost reply is asked for once more at
   once, with the same answer, which has one effect at the gateway.
-- Only Review is registered with iOS, so it is all there is where the view did
-  not load, and on a Watch.
+- **Reject and Review are registered with iOS, and Approve never is.** So where
+  the view did not load, and on a Watch, there are those two. Reject needs a
+  request to name: the gateway's push has the category `approval`, with Review
+  only, and the service extension changes it to `approval-request` once it has
+  fetched the request.
 
 ### Installing it (the owner's steps)
 
@@ -353,7 +356,9 @@ reads it.
    `DeviceTokenNotForTopic`: `topic`).
 
 7. **Answer from a notification.** In the phone's Settings, Notifications,
-   Mitzo Core, Show Previews must not be Never. Then, with the phone locked:
+   Mitzo Core, Show Previews must not be Never. **With Always, a request can be
+   read on the locked phone**; with When Unlocked, only after Face ID. Then, with
+   the phone locked:
 
    | Ask an agent for | Open the notification, and |
    |---|---|

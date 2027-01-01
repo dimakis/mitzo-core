@@ -10,6 +10,7 @@ extension UNMutableNotificationContent {
             subtitle = shown.chat
             body = shown.body
             userInfo.merge(shown.added) { _, new in new }
+            categoryIdentifier = requestCategory
         } catch NoRequest.notWaiting {
             title = "No longer waiting"
             // There is nothing to answer, so not our view.

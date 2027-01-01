@@ -6,8 +6,9 @@ import os
 
 private let log = Logger(subsystem: "dev.mitzo.core", category: "view")
 
-/// The app's own view of an opened approval. Reject is there once it holds
-/// the whole request, and Approve once the end of it has been on the screen.
+/// The app's own view of an opened approval. Reject is there if the
+/// notification names a request, and Approve once the view holds all of it and
+/// the end has been on the screen.
 final class NotificationViewController: UIViewController, UNNotificationContentExtension {
     private let heading = UILabel()
     private let chat = UILabel()
@@ -18,6 +19,7 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
     private let all = UIStackView()
 
     private var reading = Reading()
+    /// What an answer is to.
     private var carried: Carried?
     /// The notification this view is for.
     private var identifier: String?
@@ -59,23 +61,26 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
         identifier = notification.request.identifier
         work?.cancel()
         reading = Reading()
-        carried = nil
+        let named = Carried(userInfo: content.userInfo)
+        carried = named
         heading.text = content.title
         chat.text = content.subtitle.isEmpty ? content.body : content.subtitle
-        let long = Carried(userInfo: content.userInfo).map { $0.text == nil } ?? false
+        let long = named.map { $0.text == nil } ?? false
         show(only: long ? "Getting the whole request…" : nil)
         offer()
         work = Task { @MainActor [weak self] in
             let settings = await UNUserNotificationCenter.current().notificationSettings()
             guard !Task.isCancelled, let self else { return }
-            guard settings.showPreviewsSetting != .never else { return self.say(NoRequest.previewsOff.words) }
+            guard settings.showPreviewsSetting != .never else {
+                return self.say(NoRequest.previewsOff.words, named)
+            }
             let found = await Self.request(of: content)
             guard !Task.isCancelled else { return }
             switch found {
             case .success(let (carried, whole)): self.show(whole, carried)
             case .failure(let why):
                 log.error("no request: \(why.rawValue, privacy: .public)")
-                self.say(why.words)
+                self.say(why.words, why == .notWaiting ? nil : named)
             }
         }
     }
@@ -98,21 +103,22 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
 
     private func show(_ whole: ApprovalRequest, _ carried: Carried) {
         self.carried = carried
+        reading.hold()
         heading.text = whole.title
         chat.text = whole.chat
         expires.text = expiry(whole.expiresAt)
         request.show(whole.text)
         show(only: carried.changed ? "The request has changed. Nothing was decided. This is the new one." : nil)
-        reading.hold()
         offer()
         view.setNeedsLayout()
     }
 
-    /// Words in place of the request, and no answer.
-    private func say(_ words: String) {
+    /// Words in place of the request, so no Approve. Reject stays if it is
+    /// still known what it would be to.
+    private func say(_ words: String, _ named: Carried? = nil) {
         work?.cancel()
         reading = Reading()
-        carried = nil
+        carried = named
         show(only: words)
         offer()
         view.setNeedsLayout()
@@ -121,7 +127,7 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
     private func show(only words: String?) {
         note.text = words
         note.isHidden = words == nil
-        for v in [request, expires, hint] { v.isHidden = carried == nil }
+        for v in [request, expires, hint] { v.isHidden = !reading.hasWhole }
     }
 
     private func look() {

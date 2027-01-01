@@ -36,6 +36,21 @@ describe('the Xcode project', () => {
   });
 });
 
+describe('the buttons of a notification', () => {
+  it('the view is used for both categories of an approval', () => {
+    const buttons = read('PhoneAnswers/Sources/PhoneAnswers/Buttons.swift');
+    const categories = [...buttons.matchAll(/^public let \w+Category = "([\w-]+)"/gm)].map((m) => m[1]);
+    expect(categories).toHaveLength(2);
+    const view = read('App/NotificationView/Info.plist');
+    for (const c of categories) expect(view).toContain(`<string>${c}</string>`);
+  });
+
+  it('Approve is never registered with iOS', () => {
+    const registered = read('App/App/NotificationAnswers.swift').match(/title: "(\w+)"/g);
+    expect(registered).toEqual(['title: "Review"', 'title: "Reject"']);
+  });
+});
+
 describe("the phone's two secrets", () => {
   const groups = (path: string) => read(path).match(/\$\(AppIdentifierPrefix\)[^<]*/g) ?? [];
   const reads = '$(AppIdentifierPrefix)$(MITZO_BUNDLE_ID).reads';

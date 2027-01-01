@@ -29,6 +29,7 @@
 			<key>UNNotificationExtensionCategory</key>
 			<array>
 				<string>approval</string>
+				<string>approval-request</string>
 			</array>
 			<key>UNNotificationExtensionDefaultContentHidden</key>
 			<true/>

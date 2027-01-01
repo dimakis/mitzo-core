@@ -21,6 +21,12 @@ final class ButtonsTests: XCTestCase {
         XCTAssertNotEqual(answerButton(.approve, for: shown), answerButton(.reject, for: shown))
     }
 
+    /// The one iOS shows where the app's own view did not load.
+    func testTheRegisteredRejectIsForItsOwnNotification() throws {
+        XCTAssertEqual(Press(rejectButton, on: try carried("npm test")), .answer(.reject))
+        XCTAssertEqual(Press(rejectButton, on: nil), .answerToAnother(.reject), "nothing to name in an answer")
+    }
+
     func testAnyOtherButtonIsNoAnswer() throws {
         let c = try carried("npm test")
         for id in [reviewButton, "com.apple.UNNotificationDefaultActionIdentifier", "approve", ""] {
@@ -52,6 +58,7 @@ final class ButtonsTests: XCTestCase {
         c.show(.success(try whole("npm test")))
         XCTAssertEqual(c.title, "Approve Bash?")
         XCTAssertEqual(c.subtitle, "Fix the login test")
+        XCTAssertEqual(c.categoryIdentifier, requestCategory, "the one with Reject")
         XCTAssertTrue(c.body.hasPrefix("npm test\n\nExpire"))
         XCTAssertEqual(Carried(userInfo: c.userInfo)?.whole, try whole("npm test"))
         XCTAssertEqual(c.userInfo["path"] as? String, "/needs-you", "what Review opens")

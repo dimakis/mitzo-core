@@ -89,8 +89,8 @@ final class ReadingTests: XCTestCase {
     func testApproveComesOnlyWithTheEndOfAWholeRequest() {
         var r = Reading()
         let end = TextBox(top: 670, visible: 330, end: 1000)
-        XCTAssertEqual(r.answers, [])
-        XCTAssertFalse(r.look(at: end), "there is no request yet")
+        XCTAssertEqual(r.answers, [.reject])
+        XCTAssertFalse(r.look(at: end), "the whole request is not there yet")
         r.hold()
         XCTAssertEqual(r.answers, [.reject])
         XCTAssertFalse(r.look(at: TextBox(top: 0, visible: 330, end: 1000)))

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Which answers an opened notification offers.
+/// Which answers an opened notification offers for the request it names.
 public struct Reading: Equatable, Sendable {
     /// The request is held whole, and is shown.
     public private(set) var hasWhole = false
@@ -18,9 +18,7 @@ public struct Reading: Equatable, Sendable {
         return true
     }
 
-    public var answers: [Choice] {
-        (endSeen ? [.approve] : []) + (hasWhole ? [.reject] : [])
-    }
+    public var answers: [Choice] { (endSeen ? [.approve] : []) + [.reject] }
 }
 
 /// Where the text stands in the part of its box that is on the screen. In
