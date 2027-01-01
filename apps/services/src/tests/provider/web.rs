@@ -3,11 +3,9 @@
 use mitzo_client_transport::ids::TurnId as WireTurn;
 
 use super::*;
+use crate::parallel::{AT_ONCE, WAITING_MAX};
 use crate::tests::web::{Stub, answer};
-use crate::web::{
-    self,
-    provider::{AT_ONCE, WAITING_MAX},
-};
+use crate::web;
 
 /// The daemon, and both providers over a stub with one page and one site that
 /// never answers.
@@ -28,6 +26,7 @@ fn rig() -> (Kerneld, Services) {
             search: web::search::Keys::default(),
             way: stub,
         }),
+        None,
     );
     (k, services)
 }
@@ -109,13 +108,30 @@ fn one_read_too_many_is_refused_at_once() {
     start(&services);
     let a = k.session("a");
     once_connected(&k, a, "web_read", page());
-    // The kernel bounds what one session has open, so they come from several.
-    for s in 0..(AT_ONCE + WAITING_MAX) / AT_ONCE {
-        let session = k.session(&format!("s{s}"));
-        for n in 0..AT_ONCE {
-            k.call(session, &format!("slow-{s}-{n}"), "web_read", slow());
+    // One more than it holds. The kernel bounds what one session has open, so
+    // they come from several.
+    let mut session = a;
+    for n in 0..=AT_ONCE + WAITING_MAX {
+        if n % AT_ONCE == 0 {
+            session = k.session(&format!("s{n}"));
         }
+        k.call(session, &format!("slow-{n}"), "web_read", slow());
     }
+    // The one refused is the last to reach the provider. That need not be the
+    // last one called: sessions whose calls wait for the link take turns.
+    let told = || {
+        let mut answers = k.answers();
+        answers.retain(|(call, _)| call.starts_with("slow-"));
+        answers
+    };
+    wait_until("one slow read to be refused", || !told().is_empty());
+    let told = told();
+    let [(_, Ok((false, why)))] = told.as_slice() else {
+        panic!("{told:?}");
+    };
+    assert!(why.contains("Too many pages"), "{why}");
+
+    // So the provider now holds all it may, and any other read is refused.
     k.call(a, "more", "web_read", page());
     let (ok, why) = k.told("more").expect("an answer");
     assert!(!ok && why.contains("Too many pages"), "{why}");

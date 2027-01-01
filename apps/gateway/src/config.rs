@@ -46,6 +46,12 @@
 //!   take is written there (`holds.json`) and stays in force across a
 //!   restart until it is in the store. Without it, such a hold is kept in
 //!   memory only, and the gateway says so at start-up.
+//! - `instructions_dir` (optional) is an absolute directory only its owner
+//!   can open (`chmod 700`), and the same one as `kerneld.json`'s
+//!   `launcher.harness.instructions_dir`. What a chat is told is written
+//!   there before the chat opens (see `instructions`). Nothing in it may be
+//!   removed: a chat cannot be opened again without its text. Without it, a
+//!   chat can be told nothing but the working-copy line.
 //! - `working_copies` (optional) names the repositories a chat can have a
 //!   working copy of, and where copies are made (see `working_copies`):
 //!   `{"root": "/abs/copies", "repositories": {"mitzo-core": "/abs/repo"}}`,
@@ -107,6 +113,8 @@ struct FileConfig {
     work_items: Option<FileWorkItems>,
     #[serde(default)]
     state_dir: Option<PathBuf>,
+    #[serde(default)]
+    instructions_dir: Option<PathBuf>,
     #[serde(default)]
     working_copies: Option<FileWorkingCopies>,
     #[serde(default)]
@@ -252,6 +260,8 @@ pub struct Config {
     /// The gateway's own directory for what must not wait on the database:
     /// the file of stops' holds not yet in the store.
     pub state_dir: Option<PathBuf>,
+    /// Where the kernel's daemon finds what a chat is told.
+    pub instructions_dir: Option<PathBuf>,
     /// The repositories chats can have working copies of, if any.
     pub working_copies: Option<WorkingCopies>,
     /// Push through APNs, if configured.
@@ -275,7 +285,10 @@ pub fn load(path: &Path) -> Result<Config, String> {
     let passphrase = PassphraseHash::parse(&f.passphrase_hash).map_err(|e| e.to_string())?;
     let kernel_credential = read_secret(&f.kernel_credential_file)?;
     if let Some(dir) = &f.state_dir {
-        state_dir(dir)?;
+        own_dir("state_dir", dir)?;
+    }
+    if let Some(dir) = &f.instructions_dir {
+        own_dir("instructions_dir", dir)?;
     }
     Ok(Config {
         listen: f.listen,
@@ -293,17 +306,20 @@ pub fn load(path: &Path) -> Result<Config, String> {
             .map(|w| WorkItems::new(&w.url, &read_secret(&w.credential_file)?))
             .transpose()?,
         state_dir: f.state_dir,
+        instructions_dir: f.instructions_dir,
         working_copies: f.working_copies.map(WorkingCopies::load).transpose()?,
         push: f.push.map(push).transpose()?,
     })
 }
 
-/// Checks the state directory: absolute, a directory, and the owner's
-/// alone (a hold in it decides what the gateway sends).
-fn state_dir(dir: &Path) -> Result<(), String> {
+/// Checks a directory the gateway keeps files in, the field `name`:
+/// absolute, a directory, and the owner's alone. A hold in `state_dir`
+/// decides what the gateway sends, and `instructions_dir` holds the owner's
+/// knowledge.
+fn own_dir(name: &str, dir: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     if !dir.is_absolute() {
-        return Err("state_dir must be an absolute path".into());
+        return Err(format!("{name} must be an absolute path"));
     }
     let meta = std::fs::metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     if !meta.is_dir() {

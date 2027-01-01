@@ -143,6 +143,16 @@ pub enum GatewayCode {
     /// The gateway's index of the chats has not reached the kernel's answer
     /// yet (or cannot be read): ask again.
     IndexBehind,
+    /// No verified publication of the owner's knowledge can be told to a
+    /// chat. The answer's `why` is the code of the reason.
+    KnowledgeUnavailable,
+    /// What the chat would be told is longer than a session can be given.
+    InstructionsTooLong,
+    /// What the chat would be told could not be put where the kernel finds
+    /// it. Nothing was opened.
+    InstructionsFailed,
+    /// The digest names no text that was made here.
+    UnknownInstructions,
 }
 
 impl GatewayCode {
@@ -167,6 +177,10 @@ impl GatewayCode {
         Self::UnknownRepository,
         Self::WorkingCopyFailed,
         Self::IndexBehind,
+        Self::KnowledgeUnavailable,
+        Self::InstructionsTooLong,
+        Self::InstructionsFailed,
+        Self::UnknownInstructions,
     ];
 }
 
@@ -711,5 +725,9 @@ pub fn code_str(code: GatewayCode) -> &'static str {
         GatewayCode::UnknownRepository => "unknown_repository",
         GatewayCode::WorkingCopyFailed => "working_copy_failed",
         GatewayCode::IndexBehind => "index_behind",
+        GatewayCode::KnowledgeUnavailable => "knowledge_unavailable",
+        GatewayCode::InstructionsTooLong => "instructions_too_long",
+        GatewayCode::InstructionsFailed => "instructions_failed",
+        GatewayCode::UnknownInstructions => "unknown_instructions",
     }
 }
