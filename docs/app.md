@@ -1925,19 +1925,20 @@ count of section 8.4.2 with it.
 
 #### 8.4.2 The count
 
-**15 of 80 functions merged, 0 smoke-tested.**
+**14 of 80 functions merged, 0 smoke-tested.**
 
 | Rows | All | none | designed | built | merged | smoke-tested |
 |---|---|---|---|---|---|---|
-| Use 1 | 30 | 3 | 6 | 10 | 11 | 0 |
+| Use 1 | 30 | 3 | 6 | 11 | 10 | 0 |
 | Use 2 | 31 | 16 | 6 | 7 | 2 | 0 |
 | Use 3 | 19 | 12 | 4 | 1 | 2 | 0 |
-| **All** | **80** | **31** | **16** | **18** | **15** | **0** |
+| **All** | **80** | **31** | **16** | **19** | **14** | **0** |
 
 The first snapshot, of 2026-12-15, had 1 of 59 merged; the same 59 rows now
-have 15. The 21 rows from 60 are functions that today's
-screens have and no row named. Of the functions marked as used several times
-a day, 11 of 30 are merged, 10 are built in part, 6 are designed and 3 have no design.
+have 14. The 21 rows from 60 are functions that today's screens have and
+no row named. Of the functions marked as used several times a day,
+10 of 30 are merged, 11 are built in part, 6 are designed
+and 3 have no design.
 
 **No row is smoke-tested, and most cannot be as the smoke test stands.** It
 runs on every pull request on Linux, which has no containment, so
@@ -1984,7 +1985,7 @@ the cut-over; then the client's screens, built once, as parity screens.
 | 8 | Chats on the hosted sandbox backend (OpenShell), and the page that manages its sandboxes | 3 | Not in version 1 of the kernel | **Required for the switch** (section 4.9); slice 59, proposed | none | Slice 59, proposed |
 | 9 | Agent loops on other providers' interfaces, OpenAI's especially | 3 | Not in version 1 of the kernel | **Required for the switch** (section 4.9); slice 59, proposed | built | 37, the relay's OpenAI upstream; for the loop, slice 59, proposed |
 | 10 | Every kind of model account, for every engine above | 2 | Accounts and models | Section 4.9: version 1's four kinds in the harness proposal; beyond them **required** | built | 82, 167; K3; beyond the four kinds, slice 59, proposed |
-| 11 | Several model accounts, the picker, usage | 1 | Accounts and models | Section 4.9; slices 13 and 24 | merged | 105, 212. What an open chat uses is row 60; signing in from the phone is row 76 |
+| 11 | Several model accounts, the picker, usage | 1 | Accounts and models | Section 4.9; slices 13 and 24 | built | 105, 212; model names, each account's models and when it last worked, slice 43, proposed. What an open chat uses is row 60; signing in from the phone is row 76 |
 | 12 | Model credentials held outside today's app | 3 | Enrolled with the kernel; the relay holds them | Section 10; the kernel note's enrolment | merged | 82, 92, 110, 224 |
 | 13 | Images and files attached to a message | 2 | Not designed | Slice 41, proposed | none | Slice 41, proposed |
 | 14 | Context in use, and compaction | 1 | The chat's header; the seat card | Sections 4.5 and 4.6; slices 9 and 21 | built | 150, 173, 217: compaction is carried and shown. No adapter reports the context in use: slice 36, proposed |
@@ -2016,7 +2017,7 @@ the cut-over; then the client's screens, built once, as parity screens.
 | | **Agents working together** | | | | | |
 | 28 | Messages between agents | 1 | The session inbox | Section 5.1; slices 18 and 19 | built | 235, the inbox's queue; slices 18 and 19 |
 | 29 | Timers and scheduled prompts | 2 | A wake for one, a pipeline for anything recurring | Section 5.2; slice 18; the orchestration proposal | built | 235, the inbox's queue; slice 18; their list, slice 60, proposed |
-| 30 | An agent proposing a new session; worker sessions | 1 | The tool that opens a session, and its card | Section 4.6; slice 22 | designed | Slice 22 |
+| 30 | An agent proposing a new session; worker sessions | 1 | The tool that opens a session, and its card | Section 4.6; slice 22 | designed | Slice 22; editing a request before it is approved, slice 60, proposed |
 | 31 | Seats and Chiefs of Staff: charter, address, workers | 1 | Seats | Sections 4.6 and 5.3; slices 21 to 23 | designed | Slices 21 to 23; their order, archive and deletion, slice 60, proposed |
 | 32 | A seat's ledgers: what needs the owner, merge queue, workers, decisions, incidents | 1 | Three views and two records | Section 5.3; slice 31 | designed | Slice 31 |
 | 33 | Group review among agents (Symposium) | 2 | Rooms | [The rooms design](rooms.md) | designed | Its slices 1 to 8 and 10 |
@@ -2024,7 +2025,7 @@ the cut-over; then the client's screens, built once, as parity screens.
 | 35 | A library of agent profiles, saved tasks and context packs | 3 | The application's, per the boundary with rooms | Slice 49, proposed | none | Slice 49, proposed |
 | 71 | The agent taskboard: tasks, approving a breakdown, loops with a goal | 3 | Not designed. [The flow runner](flows.md) covers workflows from a template | Slice 61, proposed | none | Slice 61, proposed |
 | | **Work items** | | | | | |
-| 36 | Items, briefs, artifacts, lifecycle, teams, the chats assigned to an item | 1 | The Work tab and the work-item tools | Section 3.6; slices 3 and 16 | built | 127, against a stub; slice 16; an item's chats, slice 63, proposed |
+| 36 | Items, briefs, artifacts, lifecycle, teams, the chats assigned to an item | 1 | The Work tab and the work-item tools | Section 3.6; slices 3 and 16 | built | 127, against a stub; slice 16; the owner's own changes to an item and its chats, slices 44 and 63, proposed |
 | 37 | The existing items themselves | 3 | Cleaned up, lifted out and migrated | Slices 28 to 30 | designed | Slices 28 to 30 |
 | 72 | The owner's controls on an item: creating one, priority, sorting and categories, archive and trash, pause, upload and earlier versions | 2 | The Work tab | Slice 44, proposed. The service's interface for the gateway has none of these | none | Slice 44, proposed |
 | | **Knowledge** | | | | | |
@@ -2071,10 +2072,12 @@ also has machinery that is not a function, such as the deployment pause,
 the read quota shim and the second publication route; section 7 says why
 none of it is carried over.
 
-A row whose status is none has at most a proposed slice, and is what
-section 13 calls "to slice": it needs that slice built, or the owner's
-decision to drop it. He has dropped none so far. Rows 8 to 10 and row 40
-are required for the switch, so for them the question is when, not whether.
+A row whose Owner column names a proposed slice is what section 13 calls
+"to slice", whatever its status: the row, or the part of it that slice
+covers, needs the slice built or the owner's decision to drop it. He has
+dropped none so far. Rows 8, 9, 10 and 40 are the exception. They name a
+proposed slice too, but the switch requires them, so for them the question
+is when, not whether.
 
 Rows 1 to 59 were drawn from the three studies, from the tools today's app
 gives its agents, and, for rows 6, 12, 18, 19, 22 and 57, from the
@@ -2193,7 +2196,8 @@ switches to the new application (section 8.4), beyond the slices above.
 | 33 | **Zero to hero** | On a clean machine, the checklist walks every step of section 4.12, from install to a room in which an agent has posted and a work item with a linked chat. With the work-item service unreachable, the Work tab says it is unavailable and why, never an empty list, and the steps before it stay usable. Each step's done state is computed from the state it needs, and an expired account makes step 2 not done again. Every empty screen in section 4.12 shows its text and its one action. Every failure in section 4.12 is produced from a fixture and shows its own reason and next action, and a failure in one step leaves the steps that do not depend on it usable. The installer's first knowledge publication is verified and empty, so a first chat opens with no warning about it. |
 
 **Proposed: what the checklist has no slice for.** None of these is started
-or agreed. Each covers rows of section 8.4.4 that no other slice carries.
+or agreed. Each covers rows of section 8.4.4, or parts of them, that no
+other slice carries.
 The owner may drop a row, and its slice goes with it, except rows 8 to 10
 and 40, which the switch requires. They are in no order;
 the last column says what each one waits for. A slice that needs a change to
@@ -2210,7 +2214,7 @@ the kernel's contract starts with a revision of the kernel design note.
 | 40 | **Search in chats**, for the owner and as a tool for agents | 16 | A phrase from an old message finds its chat and opens it there. An agent's search returns only chats it may read, with a bound and a cursor. A search over an index that is behind says so. | A design for which chats an agent may read; slice 15 |
 | 41 | **Images and files in a message** | 13 | An image sent from the phone reaches the model and is shown in the transcript on every device. A file over the limit is refused before it is sent. A harness that takes no image has the control disabled, with the reason. | The kernel's contract; the relay, which refuses images today |
 | 42 | **The Inbox's past, and notifications**: failed turns and undelivered input in Needs you, read marks, archive and undo, settings, an alert when a turn ends | 46, 74, 75 | A failed turn is one item until it is dismissed or a later turn completes. Archive hides an item on every device and can be undone; it never answers a request. Quiet hours hold back alerts and lose none of the items. No notification carries content. | The gateway |
-| 43 | **Settings for every device**: a new chat's defaults, the models the picker shows, and model names, models and Start chat on the accounts page | 11, 78 | A default that can no longer be used is not applied, and the new chat says why. Hiding a model never changes a chat that uses it. | The gateway's store |
+| 43 | **Settings for every device**: a new chat's defaults, the models the picker shows, and on the accounts page each account's models by name, when it last worked, and Start chat | 11, 78 | A default that can no longer be used is not applied, and the new chat says why. Hiding a model never changes a chat that uses it. | The gateway's store |
 | 44 | **The owner's controls on work items**: create, priority, sort and category, archive, trash and restore, pause, upload, earlier versions | 36, 72 | Each is refused on a stale revision and changes nothing. Trash can be undone. A lost answer sends the same request again and has one effect. | The work-item service's interface; slice 29 |
 | 45 | **A chat's repositories**: add one from the application, a second one in a chat, and the chat's branch and commit | 21, 70 | An added repository is used only after the owner confirms its identity. A second working copy belongs to the same session, and its removal touches no other. The branch shown is the session's own, as of a stated time. | The gateway; for the branch, the session (section 4.5) |
 | 46 | **A chat's files**: what it made, changed files, pages, documents, and sharing one | 54 | A file is read through its session and never from the host. A page runs in an isolated frame with no network. A file whose session is closed says whether it can still be read. | A design first; the kernel's contract or a tool provider |
