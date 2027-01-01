@@ -935,11 +935,15 @@ async fn a_renewed_credential_is_used_at_once() {
 /// got, and what came of the answer.
 async fn exchanged(request: Request, reply: Vec<u8>) -> (String, Result<Answer, String>) {
     let (ours, mut theirs) = tokio::io::duplex(1 << 16);
+    // What a request ends with: a query has a body.
+    let end: &[u8] = match &request {
+        Request::Get { .. } => b"\r\n\r\n",
+        Request::Query(_) => b"}}\"}",
+    };
     let server = tokio::spawn(async move {
         let mut got = Vec::new();
         let mut piece = [0_u8; 4096];
-        // A body here ends with the document's last bracket.
-        while !(got.ends_with(b"\r\n\r\n") && got.starts_with(b"GET")) && !got.ends_with(b"}}\"}") {
+        while !got.ends_with(end) {
             let n = theirs.read(&mut piece).await.expect("read");
             assert_ne!(n, 0, "the request ended early");
             got.extend_from_slice(&piece[..n]);
