@@ -1,0 +1,44 @@
+format = 1
+id = "key-saved-before-it-is-usable"
+row = "ENROL-key"
+title = "If the kernel can not refresh its view, the key is saved and not yet usable; the first accounts read that can ask the custodian makes it so"
+
+[[step]]
+action = "custodian.status"
+input = { answers = false }
+expect = {}
+
+[[step]]
+action = "account.add_key"
+input = { makes = "k1" }
+expect = { reply = "added not_ready" }
+
+[[step]]
+action = "session.open"
+input = { account = "main" }
+expect = { reply = "account_missing" }
+
+# The read says that it could not ask.
+[[step]]
+action = "accounts.list"
+expect = { accounts = [], refreshed = false }
+
+[[step]]
+action = "custodian.status"
+input = { answers = true }
+expect = {}
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=anthropic-api-key state=usable credential=k1 at=0 by=client",
+], refreshed = true }
+
+[[step]]
+action = "session.open"
+input = { account = "main" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.relay"
+expect = { value = "k1" }

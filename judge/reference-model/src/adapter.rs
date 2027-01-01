@@ -8,6 +8,8 @@
 //! value, so `expect = {}` means "no reply and nothing sent". `observe.*`
 //! actions read the model's state or its log.
 
+mod accounts;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use mitzo_judge_runner::{Adapter, AdapterError, Observation, Scenario, Step};
@@ -16,9 +18,9 @@ use toml::{Table, Value};
 use crate::config::Config;
 use crate::fault::Fault;
 use crate::model::{
-    After, ApiWrite, Caller, Effect, Envelope, GROUPS, Grant, Mode, Model, NotSent, Page,
-    Permission, Query, RefCommand, Request, Sender, Standing, StartChoice, StartKind, Via, Write,
-    WriteFault,
+    After, Answer, ApiWrite, Caller, Data, Effect, Envelope, GROUPS, Grant, Mode, Model, NotSent,
+    Page, Permission, Query, RefCommand, Request, Sender, Standing, StartChoice, StartKind, Via,
+    Write, WriteFault,
 };
 use crate::reserve::{Sizes, Space};
 
@@ -41,6 +43,10 @@ pub struct ModelAdapter {
     labels: BTreeMap<(Label, String), Option<MessageKey>>,
     /// The cursors the judge's clients have kept, by the scenario's names.
     cursors: BTreeMap<String, Kept>,
+    /// The step that first named each credential it makes, so that only the
+    /// same step sent again makes it too.
+    made: BTreeMap<String, String>,
+    early_account_refusal: bool,
 }
 
 /// A cursor a client kept from an answer, the revision each session had on
@@ -97,6 +103,8 @@ impl ModelAdapter {
             messages: BTreeMap::new(),
             labels: BTreeMap::new(),
             cursors: BTreeMap::new(),
+            made: BTreeMap::new(),
+            early_account_refusal: false,
         }
     }
 
@@ -114,6 +122,16 @@ impl ModelAdapter {
         let mut adapter = Self::new();
         adapter.name = format!("reference-model with {sizes:?}");
         adapter.sizes = sizes;
+        adapter
+    }
+
+    /// The correct model of a kernel that refuses a submit to a session whose
+    /// account has gone before it tries a launch: no scenario may call that
+    /// wrong.
+    pub fn with_early_account_refusal() -> Self {
+        let mut adapter = Self::new();
+        adapter.name = "reference-model with an early account refusal".to_owned();
+        adapter.early_account_refusal = true;
         adapter
     }
 
@@ -254,7 +272,15 @@ fn start_choice(step: &Step) -> Result<StartChoice, AdapterError> {
         .map(|kind| StartKind::parse(kind).ok_or_else(|| bad(step, "start is resume or fresh")))
         .transpose()?;
     let seed = opt_text(step, "seed")?.map(str::to_owned);
-    Ok(StartChoice { start, seed })
+    let account = opt_text(step, "account")?.map(str::to_owned);
+    if account.is_some() && step.action != "session.restart" {
+        return Err(bad(step, "only an open or a restart names an account"));
+    }
+    Ok(StartChoice {
+        start,
+        seed,
+        account,
+    })
 }
 
 /// When the session's grant ends by itself, in milliseconds from now.
@@ -359,6 +385,76 @@ fn push_commands(step: &Step) -> Result<Vec<RefCommand>, AdapterError> {
         return Err(bad(step, "a push names at least one ref, and each once"));
     }
     Ok(commands)
+}
+
+/// The provider's own answer to the write `call`, as the relay reports it:
+/// `refs`, the report on a push; `data` and `errors`, a GraphQL answer; or
+/// `status`, the HTTP status of any other.
+fn relay_answer(step: &Step, call: &str, model: &Model) -> Result<Answer, AdapterError> {
+    const INPUTS: &[&str] = &["call", "refs", "data", "errors", "status"];
+    if let Some(other) = step.input.keys().find(|k| !INPUTS.contains(&k.as_str())) {
+        return Err(bad(step, &format!("an answer has no input '{other}'")));
+    }
+    let given = |key: &str| step.input.contains_key(key);
+    let kinds = ["refs", "data", "status"];
+    if kinds.into_iter().filter(|key| given(key)).count() != 1 {
+        return Err(bad(step, "an answer is one of 'refs', 'data' or 'status'"));
+    }
+    if given("errors") && !given("data") {
+        return Err(bad(step, "'errors' goes with 'data'"));
+    }
+    if given("refs") {
+        return ref_results(step, call, model).map(Answer::Report);
+    }
+    if given("status") {
+        return u16::try_from(number(step, "status")?)
+            .ok()
+            .filter(|status| (200..600).contains(status))
+            .map(Answer::Status)
+            .ok_or_else(|| bad(step, "'status' is a final HTTP status"));
+    }
+    let data = Data::parse(text(step, "data", None)?)
+        .ok_or_else(|| bad(step, "'data' is result, null_result, null or absent"))?;
+    let errors = list(step, "errors")?
+        .iter()
+        .map(|e| Answer::error(e).ok_or_else(|| bad(step, &format!("there is no error '{e}'"))))
+        .collect::<Result<Vec<_>, _>>()?;
+    if errors.is_empty() && matches!(data, Data::Null | Data::Absent) {
+        return Err(bad(step, "a GraphQL answer without data has an error"));
+    }
+    Ok(Answer::Graphql(data, errors))
+}
+
+/// Git's report on the push `call`: `ok` or `ng` for each of its refs.
+fn ref_results(
+    step: &Step,
+    call: &str,
+    model: &Model,
+) -> Result<Vec<(String, bool)>, AdapterError> {
+    let table = step
+        .input
+        .get("refs")
+        .and_then(Value::as_table)
+        .ok_or_else(|| bad(step, "input 'refs' must be a table"))?;
+    let refs = model
+        .pushed_refs(call)
+        .ok_or_else(|| bad(step, "'refs' answers a push"))?;
+    if refs.len() != table.len() {
+        return Err(bad(
+            step,
+            "git reports on each ref of the push, and no other",
+        ));
+    }
+    refs.into_iter()
+        .map(|name| {
+            let ok = match table.get(&name).and_then(Value::as_str) {
+                Some("ok") => true,
+                Some("ng") => false,
+                _ => return Err(bad(step, &format!("'{name}' needs a result, ok or ng"))),
+            };
+            Ok((name, ok))
+        })
+        .collect()
 }
 
 /// Messages about an operation from the harness or a provider, which never
@@ -698,7 +794,10 @@ impl ModelAdapter {
     /// one it names in `caller`, on a connection the scenario leaves out.
     fn sender(&mut self, step: &Step) -> Result<Sender, AdapterError> {
         let action = step.action.as_str();
-        let on_the_wire = is_command(action) || CREDENTIALS.contains(&action) || is_read(action);
+        let on_the_wire = is_command(action)
+            || CREDENTIALS.contains(&action)
+            || is_read(action)
+            || accounts::on_the_wire(action);
         if !on_the_wire || !step.input.contains_key("connection") {
             return caller(step).map(Sender::Caller);
         }
@@ -916,6 +1015,18 @@ impl ModelAdapter {
         Ok(call)
     }
 
+    /// Refuses a report that only makes sense of a write the relay was given
+    /// and has not begun to send.
+    fn released(&mut self, step: &Step, call: &str) -> Result<(), AdapterError> {
+        if self.model().is_released(call) {
+            return Ok(());
+        }
+        Err(bad(
+            step,
+            &format!("'{call}' is not a released write that is still to be sent"),
+        ))
+    }
+
     /// The label of a subscription the scenario made.
     fn subscription(&mut self, step: &Step) -> Result<String, AdapterError> {
         let label = text(step, "subscription", None)?.to_owned();
@@ -967,6 +1078,7 @@ impl Adapter for ModelAdapter {
     fn begin(&mut self, _scenario: &Scenario) -> Result<(), AdapterError> {
         self.config = Config {
             sizes: self.sizes,
+            early_account_refusal: self.early_account_refusal,
             ..Config::default()
         };
         self.model = None;
@@ -974,6 +1086,7 @@ impl Adapter for ModelAdapter {
         self.messages.clear();
         self.labels.clear();
         self.cursors.clear();
+        self.made.clear();
         Ok(())
     }
 
@@ -991,7 +1104,9 @@ impl Adapter for ModelAdapter {
                 .map_err(|why| bad(step, &why))?;
             return Ok(one("ok", Value::Boolean(true)));
         }
-        if (action.starts_with("observe.") || is_read(action)) && self.model().timers_late() {
+        let observes =
+            action.starts_with("observe.") || is_read(action) || action == "accounts.list";
+        if observes && self.model().timers_late() {
             return Err(bad(
                 step,
                 "the timers are late: only the next step shows what fell due",
@@ -1021,7 +1136,9 @@ impl Adapter for ModelAdapter {
         } else if let Some(key) = OF_A_MESSAGE
             .iter()
             .filter(|key| **key != "connection" || !TAKES_CONNECTION.contains(&action))
-            .filter(|key| !(is_read(action) && OF_A_READ.contains(key)))
+            .filter(|key| {
+                !((is_read(action) || accounts::on_the_wire(action)) && OF_A_READ.contains(key))
+            })
             .find(|key| step.input.contains_key(**key))
         {
             return Err(bad(step, &format!("only a command takes '{key}'")));
@@ -1039,6 +1156,9 @@ impl Adapter for ModelAdapter {
         }
         if is_read(action) {
             return self.read(step, &sender);
+        }
+        if accounts::is_account_step(action) {
+            return self.account_step(step, &sender);
         }
         let Sender::Caller(who) = sender else {
             return Err(bad(step, "only a command's caller can be refused"));
@@ -1082,6 +1202,10 @@ impl Adapter for ModelAdapter {
                 if !grant.is_empty() && caller != Caller::Owner {
                     return Err(bad(step, "only the owner's open takes a 'grant'"));
                 }
+                let account = opt_text(step, "account")?;
+                if account.is_some() && caller != Caller::Owner {
+                    return Err(bad(step, "only the owner's open takes an 'account'"));
+                }
                 let m = self.model();
                 // Session labels are the judge's handles for the sessions
                 // the kernel creates; a label already in use names another
@@ -1099,6 +1223,7 @@ impl Adapter for ModelAdapter {
                     &config,
                     grant_expires,
                     &grant,
+                    account,
                 )
             }
             "start" => {
@@ -1125,6 +1250,7 @@ impl Adapter for ModelAdapter {
                     "",
                     grant_expires,
                     &grant,
+                    opt_text(step, "account")?,
                 );
                 if opened.reply.as_deref() != Some("ok") {
                     let reply = opened.reply.as_deref().unwrap_or("no reply");
@@ -1219,13 +1345,39 @@ impl Adapter for ModelAdapter {
                         )
                     })?,
                 };
-                if !self.model().is_released(&call) {
+                self.released(step, &call)?;
+                self.model().not_sent(&call, cause)
+            }
+            "relay.sent" => {
+                let call = self.held_write(step)?;
+                self.released(step, &call)?;
+                self.model().write_begun(&call)
+            }
+            "relay.upstream_lost" => {
+                let call = self.held_write(step)?;
+                if !self.model().is_begun(&call) {
                     return Err(bad(
                         step,
-                        &format!("'{call}' is not a released write with no outcome"),
+                        &format!("'{call}' is not a write that is being sent"),
                     ));
                 }
-                self.model().not_sent(&call, cause)
+                self.model().upstream_lost(&call)
+            }
+            "relay.answer" => {
+                let call = self.held_write(step)?;
+                if !self.model().is_answerable(&call) {
+                    return Err(bad(
+                        step,
+                        &format!(
+                            "the relay that holds '{call}' has not begun to send it, or runs no more"
+                        ),
+                    ));
+                }
+                let answer = relay_answer(step, &call, self.model())?;
+                self.model()
+                    .answer_fits(&call, &answer)
+                    .map_err(|why| bad(step, why))?;
+                self.model().relay_answer(&call, &answer)
             }
             "turn.cancel" => {
                 let turn = text(step, "turn", None)?.to_owned();
@@ -1528,6 +1680,7 @@ impl Adapter for ModelAdapter {
                 return Ok(one("state", Value::String(state.to_owned())));
             }
             "observe.delivered" => return self.delivered(step),
+            "observe.relay" => return self.relay_value(step, &s),
             "observe.subscription" => return self.standing(step),
             "observe.needs_owner" => {
                 let needs = self

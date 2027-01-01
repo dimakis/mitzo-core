@@ -1,0 +1,120 @@
+format = 1
+id = "w5-not-applied-needs-evidence"
+row = "W5-not-applied"
+title = "Any other failure may have been applied: an error while the mutation ran, null data, a code on no list, a status that refuses"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", operation = "open" }
+expect = { reply = "held", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", operation = "open" }
+expect = { reply = "held", sent = ["relay release w2 binding=same"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w3", operation = "open" }
+expect = { reply = "held", sent = ["relay release w3 binding=same"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w4", operation = "open" }
+expect = { reply = "held", sent = ["relay release w4 binding=same"] }
+
+[[step]]
+action = "relay.write"
+input = { call = "w5", operation = "reply" }
+expect = { reply = "held", sent = ["relay release w5 binding=same"] }
+
+[[step]]
+action = "relay.sent"
+input = { call = "w1" }
+expect = {}
+
+[[step]]
+action = "relay.sent"
+input = { call = "w2" }
+expect = {}
+
+[[step]]
+action = "relay.sent"
+input = { call = "w3" }
+expect = {}
+
+[[step]]
+action = "relay.sent"
+input = { call = "w4" }
+expect = {}
+
+[[step]]
+action = "relay.sent"
+input = { call = "w5" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.answer"
+input = { call = "w1", data = "null_result", errors = ["FORBIDDEN"] }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.failed w1 status=200"],
+] }
+
+[[step]]
+action = "relay.answer"
+input = { call = "w2", data = "null", errors = ["INTERNAL"] }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.failed w2 status=200"],
+] }
+
+[[step]]
+action = "relay.answer"
+input = { call = "w3", data = "absent", errors = ["unlisted_code"] }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.failed w3 status=200"],
+] }
+
+[[step]]
+action = "relay.answer"
+input = { call = "w4", data = "null", errors = ["TIMEOUT", "NOT_FOUND"] }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.failed w4 status=200"],
+] }
+
+[[step]]
+action = "relay.answer"
+input = { call = "w5", status = 404 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.failed w5 status=404"],
+] }
+
+[[step]]
+action = "observe.hold"
+expect = { shown = ["w1", "w2", "w3", "w4", "w5"] }

@@ -1,0 +1,98 @@
+format = 1
+id = "w6a-late-answer-reconciles"
+row = "W6a"
+title = "An answer that comes after the outcome was called unknown settles it, as completed or as failed"
+
+[[step]]
+action = "start"
+input = { mode = "auto", grant = { app = "write" } }
+
+[[step]]
+action = "relay.write"
+input = { call = "w1", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w1 binding=same"] }
+
+[[step]]
+action = "relay.sent"
+input = { call = "w1" }
+expect = {}
+
+[[step]]
+action = "relay.write"
+input = { call = "w2", push = ["create refs/heads/topic"] }
+expect = { reply = "held", sent = ["relay release w2 binding=same"] }
+
+[[step]]
+action = "relay.sent"
+input = { call = "w2" }
+expect = {}
+
+[[step]]
+action = "relay.write"
+input = { call = "w3", operation = "reply" }
+expect = { reply = "held", sent = ["relay release w3 binding=same"] }
+
+[[step]]
+action = "relay.sent"
+input = { call = "w3" }
+expect = {}
+
+[[step]]
+action = "clock.advance"
+input = { ms = 300000 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "relay.answer"
+input = { call = "w1", refs = { "refs/heads/topic" = "ok" } }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.reconciled w1 outcome=completed status=200 refs=ok:refs/heads/topic"],
+] }
+
+[[step]]
+action = "relay.answer"
+input = { call = "w2", refs = { "refs/heads/topic" = "ng" } }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.reconciled w2 outcome=failed status=200 refs=ng:refs/heads/topic not_applied=true"],
+] }
+
+[[step]]
+action = "relay.answer"
+input = { call = "w3", status = 500 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["op.reconciled w3 outcome=failed status=500"],
+] }
+
+# Only the last may have been applied.
+[[step]]
+action = "observe.hold"
+expect = { shown = ["w3"] }
+
+[[step]]
+action = "observe.needs_owner"
+expect = { needs = ["hold s1 shown=w3"] }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+# No outcome is unknown now, so a turn can start.
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok", sent = ["harness prompt t2"] }
