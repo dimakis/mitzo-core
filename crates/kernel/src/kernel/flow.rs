@@ -2824,6 +2824,12 @@ impl<S: Storage> Kernel<S> {
             if s.state == SessionState::Opening && launch <= now {
                 due.push((launch, Due::LaunchDeadline(s.id)));
             }
+            // Section 4.7.4 (`RENEW`).
+            if let Some(at) = self.renewal_at(s)
+                && at <= now
+            {
+                due.push((at, Due::Renewal(s.id)));
+            }
         }
         for o in self.state.ops.values() {
             match o.state {
@@ -2916,6 +2922,7 @@ impl<S: Storage> Kernel<S> {
                     self.commit(vec![revoked], now).map(|_| ())
                 }
             }
+            Due::Renewal(sid) => self.renew(sid, now),
             Due::LaunchDeadline(sid) => {
                 self.stop_session(sid, StopCause::LaunchDeadline, Vec::new(), now)
             }
@@ -3013,6 +3020,7 @@ impl<S: Storage> Kernel<S> {
 enum Due {
     GrantExpiry(SessionId),
     LaunchDeadline(SessionId),
+    Renewal(SessionId),
     ApprovalExpiry(OpId),
     ProviderDeadline(OpId),
     NativeDeadline(SessionId, TurnId),

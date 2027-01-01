@@ -121,6 +121,14 @@ pub trait Backend {
         instructions: Digest,
     );
 
+    /// Section 4.7.4 (`RENEW`), after the block's `relay.credential_issued`
+    /// is durable: hand a running launch's relay the block that replaces the
+    /// one it holds for the block's profile. Requests that are being
+    /// forwarded finish on the old one. Called only for a launch that was
+    /// given a block for that profile, and never from a call the relay is
+    /// waiting on. The backend writes the value nowhere else.
+    fn reenrol(&mut self, session: SessionId, instance: InstanceNo, block: &CredentialBlock);
+
     /// Rows S3, S4 and S7, after `session.stopping` is durable: stop the
     /// relay answering, then end the session by containment. The backend
     /// answers later through

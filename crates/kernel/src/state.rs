@@ -130,6 +130,12 @@ pub struct Session {
     /// The network grant its first `session.opening` recorded (section 4.7):
     /// the same for every launch. None means no network.
     pub network: Option<crate::network::NetworkGrant>,
+    /// When the current launch's GitHub tokens expire (section 4.7.4), from
+    /// its newest `relay.credential_issued` for them. None: this launch was
+    /// issued none.
+    pub github_expiry: Option<u64>,
+    /// How many times the current launch's tokens were renewed.
+    pub reenrolments: u64,
 }
 
 impl Session {
@@ -164,6 +170,8 @@ impl Session {
             grant_expiry: None,
             write_roots: BTreeSet::new(),
             network: None,
+            github_expiry: None,
+            reenrolments: 0,
             released_up_to: None,
             budget: 0,
             count_written: 0,
@@ -652,6 +660,8 @@ impl State {
                     s.opening_at = at;
                     s.launch = launch.clone();
                     s.cleaned = false;
+                    s.github_expiry = None;
+                    s.reenrolments = 0;
                     s.restart_requested = false;
                     // Rule `START-kind`: every launch empties the pending
                     // launch configuration, and records what it was given.
@@ -719,6 +729,8 @@ impl State {
                                 })
                                 .collect(),
                             network: network.as_deref().cloned(),
+                            github_expiry: None,
+                            reenrolments: 0,
                         },
                     );
                 }
@@ -1216,6 +1228,21 @@ impl State {
             // Section 4.3: a record of what was handed to a launch's relay;
             // it changes no state the rows read. The reserve's ledger
             // charges it above.
+            CredentialIssued {
+                session,
+                instance,
+                profile: crate::ports::CredentialProfile::Github,
+                expiry,
+                reenrolment,
+                ..
+            } => {
+                if let Some(s) = self.sessions.get_mut(session)
+                    && s.instance == *instance
+                {
+                    s.github_expiry = *expiry;
+                    s.reenrolments += u64::from(*reenrolment);
+                }
+            }
             CredentialIssued { .. } => {}
             CarriedEpoch {
                 epoch,

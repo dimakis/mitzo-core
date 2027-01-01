@@ -174,6 +174,37 @@ pub struct ConfiguredRepository {
     pub check: Option<CheckRecord>,
 }
 
+/// Section 4.7.4 (`RENEW`): when the kernel renews a launch's GitHub tokens.
+/// Every time is in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Renewal {
+    /// How long before the tokens expire the kernel renews them.
+    pub lead_ms: u64,
+    /// How long after a renewal that failed it tries again, while the old
+    /// tokens live.
+    pub retry_ms: u64,
+    /// The same, once they have expired.
+    pub retry_expired_ms: u64,
+    /// The number of re-enrolments in one launch (section 3.8).
+    pub max_in_launch: u64,
+}
+
+impl Renewal {
+    /// The tested bounds of `lead_ms`.
+    pub const LEAD_BOUNDS_MS: std::ops::RangeInclusive<u64> = 300_000..=1_800_000;
+}
+
+impl Default for Renewal {
+    fn default() -> Self {
+        Self {
+            lead_ms: 900_000,
+            retry_ms: 60_000,
+            retry_expired_ms: 300_000,
+            max_in_launch: 200,
+        }
+    }
+}
+
 /// The network the installation's configuration allows. Interim: the client
 /// protocol's `session.open` has no field that names repositories, so the
 /// grant is taken from here. The installed daemon's configuration file has no
@@ -188,6 +219,8 @@ pub struct NetworkConfig {
     pub installation: InstallationId,
     /// The repositories.
     pub repositories: Vec<ConfiguredRepository>,
+    /// When a launch's tokens are renewed.
+    pub renewal: Renewal,
 }
 
 impl NetworkConfig {
@@ -239,6 +272,18 @@ impl NetworkConfig {
         }
         if self.app.0 == 0 || self.installation.0 == 0 {
             return Err("the network configuration's App and installation need their IDs".into());
+        }
+        let bounds = Renewal::LEAD_BOUNDS_MS;
+        if !bounds.contains(&self.renewal.lead_ms) {
+            return Err(format!(
+                "the renewal lead of {} ms is outside {} to {} ms",
+                self.renewal.lead_ms,
+                bounds.start(),
+                bounds.end()
+            ));
+        }
+        if self.renewal.retry_ms == 0 || self.renewal.retry_expired_ms == 0 {
+            return Err("a failed renewal cannot be tried again at once".into());
         }
         let mut ids = BTreeSet::new();
         let mut names = BTreeSet::new();
@@ -314,6 +359,7 @@ mod tests {
                 protected_refs: [DEFAULT_PROTECTED_REF.to_owned()].into(),
                 check,
             }],
+            renewal: Renewal::default(),
         }
     }
 
@@ -398,7 +444,7 @@ mod tests {
         type Break = fn(&mut NetworkConfig);
         let good = || config(Permission::Write, Some(passed()));
         assert_eq!(good().check(1024), Ok(()));
-        let broken: [(&str, Break); 11] = [
+        let broken: [(&str, Break); 15] = [
             ("no label", |c| c.label.clear()),
             ("no App", |c| c.app = AppId(0)),
             ("no installation", |c| c.installation = InstallationId(0)),
@@ -427,6 +473,12 @@ mod tests {
                 r.id = RepositoryId(34);
                 r.name = "APP".into();
                 c.repositories.push(r);
+            }),
+            ("a lead under its bound", |c| c.renewal.lead_ms = 299_999),
+            ("a lead over its bound", |c| c.renewal.lead_ms = 1_800_001),
+            ("no wait after a failure", |c| c.renewal.retry_ms = 0),
+            ("no wait after the expiry", |c| {
+                c.renewal.retry_expired_ms = 0;
             }),
             ("a grant over its bound", |c| {
                 c.label = "l".repeat(1024);
