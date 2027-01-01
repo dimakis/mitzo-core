@@ -7,9 +7,9 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium, type Browser } from 'playwright-core';
+import type { Browser } from 'playwright-core';
 import { build } from 'vite';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MAX_BYTES } from './build';
 import { STATES } from './data/states';
 import { madeUp, noMadeUpData } from './guard';
@@ -70,7 +70,14 @@ const CHROME =
 
 describe.skipIf(!CHROME)('in a browser (skipped without one: see PREVIEW_BROWSER in page.test.ts)', () => {
   let browser: Browser;
+  /** What the browser's own process said: Playwright's errors leave it out. */
+  const log = () => readFileSync(join(dir, 'browser.log'), 'utf8').split('\n').slice(-40).join('\n');
   beforeAll(async () => {
+    // Playwright reads these once, when it loads.
+    vi.stubEnv('DEBUG', 'pw:browser');
+    vi.stubEnv('DEBUG_FILE', join(dir, 'browser.log'));
+    const { chromium } = await import('playwright-core');
+    vi.unstubAllEnvs();
     browser = await chromium.launch({
       executablePath: CHROME,
       args: process.env.PREVIEW_BROWSER_ARGS?.split(' ') ?? [],
@@ -79,6 +86,15 @@ describe.skipIf(!CHROME)('in a browser (skipped without one: see PREVIEW_BROWSER
   afterAll(() => browser?.close());
 
   it('opens every tab and every example, in a frame as closed as Mitzo’s', { timeout: 120_000 }, async () => {
+    try {
+      await useIt();
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      throw new Error(`${why}\nChrome ${browser.version()}:\n${log()}`, { cause: e });
+    }
+  });
+
+  async function useIt() {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     page.setDefaultTimeout(10_000);
     const wrong: string[] = [];
@@ -120,7 +136,7 @@ describe.skipIf(!CHROME)('in a browser (skipped without one: see PREVIEW_BROWSER
     }
     expect(wrong).toEqual([]);
     await page.close();
-  });
+  }
 });
 
 describe('the app’s own build', () => {
