@@ -987,6 +987,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mitzo-kernel-seam"
+version = "0.0.0"
+dependencies = [
+ "mitzo-journal",
+ "mitzo-kernel",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mitzo-kerneld"
 version = "0.0.0"
 dependencies = [
