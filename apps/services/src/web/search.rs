@@ -33,9 +33,12 @@ use super::{PROVIDER, READ_WITHIN, Web};
 use crate::config::read_secret;
 use crate::tools::{self, Action, Class, Load, RESULT_LIMIT_MAX, Reply, Tool};
 
-/// The longest query, in characters and in words: what Brave takes. Tavily
-/// names no limit, and the tool is the same with either.
-const QUERY_CHARS_MAX: usize = 600;
+/// The longest query, in characters and in words. It is the same with either
+/// source, so each is the lowest that one of them names. Brave takes 600
+/// characters and 75 words. Tavily names no number of words, and its pages do
+/// not agree on the characters: the guide to searching says 1,500, and the help
+/// centre says that more than 400 are refused.
+const QUERY_CHARS_MAX: usize = 400;
 const QUERY_WORDS_MAX: usize = 75;
 
 /// How many results a search gives if the call does not say, and at most.

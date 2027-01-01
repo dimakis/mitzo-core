@@ -489,13 +489,16 @@ fn a_call_that_does_not_fit_is_refused_with_what_to_change() {
     };
     assert_eq!(ask(json!({"query": " a \n b "})), taken("a b", 5));
     assert_eq!(ask(json!({"query": "a", "results": 10})), taken("a", 10));
-    let long = "\u{20ac}".repeat(600);
+    let long = "\u{20ac}".repeat(400);
     assert_eq!(ask(json!({"query": long})), taken(&long, 5));
     for (args, says) in [
         (json!({}), "do not fit"),
         (json!({"query": " \n"}), "empty"),
         (json!({"query": format!("{long}x")}), "too long"),
-        (json!({"query": "a ".repeat(76)}), "too long"),
+        (
+            json!({"query": "a ".repeat(76)}),
+            "400 characters and 75 words",
+        ),
         (json!({"query": "a", "results": 0}), "from 1 to 10"),
         (json!({"query": "a", "results": 11}), "from 1 to 10"),
         // The agent does not choose the source, and there is nothing to send.

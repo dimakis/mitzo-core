@@ -249,24 +249,26 @@ list of sites under `only` is what narrows this.
 
 ### Searching the web
 
-`web_search` takes a query, and how many results to give: 5, or up to 10. Each
-result is a title, an address and a short text of at most 500 bytes, and the
-answer begins with the name of the source. It has the same form whichever
-source answered. A search that found nothing says so, and one that failed is an
-error that names the source and says what to do.
+`web_search` takes a query of at most 400 characters and 75 words, and how many
+results to give: 5, or up to 10. Each result is a title, an address and a short
+text of at most 500 bytes, and the answer begins with the name of the source. It
+has the same form whichever source answered. A search that found nothing says
+so, and one that failed is an error that names the source and says what to do.
 
 **Which source** is the owner's choice, in the same file as above:
 
 | The file says | Searches go to |
 |---|---|
-| nothing, or there is no file | Brave Search (the default) |
+| nothing of `search`, or no `setting_file` is configured | Brave Search (the default) |
 | `"search": "brave"` | Brave Search |
 | `"search": "tavily"` | Tavily |
 | `"search": "none"` | Nowhere: there are no searches |
 
-For example `{"pages": "any", "search": "tavily"}`. Only the chosen source is
-ever contacted. If it fails, the other one is not asked in its place. `pages`
-and `never` do not change what is found, only what can then be read.
+For example `{"pages": "any", "search": "tavily"}`. As with pages, a file
+that is configured and is missing, or does not fit, allows no search. Only the
+chosen source is ever contacted. If it fails, the other one is not asked in its
+place. `pages` and `never` do not change what is found, only what can then be
+read.
 
 **The key** for each source is in a file of its own, which
 `provider.web.search` names as `brave_key_file` and `tavily_key_file`. The file
