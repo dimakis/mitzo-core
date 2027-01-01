@@ -4965,9 +4965,16 @@ impl Model {
 
     /// The log's steps since the last call, each a list of records.
     pub fn take_log(&mut self) -> Vec<Vec<String>> {
+        let out = self.unread_log();
+        self.log_read = self.log.len();
+        out
+    }
+
+    /// The same, and they stay unread.
+    pub fn unread_log(&self) -> Vec<Vec<String>> {
         // The order of records inside one durable step is not specified, so
         // they are compared as a sorted list.
-        let out = self.log[self.log_read..]
+        self.log[self.log_read..]
             .iter()
             .map(|step| {
                 let mut step = step.clone();
@@ -4977,9 +4984,7 @@ impl Model {
                 step
             })
             .filter(|step| !step.is_empty())
-            .collect();
-        self.log_read = self.log.len();
-        out
+            .collect()
     }
 
     /// The receipts written since the last call, each with the records of

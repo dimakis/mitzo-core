@@ -235,7 +235,9 @@ never launched is `none` too.
 
 **Reading events** (section 3.12). `event.read {session, groups, after, keep,
 show}` returns `{ events = [...] }`, everything up to the head: an adapter
-whose kernel answers in pages reads them all. `event.subscribe
+whose kernel answers in pages reads them all. With `pages = true` it returns
+`{ pages = [[...], [...]] }` instead, the events of each page, without a page
+that has none. `event.subscribe
 {subscription, session, groups, after, keep}` replies `ok`, and
 `subscription` is the judge's label for it. Both take `caller` or
 `connection`, as a command does, and `malformed`; a refusal is the `reply`.
@@ -262,7 +264,11 @@ taking what it is sent, or take it again. `observe.delivered {subscription,
 show, read_on}` returns `{ events = [...] }`, what it was delivered since the
 last call; with `read_on = true`, followed by what a read finds from where the
 client resumes, so that a scenario does not depend on how many events were in
-flight. `observe.subscription {subscription}` returns the `state` its client
+flight. `observe.deliveries {subscription}` returns `{ most_calls = 1 }`: the
+most `op.proposed` events that came in one delivery, of the deliveries whose
+events `observe.delivered` has not returned yet. How a kernel divides events
+over deliveries is its own affair, within the bound.
+`observe.subscription {subscription}` returns the `state` its client
 knows: `live`, `ended` with a `reason`, or `gone` when the connection closed
 without one. A client that is not reading has not heard, so there it is a
 malformed scenario. `rules.change {installation_events}` changes the read
@@ -314,8 +320,9 @@ until one is denied, and returns `{ admitted = true, denied = "capacity",
 recorded = true }`: whether any was admitted, the reason at the end (`none` if
 200 calls went by, or one got no answer), and whether the log has the three
 records of each admitted call, in order, and no others. It reads the log, as
-`observe.log` does, and the scenario reads what came before first. How many
-were admitted depends on the kernel's record sizes, so it does not say.
+`observe.log` does, and the scenario reads what came before first. None of
+the labels may be in use. How many were admitted depends on the kernel's
+record sizes, so it does not say.
 
 **A scripted provider.** `provider.result {call, ok, not_applied, digest,
 size, provider}` (`not_applied`: the provider holds a durable no-apply record,
@@ -1012,5 +1019,6 @@ the question is with the Mitzo Core seat for the note's next revision.
     what is refused. No scenario encodes it.
 71. **The largest event.** The bounds have to hold it "in the encoding the
     client receives", which the note does not fix. The scenarios' bounds are
-    smaller than the call itself, or well over twice its size. How many bytes an
-    event has beside its call is left open too.
+    smaller than the call itself, well over twice its size, or, where one call
+    has to fit and two must not, a little less than twice its size. How many
+    bytes an event has beside its call is left open too.

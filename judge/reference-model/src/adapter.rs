@@ -707,8 +707,18 @@ impl ModelAdapter {
             return Err(bad(step, "these calls have no 'args' of their own"));
         }
         let model = self.model();
-        if !model.take_log().is_empty() {
+        if !model.unread_log().is_empty() {
             return Err(bad(step, "read the log first: this reads on from there"));
+        }
+        // A label in use would make its report a repeat, or a contradiction.
+        for n in 1..=MOST_CALLS {
+            let call = format!("{prefix}.{n}");
+            if model.used_call(&call) {
+                return Err(bad(
+                    step,
+                    &format!("the call label '{call}' is already in use"),
+                ));
+            }
         }
         let mut expected: Vec<Vec<String>> = Vec::new();
         let mut denied = "none".to_owned();
@@ -1045,10 +1055,10 @@ impl ModelAdapter {
             cursor: page.cursor,
             ..Kept::default()
         };
-        for (session, revision) in page.events.iter().filter_map(|e| e.revision()) {
+        for (session, revision) in page.events().filter_map(|e| e.revision()) {
             kept.revisions.insert(session.to_owned(), revision);
         }
-        for (session, policy) in page.events.iter().filter_map(|e| e.policy()) {
+        for (session, policy) in page.events().filter_map(|e| e.policy()) {
             match policy {
                 Some(revision) => kept.policies.insert(session.to_owned(), revision),
                 None => kept.policies.remove(session),
@@ -1070,6 +1080,10 @@ impl ModelAdapter {
         } else {
             String::new()
         };
+        let in_pages = flag(step, "pages", false)?;
+        if subscribes && step.input.contains_key("pages") {
+            return Err(bad(step, "only a read's answer comes in 'pages'"));
+        }
         if subscribes && self.model().knows_subscription(&label) {
             return Err(bad(step, "the subscription label is already in use"));
         }
@@ -1098,12 +1112,18 @@ impl ModelAdapter {
             return Ok(one("reply", Value::String(code.to_owned())));
         }
         let model = self.model();
-        let events = page
-            .events
-            .iter()
-            .map(|event| model.render_event(event, who, &members))
-            .collect();
-        Ok(one("events", strings(events)))
+        let mut pages: Vec<Vec<String>> = Vec::new();
+        for events in &page.pages {
+            let shown = events
+                .iter()
+                .map(|event| model.render_event(event, who, &members));
+            pages.push(shown.collect());
+        }
+        if in_pages {
+            let pages = pages.into_iter().map(strings).collect();
+            return Ok(one("pages", Value::Array(pages)));
+        }
+        Ok(one("events", strings(pages.concat())))
     }
 
     /// The write of the relay's that a step names in `call`.
@@ -1146,6 +1166,14 @@ impl ModelAdapter {
             events.extend(self.model().read_on(&label, &members));
         }
         Ok(one("events", strings(events)))
+    }
+
+    /// How much one delivery to a subscription's client brought, at most.
+    fn deliveries(&mut self, step: &Step) -> Result<Observation, AdapterError> {
+        let label = self.subscription(step)?;
+        let most = self.model().most_calls_delivered(&label);
+        let most = i64::try_from(most).expect("a scenario's calls are few");
+        Ok(one("most_calls", Value::Integer(most)))
     }
 
     /// How a subscription stands, as its client was told.
@@ -1804,6 +1832,7 @@ impl Adapter for ModelAdapter {
                 return Ok(one("state", Value::String(state.to_owned())));
             }
             "observe.delivered" => return self.delivered(step),
+            "observe.deliveries" => return self.deliveries(step),
             "observe.relay" => return self.relay_value(step, &s),
             "observe.subscription" => return self.standing(step),
             "observe.needs_owner" => {

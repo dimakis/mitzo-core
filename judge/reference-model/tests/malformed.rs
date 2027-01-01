@@ -121,6 +121,28 @@ fn the_size_of_a_call_is_checked() {
     );
 }
 
+/// Calls that are made until one is denied need labels of their own, and a log
+/// that was read. A refusal leaves the log as it was.
+#[test]
+fn calls_until_denied_start_from_nothing() {
+    let mut adapter = ModelAdapter::new();
+    step(&mut adapter, "start", "").expect("the preamble");
+    let calls = "call = \"c\"\ntool = \"Edit\"\nsize = 512";
+    for _ in 0..2 {
+        refused(
+            step(&mut adapter, "harness.calls_until_denied", calls),
+            "read the log first",
+        );
+    }
+    let third = "call = \"c.3\"\ntool = \"Edit\"";
+    step(&mut adapter, "harness.report", third).expect("a call");
+    step(&mut adapter, "observe.log", "").expect("the log");
+    refused(
+        step(&mut adapter, "harness.calls_until_denied", calls),
+        "'c.3' is already in use",
+    );
+}
+
 /// A start that refuses its configuration answers nothing, until one that
 /// can carry every call.
 #[test]
@@ -474,6 +496,7 @@ fn subscriptions_are_the_scenarios_own() {
     step(&mut adapter, "start", "").expect("the start");
     for action in [
         "observe.delivered",
+        "observe.deliveries",
         "observe.subscription",
         "subscriber.reading",
     ] {
@@ -483,6 +506,14 @@ fn subscriptions_are_the_scenarios_own() {
         );
     }
     let subscribe = "subscription = \"a\"\nafter = \"head\"";
+    refused(
+        step(
+            &mut adapter,
+            "event.subscribe",
+            &format!("{subscribe}\npages = true"),
+        ),
+        "only a read's answer",
+    );
     step(&mut adapter, "event.subscribe", subscribe).expect("the subscription");
     refused(
         step(&mut adapter, "event.subscribe", subscribe),

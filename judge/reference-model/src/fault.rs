@@ -1042,4 +1042,12 @@ faults! {
     EventArgumentsCut,
     /// EV-slow-subscriber: a subscriber's buffer is bounded in events only.
     BufferBytesUnbounded,
+    /// EV-read: a page of events is bounded in events only.
+    PageBytesUnbounded,
+    /// EV-read: a page that its bytes ended says that nothing follows it.
+    EarlyPageEndIsTheEnd,
+    /// EV-read: a page's cursor is past the event that did not fit in it.
+    PageSkipsWhatDidNotFit,
+    /// EV-subscribe: a delivery is bounded in events only.
+    DeliveryBytesUnbounded,
 }
