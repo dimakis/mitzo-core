@@ -988,7 +988,7 @@ in the notification on the device.
 | What the phone could fetch | The notification shows | It offers |
 |---|---|---|
 | A request that can be shown whole | The whole request, and when it expires | Reject, Review, and Approve once it has been shown to the end |
-| A longer one | A summary, marked as one, with the size of the whole | Approve, Reject, Review. **Waiting for a revision of the kernel note**, which today has the owner answer only where the whole request is shown. Until the owner accepts it: Review only |
+| A longer one | A summary, marked as one: for a long file, its name and size, and that the content is not shown | Approve, Reject, Review (the owner's choice, 2027-01-01). **Waiting for a revision of the kernel note**, which today has the owner answer only where the whole request is shown. Until the owner accepts it: Review only |
 | One whose target or warnings do not fit | That it is too long to show | Review |
 | Nothing: the gateway could not be reached | The item's kind and its chat, as the push carries them | Review |
 
@@ -1033,11 +1033,14 @@ in the notification on the device.
   the buttons the phone app registered. The phone app's own view does not
   exist there, so nothing can tell whether the Watch cut the text. A rejection
   is an answer too, and the kernel note has the owner answer from a card that
-  shows all of the request. So **the Watch offers Review only** until the owner
-  accepts a revision of that note and decides how Approve may be offered there.
-  **Not verified**, and to be tried on the owner's devices: that the Watch
-  shows the text the extension fetched, how much of it, and what the unlock
-  rule does there.
+  shows all of the request. So **without an app there, the Watch offers Review
+  only**. Answers come with **a small Watch app** (the owner's choice,
+  2027-01-01), built after the iPhone part: its own view of the notification
+  shows the whole request and adds the answers by the same rules. The answer
+  still runs on the iPhone, so the Watch holds no login and no secret. **Not
+  verified**, and to be tried on the owner's devices: that the Watch uses that
+  view for a notification sent on by the iPhone, that it gets the text the
+  extension fetched, and what the unlock rule does there.
 
 **A question** is a tool call that does not wait. The agent calls it, gets
 "asked" at once and goes on or ends its turn. The question is an owned row:
@@ -2300,9 +2303,9 @@ the kernel's contract starts with a revision of the kernel design note.
 | 59 | **A design for the other engines**: the hosted sandbox backend, agent loops on other providers' interfaces, and the account kinds they need | 8, 9, 10 | A document with its own slices, reviewed and put to the owner. It says what each engine costs to admit, and what the switch would lose without it. | The kernel's contract |
 | 60 | **Lists the owner manages**: timers, watched pull requests, seats | 26, 29, 30, 31 | A paused timer wakes nothing. Stopping a watch leaves the pull request's own state readable. An archived seat keeps its ledgers and can be restored. | Slices 18, 21 and 25 |
 | 61 | **Agent tasks**: a list of tasks, approval of a breakdown, and a loop with a goal | 71 | To be written once the flow runner's picker (`docs/flows.md`, slice 9a) exists, for what it does not cover. | The flow runner |
-| 62 | **The watch app** | 77 | It shows the same Needs-you list and count as the phone. It answers an approval by the rules of section 4.3 for a notification. | A native application; a login it can hold. Answering from a mirrored notification needs neither (slice 64) |
+| 62 | **The watch app** | 77 | It shows the same Needs-you list and count as the phone. It answers an approval by the rules of section 4.3 for a notification. | A native application; a login it can hold. The small Watch app of slice 64 only shows a notification, and needs no login |
 | 63 | **An item's chats**: its lead and worker, opening and choosing them, and holding an item's work | 36 | An item names the chats assigned to it, and each chat its item. Choosing another chat is refused on a stale revision. A hold names every chat it reached and every chat it did not. | Slices 16, 21 and 22; the work-item service's interface |
-| 64 | **Answering from a notification** (asked for by the owner, 2027-01-01) | 75 | The push carries no content. The reading secret cannot answer, the answering secret can only approve once or reject, and both end with the login. An answer is refused, and the phone says why, when the request expired, was answered already, or is not the one that was shown. The same answer delivered twice has one effect. With the gateway out of reach the phone says that nothing was decided; with a lost reply, that it is not known. Approve is not there before the end of the request has been on the screen. Where the app's own view did not load, and on the Watch, there is neither Approve nor Reject. A request that cannot be shown whole offers Review only until the kernel note allows a summary. | The gateway; the native shell. For a summary, a revision of the kernel note |
+| 64 | **Answering from a notification** (asked for by the owner, 2027-01-01) | 75 | The push carries no content. The reading secret cannot answer, the answering secret can only approve once or reject, and both end with the login. An answer is refused, and the phone says why, when the request expired, was answered already, or is not the one that was shown. The same answer delivered twice has one effect. With the gateway out of reach the phone says that nothing was decided; with a lost reply, that it is not known. Approve is not there before the end of the request has been on the screen. Where the app's own view did not load, and on a Watch without the small Watch app, there is neither Approve nor Reject. The small Watch app, built after the iPhone part, passes the same tests. A request that cannot be shown whole offers Review only until the kernel note allows a summary. | The gateway; the native shell. For a summary, a revision of the kernel note |
 
 Rooms are not sliced here.
 
