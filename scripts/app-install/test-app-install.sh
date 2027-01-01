@@ -447,7 +447,7 @@ rule="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["$defs"
 [ "$(sed -n "s/^ACCOUNT_LABEL='\(.*\)'$/\1/p" "$HERE/app-install.sh")" = "$rule" ] &&
   pass "the rule for a name is the schema's" || fail "the rule for a name is the schema's: $rule"
 long="$(printf 'L%.0s' {1..64})"
-names=(Work.Key_2 _x -x --x 9 1.0 1 1e0 "$long")
+names=(Work.Key_2 _x -x --x --data-dir --credential 9 1.0 1 1e0 "$long")
 for n in "${names[@]}"; do printf '%s\tanthropic-api-key\tExpired\tid-of-%s\n' "$n" "$n"; done >"$h/accounts"
 for n in "${names[@]}"; do
   expect_ok "enrol again under the name $n" run_typed "$MARKED" "$h" enrol "$n" --kind anthropic-api-key

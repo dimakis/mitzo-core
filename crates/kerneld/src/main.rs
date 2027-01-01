@@ -593,7 +593,15 @@ fn main() -> ExitCode {
         Some("serve") => data_dir(&args).and_then(serve),
         Some("credential") => data_dir(&args).and_then(|d| credential(&args[1..], d)),
         Some("store") => data_dir(&args).and_then(|d| store(&args[1..], &d)),
-        Some("account") => data_dir(&args).and_then(|d| account(&args[1..], &d)),
+        Some("account") => {
+            // These two take any LABEL (see `named`), `--data-dir` included,
+            // so the flag is looked for after it.
+            let flags = match args.get(1).map(String::as_str) {
+                Some("replace" | "remove") => args.get(3..).unwrap_or_default(),
+                _ => &args[1..],
+            };
+            data_dir(flags).and_then(|d| account(&args[1..], &d))
+        }
         _ => Err(USAGE.into()),
     };
     match result {
