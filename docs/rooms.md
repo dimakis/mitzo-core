@@ -11,7 +11,7 @@ what has not been verified.
 
 **Two documents this one cites.** "The kernel design note" is the note as
 its public copy in this repository, [`docs/kernel.md`](kernel.md), records
-it: revision 26, accepted on 2026-12-31 (section 12 says what was read of it).
+it: revision 27, accepted on 2027-01-01 (section 12 says what was read of it).
 The copy keeps the note's section numbers and row names. Citations are by
 section and row, such as "kernel 3.5" and "row T1". The owner decided on
 2026-12-14 that this document cites that public copy, and it lands after
@@ -1049,7 +1049,7 @@ session, not a grant of the room's own:
   explicit `deliver` false on a member excludes it. The room relies on
   Add's grant and never on that one.
 
-`docs/kernel.md` now carries revision 26, so this section cites it by
+`docs/kernel.md` now carries revision 27, so this section cites it by
 section, like the rest of this document.
 
 The module depends only on the kernel's published client and these five
@@ -1528,7 +1528,7 @@ row gives the question, what was decided, and what was set aside.
 
 **Where revision 20 says something different.** This document was written
 against revision 19 of the kernel design note. It cites the public copy in
-`docs/kernel.md`, now revision 26, which
+`docs/kernel.md`, now revision 27, which
 keeps the section numbers cited here. The rows cited were read in revision
 19 and were not each checked again in revisions 20 to 22, except row 18
 (revision 20) and the grant to deliver (revision 21, below). In these

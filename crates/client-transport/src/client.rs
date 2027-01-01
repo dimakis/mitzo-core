@@ -26,7 +26,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::account::{self, AddKeyParams, AddKeyRefusal, AddKeyResult};
+use crate::account::{
+    self, AddKeyParams, AddKeyRefusal, AddKeyResult, ChangeKeyRefusal, RemoveKeyParams,
+    RemoveKeyResult, ReplaceKeyParams, ReplaceKeyResult,
+};
 use crate::frame::{self, Line};
 use crate::ids::GeneralId;
 use crate::provider::{
@@ -59,6 +62,8 @@ pub enum ClientError {
     Read(ReadRefusal),
     /// Why no key was added.
     AddKey(AddKeyRefusal),
+    /// `account.replace_key` or `account.remove_key` was refused.
+    ChangeKey(ChangeKeyRefusal),
     /// The kernel's answer did not fit the schema.
     Protocol(String),
 }
@@ -72,6 +77,7 @@ impl std::fmt::Display for ClientError {
             Self::Command(r) => write!(f, "refused: {}", r.code.code()),
             Self::Read(r) => write!(f, "refused: {}", r.code.code()),
             Self::AddKey(r) => write!(f, "refused: {:?}", r.code),
+            Self::ChangeKey(r) => write!(f, "refused: {:?}", r.code),
             Self::Protocol(why) => write!(f, "protocol: {why}"),
         }
     }
@@ -253,6 +259,7 @@ enum Kind {
     Read,
     Subscribe,
     AddKey,
+    ChangeKey,
 }
 
 struct Pending {
@@ -452,20 +459,46 @@ impl Client {
     /// before revision 24 answers [`ClientError::Protocol`], and has saved
     /// nothing.
     pub fn add_key(&self, params: &AddKeyParams) -> Result<AddKeyResult, ClientError> {
+        self.change_account(Kind::AddKey, account::ADD_KEY, params)
+    }
+
+    /// `account.replace_key`, on the owner's connection: puts a new API key
+    /// in place of the credential `params` names. What
+    /// [`add_key`](Self::add_key) says of the value and of a lost answer
+    /// holds here. The accounts read settles it: the account holds the same
+    /// credential as before, or another.
+    pub fn replace_key(&self, params: &ReplaceKeyParams) -> Result<ReplaceKeyResult, ClientError> {
+        self.change_account(Kind::ChangeKey, account::REPLACE_KEY, params)
+    }
+
+    /// `account.remove_key`, on the owner's connection: removes the account
+    /// whose credential `params` names. A lost answer is settled as for
+    /// [`replace_key`](Self::replace_key).
+    pub fn remove_key(&self, params: &RemoveKeyParams) -> Result<RemoveKeyResult, ClientError> {
+        self.change_account(Kind::ChangeKey, account::REMOVE_KEY, params)
+    }
+
+    /// Sends a request that may hold a key, in a line that is cleared.
+    fn change_account<P: Serialize, R: serde::de::DeserializeOwned>(
+        &self,
+        kind: Kind,
+        method: &'static str,
+        params: &P,
+    ) -> Result<R, ClientError> {
         #[derive(Serialize)]
-        struct Request<'a> {
+        struct Request<'a, P> {
             jsonrpc: &'static str,
             id: u64,
             method: &'static str,
-            params: &'a AddKeyParams,
+            params: &'a P,
         }
-        self.exchange(Kind::AddKey, |w, id| {
+        self.exchange(kind, |w, id| {
             frame::write_secret_line(
                 w,
                 &Request {
                     jsonrpc: "2.0",
                     id,
-                    method: account::ADD_KEY,
+                    method,
                     params,
                 },
             )
@@ -669,6 +702,15 @@ fn refusal(kind: Kind, code: i64, data: Option<Value>) -> ClientError {
                     Ok(ClientError::AddKey(r))
                 } else {
                     Err("only an invalid key names a member".to_owned())
+                }
+            }),
+        Kind::ChangeKey => serde_json::from_value::<ChangeKeyRefusal>(data)
+            .map_err(|e| e.to_string())
+            .and_then(|r| {
+                if r.check() {
+                    Ok(ClientError::ChangeKey(r))
+                } else {
+                    Err("only an invalid change names a member".to_owned())
                 }
             }),
     };

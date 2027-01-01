@@ -515,6 +515,8 @@ impl Mapper {
                 // Published as `session.served` events after the step's own
                 // (see `events`).
                 serves: _,
+                // The client protocol has no field for it yet.
+                network: _,
             } => {
                 let s = self.session(*session)?;
                 // The same on every instance: the record names it on the
@@ -704,6 +706,7 @@ impl Mapper {
                 profile,
                 expiry,
                 reenrolment,
+                credential,
                 ..
             } => Event::RelayCredentialIssued(ce::RelayCredentialIssued {
                 label: label.clone(),
@@ -711,8 +714,7 @@ impl Mapper {
                 profile: credential_profile(*profile),
                 expiry: *expiry,
                 reenrolment: *reenrolment,
-                // The record does not hold it yet (revision 26).
-                credential: None,
+                credential: Some(crate::state::credential_ref(*credential)),
             }),
             // Section 3.10: the first record of a new generation.
             R::StoreRotated {
@@ -748,16 +750,25 @@ impl Mapper {
                 class,
                 policy,
                 held: _,
+                write: _,
             } => Event::OpProposed(ce::OpProposed {
                 op: op_id(*op)?,
-                turn: turn_id(*turn)?,
                 instance: instance_no(*instance)?,
                 tool_call_id: tool_call.clone(),
                 tool: tool.0.clone(),
                 kind: match op_kind {
                     kop::OpKind::K => ce::OpKind::Kernel,
                     kop::OpKind::N => ce::OpKind::Native,
+                    // The client schema has no form for a write yet. No relay
+                    // can hold one until it has.
+                    kop::OpKind::R => {
+                        return Err(MapFailure::NoClientValue {
+                            field: "kind",
+                            value: "relay",
+                        });
+                    }
                 },
+                turn: turn_id(turn.ok_or(MapFailure::NotRecorded { field: "turn" })?)?,
                 class: match class {
                     kop::EffectClass::ReadOnly => ce::EffectClass::ReadOnly,
                     kop::EffectClass::Effectful => ce::EffectClass::Effectful,

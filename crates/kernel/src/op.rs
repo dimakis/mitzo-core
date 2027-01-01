@@ -36,7 +36,8 @@ pub struct ApprovalId(pub u64);
 #[serde(transparent)]
 pub struct ConnectionId(pub u64);
 
-/// Section 2: K, kernel-executed (a Mitzo tool), or N, native.
+/// Section 2: K, kernel-executed (a Mitzo tool), N, native, or R, a write
+/// that the session's relay holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OpKind {
@@ -44,6 +45,9 @@ pub enum OpKind {
     K,
     /// A tool built into the harness; the kernel only answers allow or deny.
     N,
+    /// A relay effect (section 4.7.1): a push or an API write. It belongs to
+    /// its session and to no turn.
+    R,
 }
 
 /// Section 2, "Effect class".
