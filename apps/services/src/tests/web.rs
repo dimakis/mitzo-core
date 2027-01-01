@@ -11,7 +11,10 @@ use crate::Diagnostic;
 use crate::tools::{self, Action, Class, RESULT_LIMIT_MAX, TABLE};
 use crate::web::address::page;
 use crate::web::fetch::{NotOpened, PAGE_MAX, REDIRECTS_MAX, Step, Stream, Way};
+use crate::web::search::Keys;
 use crate::web::{self, Ask, Web};
+
+mod search;
 
 /// An address on the public internet, for hosts that need no other.
 pub(super) const PUBLIC: &str = "93.184.215.14";
@@ -132,6 +135,17 @@ impl Way for Stub {
                         Err(_) => return,
                     }
                 }
+                // What a search sends, if it has a body.
+                let head = String::from_utf8(request.clone()).expect("text");
+                let length = head.split("\r\n").find_map(|line| {
+                    let length = line.strip_prefix("content-length: ")?;
+                    Some(length.parse::<usize>().expect("a number"))
+                });
+                let mut body = vec![0; length.unwrap_or(0)];
+                if theirs.read_exact(&mut body).await.is_err() {
+                    return;
+                }
+                request.append(&mut body);
                 let request = String::from_utf8(request).expect("text");
                 requests.lock().expect("requests").push(request);
                 if site.silent {
@@ -147,7 +161,8 @@ impl Way for Stub {
 
 /// The web over `stub`, with no setting.
 fn free(stub: &Arc<Stub>) -> Web {
-    Web::new(Arc::clone(stub) as _, None, Arc::new(|_| {}))
+    let keys = Keys::default();
+    Web::new(Arc::clone(stub) as _, None, keys, Arc::new(|_| {}))
 }
 
 fn ask(url: &str) -> Ask {
@@ -496,7 +511,12 @@ async fn the_owner_says_how_free_it_is() {
     let reported = Arc::new(Mutex::new(Vec::new()));
     let to = Arc::clone(&reported);
     let diag = Arc::new(move |d: Diagnostic| to.lock().expect("reported").push(d));
-    let web = Web::new(Arc::clone(&stub) as _, Some(path.clone()), diag);
+    let web = Web::new(
+        Arc::clone(&stub) as _,
+        Some(path.clone()),
+        Keys::default(),
+        diag,
+    );
     let (docs, old) = ("https://docs.example.com/", "https://old.example.com/");
 
     let why = told(&web, docs).await.expect_err("there is no file");
@@ -542,15 +562,18 @@ async fn the_owner_says_how_free_it_is() {
     assert!(why.contains("turned reading web pages off"), "{why}");
 }
 
-/// There is no way to write to the web: the provider's one tool is a read, and
-/// takes an address and nothing else.
+/// There is no way to write to the web: the provider's tools are reads, and
+/// `web_read` takes an address and nothing else.
 #[test]
 fn the_web_provider_has_reads_only() {
     let its: Vec<_> = TABLE
         .iter()
         .filter(|t| t.provider == web::PROVIDER)
         .collect();
-    assert_eq!(its.iter().map(|t| t.name).collect::<Vec<_>>(), ["web_read"]);
+    assert_eq!(
+        its.iter().map(|t| t.name).collect::<Vec<_>>(),
+        ["web_read", "web_search"]
+    );
     for tool in its {
         assert_eq!(tool.class, Class::ReadOnly, "{}", tool.name);
     }
