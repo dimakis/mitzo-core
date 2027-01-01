@@ -22,6 +22,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{CredentialRef, InstanceNo, Position, ProviderName, SessionId, ToolName, TurnId};
+use crate::network::{NetworkGrant, NetworkProfile};
 use crate::op::{ApprovalId, OpId, QueryAnswer, ReportKind};
 use crate::record::{Digest, LaunchParams, Step};
 
@@ -574,6 +575,10 @@ struct ManifestBody {
     tools: crate::policy::ToolTable,
     approval_hold_ms: u64,
     prototype: bool,
+    /// Left out when empty, so that a manifest with no network keeps the
+    /// digest it was admitted under.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    network: BTreeSet<NetworkProfile>,
 }
 
 impl Manifest {
@@ -583,7 +588,8 @@ impl Manifest {
     /// models it allows; `tools` is its tool table; `approval_hold_ms` is
     /// the hold its admission showed to work (suite 4), which caps the
     /// approval expiry of its sessions (sections 3.8 and 4.6). It is not
-    /// marked a prototype: see [`prototype`](Self::prototype).
+    /// marked a prototype: see [`prototype`](Self::prototype). It names no
+    /// network profile: see [`with_network`](Self::with_network).
     pub fn new(
         document: crate::record::Digest,
         accounts: std::collections::BTreeMap<String, BTreeSet<String>>,
@@ -598,6 +604,7 @@ impl Manifest {
             tools,
             approval_hold_ms,
             prototype: false,
+            network: BTreeSet::new(),
         })
     }
 
@@ -609,6 +616,18 @@ impl Manifest {
     pub fn prototype(self) -> Self {
         Self::sealed(ManifestBody {
             prototype: true,
+            ..self.body
+        })
+    }
+
+    /// The same manifest naming these network profiles (sections 4.6 and
+    /// 4.7), covered by the digest. Only a session of a manifest that names
+    /// one is given a network grant, and only its launches are issued the
+    /// profile's credential.
+    #[must_use]
+    pub fn with_network(self, profiles: BTreeSet<NetworkProfile>) -> Self {
+        Self::sealed(ManifestBody {
+            network: profiles,
             ..self.body
         })
     }
@@ -652,6 +671,11 @@ impl Manifest {
     /// Whether it is marked a prototype (section 4.6, decision D3).
     pub fn is_prototype(&self) -> bool {
         self.body.prototype
+    }
+
+    /// The network profiles it names. None means no network.
+    pub fn network(&self) -> &BTreeSet<NetworkProfile> {
+        &self.body.network
     }
 }
 
@@ -755,15 +779,17 @@ impl Account {
 pub enum CredentialProfile {
     /// The model account the session runs under.
     Model,
-    /// The session's GitHub App installation token (section 4.7). No launch
-    /// asks for it until the network profiles are built.
+    /// The session's GitHub App installation token (section 4.7). Asked for
+    /// only for a session with a network grant, under a manifest that names
+    /// [`NetworkProfile::Github`].
     Github,
 }
 
 /// Section 4.3, `credential.issue {label, profile, session, launch, scope}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueRequest {
-    /// The enrolled credential, by its label.
+    /// The enrolled credential, by its label: the session's account, or the
+    /// grant's App.
     pub label: String,
     /// The profile the block is for.
     pub profile: CredentialProfile,
@@ -771,9 +797,9 @@ pub struct IssueRequest {
     pub session: SessionId,
     /// The launch.
     pub instance: InstanceNo,
-    /// Empty for a model profile; for `github-app-token`, the grant's
-    /// repositories and permissions.
-    pub scope: BTreeSet<String>,
+    /// None for a model profile; for `github-app-token`, the session's
+    /// grant, whose repositories and permissions the tokens are limited to.
+    pub scope: Option<NetworkGrant>,
 }
 
 /// The secret a block carries. It has no `Debug`, `Display` or `Serialize`
@@ -908,6 +934,29 @@ mod tests {
         let shown = format!("{block:?} {block:#?}");
         assert!(!shown.contains("not-to-be-shown"), "{shown}");
         assert!(shown.contains("<redacted>"));
+    }
+
+    /// An installation's digest must not move because the kernel learnt of
+    /// networks: a manifest that names none encodes as it always did.
+    #[test]
+    fn only_a_named_network_profile_changes_a_manifests_digest() {
+        let document = crate::record::Digest::of(b"document");
+        let m = Manifest::new(
+            document,
+            Default::default(),
+            Capabilities::default(),
+            Default::default(),
+            1,
+        );
+        let before = serde_json::json!(document);
+        let encoded = format!(
+            r#"{{"document":{before},"accounts":{{}},"capabilities":{{"interrupt_stops_tools":false,"steering":false,"resume_across_accounts":false}},"tools":{{}},"approval_hold_ms":1,"prototype":false}}"#
+        );
+        assert_eq!(m.digest(), crate::record::Digest::of(encoded.as_bytes()));
+        assert!(m.network().is_empty());
+        let named = m.clone().with_network([NetworkProfile::Github].into());
+        assert_ne!(named.digest(), m.digest());
+        assert_eq!(named.with_network(BTreeSet::new()), m);
     }
 
     #[test]

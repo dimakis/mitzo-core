@@ -78,6 +78,7 @@ fn config(steering: bool) -> Config {
         owner: OwnerId::new(OWNER),
         capacity: 4 << 20,
         reserve: ReserveConfig::default(),
+        network: None,
         manifests: manifests(steering),
         accounts: BTreeSet::from([ACCOUNT.to_owned()]),
         services: BTreeMap::new(),

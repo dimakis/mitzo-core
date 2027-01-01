@@ -455,6 +455,12 @@ pub enum Record {
         /// the open. Instance 1 only, and only on the owner's open.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         serves: Vec<crate::serve::ServeEntry>,
+        /// Sections 4.7 and 4.7.2: the session's network grant, with each
+        /// repository's numeric ID and its **reduced** permission
+        /// (`GRANT-ruleset`). Every later check reads this record. Instance
+        /// 1 only, and absent for a session with no network.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network: Option<Box<crate::network::NetworkGrant>>,
     },
     /// Row S2: the instance answered `initialize`.
     #[serde(rename = "session.open")]
