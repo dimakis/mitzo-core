@@ -1,0 +1,72 @@
+name: Services on macOS
+
+# The services process (apps/services) runs on the owner's Mac, and CI builds
+# and tests the application's crates on Linux only (check-app-excludes.py). So
+# what macOS alone does to it went unseen: it refused to start there, because
+# macOS adds a variable to the process (pull request 273). This runs its tests
+# on macOS.
+#
+# Not a required check, and not a job of CI: the Judge judges only heads whose
+# CI succeeded, so a job there could not fail without stopping the merge, and
+# application code must never fail a kernel pull request's macOS job. It runs
+# only for what the program is built from.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    # apps/services, every crate the program depends on, and the workspace's
+    # own build inputs. Not the daemon that its tests run against: CI tests
+    # that on macOS itself. check-runner-economy.py keeps the list complete.
+    paths:
+      - "apps/services/**"
+      - "crates/client-events/**"
+      - "crates/client-transport/**"
+      - "crates/crypto-provider/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/services-macos.yml"
+  # The same filter.
+  push:
+    branches: [main]
+    paths:
+      - "apps/services/**"
+      - "crates/client-events/**"
+      - "crates/client-transport/**"
+      - "crates/crypto-provider/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/services-macos.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  services:
+    name: Services (macos-latest)
+    # Spend a macOS runner only on heads that can still merge.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      # The PostgreSQL tests are ignored here, as they are without a database;
+      # CI runs them on Linux.
+      - name: Test
+        run: cargo test -p mitzo-services --locked

@@ -17,7 +17,7 @@ import type { AccountView, Capability, ManifestView } from './picker';
 /**
  * The digest of empty session instructions. Knowledge (section 3.7, slice
  * 17) is not attached yet, so a chat without a working copy opens without
- * instructions, and the sheet says so.
+ * instructions.
  */
 export const NO_INSTRUCTIONS =
   'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
