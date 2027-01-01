@@ -22,10 +22,11 @@ func refusalCode(_ body: Data) -> String? {
 #if canImport(Darwin)
 /// The real one. It keeps nothing on disk, follows no redirect (a secret goes
 /// to the gateway and nowhere else) and never waits for a connection.
+/// The gateway may take ten seconds: it first reads its log to the end.
 public final class URLSessionTransport: Transport {
     private let session: URLSession
 
-    public init(timeout: TimeInterval = 10) {
+    public init(timeout: TimeInterval = 15) {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = timeout
         c.waitsForConnectivity = false

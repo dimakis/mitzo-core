@@ -51,9 +51,9 @@ public enum AnswerResult: String, CaseIterable, Sendable {
         case .notWaiting:
             return Notice("\(not): no longer waiting", "Nothing was decided.")
         case .refused:
-            return Notice("Mitzo did not run it", "It refused your answer, or the agent's turn had ended.")
+            return Notice("Mitzo did not run it", "Your answer arrived, but Mitzo did not run the call.")
         case .notSent:
-            return Notice("Nothing was decided", "Your answer did not reach Mitzo. Open it to try again.")
+            return Notice("Nothing was decided", "Mitzo could not take your answer just now. Open it to try again.")
         case .unknown:
             return Notice("Not known if your answer arrived", "No reply came back. Open Mitzo to check.")
         case .signIn:

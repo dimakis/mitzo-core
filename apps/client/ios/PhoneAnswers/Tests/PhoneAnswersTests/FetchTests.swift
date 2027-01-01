@@ -5,7 +5,7 @@ import XCTest
 final class FetchTests: XCTestCase {
     private func fetch(_ replies: [PostResult]) async -> (Result<ApprovalRequest, NoRequest>, StubTransport) {
         let transport = StubTransport(replies)
-        let r = await fetchRequest(item: "approval_waiting:s1:o1", store: MemoryStore.ready(), transport: transport)
+        let r = await fetchRequest(item: "approval_waiting:s1:o1", store: MemoryStore.ready(), transport: transport, wait: 0)
         return (r, transport)
     }
 
@@ -78,13 +78,26 @@ final class FetchTests: XCTestCase {
         }
         await assertNone([refused(401, "not_signed_in")], .signIn)
         await assertNone([refused(401, "login_expired")], .signIn)
-        await assertNone([refused(503, "index_behind")], .unreachable)
         await assertNone([refused(503, "kernel_unreachable")], .unreachable)
         await assertNone([.notSent("offline")], .unreachable)
         await assertNone([.lost("dropped")], .unreachable)
         await assertNone([part(of: "one and two", most: 4), .lost("dropped")], .unreachable)
         await assertNone([refused(400, "bad_request")], .unexpected)
         await assertNone([.reply(status: 200, body: Data("<html>".utf8))], .unexpected)
+    }
+
+    func testItAsksAgainWhileTheGatewayCatchesUp() async throws {
+        let behind = refused(503, "index_behind")
+        let (r, t) = await fetch([behind, behind, behind, behind, part(of: "npm test")])
+        XCTAssertEqual(try r.get(), try whole("npm test"))
+        XCTAssertEqual(t.sent.count, 5)
+        // Until the deadline of whoever asked.
+        let never = StubTransport(Array(repeating: behind, count: 1_000))
+        let late = await bounded(seconds: 0.2, late: .failure(.unexpected)) {
+            await fetchRequest(item: "i", store: MemoryStore.ready(), transport: never, wait: 0.05)
+        }
+        XCTAssertEqual(late, .failure(.unreachable))
+        XCTAssertLessThan(never.sent.count, 20)
     }
 
     func testWithoutItsSecretItAsksNobody() async {
