@@ -258,6 +258,11 @@ export function memberStatus(
   if (stop && !stop.recorded) {
     return stopStatus('stop_incomplete', 'The stop is not recorded yet.');
   }
+  // Services may have sent a message before they had the hold, and it could
+  // still start the member, quiesced or not.
+  if (stop?.unconfirmed) {
+    return stopStatus('stop_incomplete', 'Services have not confirmed the hold yet.');
+  }
   if (v.state === 'quiesced') {
     return member.unconfirmed
       ? stopStatus('stop_unconfirmed', 'A message sent before the stop has no answer and could still start it.')
