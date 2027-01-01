@@ -394,14 +394,18 @@
         },
         "added_at": {
           "$ref": "common.schema.json#/$defs/millis",
-          "description": "When the credential was added, by the custodian's clock (revision 24). Absent for one added before that was kept."
+          "description": "When the present credential was added, or put in place of an earlier one, by the custodian's clock (revisions 24 and 26). Absent for one added before that was kept."
         },
         "added_by": {
           "enum": [
             "mac",
             "client"
           ],
-          "description": "Which way it was added: mac, by the command at the Mac; client, by account.add_key over an owner's connection. Present exactly when added_at is."
+          "description": "Which way: mac, by the command at the Mac; client, by account.add_key or account.replace_key over an owner's connection. Present exactly when added_at is."
+        },
+        "credential": {
+          "$ref": "common.schema.json#/$defs/credential",
+          "description": "Which credential the account holds (revision 26). account.replace_key and account.remove_key name it. Absent from a kernel before that revision, and read as none."
         }
       },
       "required": [

@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use mitzo_client_events::CredentialRef;
 use mitzo_client_events::Cursor;
 use mitzo_client_events::Name;
 use mitzo_client_events::event::{UnavailableReason, UpstreamRefusal};
@@ -20,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::ids::{SessionId, TurnId};
-use crate::wire::{CallerName, Mode, StartKind};
+use crate::wire::{CallerName, Mode, StartKind, present};
 
 /// JSON-RPC method names of the current-state reads.
 pub mod method {
@@ -407,13 +408,15 @@ pub enum AccountStateName {
     NotEnrolled,
 }
 
-/// Which way an account's credential was added (revision 24, section 4.3).
+/// Which way an account's present credential was added, or put in place of
+/// an earlier one (revisions 24 and 26, section 4.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AddedBy {
     /// By the command at the Mac.
     Mac,
-    /// By `account.add_key`, over an owner's connection.
+    /// By `account.add_key` or `account.replace_key`, over an owner's
+    /// connection.
     Client,
 }
 
@@ -435,13 +438,23 @@ pub struct AccountView {
     pub expiry: Option<u64>,
     /// Whether it renews itself: never, in version 1.
     pub renews: bool,
-    /// Revision 24: when the credential was added, in milliseconds since the
-    /// Unix epoch. Absent for one added before that was kept.
+    /// Revision 24: when the present credential was added or, from revision
+    /// 26, put in place of an earlier one, in milliseconds since the Unix
+    /// epoch. Absent for one added before that was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_at: Option<u64>,
     /// Which way it was added; present exactly when `added_at` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_by: Option<AddedBy>,
+    /// Revision 26: which credential the account holds, for
+    /// `account.replace_key` and `account.remove_key` to name. Absent from a
+    /// kernel before that revision, and read as `none`.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub credential: Option<CredentialRef>,
 }
 
 /// What a harness can do.
