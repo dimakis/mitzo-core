@@ -275,7 +275,8 @@ read.
 must be its owner's alone (`chmod 600`). It is read at each search, so a key
 can be added or replaced without a restart. Until the chosen source has one,
 `web_search` says that web search is not set up yet, and `web_read` works as
-before. A file that is there and cannot be used is a diagnostic too
+before. With no file named there, agents are not offered `web_search` at all
+(see "Running"). A file that is there and cannot be used is a diagnostic too
 (`web_search_key_unusable`). The key goes to that source's one address, over
 HTTPS, in a header. It is in no answer, error or diagnostic.
 
@@ -297,16 +298,28 @@ ends that.
 
 ```text
 mitzo-services serve --config FILE
-mitzo-services tools
+mitzo-services check --config FILE
+mitzo-services tools [--config FILE]
 ```
 
 `tools` prints the tool table as `kerneld.json` takes it, for
-`launcher.harness.mitzo_tools`; `providers` there must name `mitzo`, and `web`
-if agents are to read the web. The kernel refuses a table with a provider that
-is not named there, so to do without the web, leave out the entries whose
-provider is `web`. Print it again after an update that changes a tool, and
-make no other edit by hand. Any change to it, a description included, changes
-the launch manifest's digest.
+`launcher.harness.mitzo_tools`. With `--config` it has only the tools that
+`FILE` sets up: no `knowledge_read` without `knowledge`, no `web_read` without
+`provider.web`, no `web_search` without a key file under `provider.web.search`,
+and none of those for work items without `provider.work_items`. So an agent is not told of a tool that could only say
+that it is not set up. `providers` in `kerneld.json` must name each provider
+in the table: the kernel refuses a table with one that is not named there.
+Print it again after an update that changes a tool, or a change to what
+`FILE` sets up, and make no other edit by hand. Any change to it, a
+description included, changes the launch manifest's digest.
+
+`check` prints the tools that `FILE` sets up, the knowledge's revision,
+whether a setting says how free the web is, and which source searches go to. It
+fails if the publication that `knowledge` names does not pass its checks, if the
+web setting cannot be read, or if `FILE` names a key file for searching and the
+chosen source's key cannot be read. `serve` starts all the same and says so at each call, so run `check`
+before a start with a new configuration. It reads files only: it does not say
+whether the store, the kernel or the work-item service answers.
 
 `FILE` (see the `config` module's docs for the full shape) names the
 loopback listener, the PostgreSQL connection (as `mitzo_services`, over a

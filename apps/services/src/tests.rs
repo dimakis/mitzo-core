@@ -38,6 +38,7 @@ use crate::service::{Registry, Timing};
 use crate::store::Store;
 
 mod channel;
+mod check;
 mod inbox;
 mod knowledge;
 mod provider;
@@ -74,6 +75,31 @@ fn test_config(socket: &Path, services: &[(&str, &str)]) -> Config {
         knowledge: None,
         gateway: None,
     }
+}
+
+/// A configuration file that sets up every tool, over files in `dir`. Its
+/// knowledge is at `knowledge`.
+fn whole_config(dir: &Path, knowledge: &crate::knowledge::Source) -> serde_json::Value {
+    let secret = secret_file(dir, "credential", "secret\n");
+    let setting = dir.join("web.json");
+    std::fs::write(&setting, r#"{"pages": "any"}"#).expect("write");
+    serde_json::json!({
+        "listen": "127.0.0.1:8444",
+        "database": "host=/run/postgresql dbname=mitzo user=mitzo_services",
+        "feed_socket": dir.join("feed.sock"),
+        "services": [],
+        "provider": {
+            "kernel_socket": dir.join("kernel.sock"),
+            "credential_file": secret,
+            "work_items": {"url": "http://127.0.0.1:1/work-items", "credential_file": secret},
+            "web": {
+                "credential_file": secret,
+                "setting_file": setting,
+                "search": {"brave_key_file": secret, "tavily_key_file": secret},
+            },
+        },
+        "knowledge": {"publications": knowledge.publications, "tree": knowledge.tree},
+    })
 }
 
 /// Writes `text` to a file only its owner may read.

@@ -29,9 +29,10 @@ use url::Url;
 
 use super::address::URL_MAX;
 use super::fetch::{self, Way};
+use super::setting::Setting;
 use super::{PROVIDER, READ_WITHIN, Web};
 use crate::config::read_secret;
-use crate::tools::{self, Action, Class, Load, RESULT_LIMIT_MAX, Reply, Tool};
+use crate::tools::{self, Action, Class, Load, Needs, RESULT_LIMIT_MAX, Reply, Tool};
 
 /// The longest query, in characters and in words. It is the same with either
 /// source, so each is the lowest that one of them names. Brave takes 600
@@ -63,6 +64,7 @@ pub struct Ask {
 pub const SEARCH: Tool = Tool {
     name: "web_search",
     provider: PROVIDER,
+    needs: Needs::WebSearch,
     class: Class::ReadOnly,
     load: Load::OnDemand,
     description: "Searches the public web: the title, address and a short text of each page found. \
@@ -135,6 +137,12 @@ impl Keys {
     pub(crate) fn are_absolute(&self) -> bool {
         let files = [&self.brave_key_file, &self.tavily_key_file];
         files.into_iter().flatten().all(|file| file.is_absolute())
+    }
+
+    /// Whether a file is named for any source. Without one there is nothing to
+    /// search with, whatever the owner's setting says.
+    pub(crate) fn any(&self) -> bool {
+        self.brave_key_file.is_some() || self.tavily_key_file.is_some()
     }
 
     fn file(&self, source: Source) -> Option<&Path> {
@@ -452,6 +460,29 @@ fn listed(source: Source, found: &[Found]) -> Reply {
     }
 }
 
+/// The header with the key for `source` in `file`. The error is for the
+/// operator.
+fn key_header(source: Source, file: &Path) -> Result<(header::HeaderName, HeaderValue), String> {
+    let key = read_secret(file)?;
+    let bad = || format!("{}: a character that no key has", file.display());
+    source.credential(&key).ok_or_else(bad)
+}
+
+/// Where `setting` sends searches, or why `keys` do not let it: for the
+/// operator, before a start. Nothing is sent.
+pub(super) fn check(setting: &Setting, keys: &Keys) -> Result<String, String> {
+    // The one error there is says that the owner wants no searches.
+    let Ok(source) = setting.source() else {
+        return Ok("the owner's setting turns it off".into());
+    };
+    let name = source.name();
+    let file = keys.file(source).ok_or_else(|| {
+        format!("the owner's setting chooses {name}, and no key file is named for it")
+    })?;
+    key_header(source, file)?;
+    Ok(format!("{name}, and its key can be read"))
+}
+
 impl Web {
     /// The header with the owner's key for `source`. The error is told to the
     /// agent. What is wrong with the file is for the operator.
@@ -465,10 +496,7 @@ impl Web {
                  one. web_read still reads a page whose address you know."
             ));
         };
-        let credential = read_secret(file).and_then(|key| {
-            let bad = || format!("{}: a character that no key has", file.display());
-            source.credential(&key).ok_or_else(bad)
-        });
+        let credential = key_header(source, file);
         let wrong = credential.as_ref().err().cloned();
         self.report_once(&self.wrong_key, "web_search_key_unusable", wrong);
         credential.map_err(|_| {

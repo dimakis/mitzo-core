@@ -73,7 +73,8 @@
 //!   is asked is the owner's setting. A key's file follows the rules for a
 //!   `credential_file`, but it is read at each search and not at the start, so a
 //!   key can be added, renewed or taken away while the process runs. Until the
-//!   chosen source has one, `web_search` says that it is not set up.
+//!   chosen source has one, `web_search` says that it is not set up. An
+//!   installation that names no file here does not offer `web_search`.
 //! - `knowledge`, which may be left out, names the owner's published knowledge
 //!   (`src/knowledge.rs`): the directory that holds the publications, and the
 //!   name of the directory in each that holds its files. Every session may
