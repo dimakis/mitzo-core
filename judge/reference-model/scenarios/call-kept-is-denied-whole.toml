@@ -1,0 +1,33 @@
+format = 1
+id = "call-kept-is-denied-whole"
+row = "CALL-whole"
+title = "A large call whose record survived a crash is denied at the restart, and the record still holds all of it"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fail_write"
+input = { kind = "kept" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit", size = 262144 }
+expect = { reply = "storage_failed" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.records"
+expect = { records = ["kernel.started epoch=2", "op.denied c1 reason=kernel_restart", "op.proposed c1 tool=Edit", "session.cleaned_up s1", "session.quiesced s1", "turn.ended t1 reason=kernel_restart"] }
+
+[[step]]
+action = "observe.call"
+input = { call = "c1" }
+expect = { recorded = "whole", copies = 1, results = 0 }

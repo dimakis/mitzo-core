@@ -1,0 +1,48 @@
+format = 1
+id = "ev-call-digest-to-a-service"
+row = "EV-call-whole"
+title = "A service that reads the session is given the digest of a large call, and the owner all of it"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.open_session", via = "inband", args = { child = "s2" } }
+expect = {}
+
+[[step]]
+action = "approval.approve"
+input = { call = "c1" }
+expect = { reply = "ok", sent = ["mitzo invoke c1"] }
+
+[[step]]
+action = "session.open"
+input = { session = "s2", caller = "provider:mitzo", args = { child = "s2" }, opened_for = "c1" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "launch.ready"
+input = { session = "s2" }
+expect = {}
+
+[[step]]
+action = "turn.submit"
+input = { session = "s2", turn = "t2" }
+expect = { reply = "ok", sent = ["harness prompt t2"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c5", tool = "Edit", size = 200000, session = "s2" }
+expect = { sent = ["harness allow c5 hook"] }
+
+[[step]]
+action = "event.read"
+input = { caller = "service:mitzo", session = "s2", after = "start", groups = ["operation"], show = ["arguments"] }
+expect = { events = ["op.proposed c5 tool=Edit arguments=digest", "op.dispatching c5"] }
+
+[[step]]
+action = "event.read"
+input = { session = "s2", after = "start", groups = ["operation"], show = ["arguments"] }
+expect = { events = ["op.proposed c5 tool=Edit arguments=whole", "op.dispatching c5"] }
