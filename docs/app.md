@@ -344,7 +344,8 @@ process definition and one channel.
 | A session's state, turns, operations, approvals, transcript, usage, budget | The kernel's log | Derived indexes, in the gateway's store |
 | Which session opened which | The kernel's log (each open records what it was opened for) | Derived |
 | Work items, briefs, artifacts | The work-item service | Nothing |
-| Knowledge | The knowledge publication | Cache: which revision was last verified, and when |
+| Knowledge | The knowledge publication | Cache, services' store: what a new chat is told of it, from which revision, and when that was last checked |
+| What a chat was told when it opened | The application: the kernel's log has its digest | Owned, gateway's store |
 | Pipelines, runs, stages | The orchestrator's ledger | Nothing |
 | Pull-request state | GitHub | Cache: the last reading of each pull request, and when |
 | A chat's name, pin and archive mark | The application | Owned, gateway's store |
@@ -487,6 +488,16 @@ service is cut over to it (section 9, slices 28 to 30).
   has one, and the chat's profile. The kernel records their digest in the
   launch record, and the chat's information sheet shows the publication's
   revision.
+- **The services process makes the knowledge part, and the gateway puts the
+  whole text together.** Services read the documents the configuration names
+  from the latest verified publication and keep the text in their store, or
+  the code of why there is none. Before an open, a device asks the gateway
+  for the chat's text. The gateway reads that row, adds the other parts, and
+  keeps the text and what each part is from under its digest, in its own
+  store and where the kernel's daemon finds it. Then it gives the device the
+  digest to open with. So what a services process that is mistaken writes in
+  its row can reach a new chat's instructions: it is as trusted as the
+  answers of the read-only tool, which come from the same process.
 - **A running instance keeps what it started with.** A newer publication
   reaches a session when its next instance is launched. There is no
   mechanism that injects one between turns.

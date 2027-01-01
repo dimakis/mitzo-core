@@ -217,7 +217,10 @@ It asks for the passphrase you will type on the phone, and writes
 `gateway.json`: the tailnet address with TLS, the kernel's socket and
 credential, the database socket in the root, the built client, and
 `state_dir` (`~/.mitzo-app/gateway/state`, yours alone), where a stop's hold
-the database cannot take is kept across a restart.
+the database cannot take is kept across a restart, and `instructions_dir`
+(`~/.mitzo-app/instructions`, yours alone), where what each chat is told is
+kept. Remove nothing from it: a chat cannot be opened again without its
+text.
 
 ```
 Choose the passphrase you will type on the phone to sign in.
