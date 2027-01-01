@@ -166,16 +166,16 @@ fn close_on_exec(open: &[libc::c_int]) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    /// Checked on every system, also where the variable is never accepted.
     #[test]
-    fn only_the_variable_that_macos_sets_is_taken_for_its_own() {
-        let taken = |name: &str, value: &str| set_by_macos(OsStr::new(name), OsStr::new(value));
-        let macos = cfg!(target_os = "macos");
+    fn a_text_encoding_is_three_hexadecimal_numbers_and_nothing_else() {
         for value in ["0x1F5:0x0:0x6C", "0x0:0x0:0x0", "0xFFFFFFFE:0x8000100:0x2"] {
-            assert_eq!(taken(TEXT_ENCODING, value), macos, "{value}");
+            assert!(is_text_encoding(OsStr::new(value)), "{value:?}");
         }
         for value in [
             "",
             "sentinel-owner-credential",
+            "0x1F5:0x0:sentinel-owner-credential",
             "0x1F5",
             "0x1F5:0x0",
             "0x1F5:0x0:0x6C:0x0",
@@ -190,10 +190,18 @@ mod tests {
             " 0x1F5:0x0:0x6C",
             "0x1F5:0x0:0x6C\n",
         ] {
-            assert!(!taken(TEXT_ENCODING, value), "{value:?}");
+            assert!(!is_text_encoding(OsStr::new(value)), "{value:?}");
         }
+    }
+
+    #[test]
+    fn only_that_variable_is_accepted_and_only_on_macos() {
+        let accepted = |name: &str, value: &str| set_by_macos(OsStr::new(name), OsStr::new(value));
+        let good = "0x1F5:0x0:0x6C";
+        assert_eq!(accepted(TEXT_ENCODING, good), cfg!(target_os = "macos"));
+        assert!(!accepted(TEXT_ENCODING, "sentinel-owner-credential"));
         for name in ["GH_TOKEN", "__CF_USER_TEXT_ENCODING_", "__CF_OTHER"] {
-            assert!(!taken(name, "0x1F5:0x0:0x6C"), "{name}");
+            assert!(!accepted(name, good), "{name}");
         }
     }
 }
