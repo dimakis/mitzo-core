@@ -14,10 +14,13 @@ private let own = "mitzo-phone-"
 /// else to Capacitor, whose push plugin tells the client.
 final class NotificationAnswers: NSObject, UNUserNotificationCenterDelegate {
     private let center = UNUserNotificationCenter.current()
+    private let relay: PhoneRelay
     private let lock = NSLock()
     private var router: NotificationRouter?
     /// Taps that came before Capacitor was there, on a cold start.
     private var early: [UNNotificationResponse] = []
+
+    init(relay: PhoneRelay) { self.relay = relay }
 
     /// At launch, before iOS hands over the tap that launched the app.
     func start() {
@@ -64,10 +67,17 @@ final class NotificationAnswers: NSObject, UNUserNotificationCenterDelegate {
         let request = response.notification.request
         let carried = Carried(userInfo: request.content.userInfo)
         switch Press(response.actionIdentifier, on: carried) {
-        case .answer(let choice):
-            Task { @MainActor in await answer(choice, to: request, carried, done: done) }
-        case .answerToAnother(let choice):
-            Task { @MainActor in await answer(choice, to: request, nil, done: done) }
+        case .answer(let choice), .answerToAnother(let choice):
+            Task { @MainActor in
+                // From the Watch, for a notification that came without its
+                // request: what the Watch showed is what this app gave it.
+                var shown = carried
+                if shown == nil, let item = request.content.userInfo["key"] as? String {
+                    shown = await relay.given(for: item)
+                }
+                let same = Press(response.actionIdentifier, on: shown) == .answer(choice)
+                await answer(choice, to: request, same ? shown : nil, done: done)
+            }
         case .other:
             let router = lock.withLock { () -> NotificationRouter? in
                 if self.router == nil { early.append(response) }

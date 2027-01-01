@@ -26,7 +26,7 @@ describe('the Xcode project', () => {
     expect([...uses].filter((id) => !defined.includes(id))).toEqual([]);
   });
 
-  it.each(['App', ...EXTENSIONS])('builds every Swift file of %s', (target) => {
+  it.each(['App', ...EXTENSIONS, 'MitzoWatch'])('builds every Swift file of %s', (target) => {
     const files = readdirSync(join(IOS, 'App', target)).filter((f) => f.endsWith('.swift'));
     expect(files).not.toEqual([]);
     const named = new RegExp(`/\\* ${target} \\*/ = \\{\\n\\t\\t\\tisa = PBXNativeTarget;[^}]*\\};`);
@@ -51,6 +51,11 @@ describe("the phone's two secrets", () => {
   it('the app has both, and shares only the one that reads', () => {
     expect(groups('App/App/App.entitlements')).toEqual([reads]);
     expect(groups('App/App/Info.plist')).toEqual([reads, answers]);
+  });
+
+  it('the Watch app has neither', () => {
+    expect(groups('App/MitzoWatch/Info.plist')).toEqual([]);
+    expect(readdirSync(join(IOS, 'App/MitzoWatch')).filter((f) => f.endsWith('.entitlements'))).toEqual([]);
   });
 });
 

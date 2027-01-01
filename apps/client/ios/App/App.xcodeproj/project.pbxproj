@@ -26,6 +26,14 @@
 		A15900000000000000000211 /* RequestText.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15900000000000000000221 /* RequestText.swift */; };
 		A15900000000000000000201 /* PhoneAnswers in Frameworks */ = {isa = PBXBuildFile; productRef = A15900000000000000000202 /* PhoneAnswers */; };
 		A15900000000000000000203 /* NotificationView.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A15900000000000000000204 /* NotificationView.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A15900000000000000000310 /* WatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15900000000000000000320 /* WatchApp.swift */; };
+		A15900000000000000000311 /* ApprovalController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15900000000000000000321 /* ApprovalController.swift */; };
+		A15900000000000000000312 /* ApprovalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15900000000000000000322 /* ApprovalView.swift */; };
+		A15900000000000000000313 /* Phone.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15900000000000000000323 /* Phone.swift */; };
+		A15900000000000000000314 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A15900000000000000000324 /* Assets.xcassets */; };
+		A15900000000000000000301 /* PhoneAnswers in Frameworks */ = {isa = PBXBuildFile; productRef = A15900000000000000000302 /* PhoneAnswers */; };
+		A15900000000000000000303 /* MitzoWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = A15900000000000000000304 /* MitzoWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A15900000000000000000330 /* WatchRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A15900000000000000000331 /* WatchRelay.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -43,6 +51,13 @@
 			remoteGlobalIDString = A15900000000000000000200;
 			remoteInfo = NotificationView;
 		};
+		A15900000000000000000308 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A15900000000000000000300;
+			remoteInfo = MitzoWatch;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -56,6 +71,17 @@
 				A15900000000000000000203 /* NotificationView.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A15900000000000000000307 /* Embed Watch Content */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
+			dstSubfolderSpec = 16;
+			files = (
+				A15900000000000000000303 /* MitzoWatch.app in Embed Watch Content */,
+			);
+			name = "Embed Watch Content";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
@@ -84,6 +110,14 @@
 		A15900000000000000000204 /* NotificationView.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NotificationView.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		A15900000000000000000205 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A15900000000000000000206 /* NotificationView.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = NotificationView.entitlements; sourceTree = "<group>"; };
+		A15900000000000000000320 /* WatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchApp.swift; sourceTree = "<group>"; };
+		A15900000000000000000321 /* ApprovalController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApprovalController.swift; sourceTree = "<group>"; };
+		A15900000000000000000322 /* ApprovalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApprovalView.swift; sourceTree = "<group>"; };
+		A15900000000000000000323 /* Phone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Phone.swift; sourceTree = "<group>"; };
+		A15900000000000000000331 /* WatchRelay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRelay.swift; sourceTree = "<group>"; };
+		A15900000000000000000324 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A15900000000000000000304 /* MitzoWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MitzoWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A15900000000000000000305 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -112,6 +146,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A1590000000000000000030C /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A15900000000000000000301 /* PhoneAnswers in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -123,6 +165,7 @@
 				504EC3061FED79650016851F /* App */,
 				A15900000000000000000207 /* NotificationView */,
 				A15900000000000000000107 /* NotificationService */,
+				A15900000000000000000306 /* MitzoWatch */,
 				504EC3051FED79650016851F /* Products */,
 			);
 			sourceTree = "<group>";
@@ -133,6 +176,7 @@
 				504EC3041FED79650016851F /* App.app */,
 				A15900000000000000000204 /* NotificationView.appex */,
 				A15900000000000000000104 /* NotificationService.appex */,
+				A15900000000000000000304 /* MitzoWatch.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -145,6 +189,7 @@
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				A15900000000000000000004 /* PhoneAnswersPlugin.swift */,
 				A15900000000000000000002 /* NotificationAnswers.swift */,
+				A15900000000000000000331 /* WatchRelay.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
 				504EC3101FED79650016851F /* LaunchScreen.storyboard */,
@@ -176,6 +221,19 @@
 			path = NotificationView;
 			sourceTree = "<group>";
 		};
+		A15900000000000000000306 /* MitzoWatch */ = {
+			isa = PBXGroup;
+			children = (
+				A15900000000000000000320 /* WatchApp.swift */,
+				A15900000000000000000321 /* ApprovalController.swift */,
+				A15900000000000000000322 /* ApprovalView.swift */,
+				A15900000000000000000323 /* Phone.swift */,
+				A15900000000000000000324 /* Assets.xcassets */,
+				A15900000000000000000305 /* Info.plist */,
+			);
+			path = MitzoWatch;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -187,12 +245,14 @@
 				504EC3011FED79650016851F /* Frameworks */,
 				504EC3021FED79650016851F /* Resources */,
 				A15900000000000000000009 /* Embed Foundation Extensions */,
+				A15900000000000000000307 /* Embed Watch Content */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 				A15900000000000000000109 /* PBXTargetDependency */,
 				A15900000000000000000209 /* PBXTargetDependency */,
+				A15900000000000000000309 /* PBXTargetDependency */,
 			);
 			name = App;
 			packageProductDependencies = (
@@ -243,6 +303,26 @@
 			productReference = A15900000000000000000204 /* NotificationView.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		A15900000000000000000300 /* MitzoWatch */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1590000000000000000030A /* Build configuration list for PBXNativeTarget "MitzoWatch" */;
+			buildPhases = (
+				A1590000000000000000030B /* Sources */,
+				A1590000000000000000030C /* Frameworks */,
+				A1590000000000000000030D /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MitzoWatch;
+			packageProductDependencies = (
+				A15900000000000000000302 /* PhoneAnswers */,
+			);
+			productName = MitzoWatch;
+			productReference = A15900000000000000000304 /* MitzoWatch.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -279,6 +359,7 @@
 				504EC3031FED79650016851F /* App */,
 				A15900000000000000000200 /* NotificationView */,
 				A15900000000000000000100 /* NotificationService */,
+				A15900000000000000000300 /* MitzoWatch */,
 			);
 		};
 /* End PBXProject section */
@@ -311,6 +392,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A1590000000000000000030D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A15900000000000000000314 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -321,6 +410,7 @@
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				A15900000000000000000003 /* PhoneAnswersPlugin.swift in Sources */,
 				A15900000000000000000001 /* NotificationAnswers.swift in Sources */,
+				A15900000000000000000330 /* WatchRelay.swift in Sources */,
 				9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -342,6 +432,17 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A1590000000000000000030B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A15900000000000000000310 /* WatchApp.swift in Sources */,
+				A15900000000000000000311 /* ApprovalController.swift in Sources */,
+				A15900000000000000000312 /* ApprovalView.swift in Sources */,
+				A15900000000000000000313 /* Phone.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -354,6 +455,11 @@
 			isa = PBXTargetDependency;
 			target = A15900000000000000000200 /* NotificationView */;
 			targetProxy = A15900000000000000000208 /* PBXContainerItemProxy */;
+		};
+		A15900000000000000000309 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A15900000000000000000300 /* MitzoWatch */;
+			targetProxy = A15900000000000000000308 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -626,6 +732,50 @@
 			};
 			name = Release;
 		};
+		A1590000000000000000030E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = MitzoWatch/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MITZO_BUNDLE_ID).watchkitapp";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 11.0;
+			};
+			name = Debug;
+		};
+		A1590000000000000000030F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = MitzoWatch/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MITZO_BUNDLE_ID).watchkitapp";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 11.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -665,6 +815,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		A1590000000000000000030A /* Build configuration list for PBXNativeTarget "MitzoWatch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1590000000000000000030E /* Debug */,
+				A1590000000000000000030F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -695,6 +854,11 @@
 			productName = PhoneAnswers;
 		};
 		A15900000000000000000202 /* PhoneAnswers */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A15900000000000000000007 /* XCLocalSwiftPackageReference "../PhoneAnswers" */;
+			productName = PhoneAnswers;
+		};
+		A15900000000000000000302 /* PhoneAnswers */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = A15900000000000000000007 /* XCLocalSwiftPackageReference "../PhoneAnswers" */;
 			productName = PhoneAnswers;

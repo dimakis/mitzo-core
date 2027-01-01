@@ -264,6 +264,8 @@ module.
 | The view | `ios/App/NotificationView` | The opened notification. Reject is there once it holds the whole request; Approve once the end has been on the screen. `RequestText.swift` is the one place that knows whether a long text is scrolled or paged |
 | The answer | `ios/App/App/NotificationAnswers.swift` | The app's notification delegate. It sends the answer in the background, within about 12 seconds, and replaces the notification if it did not work |
 | The digests | `ios/App/App/PhoneAnswersPlugin.swift` | Gives the client the digests of both secrets, which it registers with the push token |
+| The Watch app | `ios/App/MitzoWatch` | Its own view of the notification, by the same rules. It does nothing else |
+| The Watch's text | `ios/App/App/WatchRelay.swift` | Gives the Watch app the text of a request that it lacks, in parts |
 
 - **Two secrets, and neither is the login.** The phone makes them, and only
   their SHA-256 leaves it. One can only read a waiting approval: the app and
@@ -278,8 +280,16 @@ module.
 - **An answer is never kept to be sent later.** The phone says "nothing was
   decided" only when that is certain. A lost reply is asked for once more at
   once, with the same answer, which has one effect at the gateway.
+- **The Watch holds no login and no secret.** Its buttons are buttons of the
+  notification: iOS gives the answer to the app on the iPhone, which sends it
+  as it does its own. The Watch has the request from the notification, or asks
+  the iPhone for it, and checks the SHA-256 itself.
 - Only Review is registered with iOS, so it is all there is where the view did
-  not load, and on a Watch.
+  not load, and on a Watch without the Watch app.
+- **Not tried on a device yet:** that the Watch uses this view for a
+  notification the iPhone sends on, that the text arrives there, what the
+  unlock rule does for an answer from the Watch, and what the Watch does with
+  an answer while the iPhone is out of reach.
 
 ### Installing it (the owner's steps)
 
@@ -334,8 +344,8 @@ reads it.
    cp ios/local.xcconfig.example ios/local.xcconfig     # then put your Team ID in it
    ```
 
-   It serves the app and its two extensions, and the App ID can be set there
-   too (it must equal `topic` above). Xcode registers the extensions' own IDs
+   It serves the app, its two extensions and the Watch app, and the App ID can be set there
+   too (it must equal `topic` above). Xcode registers the others' own IDs
    by itself. In Xcode, connect the phone, choose it, and Run. A build run
    from Xcode uses APNs's development environment, hence step 3's default
    `--environment development` (`production` for TestFlight or the App Store).
@@ -362,6 +372,17 @@ reads it.
    | A long command | Approve is missing until you have scrolled to the end |
    | A file, in Ask mode | Approve, and look at the file |
    | Anything, then flight mode | Approve. It says that nothing was decided |
+
+8. **Answer from the Watch** (watchOS 11 or later). In the Watch app on the
+   phone, install Mitzo Core if it is not on the Watch yet. Then lock the
+   phone, and with the Watch on your wrist:
+
+   | Ask an agent for | Open the notification on the Watch, and |
+   |---|---|
+   | A short command | Approve. The command runs, and the phone stays locked |
+   | Another one | Reject. The agent is told |
+   | A long command | Approve is missing until you have gone to the end, by scrolling or with Next |
+   | A file, in Ask mode | Approve, and look at the file |
 
 If you set the team or the bundle ID in Xcode before there was a
 `local.xcconfig`, undo that first: `git checkout ios/App/App.xcodeproj`.

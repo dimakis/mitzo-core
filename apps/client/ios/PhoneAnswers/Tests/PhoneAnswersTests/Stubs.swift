@@ -98,3 +98,14 @@ func whole(_ text: String) throws -> ApprovalRequest {
         title: "Approve Bash?", chat: "Fix the login test", expiresAt: 1_798_900_000_000,
         text: text, digest: digest(text), request: json(named(text))))
 }
+
+/// Every kind of approval, as the gateway writes it.
+let kinds: [(String, String)] = [
+    ("a shell command", "make\n  make install\nDirectory: /w\nAgent's reason: Builds it"),
+    ("a file write", "File: /w/a.txt\nContent:\n  one\n  two"),
+    ("a Mitzo tool", "item: a1\ntitle: Ship it"),
+    ("a tool that always asks", "account: work\nmodel: m"),
+    ("one that releases earlier calls",
+     "rm a\n\nApproving this also clears the warning on the earlier calls below. "
+        + "Each may have run only in part.\n\nEarlier call 1 of 1: Bash, unknown\nrm b"),
+]

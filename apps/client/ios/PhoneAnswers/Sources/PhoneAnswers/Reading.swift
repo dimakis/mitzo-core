@@ -63,3 +63,27 @@ public func lines(of text: String) -> [TextLine] {
         TextLine(text: String(line), hang: min(line.prefix { $0 == " " }.count, 8) + 4)
     }
 }
+
+/// A piece of a line, for a screen whose text cannot be given a hanging
+/// indent: `start` goes in a column as wide as `hang` characters, and `rest`
+/// wraps beside it. So here too only a label starts at the left edge.
+public struct TextRow: Equatable, Sendable {
+    public let hang: Int
+    public let start: String
+    public let rest: String
+}
+
+/// A very long line comes in rows of `most` characters, because one piece of
+/// text that is very tall can come out blank. The later ones start indented.
+public func rows(of text: String, most: Int = 400) -> [TextRow] {
+    lines(of: text).flatMap { line -> [TextRow] in
+        var left = line.text.dropFirst(line.hang)
+        var out = [TextRow(hang: line.hang, start: String(line.text.prefix(line.hang)), rest: String(left.prefix(most)))]
+        left = left.dropFirst(most)
+        while !left.isEmpty {
+            out.append(TextRow(hang: line.hang, start: "", rest: String(left.prefix(most))))
+            left = left.dropFirst(most)
+        }
+        return out
+    }
+}

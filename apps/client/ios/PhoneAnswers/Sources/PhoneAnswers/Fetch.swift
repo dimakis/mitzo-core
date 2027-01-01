@@ -44,6 +44,8 @@ public enum NoRequest: String, Error, CaseIterable, Sendable {
     case changed
     /// Previews are turned off for Mitzo in the phone's settings.
     case previewsOff = "previews_off"
+    /// The Watch could not reach the iPhone.
+    case noPhone = "no_phone"
     /// The gateway's reply was not one this app knows.
     case unexpected
 
@@ -59,7 +61,26 @@ public enum NoRequest: String, Error, CaseIterable, Sendable {
         case .changed: return "The request has changed. Review shows it as it is now."
         case .previewsOff:
             return "Previews are off for this app in Settings, Notifications, so you cannot answer from here."
+        case .noPhone: return "Your Watch could not reach your iPhone."
         case .unexpected: return "Mitzo sent something this app does not know. Review opens the request."
+        }
+    }
+
+    /// The same on the Watch, which has no Review.
+    public var watchWords: String {
+        let there = " Open it on your iPhone."
+        switch self {
+        case .notWaiting: return words
+        case .cannotShow: return "Mitzo cannot show this request here." + there
+        case .signIn: return "Sign in to Mitzo again on your iPhone to answer from here."
+        case .notSetUp: return "Open Mitzo once on your iPhone to answer from here."
+        case .unreachable: return "Your iPhone could not get the request from Mitzo." + there
+        case .tooLong: return "This request is too long for a notification." + there
+        case .changed: return "The request has changed." + there
+        case .previewsOff:
+            return "Previews are off for this app in your iPhone's settings, so you cannot answer from here."
+        case .noPhone: return words + " Answer it there."
+        case .unexpected: return "Mitzo sent something this app does not know." + there
         }
     }
 }
