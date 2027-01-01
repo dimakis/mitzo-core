@@ -575,6 +575,24 @@ it('stays at the end when a card opens in it later, and not for a reader who has
   expect(shown.scrollTop).toBe(100);
 });
 
+it('stays at the end when a scroll event comes as the composer takes some of its height', async () => {
+  await open(cycle('go').entries);
+  const shown = screen.getByRole('log', { name: 'Room' });
+  Object.defineProperty(shown, 'scrollHeight', { configurable: true, value: 900 });
+  const r = after(cycle('go').entries);
+  r.say('builder', 'Built.');
+  await log(r.entries);
+  expect(shown.scrollTop).toBe(900);
+
+  // 50 more to scroll, and the reader has not moved.
+  Object.defineProperty(shown, 'scrollHeight', { configurable: true, value: 950 });
+  fireEvent.scroll(shown);
+  const more = after(r.entries);
+  more.say('planner', 'Noted.');
+  await log(more.entries);
+  expect(shown.scrollTop).toBe(950);
+});
+
 it('a message that points at another shows it, and goes to it', async () => {
   const { entries, at } = cycle();
   const r = after(entries);

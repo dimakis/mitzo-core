@@ -317,13 +317,16 @@ export function RoomLog({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
+  const top = useRef(0);
   // Kept at the end while the reader is there: when a row comes, when a card in
   // it opens later, and when the composer grows and takes some of its height.
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     const stay = () => {
-      if (atEnd.current) el.scrollTop = el.scrollHeight;
+      if (!atEnd.current) return;
+      el.scrollTop = el.scrollHeight;
+      top.current = el.scrollTop;
     };
     stay();
     const rows = new MutationObserver(stay);
@@ -349,7 +352,11 @@ export function RoomLog({
       role="log"
       aria-label="Room"
       onScroll={({ currentTarget: el }) => {
-        atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+        // Only going up leaves the end. The log can also be short of it because
+        // it just lost height, and this event can come before `stay` runs.
+        if (el.scrollHeight - el.scrollTop - el.clientHeight < 48) atEnd.current = true;
+        else if (el.scrollTop < top.current) atEnd.current = false;
+        top.current = el.scrollTop;
       }}
     >
       {entries.map((e, i) => (
