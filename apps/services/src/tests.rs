@@ -31,10 +31,12 @@ use mitzo_client_transport::wire::{
 };
 use mitzo_client_transport::{Authenticated, CredentialKey, Server, ServerConfig, Service};
 
+use crate::channel::Channel;
 use crate::config::{self, Config};
 use crate::service::{Registry, Timing};
 use crate::store::Store;
 
+mod channel;
 mod inbox;
 mod knowledge;
 mod provider;
@@ -67,6 +69,7 @@ fn test_config(socket: &Path, services: &[(&str, &str)]) -> Config {
             .collect(),
         provider: None,
         knowledge: None,
+        gateway: None,
     }
 }
 
@@ -676,7 +679,7 @@ async fn the_control_surface_reports_and_controls() {
         &[("alpha", rig::ALPHA_SECRET), ("beta", rig::BETA_SECRET)],
         &tokio::runtime::Handle::current(),
     ));
-    let app = crate::http::router(registry.clone(), Store::memory());
+    let app = crate::http::router(registry.clone(), Store::memory(), Channel::new());
 
     // Health: the store answers, and both named services are listed,
     // stopped.
@@ -1127,7 +1130,7 @@ async fn the_control_surface_refuses_a_web_page() {
         &[("alpha", rig::ALPHA_SECRET)],
         &tokio::runtime::Handle::current(),
     ));
-    let app = crate::http::router(Arc::clone(&registry), Store::memory());
+    let app = crate::http::router(Arc::clone(&registry), Store::memory(), Channel::new());
     let ask = async |method: &str, path: &str, headers: &[(&str, &str)]| {
         let mut request = axum::http::Request::builder().method(method).uri(path);
         for (name, value) in headers {
@@ -1189,7 +1192,8 @@ async fn health_is_unavailable_while_the_store_is() {
     let dir = tempfile::tempdir().expect("tempdir");
     let nowhere = format!("host={} user=mitzo_services", dir.path().display());
     let nowhere = crate::store::local_database(&nowhere).expect("a local database");
-    let app = crate::http::router(registry, Store::postgres(nowhere, Arc::new(|_| {})));
+    let store = Store::postgres(nowhere, Arc::new(|_| {}));
+    let app = crate::http::router(registry, store, Channel::new());
     let res = app
         .oneshot(
             axum::http::Request::builder()
@@ -1380,20 +1384,21 @@ mod pg_tests {
         }
     }
 
-    /// The inbox's rules, on PostgreSQL.
-    macro_rules! inbox_rules {
-        ($($rule:ident)+) => {
+    /// Rules that hold on a store of either kind, on PostgreSQL.
+    macro_rules! rules {
+        ($from:ident: $($rule:ident)+) => {
             $(#[tokio::test]
             #[ignore = "needs MITZO_SERVICES_TEST_DATABASE"]
             async fn $rule() {
                 let _one = serial().lock().await;
                 let (store, _) = fresh().await;
-                inbox::$rule(store).await;
+                $from::$rule(store).await;
             })+
         };
     }
 
-    inbox_rules! {
+    rules! {
+        inbox:
         a_key_has_one_row
         a_refused_hand_over_stores_nothing
         a_limit_counts_what_is_undelivered
@@ -1401,6 +1406,14 @@ mod pg_tests {
         a_cancel_is_answered_once
         a_cancel_and_a_hand_over_never_both_succeed
         a_removed_group_takes_nothing_more
+    }
+
+    rules! {
+        channel:
+        a_session_follows_its_events
+        every_state_replaces_what_was_known
+        a_change_is_applied_once
+        a_hand_over_needs_a_session_that_can_take_it
     }
 
     /// A hand-over whose transaction is still open when its key is cancelled.

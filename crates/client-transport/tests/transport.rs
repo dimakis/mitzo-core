@@ -61,7 +61,10 @@ impl Service for FakeService {
             return Err(AddKeyRefusal::bare(AddKeyRefusalCode::LabelInUse));
         }
         keys.push((params.label, params.value.expose().to_owned()));
-        Ok(AddKeyResult { ready: true })
+        Ok(AddKeyResult {
+            ready: true,
+            credential: None,
+        })
     }
 
     fn state(
@@ -735,7 +738,13 @@ fn the_owner_adds_a_key_and_a_second_under_the_label_is_refused() {
         models: Some(vec!["m".repeat(200); 1]),
         value: KeyValue::new(value.clone()),
     };
-    assert_eq!(c.add_key(&params).unwrap(), AddKeyResult { ready: true });
+    assert_eq!(
+        c.add_key(&params).unwrap(),
+        AddKeyResult {
+            ready: true,
+            credential: None
+        }
+    );
     match c.add_key(&params) {
         Err(ClientError::AddKey(r)) => assert_eq!(r.code, AddKeyRefusalCode::LabelInUse),
         other => panic!("{other:?}"),
