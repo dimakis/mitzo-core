@@ -509,6 +509,7 @@ pub(super) fn kernel_config() -> Config {
         owner: OwnerId::new(OWNER),
         capacity: 4 << 20,
         reserve: ReserveConfig::default(),
+        network: None,
         manifests: BTreeMap::from([(
             HARNESS.to_owned(),
             Manifest::new(

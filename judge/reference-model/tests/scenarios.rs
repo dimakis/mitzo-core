@@ -25,9 +25,20 @@ const PENDING: &[&str] = &[
     "GRANT-ALL",
     // 3.8 Limits, revision 21 with its 2026-12-17 amendment: per-tool approval expiry.
     "LIM-approval-expiry",
+    // 3.2, 3.8, 3.10 and 3.12: the larger tool calls of revision 24. Rows
+    // 1a, 4 and T4 changed with them, and are cited here only for what they
+    // said before: nothing tests the reason `too_large` or the cause
+    // `tool_limit` yet.
+    "CALL-whole",
+    "LIM-call-size",
+    "LIM-tool-content",
+    "CALL-one-copy",
+    "STO-call",
+    "F8",
+    "EV-call-whole",
     // 3.12 The current-state reads (revision 21).
     "READ-state",
-    // 4.3 Budget, and the enrolment interface (revision 21).
+    // 4.3 Budget.
     "B1",
     "B2",
     "B3",
@@ -35,7 +46,6 @@ const PENDING: &[&str] = &[
     "B5",
     "B-two-crashes",
     "B-two-asks",
-    "ENROL",
     // 5 The recovery hold.
     "HOLD-at-risk",
     "HOLD-every-proposal",
@@ -84,6 +94,21 @@ fn no_scenario_depends_on_the_record_sizes() {
             report.render()
         );
     }
+}
+
+/// A chat's account has gone and the owner submits a turn: a kernel may refuse
+/// the submit, or admit it and fail the launch. No scenario may call either
+/// wrong.
+#[test]
+fn no_scenario_calls_an_early_account_refusal_wrong() {
+    let mut adapter = ModelAdapter::with_early_account_refusal();
+    let report = run_suite(&scenarios(), &mut adapter);
+    assert_eq!(
+        report.verdict(),
+        Verdict::Conformant,
+        "\n{}",
+        report.render()
+    );
 }
 
 #[test]

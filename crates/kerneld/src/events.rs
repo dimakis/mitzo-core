@@ -515,6 +515,8 @@ impl Mapper {
                 // Published as `session.served` events after the step's own
                 // (see `events`).
                 serves: _,
+                // The client protocol has no field for it yet.
+                network: _,
             } => {
                 let s = self.session(*session)?;
                 // The same on every instance: the record names it on the
@@ -711,6 +713,8 @@ impl Mapper {
                 profile: credential_profile(*profile),
                 expiry: *expiry,
                 reenrolment: *reenrolment,
+                // The record does not hold it yet (revision 26).
+                credential: None,
             }),
             // Section 3.10: the first record of a new generation.
             R::StoreRotated {

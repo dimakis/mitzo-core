@@ -13,6 +13,10 @@ use mitzo_kernel::ids::{
     Generation, InstanceNo, OwnerId, ProviderName, SessionId, SessionRevision, ToolName, TurnId,
 };
 use mitzo_kernel::log::DataDirLock;
+use mitzo_kernel::network::{
+    AppId, CheckRecord, ConfiguredRepository, DEFAULT_PROTECTED_REF, InstallationId, NetworkConfig,
+    NetworkProfile, Permission, RepositoryId,
+};
 use mitzo_kernel::op::{ConnectionId, OpId, OpState, TurnState};
 use mitzo_kernel::policy::{Mark, ToolSpec};
 use mitzo_kernel::ports::{
@@ -64,6 +68,7 @@ pub fn config(capacity: u64) -> Config {
         capacity,
         reserve: ReserveConfig::default(),
         manifests: BTreeMap::from([(HARNESS.to_owned(), test_manifest(true))]),
+        network: None,
         accounts: BTreeSet::from([
             ACCOUNT.to_owned(),
             ACCOUNT_B.to_owned(),
@@ -125,6 +130,57 @@ pub fn manifest_with(capabilities: Capabilities) -> Manifest {
         tools(),
         APPROVAL_EXPIRY,
     )
+}
+
+// ---- A session with a network grant (section 4.7) ------------------------
+
+/// The label the test App is enrolled under.
+pub const APP_LABEL: &str = "github-app";
+pub const APP: AppId = AppId(11);
+pub const INSTALLATION: InstallationId = InstallationId(22);
+/// Write was asked for, and its check record counts: write is given.
+pub const REPO_WRITE: RepositoryId = RepositoryId(101);
+/// Read was asked for.
+pub const REPO_READ: RepositoryId = RepositoryId(102);
+/// Write was asked for with no check record: read is given.
+pub const REPO_REDUCED: RepositoryId = RepositoryId(103);
+
+/// The test network: one repository of each kind above.
+pub fn network() -> NetworkConfig {
+    let repository = |name: &str, id, permission, checked: bool| ConfiguredRepository {
+        owner: "octo".to_owned(),
+        name: name.to_owned(),
+        id,
+        permission,
+        protected_refs: BTreeSet::from([DEFAULT_PROTECTED_REF.to_owned()]),
+        check: checked.then_some(CheckRecord {
+            repository: id,
+            app: APP,
+            installation: INSTALLATION,
+            passed: true,
+            checked_at: 1,
+        }),
+    };
+    NetworkConfig {
+        label: APP_LABEL.to_owned(),
+        app: APP,
+        installation: INSTALLATION,
+        repositories: vec![
+            repository("write", REPO_WRITE, Permission::Write, true),
+            repository("read", REPO_READ, Permission::Read, false),
+            repository("reduced", REPO_REDUCED, Permission::Write, false),
+        ],
+    }
+}
+
+/// Give a configuration the test network, and name the GitHub profile in
+/// its manifest: sessions the owner opens get a grant.
+pub fn with_network(c: &mut Config) {
+    c.network = Some(network());
+    c.manifests.insert(
+        HARNESS.to_owned(),
+        test_manifest(true).with_network(BTreeSet::from([NetworkProfile::Github])),
+    );
 }
 
 /// A valid open's configuration, as JSON.
@@ -618,6 +674,17 @@ impl Rig {
         Self::start_with_config(storage, |c| {
             c.manifests.insert(HARNESS.to_owned(), test_manifest(false));
         })
+    }
+
+    /// A kernel whose sessions are given the test network's grant, with the
+    /// test App enrolled.
+    pub fn with_network() -> Self {
+        let rig = Self::start_with_config(SimStorage::new(), with_network);
+        rig.backend.script(|s| {
+            s.accounts
+                .insert(APP_LABEL.to_owned(), Account::usable("github-app"));
+        });
+        rig
     }
 
     pub fn start_with_config(storage: SimStorage, f: impl FnOnce(&mut Config)) -> Self {

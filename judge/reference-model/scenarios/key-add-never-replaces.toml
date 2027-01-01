@@ -1,0 +1,51 @@
+format = 1
+id = "key-add-never-replaces"
+row = "ENROL-key"
+title = "An add under a label in use, a value of another kind and a call from another role are each refused, and the account stays as it was"
+
+[[step]]
+action = "account.add_key"
+input = { makes = "k1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "account.add_key"
+input = { makes = "k2" }
+expect = { reply = "label_in_use" }
+
+[[step]]
+action = "account.add_key"
+input = { label = "other", makes = "k3", looks_like = "openai-api-key" }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "account.add_key"
+input = { label = "other", makes = "k4", malformed = true }
+expect = { reply = "invalid" }
+
+[[step]]
+action = "account.add_key"
+input = { label = "other", makes = "k5", caller = "provider:mitzo" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "account.add_key"
+input = { label = "other", makes = "k6", caller = "service:mitzo" }
+expect = { reply = "forbidden" }
+
+# The accounts are the owner's to read, too.
+[[step]]
+action = "accounts.list"
+input = { caller = "service:mitzo" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "accounts.list"
+input = { caller = "provider:mitzo" }
+expect = { reply = "forbidden" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=anthropic-api-key state=usable credential=k1 at=0 by=client",
+], refreshed = true }

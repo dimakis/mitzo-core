@@ -575,7 +575,7 @@ mod tests {
             profile,
             session: SessionId(1),
             instance: InstanceNo(1),
-            scope: BTreeSet::new(),
+            scope: None,
         }
     }
 
