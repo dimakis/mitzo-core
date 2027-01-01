@@ -13,7 +13,7 @@ use mitzo_kernel::ids::{
 };
 use mitzo_kernel::network::{
     AppId, CheckRecord, ConfiguredRepository, InstallationId, NetworkConfig, NetworkGrant,
-    NetworkProfile, Permission, RepositoryId,
+    NetworkProfile, Permission, Renewal, RepositoryId,
 };
 use mitzo_kernel::op::{ConnectionId, OpId, QueryAnswer};
 use mitzo_kernel::policy::ToolTable;
@@ -164,6 +164,17 @@ struct Network {
     app: AppId,
     installation: InstallationId,
     repositories: Vec<Repository>,
+    renewal: Renewals,
+}
+
+/// When a launch's tokens are renewed (section 4.7.4).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Renewals {
+    lead_ms: u64,
+    retry_ms: u64,
+    retry_expired_ms: u64,
+    max_in_launch: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -209,6 +220,12 @@ impl Network {
             app: self.app,
             installation: self.installation,
             repositories: self.repositories.into_iter().map(repository).collect(),
+            renewal: Renewal {
+                lead_ms: self.renewal.lead_ms,
+                retry_ms: self.renewal.retry_ms,
+                retry_expired_ms: self.renewal.retry_expired_ms,
+                max_in_launch: self.renewal.max_in_launch,
+            },
         }
     }
 }
@@ -541,6 +558,12 @@ pub enum Ask<'a> {
         credentials: Vec<Value>,
         write_roots: &'a BTreeSet<String>,
         instructions: Digest,
+    },
+    Reenrol {
+        session: SessionId,
+        instance: InstanceNo,
+        /// As in `Launch`: never a real credential.
+        credential: Value,
     },
     Stop {
         session: SessionId,
@@ -877,9 +900,19 @@ mod tests {
             "owner": "o", "name": "n", "id": 3, "permission": "write",
             "protected_refs": ["refs/heads/main"],
             "check": { "repository": 3, "app": 1, "installation": 2, "passed": true,
-                "checked_at": 4 } }] });
+                "checked_at": 4 } }],
+            "renewal": { "lead_ms": 5, "retry_ms": 6, "retry_expired_ms": 7,
+                "max_in_launch": 8 } });
         let network: Network = serde_json::from_value(given).unwrap();
-        let grant = network.into_config().grant().unwrap();
+        let config = network.into_config();
+        let limits = Renewal {
+            lead_ms: 5,
+            retry_ms: 6,
+            retry_expired_ms: 7,
+            max_in_launch: 8,
+        };
+        assert_eq!(config.renewal, limits);
+        let grant = config.grant().unwrap();
         assert!(grant.may_write(RepositoryId(3)));
         assert_eq!(
             (grant.app, grant.installation),

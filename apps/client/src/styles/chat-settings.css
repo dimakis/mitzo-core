@@ -1,0 +1,268 @@
+/* A new chat: its wordmark, and the settings sheet's rows and pages, from
+   today's frontend (components/ChatWelcome.tsx, QuickChatSettings.tsx,
+   SettingsBrandMark.tsx, RepositoryChatPicker.tsx; workspace-chat.css), with
+   its overrides resolved. The sheet's frame is chat.css's, which an open
+   chat's settings use too. */
+
+/* The wordmark */
+.chat-welcome {
+  position: absolute;
+  z-index: 2;
+  overflow: hidden;
+  color: var(--color-accent);
+  pointer-events: none;
+}
+
+.chat-welcome canvas {
+  width: 100%;
+  height: 100%;
+}
+
+.chat-welcome-logo {
+  position: absolute;
+  top: calc(40% - 35px);
+  left: calc(50% - 96px);
+  width: 192px;
+  height: 70px;
+  padding: 0;
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+
+.chat-welcome-logo > span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--color-accent);
+  mask: url('/mitzo-wordmark.png') center / contain no-repeat;
+  opacity: 0.55;
+}
+
+.chat-welcome[hidden],
+.chat-welcome [hidden] {
+  display: none;
+}
+
+/* The sheet */
+.quick-settings {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.workspace-controls-content.workspace-controls-content--quick {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+}
+
+.quick-settings-row {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: var(--control-height);
+  padding: var(--space-3) var(--page-gutter);
+  border-radius: 0;
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  text-align: left;
+}
+
+.quick-settings-row::after {
+  content: '';
+  position: absolute;
+  inset-inline: var(--page-gutter);
+  bottom: 0;
+  border-bottom: 1px solid var(--color-border);
+  pointer-events: none;
+}
+
+.quick-settings-row:hover {
+  background: var(--color-panel);
+}
+
+.quick-settings-row[data-quick-setting='more'] {
+  margin-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
+}
+
+/* The last row: the footer's own line is under it. */
+.quick-settings-row[data-quick-setting='more']::after {
+  display: none;
+}
+
+.quick-settings-label {
+  flex: none;
+  color: var(--color-muted);
+}
+
+.quick-settings-value {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.quick-settings-value > span:not(.model-brand) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-settings-value > .ui-icon {
+  color: var(--color-muted);
+}
+
+.quick-settings-row--add .quick-settings-value,
+.quick-settings-row--add .quick-settings-value > .ui-icon {
+  color: var(--color-accent);
+}
+
+.quick-settings-editor {
+  flex: none;
+  min-width: 0;
+  padding: var(--space-4) var(--page-gutter);
+}
+
+.quick-settings-choices {
+  display: flex;
+  flex-direction: column;
+}
+
+.quick-settings-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: var(--control-height);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--color-border);
+  border-radius: 0;
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+}
+
+.quick-settings-choice > span {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Why an account cannot be chosen, under its name. */
+.quick-settings-choice small {
+  display: block;
+  margin-top: var(--space-1);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+.quick-settings-choice[aria-pressed='true'] {
+  color: var(--color-accent);
+}
+
+.quick-settings-choice:disabled {
+  opacity: 0.6;
+}
+
+.quick-settings-note {
+  margin-top: var(--space-3);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+.quick-settings-note a {
+  color: var(--color-accent);
+}
+
+.quick-settings-note[role='alert'] {
+  color: var(--color-danger);
+}
+
+.chat-settings-group > .quick-settings-note {
+  margin-top: 0;
+}
+
+.quick-settings-editor > .chat-settings-group + .chat-settings-group {
+  margin-top: var(--space-4);
+}
+
+.quick-settings-action {
+  min-height: var(--control-height);
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--workspace-line);
+  border-radius: var(--radius-control);
+  background: var(--workspace-bg);
+  color: var(--workspace-text);
+  font: inherit;
+}
+
+.quick-settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+/* 16px, or an iPhone zooms in on the field. */
+.quick-settings-field input {
+  width: 100%;
+  min-height: var(--control-height);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-bg);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 16px;
+}
+
+.workspace-controls-footer {
+  display: flex;
+  flex-shrink: 0;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--color-border);
+}
+
+.workspace-controls-footer > button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-height);
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font: inherit;
+}
+
+.quick-settings-footer-note {
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+
+/* A model's maker */
+.model-brand {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  background: currentColor;
+  mask: url('/openai-mark.svg') center / contain no-repeat;
+}
+
+.model-brand--claude {
+  color: var(--color-brand-claude);
+  mask-image: url('/claude-mark.svg');
+}

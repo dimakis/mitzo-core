@@ -1,0 +1,30 @@
+format = 1
+id = "lim-call-size-opens-a-session"
+row = "LIM-call-size"
+title = "A call to open a session that could not be opened is denied too_large, and the owner is not asked"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+# Under the call limit, and far larger than the record of an opening.
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.open_session", via = "inband", size = 200000 }
+expect = { sent = ["harness deny c1 inband too_large"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.open_session", via = "inband" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.proposed c2 tool=mitzo.open_session"], ["op.awaiting_approval c2"]] }

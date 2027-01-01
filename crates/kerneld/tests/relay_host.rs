@@ -144,6 +144,9 @@ impl Backend for RelayBackend {
         *self.launched.lock().unwrap() = Some((relay, stand_in));
         self.inner.launch(s, i, p, credentials, roots, instructions)
     }
+    fn reenrol(&mut self, s: SessionId, i: InstanceNo, b: &CredentialBlock) {
+        self.inner.reenrol(s, i, b)
+    }
     fn stop(&mut self, s: SessionId, i: InstanceNo) {
         self.inner.stop(s, i)
     }
@@ -259,6 +262,7 @@ fn rig(budget: u64) -> Rig {
             tools: Vec::new(),
             mitzo_tools: Vec::new(),
             instructions: None,
+            instructions_dir: None,
         },
     )
     .unwrap();

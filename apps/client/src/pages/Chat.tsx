@@ -1,13 +1,17 @@
-// One chat, on a phone or in a wide window (components/AppShell.tsx puts the
-// navigation and the chat list beside it there). Everything it shows comes
-// from the one chat controller, data/chat/store.ts (FE-01, FE-20).
+// A chat, and a new one before its first message: one screen, as in today's
+// app, on a phone or in a wide window (components/AppShell.tsx puts the
+// navigation and the chat list beside it there). Everything an open chat shows
+// comes from the one chat controller, data/chat/store.ts (FE-01, FE-20).
 
-import { useEffect } from 'react';
-import { useParams } from 'react-router-dom';
+import { useCallback, useEffect, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
 import { PendingApproval } from '../components/chat/ApprovalCard';
+import { ChatComposer } from '../components/chat/ChatComposer';
 import { ChatHeader } from '../components/chat/ChatHeader';
 import { ChatNeedsYou } from '../components/chat/ChatNeedsYou';
-import { Composer } from '../components/chat/Composer';
+import { ChatWelcome } from '../components/chat/ChatWelcome';
+import { FirstBubble, NewChat, type FirstMessage } from '../components/chat/NewChat';
+import type { SettingsPage } from '../components/chat/NewChatSettings';
 import { StopStatus } from '../components/chat/StopStatus';
 import { Transcript } from '../components/chat/Transcript';
 import { streamText } from '../data/chat/describe';
@@ -19,8 +23,7 @@ import '../styles/chat-shared.css';
 import '../styles/chat.css';
 import '../styles/chat-tools.css';
 
-export function Chat() {
-  const { session = '' } = useParams();
+function OpenChat({ session, first }: { session: string; first: FirstMessage | null }) {
   const openChat = useChat((s) => s.openChat);
   // The chat's own events, from the start of the log, while it is shown.
   useEffect(() => openChat(session), [openChat, session]);
@@ -31,7 +34,15 @@ export function Chat() {
   const chat = transcript ?? listed;
   const stopped = transcriptStream ? streamText(transcriptStream) : null;
   const outboxRead = useChat((s) => s.outboxRead);
-  const name = listed ? chatName(listed) : transcript ? chatName(transcript) : `Chat ${session}`;
+  // Opened from here a moment ago: it exists, and its first events are on their way.
+  const justOpened = useOpen((s) => s.attempt?.session === session);
+  const name = listed
+    ? chatName(listed)
+    : transcript
+      ? chatName(transcript)
+      : justOpened
+        ? 'New chat'
+        : `Chat ${session}`;
   // The admitted manifests say what this chat's harness can do; read once.
   useEffect(() => {
     const open = useOpen.getState();
@@ -39,7 +50,7 @@ export function Chat() {
   }, []);
 
   return (
-    <div className="chat-page workspace-chat">
+    <>
       <ChatHeader session={session} name={name} chat={chat} />
       {stopped && (
         <p className="chat-status-message" role="status">
@@ -49,6 +60,8 @@ export function Chat() {
       {transcript ? (
         // A chat's scroll position and folds are its own.
         <Transcript key={session} session={session} items={transcript.items} />
+      ) : justOpened ? (
+        <div className="chat-messages">{first && <FirstBubble first={first} />}</div>
       ) : (
         <p className="chat-empty" role="status">
           {chat ? 'Loading this chat…' : 'Loading this chat, or it does not exist…'}
@@ -63,7 +76,37 @@ export function Chat() {
         </p>
       )}
       {chat && <StopStatus session={session} />}
-      {chat && <Composer session={session} />}
+    </>
+  );
+}
+
+export function Chat() {
+  const { session } = useParams();
+  const navigate = useNavigate();
+  const [first, setFirst] = useState<FirstMessage | null>(null);
+
+  const [settings, setSettings] = useState<SettingsPage | null>(null);
+  const onOpened = useCallback(
+    (opened: string) => navigate(`/chats/${encodeURIComponent(opened)}`, { replace: true }),
+    [navigate],
+  );
+
+  return (
+    <div className="chat-page workspace-chat">
+      {session ? (
+        <OpenChat session={session} first={first} />
+      ) : (
+        <NewChat
+          first={first}
+          onFirst={setFirst}
+          onOpened={onOpened}
+          page={settings}
+          onPage={setSettings}
+        />
+      )}
+      {/* Here, not in either of them: the field stays as the new chat opens. */}
+      <ChatComposer session={session} onFirst={setFirst} onPage={setSettings} />
+      <ChatWelcome active={!session && !first} />
     </div>
   );
 }

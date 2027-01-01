@@ -21,6 +21,7 @@ pinned on the default branch, not its own.
 | `table-rows.txt` | The transition-table row IDs scenarios may cite. Empty until the table is accepted. |
 | `scenarios/` | Conformance scenarios driven through the operation transition table. |
 | `reference-model/` | Executable reference model of the transition table, with its staged scenarios, row list and planted bugs. A member of the runner's workspace. See its README. |
+| `kernel-adapter/` | Drives the real kernel with the reference model's scenarios, in CI, and lists what passes, what disagrees and what cannot run yet. A member of the runner's workspace. See its README for the design. |
 | `checker/` | Compares observed kernel histories with the reference model. |
 | `planted-bugs/` | Known-bad kernel variants the judge must reject. |
 | `waivers/` | Explicit, owner-approved exceptions, each with a reason and an expiry. |
@@ -97,7 +98,8 @@ but contained, so the code under test cannot change the verdict:
   finished job's log and annotations: a candidate's annotations, masks, groups
   and problem matchers take no effect (while controls do), and a host-only
   secret the test plants never appears.
-- A future adapter that runs the kernel must start it through `contain` too.
+- The kernel adapter must start the kernel through `contain` too, once `run.sh`
+  uses it (`kernel-adapter/README.md`).
 
 ## The runner
 
@@ -120,13 +122,15 @@ It knows nothing about the table's contents:
   scenario is defined and every one ran and passed. A skipped scenario, an
   adapter error or panic, a failed cleanup or a scenario with no result
   refuses the candidate.
-- **Adapters** drive a candidate (`runner/src/adapter.rs`). None can drive a
-  kernel yet, so any defined scenario is skipped and refuses the candidate.
+- **Adapters** drive a candidate (`runner/src/adapter.rs`). `kernel-adapter/`
+  drives the kernel in CI. `mitzo-judge` itself has none yet, so there any
+  defined scenario is skipped and refuses the candidate.
 - **Planted bugs** (`runner/src/planted.rs`): a harness that runs a suite
   against a correct baseline and deliberately broken candidates, and requires
   the baseline to be conformant and every planted bug to be caught by a
   scenario's expectation. It is tested against a toy store
-  (`runner/src/fake.rs`); kernel planted bugs follow with the kernel adapter.
+  (`runner/src/fake.rs`), and used on the kernel by `kernel-adapter/` with the
+  bugs in `planted-bugs/`.
 
 Exit codes of `mitzo-judge run`: 0 conformant (or empty with `--allow-empty`),
 1 refused, 2 usage or loading error, 3 empty without `--allow-empty`.
@@ -138,6 +142,7 @@ scenarios cites, with reserved rows apart.
 **No scenarios are defined here yet.** `run.sh` passes `--allow-empty`, so the
 judge passes with the explicit verdict "NOT CONFORMANCE": it proves only that
 the candidate builds. The reference model and its scenarios are built section
-by section in `reference-model/`, where they run against the model in CI. They
-move here when a kernel adapter can drive a candidate, and `--allow-empty`
-goes then.
+by section in `reference-model/`, where they run against the model in CI, and
+`kernel-adapter/` runs one family of them after another against the kernel
+there. They move here when it drives them all in the Judge workflow, and
+`--allow-empty` goes then.

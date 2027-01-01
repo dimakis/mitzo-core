@@ -17,7 +17,6 @@ const WorkItem = lazy(() => import('./pages/WorkItem').then((m) => ({ default: m
 const Pipelines = lazy(() => import('./pages/Pipelines').then((m) => ({ default: m.Pipelines })));
 const Run = lazy(() => import('./pages/Run').then((m) => ({ default: m.Run })));
 const NeedsYou = lazy(() => import('./pages/NeedsYou').then((m) => ({ default: m.NeedsYou })));
-const NewChat = lazy(() => import('./pages/NewChat').then((m) => ({ default: m.NewChat })));
 const Devices = lazy(() => import('./pages/Devices').then((m) => ({ default: m.Devices })));
 const Accounts = lazy(() => import('./pages/Accounts').then((m) => ({ default: m.Accounts })));
 const More = lazy(() => import('./pages/More').then((m) => ({ default: m.More })));
@@ -60,7 +59,8 @@ export function App() {
             <Route path="/" element={<Today />} />
             <Route path="/chats" element={<Chats />} />
             <Route path="/needs-you" element={<NeedsYou />} />
-            <Route path="/new" element={<NewChat />} />
+            {/* One screen, which stays mounted as a new chat opens. */}
+            <Route path="/new" element={<Chat />} />
             <Route path="/chats/:session" element={<Chat />} />
             <Route path="/rooms/:room" element={<Room />} />
             <Route path="/work" element={<Work />} />
