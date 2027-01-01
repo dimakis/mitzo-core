@@ -30,12 +30,12 @@ crate: nothing under `crates/` may depend on it.
   instead of filling the process's memory.
 - **It reports health and takes local control** on one loopback listener:
   `GET /health`, `POST /services/<name>/start`, `POST /services/<name>/stop`.
-  This is the process's own control surface for its operator, not one of the
-  application's two authenticated callers, which arrive with the slices that
-  own them. It refuses a request that names no loopback host or carries an
-  `Origin`, so a web page open on this machine cannot use it; a program
-  running on this machine can. Health answers 503 while the store does not
-  answer.
+  This is the process's own control surface for its operator, not for either
+  of the application's two authenticated callers: the gateway has its
+  channel, and the orchestrator's interface is not built yet. It refuses a
+  request that names no loopback host or carries an `Origin`, so a web page
+  open on this machine cannot use it; a program running on this machine can.
+  Health answers 503 while the store does not answer.
 - **It runs Mitzo's own tools** (slice 15), if its configuration has a
   `provider`: it connects to the kernel as `provider:mitzo` and answers the
   calls it is sent (`src/provider.rs`). A call's effect and its answer are
@@ -44,27 +44,59 @@ crate: nothing under `crates/` may depend on it.
   again has one effect. While this process, the provider or the store is
   down, the kernel denies a call as `provider_unavailable` and the turn goes
   on.
+- **It reads the owner's published knowledge** (slice 17,
+  `src/knowledge.rs`; `docs/app.md` section 3.7), if its configuration has
+  `knowledge`. Agents read it with `knowledge_read`: a list of the documents,
+  those that contain a text, or one document, always from the latest
+  publication, whose source revision every answer names. See "The owner's
+  knowledge" below.
 - **It keeps the session inbox** (slice 18, `src/inbox.rs`; `docs/app.md`
   section 5.1): the one queue of input for existing sessions that did not
   come from the owner. A creator hands a row over under a key of its own and
   in a group, and can read it, list what is undelivered, cancel the key and
-  remove the group. **Only the queue is built.** Nothing hands a row over
+  remove the group. A row for a session that is closed, or that is not
+  known, is refused; the second is not final, because a session that was just
+  opened may not have been forwarded yet. **Only the queue is built.** Nothing hands a row over
   yet, and nothing delivers one.
+- **It can read pull requests from GitHub** (slice 25,
+  `src/pull_requests.rs`; `docs/app.md` section 5.2): a repository's open
+  ones with a conditional read, and what each is like, several in one query.
+  It can send only a `GET` or a query, and it refuses a credential that
+  GitHub says can write. What could not be read whole is an error and never an
+  empty answer. **Only the reader is built.** Nothing calls it yet, and the
+  configuration has no field for its credential.
+- **It takes from the gateway what only the gateway knows** (slice 18,
+  `src/channel.rs`; `docs/app.md` section 3.4), over one local socket on
+  which it accepts no other caller: the owner's holds, his changes to what
+  this process owns (each applied once and answered the same way again), and
+  every session's state without content, from the kernel's log. The gateway
+  passes on everything it holds each time the channel comes up. Until that
+  is complete, and while the channel is down, nothing may be handed to a
+  session, so a stop made while this process was down is in force first.
+  Health shows the channel's state under `gateway`.
 - **It holds the table of those tools** (`src/tools.rs`; `docs/app.md`
   section 3.11): each tool's name, class, description, arguments, result
   limit, and whether it is to be loaded up front. Nothing passes that last
   mark on to the harness yet, so all are. A test over the whole table
-  runs in CI and prints its size. The first two are `handover_write` and
-  `handover_read`: what a session wants to know again once its context is
-  gone.
+  runs in CI and prints its size. `handover_write` and `handover_read` keep
+  what a session wants to know again once its context is gone, and
+  `knowledge_read` reads what the owner has published.
+- **Its tools read and change work items** (slice 16, `src/work.rs`):
+  `work_search`, `work_read`, `work_update` and `document_read`. They ask the
+  work-item service over HTTP on loopback (`src/work_service.rs`) and never
+  open its store. A change names the revision it expects, so one made by
+  today's app in between is never overwritten: the agent is told `conflict`.
+  A change is recorded as begun before it is asked for. If its answer is
+  lost, the same request is sent again until the service says what became of
+  it, and until then nobody is told that it was not made. Any session can
+  read and change any item; whether a change needs the owner's approval
+  follows the session's mode.
 
-**Not built yet: recovery from a rotated log.** When the kernel's log is
-rotated past a service's cursor, `docs/app.md` section 3.4 has the gateway
-send each session's current state as of a new cursor. The gateway's feed
-does not do that yet, so a service in that place stops handing events over,
-keeps its cursor, and shows `feed_history_rotated` in health until it does.
-The same goes for a service that has no cursor yet, if the log has already
-been rotated when it first starts.
+**After the kernel's log is rotated** past the cursor a named service needs,
+the service asks the gateway's feed for the current state of each session it
+is served, and reads on from the cursor those are as of (`docs/app.md`,
+section 3.4). The same goes for a service that has no cursor yet, if the log
+has already been rotated when it first starts.
 
 Nothing here sends a command to the kernel, in any name: that begins when
 the inbox delivers (slice 18). Stopping this process, or any named service
@@ -81,7 +113,9 @@ Its PostgreSQL tables (`migrations/`):
   its beginning.
 - `services.tool_operations` (`0002_tool_operations.sql`), **owned**: the
   answer of each tool call that the kernel does not have yet, and each call
-  that is known never to have arrived.
+  that is known never to have arrived. A call that acts outside this store
+  has its row before it is made, with the request and no answer
+  (`0005_tool_calls_outside.sql`).
 - `services.handovers` (the same file), **owned**: what each session last
   saved with `handover_write`.
 - `services.kernel_store` (the same file), **owned**: which kernel data
@@ -91,6 +125,14 @@ Its PostgreSQL tables (`migrations/`):
   (`0003_inbox.sql`), **owned**: the session inbox. Rows stay after they are
   delivered, and cancelled keys stay: they are what makes a repeated
   hand-over or cancel give the same answer. Nothing prunes them yet.
+- `services.sessions` and `services.session_feed`
+  (`0004_gateway_channel.sql`), **derived**: every session's state as the
+  gateway forwarded it, and the cursor in the kernel's log it is as of.
+  Dropping them loses nothing: without a cursor, the gateway sends every
+  session's current state.
+- `services.owner_changes` (the same file), **owned**: each change of the
+  owner's that the gateway passed on, with what was answered, so that one
+  sent again has no second effect. Nothing prunes them yet.
 
 `provision.sql` creates the role and the schema, and grants the gateway's
 role read access to the tables this role later creates. Run it once, as a
@@ -123,6 +165,39 @@ TRUNCATE services.kernel_store;
 copy of itself: the credential is the same. Nothing on the provider's wire
 tells either apart. After doing one of those, use the first statement.
 
+## The owner's knowledge
+
+`knowledge` in the configuration names a directory of publications and, in
+each, the directory that holds its files. A publication is written whole
+beside the earlier ones and is never changed; the link `current` is then moved
+to it. Nothing in this repository writes one.
+
+```text
+<publications>/current        a link to the latest version's directory
+<publications>/<version>/publication.json   {"sourceCommit", "baselineSha256", ...}
+<publications>/<version>/baseline.json      {"startingCommit", "files": {path: {"sha256"}}, ...}
+<publications>/<version>/<tree>/            the files
+```
+
+- **It is checked before any of it is served.** `publication.json` names the
+  digest of `baseline.json`, both name one source revision, and the files are
+  exactly the ones listed, each with its digest and none of them a link. Only
+  `.md` files outside hidden directories can be read.
+- **A publication that fails is not served, and neither is the one before
+  it.** `knowledge_read` tells the agent that there is none, and a diagnostic
+  on standard error (`publication_broken` or `publication_unreadable`) says
+  what is wrong. Publish again, or move `current` back.
+- **A new one is read at once**, without a restart. The first read after it
+  checks every file. If that takes longer than half a call may, the agent is
+  told to ask again (`knowledge_not_ready`), and the check goes on.
+- **Every session can read all of it.** Sessions have no audience until slice
+  32. Do not name a publication that holds something some session may not see.
+- The checks find damage and edits. They do not say who published: whoever can
+  write a publication can make its records agree with it. So the directory of
+  publications, the version, and every directory and file in it must belong to
+  one user, and one that its group or others can write, by its mode, is
+  refused. Publish with umask 022 or stricter.
+
 ## Running
 
 ```text
@@ -141,7 +216,13 @@ local socket or a literal loopback address), the gateway's feed socket, and
 each named service with its credential file (the credential the gateway's
 `service_feed` configuration names for it). To run the tools it also names
 the kernel's client socket and the file with the credential that
-`mitzo-kerneld credential add provider:mitzo` made. SIGTERM, which launchd sends,
+`mitzo-kerneld credential add provider:mitzo` made. For the work-item tools,
+`provider.work_items` names that service's loopback URL and the file with
+this process's own credential there; without it those tools answer
+`unavailable`. For the gateway's channel
+it names, under `gateway`, the socket to listen on (in a directory only its
+owner can open) and the file with the credential the gateway shows there;
+`gateway.json`'s `services` names the same two. SIGTERM, which launchd sends,
 and SIGINT stop every named service and then the process, also while it is
 still starting.
 
@@ -157,8 +238,8 @@ runs as the owner's operating-system account, and what that account can open
 
 `cargo test -p mitzo-services` runs the configuration, migration-shape,
 feed-session and control-surface tests against an in-process transport
-server, runs the tools for the real daemon in this process, and starts the
-built program to check what it inherits; no model is called. The PostgreSQL
+server, runs the tools for the real daemon in this process, against a stub of
+the work-item service, and starts the built program to check what it inherits; no model is called. The PostgreSQL
 store and the role rights run
 with `MITZO_SERVICES_TEST_DATABASE` set to a connection string whose role
 may create roles and schemas:

@@ -10,7 +10,19 @@
 //!   ],
 //!   "provider": {
 //!     "kernel_socket": "/path/to/kerneld/kernel.sock",
-//!     "credential_file": "/path/provider-credential"
+//!     "credential_file": "/path/provider-credential",
+//!     "work_items": {
+//!       "url": "http://127.0.0.1:3103/work-items",
+//!       "credential_file": "/path/work-items-credential"
+//!     }
+//!   },
+//!   "knowledge": {
+//!     "publications": "/path/to/publications",
+//!     "tree": "library"
+//!   },
+//!   "gateway": {
+//!     "socket": "/path/to/services/channel.sock",
+//!     "credential_file": "/path/gateway-credential"
 //!   }
 //! }
 //! ```
@@ -36,6 +48,23 @@
 //!   provider:mitzo` made; `kerneld.json` must name `mitzo` in `providers`.
 //!   It is the named service `mitzo`, so no entry of `services` may have that
 //!   name.
+//! - `provider.work_items`, which may be left out, is the work-item service
+//!   that the tools for work items ask (`src/work_service.rs`). It is on this
+//!   machine, so `url` is plain HTTP on a loopback address. The credential is
+//!   this process's own there, not the gateway's. Without it those tools say
+//!   that the service cannot be used. There is no field for the service's
+//!   store: nothing here opens it.
+//! - `knowledge`, which may be left out, names the owner's published knowledge
+//!   (`src/knowledge.rs`): the directory that holds the publications, and the
+//!   name of the directory in each that holds its files. Every session may
+//!   read all of it. The directory need not exist yet: until it holds a
+//!   publication that passes its checks, `knowledge_read` says there is none.
+//! - `gateway`, which may be left out, is the gateway's channel
+//!   (`src/channel.rs`). This process listens on `socket`, whose directory
+//!   must be its owner's alone, and accepts the one caller that shows the
+//!   credential in `credential_file`: `gateway.json`'s `services` names the
+//!   same socket and the same credential. Without it the session inbox
+//!   delivers nothing.
 //! - Each `credential_file` of a service holds the credential the gateway's
 //!   `service_feed` configuration names for that service. Every one must be a
 //!   regular file of at most 4 KiB whose mode gives nobody but its owner any
@@ -58,9 +87,11 @@ use std::path::{Path, PathBuf};
 use mitzo_client_events::Name;
 use serde::Deserialize;
 
+use crate::knowledge::Source;
 use crate::service::Timing;
 use crate::store;
 use crate::tools;
+use crate::work_service::WorkService;
 
 /// The checked configuration. Its `Debug` form leaves out every credential.
 pub struct Config {
@@ -74,6 +105,26 @@ pub struct Config {
     pub services: BTreeMap<Name, String>,
     /// The tool provider, if this process runs it.
     pub provider: Option<Provider>,
+    /// The owner's published knowledge, if he has any.
+    pub knowledge: Option<Source>,
+    /// The gateway's channel, if this process serves it.
+    pub gateway: Option<Gateway>,
+}
+
+/// Where the gateway connects, and how it shows who it is.
+pub struct Gateway {
+    /// The channel's socket.
+    pub socket: PathBuf,
+    /// The gateway's credential there.
+    pub credential: String,
+}
+
+impl std::fmt::Debug for Gateway {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Gateway")
+            .field("socket", &self.socket)
+            .finish_non_exhaustive()
+    }
 }
 
 /// How the tool provider reaches the kernel.
@@ -82,12 +133,15 @@ pub struct Provider {
     pub kernel_socket: PathBuf,
     /// The provider's credential there.
     pub credential: String,
+    /// The work-item service its tools ask, if there is one.
+    pub work_items: Option<WorkService>,
 }
 
 impl std::fmt::Debug for Provider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Provider")
             .field("kernel_socket", &self.kernel_socket)
+            .field("work_items", &self.work_items)
             .finish_non_exhaustive()
     }
 }
@@ -101,12 +155,39 @@ struct FileConfig {
     services: Vec<FileService>,
     #[serde(default)]
     provider: Option<FileProvider>,
+    #[serde(default)]
+    knowledge: Option<FileKnowledge>,
+    #[serde(default)]
+    gateway: Option<FileGateway>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileKnowledge {
+    publications: PathBuf,
+    tree: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileGateway {
+    socket: PathBuf,
+    credential_file: PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileProvider {
     kernel_socket: PathBuf,
+    credential_file: PathBuf,
+    #[serde(default)]
+    work_items: Option<FileWorkItems>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileWorkItems {
+    url: String,
     credential_file: PathBuf,
 }
 
@@ -125,6 +206,8 @@ impl std::fmt::Debug for Config {
             .field("feed_socket", &self.feed_socket)
             .field("services", &self.services.keys().collect::<Vec<_>>())
             .field("provider", &self.provider)
+            .field("knowledge", &self.knowledge)
+            .field("gateway", &self.gateway)
             .finish()
     }
 }
@@ -171,8 +254,38 @@ fn check(f: &FileConfig) -> Result<Config, String> {
             Some(Provider {
                 kernel_socket: p.kernel_socket.clone(),
                 credential: read_secret(&p.credential_file)?,
+                work_items: p
+                    .work_items
+                    .as_ref()
+                    .map(|w| WorkService::new(&w.url, &read_secret(&w.credential_file)?))
+                    .transpose()?,
             })
         }
+    };
+    let knowledge = match &f.knowledge {
+        None => None,
+        Some(k) => {
+            if !k.publications.is_absolute() {
+                return Err("knowledge: publications must be an absolute path".into());
+            }
+            if ["", ".", ".."].contains(&k.tree.as_str()) || k.tree.contains('/') {
+                return Err("knowledge: tree must be the name of one directory".into());
+            }
+            Some(Source {
+                publications: k.publications.clone(),
+                tree: k.tree.clone(),
+            })
+        }
+    };
+    let gateway = match &f.gateway {
+        None => None,
+        Some(g) if !g.socket.is_absolute() => {
+            return Err("gateway: socket must be an absolute path".into());
+        }
+        Some(g) => Some(Gateway {
+            socket: g.socket.clone(),
+            credential: read_secret(&g.credential_file)?,
+        }),
     };
     Ok(Config {
         listen: f.listen,
@@ -180,6 +293,8 @@ fn check(f: &FileConfig) -> Result<Config, String> {
         feed_socket: f.feed_socket.clone(),
         services,
         provider,
+        knowledge,
+        gateway,
     })
 }
 
@@ -190,7 +305,7 @@ const SECRET_LIMIT: u64 = 4096;
 /// checked on the open file, and not on the path a second time. A file whose
 /// mode gives no one else a right, and that this process could open, is its
 /// own user's.
-fn read_secret(path: &Path) -> Result<String, String> {
+pub(crate) fn read_secret(path: &Path) -> Result<String, String> {
     if !path.is_absolute() {
         return Err(format!(
             "credential_file {} must be an absolute path",

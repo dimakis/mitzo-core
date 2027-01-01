@@ -8,10 +8,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use mitzo_relay_control::write::WriteClass;
+
 use crate::ids::{
     CommandId, Epoch, InstanceNo, OwnerId, PolicyRevision, Position, ProviderName, SessionId,
     SessionRevision, ToolName, TurnId,
 };
+use crate::network::{NetworkGrant, RepositoryId};
 use crate::op::{ApprovalId, OpId, OpKind, OpState, Origin, SteerState, TurnState};
 use crate::record::{
     CallerId, Digest, LaunchParams, LaunchStart, Mode, Opener, PendingLaunch, PendingSeed, Receipt,
@@ -127,6 +130,15 @@ pub struct Session {
     /// grants, by name, three-valued for each power. A name with no owner
     /// grant recorded is absent.
     pub served: BTreeMap<ProviderName, Served>,
+    /// The network grant its first `session.opening` recorded (section 4.7):
+    /// the same for every launch. None means no network.
+    pub network: Option<NetworkGrant>,
+    /// Section 4.7.4: when the GitHub credential of the current launch
+    /// expires, as the kernel last issued it. None if the launch was given
+    /// none.
+    pub github_expiry: Option<u64>,
+    /// How many times the current launch's GitHub tokens were renewed.
+    pub reenrolments: u64,
 }
 
 impl Session {
@@ -160,6 +172,9 @@ impl Session {
             revoked: true,
             grant_expiry: None,
             write_roots: BTreeSet::new(),
+            network: None,
+            github_expiry: None,
+            reenrolments: 0,
             released_up_to: None,
             budget: 0,
             count_written: 0,
@@ -245,6 +260,10 @@ pub struct State {
     pub steers: BTreeMap<TurnId, Steer>,
     /// Proposal keys (section 2): session, harness instance and tool-call ID.
     pub proposals: HashMap<(SessionId, InstanceNo, String), OpId>,
+    /// The keys of kind R (section 4.7.1): session, relay launch and the
+    /// relay's request ID. Apart from `proposals`, so that no tool-call ID
+    /// can be taken for a request's.
+    pub writes: HashMap<(SessionId, InstanceNo, u64), OpId>,
     /// The next operation number.
     pub next_op: u64,
     /// The next approval number.
@@ -319,11 +338,13 @@ pub struct Operation {
     pub session: SessionId,
     /// The instance that proposed it.
     pub instance: InstanceNo,
-    /// Its turn.
-    pub turn: TurnId,
-    /// K or N.
+    /// The turn it belongs to. None for R, which belongs to its session:
+    /// whatever acts on a turn's operations then cannot reach a write. The
+    /// turn that was running is in [`HeldWrite::turn`].
+    pub turn: Option<TurnId>,
+    /// K, N or R.
     pub kind: OpKind,
-    /// The tool.
+    /// The tool. R: its class.
     pub tool: ToolName,
     /// The tool-call ID.
     pub tool_call: String,
@@ -373,6 +394,41 @@ pub struct Operation {
     /// Section 5: effectful for the hold, by the manifest at its proposal;
     /// none for a proposal recorded before this was recorded.
     pub held: Option<bool>,
+    /// R: the write the relay holds.
+    pub write: Option<HeldWrite>,
+}
+
+/// What the kernel keeps of a write beside what every operation has (section
+/// 4.7.1). The wire binding itself stays in the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldWrite {
+    /// Its class.
+    pub class: WriteClass,
+    /// The relay's ID for the request.
+    pub request: u64,
+    /// The target repository.
+    pub repository: RepositoryId,
+    /// The held body's length in bytes.
+    pub body_len: u64,
+    /// The digest of the wire binding, which its release names.
+    pub binding: Digest,
+    /// When it was proposed (the count of writes in an hour).
+    pub proposed_at: u64,
+    /// The turn that was running: information only.
+    pub turn: Option<TurnId>,
+}
+
+impl Operation {
+    /// The bytes the relay holds for it. A body is kept until its write has
+    /// ended, or its outcome is unknown.
+    pub fn held_bytes(&self) -> u64 {
+        match (&self.write, self.state) {
+            (Some(w), OpState::Proposed | OpState::AwaitingApproval | OpState::Dispatching) => {
+                w.body_len
+            }
+            _ => 0,
+        }
+    }
 }
 
 /// One turn (section 3.5).
@@ -448,6 +504,7 @@ impl State {
             turns: BTreeMap::new(),
             steers: BTreeMap::new(),
             proposals: HashMap::new(),
+            writes: HashMap::new(),
             next_op: 1,
             next_approval: 1,
             instance_violations: BTreeSet::new(),
@@ -639,6 +696,7 @@ impl State {
                 config,
                 launched,
                 serves,
+                network,
                 ..
             } => {
                 if let Some(s) = self.sessions.get_mut(session) {
@@ -647,6 +705,8 @@ impl State {
                     s.opening_at = at;
                     s.launch = launch.clone();
                     s.cleaned = false;
+                    s.github_expiry = None;
+                    s.reenrolments = 0;
                     s.restart_requested = false;
                     // Rule `START-kind`: every launch empties the pending
                     // launch configuration, and records what it was given.
@@ -713,6 +773,9 @@ impl State {
                                     )
                                 })
                                 .collect(),
+                            network: network.as_deref().cloned(),
+                            github_expiry: None,
+                            reenrolments: 0,
                         },
                     );
                 }
@@ -855,21 +918,34 @@ impl State {
                 digest,
                 policy,
                 held,
+                write,
                 ..
             } => {
                 self.next_op = self.next_op.max(op.n + 1);
-                self.proposals
-                    .insert((*session, *instance, tool_call.clone()), *op);
+                // Section 4.7.1: a write belongs to its session, so it
+                // charges no turn.
+                let turn_of = turn.filter(|_| *op_kind != OpKind::R);
+                match write {
+                    Some(w) => {
+                        self.writes.insert((*session, *instance, w.request), *op);
+                    }
+                    None => {
+                        self.proposals
+                            .insert((*session, *instance, tool_call.clone()), *op);
+                    }
+                }
                 // Section 3.10 (revision 24): a tool call counts against its
                 // turn's tool limit.
-                self.count_tool(*turn, charge);
+                if let Some(turn) = turn_of {
+                    self.count_tool(turn, charge);
+                }
                 self.ops.insert(
                     *op,
                     Operation {
                         id: *op,
                         session: *session,
                         instance: *instance,
-                        turn: *turn,
+                        turn: turn_of,
                         kind: *op_kind,
                         tool: tool.clone(),
                         tool_call: tool_call.clone(),
@@ -893,6 +969,15 @@ impl State {
                         shown: Vec::new(),
                         more: 0,
                         held: *held,
+                        write: write.as_ref().map(|w| HeldWrite {
+                            class: w.class,
+                            request: w.request,
+                            repository: w.repository,
+                            body_len: w.body_len,
+                            binding: w.binding_digest,
+                            proposed_at: at,
+                            turn: *turn,
+                        }),
                     },
                 );
             }
@@ -1207,10 +1292,26 @@ impl State {
             // Section 3.10: the new generation starts from its carried list.
             StoreRotated { .. } => self.rotated = true,
             ServeListConverted {} => self.serve_list_converted = true,
-            // Section 4.3: a record of what was handed to a launch's relay;
-            // it changes no state the rows read. The reserve's ledger
-            // charges it above.
-            CredentialIssued { .. } => {}
+            // Section 4.3: a record of what was handed to a launch's relay.
+            // Row W1a and check one read when the GitHub one expires, and
+            // rule `RENEW` that and how often it was renewed. The reserve's
+            // ledger charges it above.
+            CredentialIssued {
+                session,
+                instance,
+                profile,
+                expiry,
+                reenrolment,
+                ..
+            } => {
+                if let Some(s) = self.sessions.get_mut(session)
+                    && s.instance == *instance
+                    && *profile == crate::ports::CredentialProfile::Github
+                {
+                    s.github_expiry = *expiry;
+                    s.reenrolments += u64::from(*reenrolment);
+                }
+            }
             CarriedEpoch {
                 epoch,
                 next_session,
@@ -1327,7 +1428,7 @@ impl State {
     /// has not ended. A result reconciled after its turn ended counts
     /// against no turn.
     fn count_result(&mut self, op: &OpId, charge: u64) {
-        if let Some(turn) = self.ops.get(op).map(|o| o.turn) {
+        if let Some(turn) = self.ops.get(op).and_then(|o| o.turn) {
             self.count_tool(turn, charge);
         }
     }

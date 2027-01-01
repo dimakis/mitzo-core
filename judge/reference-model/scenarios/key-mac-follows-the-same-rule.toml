@@ -1,0 +1,45 @@
+format = 1
+id = "key-mac-follows-the-same-rule"
+row = "ENROL-change"
+title = "At the Mac, enrolling under a label in use is refused, and replacing or removing names the credential, for a subscription too"
+
+[[step]]
+action = "account.enrol"
+input = { kind = "anthropic-oauth", makes = "p1", expires = 60000 }
+expect = { reply = "added" }
+
+[[step]]
+action = "account.enrol"
+input = { kind = "anthropic-oauth", makes = "p2", expires = 90000 }
+expect = { reply = "label_in_use" }
+
+[[step]]
+action = "account.replace"
+input = { credential = "p1", makes = "p3", expires = 90000 }
+expect = { reply = "replaced" }
+
+[[step]]
+action = "account.replace"
+input = { credential = "p1", makes = "p4", expires = 60000 }
+expect = { reply = "stale" }
+
+[[step]]
+action = "account.remove"
+input = { credential = "p1" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=anthropic-oauth state=usable credential=p3 at=0 by=mac",
+], refreshed = true }
+
+[[step]]
+action = "account.remove"
+input = { credential = "p3" }
+expect = { reply = "removed" }
+
+[[step]]
+action = "account.remove"
+input = { credential = "p3" }
+expect = { reply = "account_missing" }

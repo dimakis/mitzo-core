@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 
 use mitzo_client_events::event::{InputContent, TurnStarted};
-use mitzo_client_events::{Cursor, LoggedEvent, Name, Origin, Position, TurnId};
+use mitzo_client_events::{CredentialRef, Cursor, LoggedEvent, Name, Origin, Position, TurnId};
 use mitzo_client_transport::state::{
     AccountStateName, AccountView, AddedBy, CapabilitiesView, InstallationView, ManifestView,
     PendingView, SessionStateName, SessionView, StateAnswer,
@@ -86,6 +86,7 @@ pub(super) fn answer(
                 renews: false,
                 added_at: Some(1_798_000_000_000),
                 added_by: Some(AddedBy::Client),
+                credential: Some(CredentialRef::None),
             }],
             refreshed: true,
         },
@@ -119,7 +120,12 @@ fn view(n: u64, state: SessionStateName) -> SessionView {
         budget: 100,
         spent: 0,
         powers: vec![],
-        pending: PendingView::default(),
+        // A seed is content, which only the owner's read has.
+        pending: PendingView {
+            seed: Some("a private seed".into()),
+            seed_set_by: Some(CallerName::Owner),
+            ..PendingView::default()
+        },
         outcome_unknown: false,
         awaiting_approval: false,
     }

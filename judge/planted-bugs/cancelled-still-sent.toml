@@ -1,0 +1,14 @@
+format = 1
+id = "cancelled-still-sent"
+title = "An operation recorded as cancelled before it was sent is sent all the same (row 29)"
+file = "crates/kernel/src/kernel/flow.rs"
+find = """
+        for &op in &gone.taken_back {
+            if let Some(g) = self.gates.get_mut(&sid) {
+                g.take_back(op);
+            }
+"""
+replace = """
+        for &op in &gone.taken_back {
+"""
+caught_by = ["op-queued-invoke-past-deadline", "op-queued-allow-taken-back-on-cancel"]

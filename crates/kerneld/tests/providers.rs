@@ -87,6 +87,7 @@ fn config() -> Config {
             result_bound: 1024,
             ..ReserveConfig::default()
         },
+        network: None,
         manifests: BTreeMap::from([(
             HARNESS.to_owned(),
             Manifest::new(
@@ -119,6 +120,7 @@ fn config() -> Config {
         steer_deadline_ms: 600_000,
         budget_interval: 4,
         utc_offset_minutes: 0,
+        writes: Default::default(),
     }
 }
 
