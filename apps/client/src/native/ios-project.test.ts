@@ -3,7 +3,7 @@
 // CI can: the Xcode project is whole, the secret that answers an approval is
 // the app's alone, and the Swift package's own tests pass.
 
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -71,16 +71,15 @@ describe("the phone's two secrets", () => {
 
 // Slow where it was never built, so only in CI, and by hand with
 // `swift test` in ios/PhoneAnswers. CI without Swift fails: it does not pass
-// having run nothing.
+// having run nothing. Not execFileSync: Vitest fails a run whose worker says
+// nothing for a minute, and names no test.
 describe('the Swift package', () => {
-  it.runIf(process.env.CI)('passes its tests', { timeout: 600_000 }, () => {
-    const r = spawnSync('swift', ['test'], {
-      cwd: join(IOS, 'PhoneAnswers'),
-      encoding: 'utf8',
-      timeout: 580_000,
+  it.runIf(process.env.CI)('passes its tests', { timeout: 600_000 }, async () => {
+    const options = { cwd: join(IOS, 'PhoneAnswers'), timeout: 580_000, maxBuffer: 64 * 1024 * 1024 };
+    const { error, said } = await new Promise<{ error: Error | null; said: string }>((done) => {
+      execFile('swift', ['test'], options, (error, out, err) => done({ error, said: `${out}\n${err}` }));
     });
-    const said = `${r.error ?? ''}\n${r.stdout}\n${r.stderr}`;
-    expect(r.status, said.slice(-8_000)).toBe(0);
+    expect(error, said.slice(-8_000)).toBeNull();
     expect(said).toMatch(/Executed [1-9]\d* tests, with 0 failures/);
   });
 });

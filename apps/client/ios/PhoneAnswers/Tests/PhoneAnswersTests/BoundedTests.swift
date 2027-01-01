@@ -25,32 +25,42 @@ final class BoundedTests: XCTestCase {
         XCTAssertLessThan(took, 10)
     }
 
-    /// Ends after a second whatever is asked of it.
-    private static let deaf: @Sendable () async -> String = {
-        await withCheckedContinuation { c in
-            DispatchQueue.global().asyncAfter(deadline: .now() + 1) { c.resume() }
+    /// Work that ends only when the test lets it, whatever else is asked of it,
+    /// or after 20 seconds.
+    private func deaf(until end: DispatchSemaphore) -> @Sendable () async -> String {
+        {
+            await withCheckedContinuation { c in
+                DispatchQueue.global().async {
+                    _ = end.wait(timeout: .now() + 20)
+                    c.resume()
+                }
+            }
+            return "much later"
         }
-        return "much later"
     }
 
     func testWorkThatIgnoresItsEndDoesNotHoldItUp() async {
+        let end = DispatchSemaphore(value: 0)
         let (r, took) = await timed {
-            await bounded(seconds: 0.05, grace: 0.05, late: "late", Self.deaf)
+            await bounded(seconds: 0.05, grace: 0.05, late: "late", deaf(until: end))
         }
         XCTAssertEqual(r, "late")
-        XCTAssertLessThan(took, 0.9)
-        // The work ends after this, and its result goes nowhere: a second one
+        XCTAssertLessThan(took, 15)
+        // The work ends only now, and its result goes nowhere: a second one
         // would stop the test.
-        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        end.signal()
+        try? await Task.sleep(nanoseconds: 300_000_000)
     }
 
     func testCancellingEndsItAsTheDeadlineDoes() async {
+        let end = DispatchSemaphore(value: 0)
+        defer { end.signal() }
         let (r, took) = await timed {
-            let t = Task { await bounded(seconds: 30, grace: 0.05, late: "late", Self.deaf) }
+            let t = Task { await bounded(seconds: 30, grace: 0.05, late: "late", deaf(until: end)) }
             t.cancel()
             return await t.value
         }
         XCTAssertEqual(r, "late")
-        XCTAssertLessThan(took, 0.9)
+        XCTAssertLessThan(took, 15)
     }
 }
