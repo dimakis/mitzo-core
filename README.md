@@ -94,6 +94,8 @@ crates/
                       callers' credentials made at the machine, the client
                       transport, the records-to-events mapping, a launchd
                       definition (no session launcher yet)
+  kernel-seam/        the kernel with every port on a pipe, so that the judge
+                      can hold them; only the judge runs it
 apps/                 the application on the kernel; it may depend on crates/,
                       never the reverse (a test enforces it)
   gateway/            device sign-in, commands forwarded unchanged under the

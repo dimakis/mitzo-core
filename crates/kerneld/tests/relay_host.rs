@@ -199,6 +199,7 @@ fn config() -> Config {
         steer_deadline_ms: 600_000,
         budget_interval: 2,
         utc_offset_minutes: 0,
+        writes: Default::default(),
     }
 }
 

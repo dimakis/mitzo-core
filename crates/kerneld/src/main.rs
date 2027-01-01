@@ -138,6 +138,7 @@ fn kernel_config(
         steer_deadline_ms: 10_000,
         budget_interval: f.budget_interval.max(1),
         utc_offset_minutes: f.utc_offset_minutes,
+        writes: Default::default(),
     }
 }
 
