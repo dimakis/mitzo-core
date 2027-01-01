@@ -3,10 +3,10 @@
 // preview, that loads nothing; and nothing of it in the app's own build.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Browser } from 'playwright-core';
 import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -103,15 +103,21 @@ describe.skipIf(!CHROME)('in a browser (skipped without one: see PREVIEW_BROWSER
   async function useIt() {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     page.setDefaultTimeout(10_000);
+    // The page around it has an address, as Mitzo's has. Chrome 159 stops on
+    // a sandboxed frame in a page that has none (`setContent` on about:blank).
+    const host = join(dir, 'host.html');
+    const framed = html.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+    writeFileSync(
+      host,
+      `<!doctype html><meta charset="utf-8"><body style="margin:0"><iframe sandbox="allow-scripts" style="border:0;width:100%;height:100vh" srcdoc="${framed}"></iframe>`,
+    );
+    const at = pathToFileURL(host).href;
     const wrong: string[] = [];
     page.on('pageerror', (e) => wrong.push(`failed: ${e.message}`));
     page.on('request', (r) => {
-      if (!/^(data|blob|about):/.test(r.url())) wrong.push(`asked for ${r.url()}`);
+      if (!/^(data|blob|about):/.test(r.url()) && r.url() !== at) wrong.push(`asked for ${r.url()}`);
     });
-    const framed = html.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
-    await page.setContent(
-      `<body style="margin:0"><iframe sandbox="allow-scripts" style="border:0;width:100%;height:100vh" srcdoc="${framed}"></iframe>`,
-    );
+    await page.goto(at);
     const shell = page.frameLocator('iframe');
     const app = shell.frameLocator('iframe');
     const said = shell.getByRole('alert');
