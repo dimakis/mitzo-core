@@ -10,9 +10,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mitzo_client_events::{After, Cursor, HubConfig, LoggedEvent, Position};
+use mitzo_client_events::{After, CredentialRef, Cursor, Event, HubConfig, LoggedEvent, Position};
 use mitzo_client_transport::account::{
-    AddKeyParams, AddKeyRefusal, AddKeyRefusalCode, AddKeyResult, ApiKeyKind, KeyValue, Member,
+    AddKeyParams, AddKeyRefusal, AddKeyRefusalCode, ApiKeyKind, ChangeKeyRefusal,
+    ChangeKeyRefusalCode, ChangeMember, KeyValue, Member, RemoveKeyParams, ReplaceKeyParams,
 };
 use mitzo_client_transport::ids::Digest;
 use mitzo_client_transport::state::{
@@ -54,6 +55,7 @@ fn config_with(interrupt_stops_tools: bool) -> Config {
         owner: OwnerId::new(OWNER),
         capacity: 4 << 20,
         reserve: ReserveConfig::default(),
+        network: None,
         manifests: BTreeMap::from([(
             HARNESS.to_owned(),
             Manifest::new(
@@ -833,8 +835,8 @@ fn view_becomes(daemon: &Daemon, label: &str, ok: impl Fn(Option<&Account>) -> b
 /// refresh the kernel's view of that label through the file custodian.
 #[test]
 fn the_view_follows_enrolments_made_while_the_daemon_runs() {
-    use mitzo_kernel::ports::AccountState;
-    use mitzo_kerneld::custodian::{AccountStore, Enrolment};
+    use mitzo_kernel::ports::{AccountState, AddedBy as KernelAddedBy};
+    use mitzo_kerneld::custodian::{AccountStore, Enrolment, Replacement};
 
     let (dir, _secret) = data_dir();
     let store = AccountStore::new(dir.path());
@@ -884,14 +886,23 @@ fn the_view_follows_enrolments_made_while_the_daemon_runs() {
         a.is_some_and(|a| a.kind == "anthropic-api-key" && a.state == AccountState::Usable)
     });
 
-    // Enrolled again with a past expiry: the changed file is seen.
-    store.enrol("late", &enrolment(Some(1)), 1).unwrap();
+    // Replaced by one with a past expiry: the changed file is seen. The
+    // check a launch makes would refuse it now, so it is made as of then.
+    let there = view(&daemon, "late").unwrap().credential;
+    let short = Replacement {
+        models: None,
+        expiry_ms: Some(70_000),
+        value: KeyValue::new("mitzo-daemon-test-credential-value"),
+    };
+    let there = store
+        .replace("late", there, short, 1, KernelAddedBy::Mac)
+        .unwrap();
     view_becomes(&daemon, "late", |a| {
         a.is_some_and(|a| a.state == AccountState::Expired)
     });
 
     // Removed: the view says not enrolled, never keeps the old entry.
-    store.remove("late").unwrap();
+    store.remove("late", there, KernelAddedBy::Mac).unwrap();
     view_becomes(&daemon, "late", |a| {
         a.is_some_and(|a| a.state == AccountState::NotEnrolled)
     });
@@ -977,10 +988,8 @@ fn a_key_added_by_the_owner_is_used_by_the_next_session() {
     let events = read_all(&c, After::Start);
 
     let before = now();
-    assert_eq!(
-        c.add_key(&add("phone", KEY)).unwrap(),
-        AddKeyResult { ready: true }
-    );
+    let added = c.add_key(&add("phone", KEY)).unwrap();
+    assert!(added.ready);
     assert_eq!(contents(&dir.path().join("journal")), journal);
     assert_eq!(read_all(&c, After::Start), events);
 
@@ -992,6 +1001,8 @@ fn a_key_added_by_the_owner_is_used_by_the_next_session() {
     assert_eq!(a.state, AccountStateName::Usable);
     assert_eq!(a.added_by, Some(AddedBy::Client));
     assert!((before..=now()).contains(&a.added_at.unwrap()));
+    assert_eq!(a.credential, added.credential.map(CredentialRef::Id));
+    assert!(added.credential.is_some());
 
     // A second one is refused, and the first stays.
     match c.add_key(&add("phone", "sk-ant-api03-mitzo-daemon-test-key-0002")) {
@@ -1045,10 +1056,7 @@ fn a_saved_key_the_kernel_cannot_look_up_is_usable_from_the_next_read() {
     let run = start_polling(dir.path(), config(), Duration::from_secs(3_600), |_| {});
     run.backend.script(|sc| sc.status_fails = true);
     let (c, _) = run.owner(&secret);
-    assert_eq!(
-        c.add_key(&add("phone", KEY)).unwrap(),
-        AddKeyResult { ready: false }
-    );
+    assert!(!c.add_key(&add("phone", KEY)).unwrap().ready);
     assert!(dir.path().join("accounts").join("phone.json").exists());
     let l = accounts(&c);
     assert!(!l.refreshed);
@@ -1107,10 +1115,7 @@ fn a_store_that_cannot_be_written_says_that_nothing_was_saved() {
         );
     }
     std::fs::remove_file(&accounts_dir).unwrap();
-    assert_eq!(
-        c.add_key(&add("a-label-of-mine", KEY)).unwrap(),
-        AddKeyResult { ready: true }
-    );
+    assert!(c.add_key(&add("a-label-of-mine", KEY)).unwrap().ready);
 }
 
 /// A crash can leave a key in a file that was still being written. The next
@@ -1126,6 +1131,411 @@ fn a_start_removes_an_unfinished_account_file() {
     assert!(!left.exists());
     let (c, _) = run.owner(&secret);
     assert!(accounts(&c).accounts.is_empty());
+}
+
+// ---- Replacing and removing one (revision 26, `ENROL-change`) ----------------
+
+const NEW_KEY: &str = "sk-ant-api03-mitzo-daemon-test-key-0002";
+
+fn replace(credential: CredentialRef, value: &str) -> ReplaceKeyParams {
+    ReplaceKeyParams {
+        label: "phone".into(),
+        credential,
+        models: None,
+        value: KeyValue::new(value),
+    }
+}
+
+fn remove(credential: CredentialRef) -> RemoveKeyParams {
+    RemoveKeyParams {
+        label: "phone".into(),
+        credential,
+    }
+}
+
+/// Adds the key as `phone`, and returns its credential.
+fn added(c: &Client) -> CredentialRef {
+    let r = c.add_key(&add("phone", KEY)).unwrap();
+    CredentialRef::Id(r.credential.unwrap())
+}
+
+fn change_refused<T: std::fmt::Debug>(r: Result<T, ClientError>) -> ChangeKeyRefusal {
+    match r {
+        Err(ClientError::ChangeKey(r)) => r,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Opens a session on `phone`, and says its launch is ready.
+fn open_on_phone(run: &Run, c: &Client, generation: u64, id: &str) -> SessionId {
+    let mut p = open_cmd(id, generation);
+    if let Command::SessionOpen { config, .. } = &mut p.command {
+        config.account = "phone".into();
+    }
+    let r = c.command(&p).unwrap();
+    let CommandResult::Admitted { receipt } = r else {
+        panic!("{r:?}")
+    };
+    let Admitted::Opened { session } = receipt.admitted else {
+        panic!("{receipt:?}")
+    };
+    let sid = SessionId(session.0);
+    on_kernel(run, move |k, now| {
+        k.harness(sid, InstanceNo(1), HarnessEvent::Ready, now)
+            .expect("ready");
+    });
+    sid
+}
+
+/// Runs `f` on the kernel's thread, and waits for it.
+fn on_kernel<T: Send + 'static>(
+    run: &Run,
+    f: impl FnOnce(&mut mitzo_kernel::Kernel<mitzo_journal::FileStorage>, u64) -> T + Send + 'static,
+) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    run.daemon
+        .kernel()
+        .drive(Box::new(move |k, now| {
+            let _unheard = tx.send(f(k, now));
+        }))
+        .unwrap();
+    rx.recv().unwrap()
+}
+
+fn state_of(run: &Run, sid: SessionId) -> (SessionState, InstanceNo) {
+    on_kernel(run, move |k, _| {
+        let s = &k.state().sessions[&sid];
+        (s.state.clone(), s.instance)
+    })
+}
+
+/// Restarts the session's agent, whose first instance ends contained, and
+/// submits a turn, which launches the next one. The submit's answer.
+fn relaunch(
+    run: &Run,
+    c: &Client,
+    generation: u64,
+    sid: SessionId,
+) -> Result<CommandResult, ClientError> {
+    let session = sid.0.to_string();
+    let send = |id: &str, command: serde_json::Value| {
+        c.command(&CommandParams {
+            id: id.parse().unwrap(),
+            owner: OWNER.parse().unwrap(),
+            generation,
+            command: serde_json::from_value(command).unwrap(),
+        })
+    };
+    send(
+        "restart-1",
+        serde_json::json!({"method": "session.restart", "session": session, "instance": 1}),
+    )
+    .unwrap();
+    on_kernel(run, move |k, now| {
+        k.containment_returned(
+            sid,
+            InstanceNo(1),
+            mitzo_kernel::ports::ContainOutcome::Quiesced,
+            now,
+        )
+        .expect("quiesced");
+    });
+    let expect = on_kernel(run, move |k, _| k.state().sessions[&sid].revision.0);
+    send(
+        "submit-1",
+        serde_json::json!({"method": "turn.submit", "session": session, "expect": expect,
+            "prompt": "go on"}),
+    )
+}
+
+/// Whether a launch ended because its credential could not be issued.
+fn credential_was_unavailable(c: &Client) -> bool {
+    read_all(c, After::Start).into_iter().any(|e| {
+        let v = serde_json::to_value(&e).unwrap();
+        v["type"] == "session.stopping" && v["data"]["cause"] == "credential_unavailable"
+    })
+}
+
+/// What each launch was given: the credential and its value.
+fn launched_with(run: &Run) -> Vec<(CredentialRef, String)> {
+    run.backend
+        .handed()
+        .iter()
+        .map(|(_, _, blocks)| {
+            assert_eq!(blocks.len(), 1);
+            let credential = blocks[0].credential.to_string();
+            (
+                CredentialRef::new(&credential).unwrap(),
+                blocks[0].value.expose().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// The credentials the client's events name, in order.
+fn issued(c: &Client) -> Vec<CredentialRef> {
+    read_all(c, After::Start)
+        .into_iter()
+        .filter_map(|e| match e.event {
+            Event::RelayCredentialIssued(d) => Some(d.credential.expect("named")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The files under `dir` that hold `value`.
+fn holding(dir: &Path, value: &str) -> Vec<std::path::PathBuf> {
+    contents(dir)
+        .into_iter()
+        .filter(|(_, b)| b.windows(value.len()).any(|w| w == value.as_bytes()))
+        .map(|(p, _)| p)
+        .collect()
+}
+
+/// `ENROL-in-use`: a running chat keeps the key it was launched with, and
+/// its next launch uses the new one. The change writes nothing in the log,
+/// the old value is gone, and the new one is in one file and nowhere else.
+#[test]
+fn a_replaced_key_is_used_from_the_next_launch() {
+    let (dir, secret) = data_dir();
+    let run = start_with_accounts(dir.path());
+    let (c, generation) = run.owner(&secret);
+    let old = added(&c);
+    let sid = open_on_phone(&run, &c, generation, "open-1");
+    let journal = contents(&dir.path().join("journal"));
+
+    let before = now();
+    let new = CredentialRef::Id(c.replace_key(&replace(old, NEW_KEY)).unwrap().credential);
+    assert_ne!(new, old);
+    assert_eq!(contents(&dir.path().join("journal")), journal);
+    assert_eq!(state_of(&run, sid), (SessionState::Open, InstanceNo(1)));
+    assert_eq!(launched_with(&run), [(old, KEY.to_owned())]);
+    let a = accounts(&c).accounts.remove(0);
+    assert_eq!(
+        (a.credential, a.state),
+        (Some(new), AccountStateName::Usable)
+    );
+    assert_eq!(a.added_by, Some(AddedBy::Client));
+    assert!((before..=now()).contains(&a.added_at.unwrap()));
+
+    relaunch(&run, &c, generation, sid).unwrap();
+    assert_eq!(state_of(&run, sid).1, InstanceNo(2));
+    assert_eq!(
+        launched_with(&run),
+        [(old, KEY.to_owned()), (new, NEW_KEY.to_owned())]
+    );
+    assert_eq!(issued(&c), [old, new]);
+
+    // Repeated, or late: refused, and nothing changes.
+    let file = dir.path().join("accounts").join("phone.json");
+    let held = std::fs::read(&file).unwrap();
+    for named in [old, CredentialRef::None] {
+        let stale = ChangeKeyRefusal::bare(ChangeKeyRefusalCode::Stale);
+        assert_eq!(change_refused(c.replace_key(&replace(named, KEY))), stale);
+        assert_eq!(change_refused(c.remove_key(&remove(named))), stale);
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), held);
+
+    assert_eq!(holding(dir.path(), KEY), Vec::<std::path::PathBuf>::new());
+    assert_eq!(holding(dir.path(), NEW_KEY), [file]);
+    let said = format!(
+        "{:?} {:?} {:?}",
+        run.diags.lock().unwrap(),
+        accounts(&c),
+        read_all(&c, After::Start)
+    );
+    assert!(!said.contains(KEY) && !said.contains(NEW_KEY), "{said}");
+}
+
+/// After a removal a running chat goes on, nothing is launched with the key
+/// again, and a new open is refused. A key added under the same label is
+/// another credential.
+#[test]
+fn a_removed_key_launches_nothing_more() {
+    let (dir, secret) = data_dir();
+    let run = start_with_accounts(dir.path());
+    let (c, generation) = run.owner(&secret);
+    let old = added(&c);
+    let sid = open_on_phone(&run, &c, generation, "open-1");
+    c.remove_key(&remove(old)).unwrap();
+    assert_eq!(holding(dir.path(), KEY), Vec::<std::path::PathBuf>::new());
+    assert_eq!(state_of(&run, sid), (SessionState::Open, InstanceNo(1)));
+    assert!(
+        accounts(&c)
+            .accounts
+            .iter()
+            .all(|a| a.state == AccountStateName::NotEnrolled)
+    );
+    let mut open = open_cmd("open-2", generation);
+    if let Command::SessionOpen { config, .. } = &mut open.command {
+        config.account = "phone".into();
+    }
+    match c.command(&open) {
+        Err(ClientError::Command(r)) => assert_eq!(r.code.code(), "account_missing"),
+        other => panic!("{other:?}"),
+    }
+
+    // The kernel's view has the removal, so the submit is refused before a
+    // launch. A launch that finds the account gone is the next test's.
+    match relaunch(&run, &c, generation, sid) {
+        Err(ClientError::Command(r)) => assert_eq!(r.code.code(), "account_missing"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(launched_with(&run).len(), 1, "nothing reached a relay");
+    assert_eq!(state_of(&run, sid).0, SessionState::Quiesced);
+
+    let missing = ChangeKeyRefusal::bare(ChangeKeyRefusalCode::AccountMissing);
+    assert_eq!(change_refused(c.remove_key(&remove(old))), missing);
+    assert_eq!(
+        change_refused(c.replace_key(&replace(old, NEW_KEY))),
+        missing
+    );
+    let again = added(&c);
+    assert_ne!(again, old);
+    let stale = ChangeKeyRefusal::bare(ChangeKeyRefusalCode::Stale);
+    assert_eq!(change_refused(c.remove_key(&remove(old))), stale);
+    assert_eq!(change_refused(c.replace_key(&replace(old, NEW_KEY))), stale);
+}
+
+/// The launch takes its key from the custodian, not from the kernel's view:
+/// a change at the Mac that the view does not have yet is never passed over.
+#[test]
+fn a_launch_never_uses_a_credential_changed_before_its_issue() {
+    use mitzo_kernel::ports::AddedBy as By;
+    use mitzo_kerneld::custodian::{AccountStore, Replacement};
+    let (dir, secret) = data_dir();
+    let run = start_with_accounts(dir.path());
+    let (c, generation) = run.owner(&secret);
+    let old = added(&c);
+    let store = AccountStore::new(dir.path());
+    let new = Replacement {
+        models: None,
+        expiry_ms: None,
+        value: KeyValue::new(NEW_KEY),
+    };
+    let new = store
+        .replace(
+            "phone",
+            old.to_string().parse().unwrap(),
+            new,
+            now(),
+            By::Mac,
+        )
+        .unwrap();
+    let sid = open_on_phone(&run, &c, generation, "open-1");
+    let new_ref = CredentialRef::new(&new.to_string()).unwrap();
+    assert_eq!(launched_with(&run), [(new_ref, NEW_KEY.to_owned())]);
+    // The device still names the one it was shown.
+    let r = change_refused(c.replace_key(&replace(old, KEY)));
+    assert_eq!(r.code, ChangeKeyRefusalCode::Stale);
+
+    // Removed at the Mac: the running chat's next launch fails, and so does
+    // a new chat's, before anything reaches a relay.
+    store.remove("phone", new, By::Mac).unwrap();
+    assert!(!credential_was_unavailable(&c));
+    relaunch(&run, &c, generation, sid).unwrap();
+    assert!(credential_was_unavailable(&c));
+    assert_eq!(state_of(&run, sid).1, InstanceNo(2));
+    assert_eq!(launched_with(&run).len(), 1, "nothing reached a relay");
+}
+
+/// Only the owner changes a key, only an API key is changed from a device,
+/// and a key of another kind is not taken.
+#[test]
+fn a_change_that_is_not_allowed_changes_nothing() {
+    use mitzo_kerneld::custodian::{AccountStore, Enrolment};
+    let (dir, secret) = data_dir();
+    let (_, service) = Store::new(dir.path()).add("service:flows").unwrap();
+    let sub = Enrolment {
+        kind: "anthropic-oauth".into(),
+        models: BTreeSet::new(),
+        expiry_ms: None,
+        value: KeyValue::new("sk-ant-oat01-a-subscription-token"),
+    };
+    let sub = AccountStore::new(dir.path()).enrol("sub", &sub, 1).unwrap();
+    let sub = CredentialRef::new(&sub.to_string()).unwrap();
+    let run = start_with_accounts(dir.path());
+    let (c, _) = run.owner(&secret);
+    let id = added(&c);
+    let held = contents(&dir.path().join("accounts"));
+
+    let s = run.connect();
+    s.authenticate("service:flows".parse().unwrap(), &service)
+        .unwrap();
+    let forbidden = ChangeKeyRefusal::bare(ChangeKeyRefusalCode::Forbidden);
+    assert_eq!(
+        change_refused(s.replace_key(&replace(id, NEW_KEY))),
+        forbidden
+    );
+    assert_eq!(change_refused(s.remove_key(&remove(id))), forbidden);
+
+    let kind = ChangeKeyRefusal::bare(ChangeKeyRefusalCode::KindNotChangeable);
+    let mut p = replace(sub, NEW_KEY);
+    p.label = "sub".into();
+    assert_eq!(change_refused(c.replace_key(&p)), kind);
+    let mut p = remove(sub);
+    p.label = "sub".into();
+    assert_eq!(change_refused(c.remove_key(&p)), kind);
+
+    let r = change_refused(c.replace_key(&replace(id, "sk-ant-oat01-a-subscription-token")));
+    assert_eq!(r, ChangeKeyRefusal::invalid(Some(ChangeMember::Value)));
+    assert_eq!(contents(&dir.path().join("accounts")), held);
+}
+
+/// Two devices name the same credential at once: one wins, and the other is
+/// stale, whichever it is.
+#[test]
+fn of_two_devices_at_once_one_is_stale() {
+    let (dir, secret) = data_dir();
+    let run = start_with_accounts(dir.path());
+    let (c, _) = run.owner(&secret);
+    let (other, _) = run.owner(&secret);
+    let mut id = added(&c);
+    for _ in 0..10 {
+        let (one, two) = std::thread::scope(|s| {
+            let one = s.spawn(|| c.replace_key(&replace(id, KEY)));
+            let two = s.spawn(|| other.replace_key(&replace(id, NEW_KEY)));
+            (one.join().unwrap(), two.join().unwrap())
+        });
+        let (won, lost, value) = match (one, two) {
+            (Ok(won), lost) => (won, lost, KEY),
+            (lost, Ok(won)) => (won, lost, NEW_KEY),
+            both => panic!("{both:?}"),
+        };
+        assert_eq!(change_refused(lost).code, ChangeKeyRefusalCode::Stale);
+        id = CredentialRef::Id(won.credential);
+        assert_eq!(accounts(&c).accounts[0].credential, Some(id));
+        assert_eq!(holding(dir.path(), value).len(), 1);
+    }
+}
+
+/// The write decides the answer here too: a store that cannot be written
+/// says that nothing was changed, and names nothing that was sent.
+#[test]
+fn a_change_the_store_cannot_write_says_so() {
+    let (dir, secret) = data_dir();
+    let run = start_with_accounts(dir.path());
+    let (c, _) = run.owner(&secret);
+    let id = added(&c);
+    let held = contents(&dir.path().join("accounts"));
+    // A directory where the unfinished file goes, which nothing removes.
+    let blocked = dir.path().join("accounts").join(".phone.json.new");
+    std::fs::create_dir(&blocked).unwrap();
+    let failed = ChangeKeyRefusal::bare(ChangeKeyRefusalCode::StoreFailed);
+    assert_eq!(change_refused(c.replace_key(&replace(id, NEW_KEY))), failed);
+    assert_eq!(change_refused(c.remove_key(&remove(id))), failed);
+    let said = format!("{:?}", run.diags.lock().unwrap());
+    assert!(
+        said.contains("replace_key") && said.contains("remove_key"),
+        "{said}"
+    );
+    assert!(
+        !said.contains(NEW_KEY) && !said.contains(&id.to_string()),
+        "{said}"
+    );
+    std::fs::remove_dir(&blocked).unwrap();
+    assert_eq!(contents(&dir.path().join("accounts")), held);
+    c.replace_key(&replace(id, NEW_KEY)).unwrap();
 }
 
 // ---- The current-state reads (revision 21, section 3.12) ---------------------

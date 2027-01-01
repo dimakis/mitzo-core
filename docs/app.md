@@ -1299,14 +1299,15 @@ reported it, and where the proposal changes, this section changes with it.
   section 5.8, says what the application does: the key goes straight to
   the custodian, and the application never stores it, logs it or shows it
   back. The accounts page has the form. **Replacing and removing a key
-  from any device** has its rules in revision 26 (kernel 4.3), and the same section 5.8 says what the
-  application shows: a confirm button, the chats that use the key, and a
-  notice on every other signed-in device that cannot be switched off. It
-  is not built; until it is, both are done at the machine.
+  from any device** has its rules in revision 26 (kernel 4.3), and the same
+  section 5.8 says what the application shows: a confirm button, the chats
+  that use the key, and a notice on every other signed-in device that
+  cannot be switched off. The kernel's side is built and the application's
+  is not; until it is, both are done at the machine.
   **An account whose saved file is damaged** is shown as that on every
   device, and can be removed from any of them, unless it can still be read
   that it is a subscription: that one is removed at the machine (revision
-  27; the same section 5.8). That is not built either.
+  27; the same section 5.8). That is not built.
 - **For a chat, the harness, the account and the model are chosen when it
   is opened.** Version 1 of the kernel does not change the model
   mid-session.

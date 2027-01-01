@@ -515,6 +515,8 @@ impl Mapper {
                 // Published as `session.served` events after the step's own
                 // (see `events`).
                 serves: _,
+                // The client protocol has no field for it yet.
+                network: _,
             } => {
                 let s = self.session(*session)?;
                 // The same on every instance: the record names it on the
@@ -704,6 +706,7 @@ impl Mapper {
                 profile,
                 expiry,
                 reenrolment,
+                credential,
                 ..
             } => Event::RelayCredentialIssued(ce::RelayCredentialIssued {
                 label: label.clone(),
@@ -711,6 +714,7 @@ impl Mapper {
                 profile: credential_profile(*profile),
                 expiry: *expiry,
                 reenrolment: *reenrolment,
+                credential: Some(crate::state::credential_ref(*credential)),
             }),
             // Section 3.10: the first record of a new generation.
             R::StoreRotated {

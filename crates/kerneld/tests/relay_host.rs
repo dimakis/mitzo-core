@@ -87,6 +87,7 @@ impl Custodian for OneAccount {
 
     fn issue(&mut self, request: &IssueRequest) -> Result<CredentialBlock, IssueError> {
         Ok(CredentialBlock {
+            credential: mitzo_kernel::ids::CredentialRef::None,
             profile: request.profile,
             kind: KIND.into(),
             expiry: None,
@@ -165,6 +166,7 @@ fn config() -> Config {
         owner: OwnerId::new(OWNER),
         capacity: 4 << 20,
         reserve: ReserveConfig::default(),
+        network: None,
         manifests: BTreeMap::from([(
             HARNESS.to_owned(),
             Manifest::new(

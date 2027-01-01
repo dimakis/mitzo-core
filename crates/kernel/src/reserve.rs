@@ -24,7 +24,7 @@
 //! A step holds several records under one of each, so the sum of the charges
 //! is never less than the step's size.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mitzo_journal::record_size;
 
@@ -64,9 +64,10 @@ pub struct ReserveConfig {
     pub upstream_reasons: u64,
     /// Further kernel starts the reserve always keeps room for.
     pub further_starts: u64,
-    /// Profiles a launch's relay serves, each issued one credential block
-    /// recorded as `relay.credential_issued` (section 4.3). Version 1
-    /// launches serve one, `model`.
+    /// Profiles every launch's relay serves, each issued one credential
+    /// block recorded as `relay.credential_issued` (section 4.3): `model`.
+    /// A session with a network grant has one more, `github`
+    /// ([`networked_launch`](Self::networked_launch)).
     pub relay_profiles: u64,
     /// Configured providers: one violation record each per start.
     pub providers: u64,
@@ -114,6 +115,13 @@ impl ReserveConfig {
     pub fn launch(&self) -> u64 {
         (2 + 1 + 1 + 1 + 5 + self.relay_profiles + 1 + self.budget_reasons + self.upstream_reasons)
             * self.record()
+    }
+
+    /// A launch of a session with a network grant: its relay serves the
+    /// GitHub profile too, whose credential block is one more
+    /// `relay.credential_issued`.
+    pub fn networked_launch(&self) -> u64 {
+        self.launch() + self.record()
     }
 
     /// A session (row S1): its close (receipt, request and close) or its
@@ -205,6 +213,10 @@ pub enum Payer {
 pub struct Ledger {
     sessions: BTreeMap<SessionId, u64>,
     launches: BTreeMap<(SessionId, InstanceNo), u64>,
+    /// The live sessions whose first `session.opening` recorded a network
+    /// grant. What a launch is allowed follows the log and not the manifests
+    /// configured now, so a replay allows each launch what it was given.
+    networked: BTreeSet<SessionId>,
     /// What an abandoned session keeps: room for its markers' removal after
     /// a reboot, and for nothing else.
     kept: BTreeMap<SessionId, u64>,
@@ -390,13 +402,24 @@ impl Ledger {
     /// Used while running and at replay alike.
     pub fn account(&mut self, cfg: &ReserveConfig, record: &Record, instance: Option<InstanceNo>) {
         if let Record::SessionOpening {
-            session, instance, ..
+            session,
+            instance,
+            network,
+            ..
         } = record
         {
             if instance.0 == 1 {
                 self.sessions.insert(*session, cfg.session());
+                if network.is_some() {
+                    self.networked.insert(*session);
+                }
             }
-            self.launches.insert((*session, *instance), cfg.launch());
+            let allowance = if self.networked.contains(session) {
+                cfg.networked_launch()
+            } else {
+                cfg.launch()
+            };
+            self.launches.insert((*session, *instance), allowance);
         }
         match record {
             Record::OpProposed { op, .. } => {
@@ -484,6 +507,7 @@ impl Ledger {
             }
             Record::SessionClosed { session } => {
                 self.sessions.remove(session);
+                self.networked.remove(session);
                 // A launch whose clean-up is not yet recorded keeps room for
                 // that one record (rows S5 and S8, step R1): its removal is
                 // still owed after the close.
@@ -495,6 +519,7 @@ impl Ledger {
             }
             Record::SessionAbandoned { session, .. } => {
                 self.launches.retain(|(s, _), _| s != session);
+                self.networked.remove(session);
                 if let Some(left) = self.sessions.remove(session) {
                     self.kept.insert(*session, left.min(cfg.abandoned_keeps()));
                 }
@@ -555,6 +580,7 @@ mod tests {
             config: None,
             launched: None,
             serves: Vec::new(),
+            network: None,
         }
     }
 
@@ -584,6 +610,60 @@ mod tests {
         );
         assert_eq!(l.held(&cfg, 0), base);
         assert_eq!(l.overdrawn(), 0);
+    }
+
+    /// Only the first `session.opening` records the grant, and each launch of
+    /// the session is allowed the GitHub block's record.
+    #[test]
+    fn every_launch_of_a_session_with_a_network_grant_is_allowed_one_more_record() {
+        let cfg = ReserveConfig::default();
+        let mut first = opening(1, 1);
+        if let Record::SessionOpening { network, .. } = &mut first {
+            *network = Some(Box::new(crate::network::NetworkGrant {
+                label: "app".into(),
+                app: crate::network::AppId(1),
+                installation: crate::network::InstallationId(2),
+                repositories: Vec::new(),
+            }));
+        }
+        let mut l = Ledger::default();
+        let base = l.held(&cfg, 0);
+        l.account(&cfg, &first, Some(InstanceNo(1)));
+        let launch = cfg.launch() + cfg.record();
+        let held = base + cfg.session() + launch - cfg.charge(&first);
+        assert_eq!(l.held(&cfg, 0), held);
+        l.account(
+            &cfg,
+            &Record::SessionCleanup {
+                session: SessionId(1),
+                instance: InstanceNo(1),
+            },
+            Some(InstanceNo(1)),
+        );
+        let second = opening(1, 2);
+        l.account(&cfg, &second, Some(InstanceNo(2)));
+        assert_eq!(
+            l.held(&cfg, 0),
+            base + cfg.session() + launch - cfg.charge(&second)
+        );
+        l.account(
+            &cfg,
+            &Record::SessionAbandoned {
+                session: SessionId(1),
+                marker_dir: None,
+            },
+            Some(InstanceNo(2)),
+        );
+        // Nothing of the grant is left behind.
+        assert!(l.networked.is_empty());
+        // Another session is allowed what every launch is.
+        let other = opening(2, 1);
+        let before = l.held(&cfg, 0);
+        l.account(&cfg, &other, Some(InstanceNo(1)));
+        assert_eq!(
+            l.held(&cfg, 0),
+            before + cfg.session() + cfg.launch() - cfg.charge(&other)
+        );
     }
 
     #[test]

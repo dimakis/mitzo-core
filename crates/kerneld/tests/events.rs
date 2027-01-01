@@ -78,6 +78,7 @@ fn config(steering: bool) -> Config {
         owner: OwnerId::new(OWNER),
         capacity: 4 << 20,
         reserve: ReserveConfig::default(),
+        network: None,
         manifests: manifests(steering),
         accounts: BTreeSet::from([ACCOUNT.to_owned()]),
         services: BTreeMap::new(),
@@ -388,7 +389,8 @@ fn a_session_opened_launched_and_closed() {
     // The credential is named by its label and kind, never its value.
     assert_eq!(
         data(3),
-        json!({"label": ACCOUNT, "kind": ACCOUNT_KIND, "profile": "model", "reenrolment": false})
+        json!({"label": ACCOUNT, "kind": ACCOUNT_KIND, "profile": "model", "reenrolment": false,
+            "credential": "none"})
     );
     // The digests and the class are the ones the kernel recorded.
     let records = rig.records();

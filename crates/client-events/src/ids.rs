@@ -10,6 +10,7 @@
 //! | [`OperationId`] | `g<generation>.<n>`, both decimal: `g1.42` |
 //! | [`TurnId`], [`SteerId`] | the input's 128 random bits as 32 lower-case hex digits |
 //! | [`CommandId`] | the general `id` form; the caller chooses it |
+//! | [`CredentialId`] | the credential's 128 random bits as 32 lower-case hex digits |
 //! | [`Digest`] | `sha256:` and 64 lower-case hex digits |
 //!
 //! Numbers have no leading zeros and fit in 64 bits. Each type checks its
@@ -268,6 +269,105 @@ impl SteerId {
     /// The identifier of the input with these 128 bits, big-endian.
     pub fn from_bits(bits: u128) -> Self {
         Self(format!("{bits:032x}"))
+    }
+}
+
+/// The identifier of an enrolled credential (`common.schema.json`,
+/// `credential_id`; section 4.3, rule `ENROL-change`): 128 random bits as 32
+/// lower-case hexadecimal digits. The custodian makes a new one whenever a
+/// credential is enrolled, added or replaced. It says nothing about the value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct CredentialId(u128);
+
+impl CredentialId {
+    /// Reads the identifier, checking its form.
+    pub fn new(s: &str) -> Result<Self, InvalidValue> {
+        const WHAT: &str = "credential ID";
+        check_input(WHAT, s)?;
+        u128::from_str_radix(s, 16)
+            .map(Self)
+            .map_err(|_| InvalidValue {
+                what: WHAT,
+                rule: "must be a 128-bit number",
+            })
+    }
+
+    /// The identifier with these 128 bits, big-endian.
+    pub fn from_bits(bits: u128) -> Self {
+        Self(bits)
+    }
+
+    /// Its 128 bits, big-endian.
+    pub fn bits(self) -> u128 {
+        self.0
+    }
+}
+
+impl TryFrom<String> for CredentialId {
+    type Error = InvalidValue;
+    fn try_from(s: String) -> Result<Self, InvalidValue> {
+        Self::new(&s)
+    }
+}
+
+impl From<CredentialId> for String {
+    fn from(v: CredentialId) -> String {
+        v.to_string()
+    }
+}
+
+impl fmt::Display for CredentialId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:032x}", self.0)
+    }
+}
+
+/// Which credential is meant (`common.schema.json`, `credential`): its
+/// identifier, or `none` for one saved before revision 26.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum CredentialRef {
+    /// A credential that has no identifier: `none`.
+    None,
+    /// The credential with this identifier.
+    Id(CredentialId),
+}
+
+impl CredentialRef {
+    /// Reads `none` or an identifier.
+    pub fn new(s: &str) -> Result<Self, InvalidValue> {
+        if s == "none" {
+            return Ok(Self::None);
+        }
+        CredentialId::new(s)
+            .map(Self::Id)
+            .map_err(|_| InvalidValue {
+                what: "credential",
+                rule: "must be 'none' or 32 lower-case hexadecimal digits",
+            })
+    }
+}
+
+impl TryFrom<String> for CredentialRef {
+    type Error = InvalidValue;
+    fn try_from(s: String) -> Result<Self, InvalidValue> {
+        Self::new(&s)
+    }
+}
+
+impl From<CredentialRef> for String {
+    fn from(v: CredentialRef) -> String {
+        v.to_string()
+    }
+}
+
+impl fmt::Display for CredentialRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::None => f.write_str("none"),
+            Self::Id(id) => id.fmt(f),
+        }
     }
 }
 

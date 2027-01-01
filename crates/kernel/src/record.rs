@@ -455,6 +455,12 @@ pub enum Record {
         /// the open. Instance 1 only, and only on the owner's open.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         serves: Vec<crate::serve::ServeEntry>,
+        /// Sections 4.7 and 4.7.2: the session's network grant, with each
+        /// repository's numeric ID and its **reduced** permission
+        /// (`GRANT-ruleset`). Every later check reads this record. Instance
+        /// 1 only, and absent for a session with no network.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network: Option<Box<crate::network::NetworkGrant>>,
     },
     /// Row S2: the instance answered `initialize`.
     #[serde(rename = "session.open")]
@@ -655,6 +661,11 @@ pub enum Record {
         /// Whether it is a re-enrolment: a second issue for the same launch
         /// (`github-app-token` only).
         reenrolment: bool,
+        /// Which credential it was (revision 26, `ENROL-in-use`). A record
+        /// from before that revision has no such member, and is read as
+        /// `none`.
+        #[serde(default)]
+        credential: crate::ids::CredentialRef,
     },
 
     /// Row B1 and step R1: a session's written budget count, with the day's
@@ -1516,6 +1527,8 @@ impl Record {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ids::CredentialRef;
+    use crate::ports::CredentialProfile;
 
     #[test]
     fn a_step_round_trips_through_its_encoding() {
@@ -1535,6 +1548,40 @@ mod tests {
         };
         let back = Step::decode(&step.encode()).expect("decodes");
         assert_eq!(back, step);
+    }
+
+    /// Revision 26: the record names the credential, whichever it is. One
+    /// from before it has no such field, and is read as `none`.
+    #[test]
+    fn a_credential_record_names_the_credential_and_an_older_one_reads_as_none() {
+        let issued = |credential| Record::CredentialIssued {
+            session: SessionId(u64::MAX),
+            instance: InstanceNo(u64::MAX),
+            label: "l".repeat(64),
+            credential_kind: "anthropic-api-key".into(),
+            profile: CredentialProfile::Model,
+            expiry: Some(u64::MAX),
+            reenrolment: false,
+            credential,
+        };
+        for (credential, written) in [
+            (CredentialRef::None, "none".to_owned()),
+            (CredentialRef::Id(10), format!("{:032x}", 10)),
+        ] {
+            let record = issued(credential);
+            let mut v = serde_json::to_value(&record).expect("encodes");
+            assert_eq!(v["credential"], written);
+            assert_eq!(serde_json::from_value::<Record>(v.clone()).unwrap(), record);
+
+            v.as_object_mut().unwrap().remove("credential");
+            assert_eq!(
+                serde_json::from_value::<Record>(v).unwrap(),
+                issued(CredentialRef::None)
+            );
+        }
+        // Within the bound the launch's allowance pays for (section 3.10).
+        let longest = issued(CredentialRef::Id(u128::MAX)).encoded_len();
+        assert!(longest <= crate::reserve::ReserveConfig::default().record_bound);
     }
 
     #[test]
