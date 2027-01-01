@@ -48,8 +48,9 @@ if it expected nothing there:
 - a second dispatch of the same operation (an invoke, or an allow in answer to
   the same report), or one to another provider;
 - a cancel before its invoke;
-- anything for a session after its revocation was answered, other than
-  a question about an outcome.
+- anything for a session once the revocation of its grant is durable, by the
+  owner or by its own expiry. Two things are allowed: the request to cancel what
+  had left, until the kernel returns, and a question about an outcome.
 
 The seam returns two things that are the kernel's own word and no evidence: a
 session's revision, which a command has to name, and its diagnostic counts.
@@ -95,7 +96,8 @@ exact answer there. It has to stop at that step with that answer:
 | Not named, anything else | **fails** |
 | Named, stops at that step with that answer | reported with its state and reason |
 | Named, stops earlier, or with another answer | **fails** |
-| Named, gets further or passes | reported: the list is behind |
+| Named, passes | counted as a pass, and reported: the list is behind |
+| Named, gets further and still does not pass | reported: the list is behind. Not counted as a pass |
 | The kernel's process ends, hangs or talks nonsense | **fails**, named or not |
 | A send breaks a rule above | **fails**, named or not |
 

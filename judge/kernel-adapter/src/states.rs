@@ -93,10 +93,12 @@ pub enum Finding {
     Passes,
     /// It stops where and how the list says.
     AsListed(State),
-    /// It gets further than the list says, or passes: the list is behind, and
-    /// its entry is to be removed or moved on. That is no failure, because the
-    /// pull request that builds a part of the kernel cannot also change the
-    /// judge.
+    /// It passes, and the list still names it: its entry is to be removed. That
+    /// is no failure, because the pull request that builds a part of the kernel
+    /// cannot also change the judge.
+    PassesNow,
+    /// It gets further than the list says and still does not pass: its entry is
+    /// to be moved on. No failure either, for the same reason, and no pass.
     Further(String),
     /// A real failure.
     Fails(String),
@@ -195,7 +197,7 @@ impl States {
             Outcome::Pass => {
                 return match entry {
                     None => Finding::Passes,
-                    Some(_) => Finding::Further("it passes now".to_owned()),
+                    Some(_) => Finding::PassesNow,
                 };
             }
             Outcome::Fail {
@@ -256,7 +258,8 @@ impl States {
             let mut counts: BTreeMap<String, usize> = BTreeMap::new();
             for (_, finding) in found.iter().filter(|(id, _)| of_family(id)) {
                 let what = match finding {
-                    Finding::Passes | Finding::Further(_) => "pass".to_owned(),
+                    Finding::Passes | Finding::PassesNow => "pass".to_owned(),
+                    Finding::Further(_) => "further than listed, no pass yet".to_owned(),
                     Finding::AsListed(state) => state.to_string(),
                     Finding::Fails(_) => "FAIL".to_owned(),
                 };
@@ -371,10 +374,28 @@ mod tests {
             assert!(matches!(finding, Finding::Fails(_)), "{finding:?}");
         }
         // Further on, or to the end, is the list's mistake and no failure.
-        for outcome in [stops(3, 1), Outcome::Pass] {
-            let finding = judge(outcome);
-            assert!(matches!(finding, Finding::Further(_)), "{finding:?}");
-        }
+        let finding = judge(stops(3, 1));
+        assert!(matches!(finding, Finding::Further(_)), "{finding:?}");
+        assert_eq!(judge(Outcome::Pass), Finding::PassesNow);
+    }
+
+    #[test]
+    fn only_a_pass_is_counted_as_one() {
+        let states = States::parse(LIST, &scenarios()).unwrap();
+        let line = |finding: Finding| {
+            let found = [("op-a", Finding::Passes), ("op-b", finding)];
+            let found = found.map(|(id, f)| (id.to_owned(), f)).into();
+            let text = states.render(&scenarios(), &found);
+            text.lines().next().unwrap().to_owned()
+        };
+        assert_eq!(line(Finding::PassesNow), "Operations: 2 pass of 2");
+        let further = line(Finding::Further("it stops at step 3".to_owned()));
+        assert_eq!(
+            further,
+            "Operations: 1 further than listed, no pass yet, 1 pass of 2"
+        );
+        let listed = line(Finding::AsListed(State::Disagrees));
+        assert_eq!(listed, "Operations: 1 disagrees, 1 pass of 2");
     }
 
     #[test]

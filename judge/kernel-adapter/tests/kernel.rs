@@ -143,6 +143,7 @@ fn the_kernel_passes_every_scenario_that_is_not_listed() {
     for (id, finding) in &found {
         match finding {
             Finding::Passes | Finding::AsListed(_) => {}
+            Finding::PassesNow => say(&format!("states.toml is behind: {id} passes now")),
             Finding::Further(what) => say(&format!("states.toml is behind: {id}: {what}")),
             Finding::Fails(why) => failures.push(format!("{id}: {why}")),
         }

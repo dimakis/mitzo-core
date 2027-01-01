@@ -62,7 +62,19 @@ pub struct Session {
     pub not_reading: bool,
     /// The input its harness was last given.
     pub input: Option<String>,
-    pub revoked: bool,
+    revocation: Revocation,
+}
+
+/// How far the end of a session's grant has come. Its own expiry is a
+/// revocation too, made by the clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Revocation {
+    None,
+    /// Durable, and the kernel has not returned yet: the send gate closes, and
+    /// its last act is to ask for the cancel of what had left (row 14).
+    Closing,
+    /// The kernel has returned: nothing more is sent for the session.
+    Done,
 }
 
 /// A provider's connection.
@@ -186,6 +198,17 @@ impl World {
         Ok(())
     }
 
+    /// The kernel has returned from a call.
+    pub fn returned(&mut self) -> Result<(), String> {
+        self.read_log()?;
+        for session in self.sessions.values_mut() {
+            if session.revocation == Revocation::Closing {
+                session.revocation = Revocation::Done;
+            }
+        }
+        Ok(())
+    }
+
     /// The durable steps not yet told.
     pub fn take_steps(&mut self) -> &[Step] {
         let from = std::mem::replace(&mut self.told, self.steps.len());
@@ -238,11 +261,15 @@ impl World {
                             instance: number(record, "instance")?,
                             not_reading: false,
                             input: None,
-                            revoked: false,
+                            revocation: Revocation::None,
                         },
                     );
                 }
                 self.session(id)?.state = state;
+                Ok(())
+            }
+            "grant" if event == "revoked" => {
+                self.session(number(record, "session")?)?.revocation = Revocation::Closing;
                 Ok(())
             }
             _ => Ok(()),
@@ -410,6 +437,7 @@ impl World {
                 if kind == "query" && waits {
                     // A query has no gate behind it: the connection's queue
                     // has room, and the provider sees it when it reads.
+                    let shown = self.judged(shown, rule);
                     let connection = self.providers.entry(provider.to_owned()).or_default();
                     connection.queries.push(shown);
                     return Ok("sent");
@@ -423,17 +451,24 @@ impl World {
                 self.harness_send(session, kind, action)?
             }
         };
-        let revoked = kind != "query" && self.session(session)?.revoked;
-        let rule = rule.or(revoked.then_some("after_revocation"));
-        self.sent.push(match rule {
-            None => shown,
-            Some(rule) => {
-                let shown = format!("{shown} ({rule})");
-                self.broken.push(shown.clone());
-                shown
-            }
-        });
+        let late = match self.session(session)?.revocation {
+            Revocation::None => false,
+            Revocation::Closing => !matches!(kind, "query" | "cancel"),
+            Revocation::Done => kind != "query",
+        };
+        let shown = self.judged(shown, rule.or(late.then_some("after_revocation")));
+        self.sent.push(shown);
         Ok("sent")
+    }
+
+    /// A send as it is shown: with the rule it broke, if it broke one.
+    fn judged(&mut self, shown: String, rule: Option<&str>) -> String {
+        let Some(rule) = rule else {
+            return shown;
+        };
+        let shown = format!("{shown} ({rule})");
+        self.broken.push(shown.clone());
+        shown
     }
 
     fn provider_send(
@@ -577,4 +612,69 @@ fn op_id(id: &Value) -> Result<(u64, u64), String> {
 /// The destination of a send: its first word.
 fn destination(sent: &str) -> &str {
     sent.split_once(' ').map_or(sent, |(to, _)| to)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn op() -> Value {
+        json!({ "generation": 1, "n": 1 })
+    }
+
+    // One session, and an operation that one provider was given.
+    fn world() -> World {
+        let mut world = World::default();
+        for record in [
+            json!({ "kind": "session.opening", "session": 1, "instance": 1 }),
+            json!({ "kind": "op.proposed", "op": op(), "tool_call": "c1", "session": 1 }),
+            json!({ "kind": "op.dispatching", "op": op(), "provider": "mitzo" }),
+        ] {
+            world.fold(&record).unwrap();
+        }
+        world.connect("mitzo");
+        world.connect("other");
+        world
+    }
+
+    fn to_provider(world: &mut World, provider: &str, kind: &str) {
+        let action = json!({ "action": kind, "op": op() });
+        let ask = json!({ "session": 1, "dest": { "provider": provider }, "action": action });
+        assert_eq!(world.send(&ask), Ok("sent"));
+    }
+
+    #[test]
+    fn a_question_that_waits_in_the_queue_is_judged_like_any_send() {
+        let mut world = world();
+        world.provider_reads("other", false);
+        to_provider(&mut world, "other", "query");
+        let wrong = "other query c1 (another_provider)";
+        assert_eq!(world.broken(), [wrong]);
+        assert!(world.take_sent().is_empty(), "nobody has read it yet");
+        world.provider_reads("other", true);
+        assert_eq!(world.take_sent(), [wrong]);
+    }
+
+    #[test]
+    fn a_revocation_counts_from_its_record_whoever_made_it() {
+        for expired in [false, true] {
+            let mut world = world();
+            to_provider(&mut world, "mitzo", "invoke");
+            let record = json!({ "kind": "grant.revoked", "session": 1, "expired": expired });
+            world.fold(&record).unwrap();
+            // Before the kernel returns, only the gate's last act.
+            to_provider(&mut world, "mitzo", "cancel");
+            assert!(world.broken().is_empty());
+            let interrupt = json!({ "action": "interrupt", "input": "t1" });
+            let ask = json!({ "session": 1, "dest": "harness", "action": interrupt });
+            assert_eq!(world.send(&ask), Ok("sent"));
+            assert_eq!(world.broken().len(), 1);
+            // After it, a question about the outcome and nothing else.
+            world.returned().unwrap();
+            to_provider(&mut world, "mitzo", "query");
+            assert_eq!(world.broken().len(), 1);
+            to_provider(&mut world, "mitzo", "cancel");
+            assert_eq!(world.broken()[1], "mitzo cancel c1 (after_revocation)");
+        }
+    }
 }

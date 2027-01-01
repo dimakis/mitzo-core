@@ -343,7 +343,7 @@ impl Run {
     fn raw_call(&mut self, call: Value) -> Result<Value, String> {
         let world = &mut self.world;
         let returned = self.seam.call(&call, |ask| world.answer(ask))?;
-        self.world.read_log()?;
+        self.world.returned()?;
         Ok(returned)
     }
 
@@ -470,13 +470,7 @@ impl Run {
             }
             "grant.revoke" => {
                 let command = json!({ "method": "session.revoke", "session": id });
-                let reply = self.command(command).map_err(fail)?;
-                if reply == "ok"
-                    && let Some(session) = self.world.sessions.get_mut(&id)
-                {
-                    session.revoked = true;
-                }
-                Ok(Some(reply))
+                self.command(command).map(Some).map_err(fail)
             }
             "launch.ready" => {
                 if session.state != "opening" {
@@ -737,9 +731,8 @@ impl Run {
         if step.action != "op.acknowledge" {
             // An approval that was never raised: for another operation, or
             // for this one when it waits for none.
-            let raised = op
-                .approval
-                .filter(|_| !matches!(flag(step, "other_approval", false), Ok(true)));
+            let other = flag(step, "other_approval", false)?;
+            let raised = op.approval.filter(|_| !other);
             command["approval"] = json!(raised.unwrap_or(u64::from(u32::MAX)));
         }
         self.command(command).map_err(|why| failed(step, &why))
