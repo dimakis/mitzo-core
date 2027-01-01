@@ -32,7 +32,7 @@ mod setting;
 mod text;
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -44,7 +44,7 @@ use url::Url;
 
 use crate::operations::Answer;
 use crate::parallel::{Begun, Runs};
-use crate::tools::{self, Action, Class, Load, RESULT_LIMIT_MAX, Reply, Tool};
+use crate::tools::{self, Action, Class, Load, Needs, RESULT_LIMIT_MAX, Reply, Tool};
 use crate::{Diagnostic, DiagnosticSink};
 use fetch::{Page, Way};
 use setting::Setting;
@@ -56,6 +56,11 @@ pub const PROVIDER: &str = "web";
 /// [`PROVIDER`], as a name on the kernel's wire.
 pub fn provider_name() -> Name {
     Name::new(PROVIDER).unwrap_or_else(|e| unreachable!("the provider's name is one: {e}"))
+}
+
+/// Whether the owner's setting at `path` can be read, or why not.
+pub(crate) fn check_setting(path: &Path) -> Result<(), String> {
+    Setting::read(Some(path)).map(drop)
 }
 
 /// The longest one read may take, its redirects included.
@@ -79,6 +84,7 @@ pub struct Ask {
 pub const READ: Tool = Tool {
     name: "web_read",
     provider: PROVIDER,
+    needs: Needs::Web,
     class: Class::ReadOnly,
     load: Load::OnDemand,
     description: "Reads a public web page: its text, with the addresses of its links. Use it for \

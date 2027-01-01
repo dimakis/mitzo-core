@@ -8,7 +8,12 @@ src/styles/chat*.css) port the markup, icons and styles of its chat list,
 chat view, message bubbles, tool rows, approval card and composer, at commit
 99f3c042ad32123eaf3572c94305e6868c419afa; the open chat (src/pages/Chat.tsx,
 src/components/chat/, src/styles/chat.css and src/styles/chat-tools.css)
-follows commit 74a688d4510fda91f40ef641fcc8855376f53e4a. The Work screens
+follows commit 74a688d4510fda91f40ef641fcc8855376f53e4a. A new
+chat (src/components/chat/NewChat.tsx, NewChatSettings.tsx, SettingsHeader.tsx,
+ChatWelcome.tsx and waterfall.ts, src/styles/chat-settings.css, and the marks
+public/claude-mark.svg and public/openai-mark.svg) ports its empty chat,
+waterfall and quick settings at commit
+2cbf0bdd6fc8cf2a362b836a3e71bdc14ad409ba. The Work screens
 (src/pages/Work.tsx, src/pages/WorkItem.tsx and the first part of
 src/styles/work.css) are ported from its outcomes tree, item workspace and
 their stylesheet at commit 1556bea15fbd3524f68eebcf7c10d72de9807ebb, and

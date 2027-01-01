@@ -34,6 +34,7 @@ mod sign_in;
 use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -48,7 +49,7 @@ use tokio::time::Instant;
 
 use crate::operations::{Answer, TOO_LATE};
 use crate::parallel::{Begun, Runs};
-use crate::tools::{self, Action, Asks, Class, Load, RESULT_LIMIT_MAX, Reply, Tool};
+use crate::tools::{self, Action, Asks, Class, Load, Needs, RESULT_LIMIT_MAX, Reply, Tool};
 use crate::{Diagnostic, DiagnosticSink};
 pub use command::Command;
 pub(crate) use https::Https;
@@ -69,6 +70,16 @@ pub const PROVIDER: &str = "gws";
 /// [`PROVIDER`], as a name on the kernel's wire.
 pub fn provider_name() -> Name {
     Name::new(PROVIDER).unwrap_or_else(|e| unreachable!("the provider's name is one: {e}"))
+}
+
+/// Whether there is a program at `path`, as far as a look at the file says. It is
+/// not run.
+pub(crate) fn check_program(path: &Path) -> Result<(), String> {
+    let file = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !file.is_file() || file.permissions().mode() & 0o111 == 0 {
+        return Err(format!("{} is not a program", path.display()));
+    }
+    Ok(())
 }
 
 /// The longest one call may take, the renewal of the sign-in included. The
@@ -92,6 +103,7 @@ const SETTINGS: &str = "GOOGLE_WORKSPACE_CLI_CONFIG_DIR";
 pub const RUN: Tool = Tool {
     name: "gws_run",
     provider: PROVIDER,
+    needs: Needs::Gws,
     class: Class::Effectful(Asks::Always),
     load: Load::OnDemand,
     description: "Runs a gws command on the owner's Google Workspace: Drive, Docs, Sheets, \
@@ -127,6 +139,7 @@ pub const RUN: Tool = Tool {
 pub const READ: Tool = Tool {
     name: "gws_read",
     provider: PROVIDER,
+    needs: Needs::Gws,
     class: Class::ReadOnly,
     load: Load::OnDemand,
     description: "Reads on in a long result of gws_run, from where it was cut. It runs no \

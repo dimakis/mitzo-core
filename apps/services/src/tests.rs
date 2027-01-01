@@ -38,6 +38,7 @@ use crate::service::{Registry, Timing};
 use crate::store::Store;
 
 mod channel;
+mod check;
 mod gws;
 mod inbox;
 mod knowledge;
@@ -75,6 +76,30 @@ fn test_config(socket: &Path, services: &[(&str, &str)]) -> Config {
         knowledge: None,
         gateway: None,
     }
+}
+
+/// A configuration file that sets up every tool, over files in `dir`. Its
+/// knowledge is at `knowledge`.
+fn whole_config(dir: &Path, knowledge: &crate::knowledge::Source) -> serde_json::Value {
+    let secret = secret_file(dir, "credential", "secret\n");
+    let setting = dir.join("web.json");
+    std::fs::write(&setting, r#"{"pages": "any"}"#).expect("write");
+    let gws = secret_file(dir, "gws", "");
+    std::fs::set_permissions(&gws, std::fs::Permissions::from_mode(0o700)).expect("mode");
+    serde_json::json!({
+        "listen": "127.0.0.1:8444",
+        "database": "host=/run/postgresql dbname=mitzo user=mitzo_services",
+        "feed_socket": dir.join("feed.sock"),
+        "services": [],
+        "provider": {
+            "kernel_socket": dir.join("kernel.sock"),
+            "credential_file": secret,
+            "work_items": {"url": "http://127.0.0.1:1/work-items", "credential_file": secret},
+            "web": {"credential_file": secret, "setting_file": setting},
+            "gws": {"credential_file": secret, "program": gws},
+        },
+        "knowledge": {"publications": knowledge.publications, "tree": knowledge.tree},
+    })
 }
 
 /// Writes `text` to a file only its owner may read.

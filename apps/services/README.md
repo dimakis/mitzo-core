@@ -288,17 +288,28 @@ told that the outcome is not known, and nothing here makes the change again.
 
 ```text
 mitzo-services serve --config FILE
-mitzo-services tools
+mitzo-services check --config FILE
+mitzo-services tools [--config FILE]
 ```
 
 `tools` prints the tool table as `kerneld.json` takes it, for
-`launcher.harness.mitzo_tools`; `providers` there must name `mitzo`, `web` if
-agents are to read the web, and `gws` if they are to use the owner's Google
-Workspace. The kernel refuses a table with a provider that is not named there,
-so to do without one of the two, leave out the entries whose provider it is.
-Print it again after an update that changes a tool, and make no other edit by
-hand. Any change to it, a description included, changes
-the launch manifest's digest.
+`launcher.harness.mitzo_tools`. With `--config` it has only the tools that
+`FILE` sets up: no `knowledge_read` without `knowledge`, no `web_read` without
+`provider.web`, neither `gws_run` nor `gws_read` without `provider.gws`, and
+none of those for work items without `provider.work_items`. So an agent is not told of a tool that could only say
+that it is not set up. `providers` in `kerneld.json` must name each provider
+in the table: the kernel refuses a table with one that is not named there.
+Print it again after an update that changes a tool, or a change to what
+`FILE` sets up, and make no other edit by hand. Any change to it, a
+description included, changes the launch manifest's digest.
+
+`check` prints the tools that `FILE` sets up, the knowledge's revision,
+whether a setting says how free the web is, and that the `gws` program is there.
+It fails if the publication that `knowledge` names does not pass its checks, if
+the web setting cannot be read, or if there is no such program. It does not run
+`gws`, so it does not say whether the owner is signed in. `serve` starts all
+the same and says so at each call, so run `check` before a start with a new configuration. It reads files only: it does not say
+whether the store, the kernel or the work-item service answers.
 
 `FILE` (see the `config` module's docs for the full shape) names the
 loopback listener, the PostgreSQL connection (as `mitzo_services`, over a

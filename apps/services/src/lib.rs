@@ -58,6 +58,7 @@
 
 pub mod boundary;
 pub mod channel;
+pub mod check;
 pub mod config;
 pub mod feed;
 pub mod gws;
