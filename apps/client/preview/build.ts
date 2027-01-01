@@ -62,6 +62,18 @@ function replaced(text: string, from: string | RegExp, to: string): string {
   return out;
 }
 
+/**
+ * `css` with no safe areas. Mitzo's viewer is already inside the phone's own,
+ * and iOS gives them to the page in it a second time.
+ */
+function withoutSafeAreas(css: string): string {
+  const out = css.replace(/env\(\s*safe-area-inset-\w+\s*\)/g, '0px');
+  if (out.includes('safe-area-inset')) {
+    throw new Error('The preview can’t take every safe area out of the styles: see withoutSafeAreas in preview/build.ts');
+  }
+  return out;
+}
+
 /** The client's page, as its index.html gives it, with its code and styles inside. */
 async function clientPage(): Promise<string> {
   const built = await build({
@@ -93,7 +105,7 @@ async function clientPage(): Promise<string> {
   let page = readFileSync(join(ROOT, 'index.html'), 'utf8');
   page = replaced(page, /<link rel="icon"[^>]*>/, '');
   page = replaced(page, /<script type="module"[^>]*><\/script>/, `<script>${script}</script>`);
-  return replaced(page, '</head>', `<style>${withPublicFiles(css)}</style></head>`);
+  return replaced(page, '</head>', `<style>${withPublicFiles(withoutSafeAreas(css))}</style></head>`);
 }
 
 const escaped = (text: string) =>

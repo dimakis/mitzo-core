@@ -6,7 +6,7 @@
 //!
 //! - the one fixed line of a chat with a working copy
 //!   ([`WORKING_COPY_INSTRUCTIONS`]), which is part of this build;
-//! - any other, from the directory `launcher.harness.instructions_dir`, in
+//! - any other, from the directory the harness's `instructions_dir` names, in
 //!   the file `<64 hex digits>.txt`. The application writes it there before
 //!   the owner's device opens a chat with it.
 //!
@@ -52,7 +52,7 @@ impl Texts {
         if let Some(d) = dir
             && !d.is_absolute()
         {
-            return Err("launcher.harness.instructions_dir must be absolute".into());
+            return Err("instructions_dir must be absolute".into());
         }
         Ok(Texts {
             dir: dir.map(Path::to_owned),
@@ -67,9 +67,7 @@ impl Texts {
         }
         let name = file_name(named);
         let Some(dir) = &self.dir else {
-            return Err(format!(
-                "no text for {name}: launcher.harness.instructions_dir is not set"
-            ));
+            return Err(format!("no text for {name}: instructions_dir is not set"));
         };
         let path = dir.join(name);
         let why = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
