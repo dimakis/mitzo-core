@@ -1,0 +1,11 @@
+format = 1
+id = "any-approval-accepted"
+title = "An answer that names another approval is taken as the answer to this one (row 11)"
+file = "crates/kernel/src/kernel/flow.rs"
+find = """
+            Some((id, expiry)) if o.state == OpState::AwaitingApproval && id == approval => {
+"""
+replace = """
+            Some((_, expiry)) if o.state == OpState::AwaitingApproval => {
+"""
+caught_by = ["op-stale-approval-answers"]

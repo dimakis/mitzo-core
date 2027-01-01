@@ -69,6 +69,8 @@ use mitzo_relay::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::installation::{self, Installed};
+use crate::instructions::Texts;
 use crate::relay_host::RelayBuild;
 
 /// The harness kind an open names for Claude Code (section 4.6).
@@ -135,9 +137,14 @@ pub struct HarnessSection {
     #[serde(default)]
     pub mitzo_tools: Vec<MitzoTool>,
     /// Standing instructions, appended to the system prompt of every
-    /// session. A session's own ([`session_instructions`]) come after them.
+    /// session. A session's own ([`crate::instructions`]) come after them.
     #[serde(default)]
     pub instructions: Option<String>,
+    /// The directory of the texts a session can be opened with, by digest
+    /// ([`crate::instructions`]). It need not exist yet. Not in the manifest:
+    /// neither where a text was read nor the text is part of the plan.
+    #[serde(default)]
+    pub instructions_dir: Option<PathBuf>,
 }
 
 /// The one line a chat with a working copy has in its instructions (MVP 1
@@ -151,17 +158,6 @@ pub struct HarnessSection {
 /// with this file.
 pub const WORKING_COPY_INSTRUCTIONS: &str =
     include_str!("working-copy-instructions.txt").trim_ascii_end();
-
-/// The texts a session can be opened with, by the digest its `session.open`
-/// names: the kernel's log has the digest, and the launcher gives the
-/// harness the text (`docs/kernel.md`, section 4.6, "Session
-/// instructions"). An open with any other digest gets none of them.
-pub fn session_instructions() -> BTreeMap<Digest, &'static str> {
-    BTreeMap::from([(
-        Digest::of(WORKING_COPY_INSTRUCTIONS.as_bytes()),
-        WORKING_COPY_INSTRUCTIONS,
-    )])
-}
 
 /// One of Mitzo's own tools: a row of the manifest's tool table, and what
 /// the harness tells the model of it. `docs/app.md`, section 3.11, has the
@@ -396,38 +392,41 @@ fn plan_with(
     cc.plan(&inputs).map_err(|e| format!("launch plan: {e:?}"))
 }
 
+/// Refuses a per-launch placeholder in what the program would get.
+fn without_placeholder<'a>(mut given: impl Iterator<Item = &'a String>) -> Result<(), String> {
+    if given.any(|s| s.contains(PLACEHOLDER)) {
+        return Err("a per-launch placeholder would reach the program".into());
+    }
+    Ok(())
+}
+
 /// What the launcher runs: the plan's argv, the argv of the same plan with
-/// each of [`session_instructions`], and its environment without what the
-/// launcher sets per launch.
+/// the instructions an open names, found at each launch, and its environment
+/// without what the launcher sets per launch.
 pub fn program(
     plan: &LaunchPlan,
     h: &HarnessSection,
     provider_deadline_ms: u64,
 ) -> Result<Program, String> {
-    let argv_for = session_instructions()
-        .into_iter()
-        .map(|(digest, text)| {
-            plan_with(h, provider_deadline_ms, Some(text)).map(|p| (digest, p.argv))
-        })
-        .collect::<Result<BTreeMap<_, _>, _>>()?;
+    let texts = Texts::new(h.instructions_dir.as_deref())?;
+    let section = h.clone();
+    let told = move |named: &Digest| -> Result<Vec<String>, String> {
+        let text = texts.find(named)?;
+        let argv = plan_with(&section, provider_deadline_ms, Some(&text))?.argv;
+        without_placeholder(argv.iter())?;
+        Ok(argv)
+    };
     let env: Vec<(String, String)> = plan
         .env
         .iter()
         .filter(|(k, _)| !RESERVED_ENV.contains(&k.as_str()) && k != "CLAUDE_CONFIG_DIR")
         .cloned()
         .collect();
-    let leaked = plan
-        .argv
-        .iter()
-        .chain(argv_for.values().flatten())
-        .chain(env.iter().flat_map(|(k, v)| [k, v]))
-        .any(|s| s.contains(PLACEHOLDER));
-    if leaked {
-        return Err("a per-launch placeholder would reach the program".into());
-    }
+    let env_text = env.iter().flat_map(|(k, v)| [k, v]);
+    without_placeholder(plan.argv.iter().chain(env_text))?;
     Ok(Program {
         argv: plan.argv.clone(),
-        argv_for,
+        told: Arc::new(told),
         env,
         exec_roots: h.exec_roots.clone(),
         read_roots: h.read_roots.clone(),
@@ -654,18 +653,19 @@ fn resolve_existing(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
-/// Builds everything the section names, checking the harness's digest and
-/// the Mitzo tools against the configured `providers`.
+/// Builds everything the section names: what the harness runs
+/// ([`installation::installed`], with its checks), and each launch's relay.
 pub fn prepare(
     s: &LauncherSection,
     data_dir: &Path,
     providers: &BTreeSet<ProviderName>,
     provider_deadline_ms: u64,
 ) -> Result<Prepared, String> {
-    check_mitzo_tools(&s.harness.mitzo_tools, providers)?;
-    if !s.harness.program.is_absolute() {
-        return Err("launcher.harness.program must be absolute".into());
-    }
+    let Installed {
+        plan,
+        program,
+        manifest,
+    } = installation::installed(&s.harness, providers, provider_deadline_ms)?;
     let data = std::fs::canonicalize(data_dir)
         .map_err(|e| format!("data directory {}: {e}", data_dir.display()))?;
     let root = resolve_existing(&s.root)?;
@@ -686,13 +686,11 @@ pub fn prepare(
             root.display()
         ));
     }
-    check_digest(&s.harness.program, &s.harness.digest)?;
-    let plan = plan(&s.harness, provider_deadline_ms)?;
     Ok(Prepared {
-        program: program(&plan, &s.harness, provider_deadline_ms)?,
-        manifest: manifest(&plan, &s.harness)?,
-        relay: relay_setup(&s.relay, &s.harness)?,
         plan,
+        program,
+        manifest,
+        relay: relay_setup(&s.relay, &s.harness)?,
     })
 }
 
@@ -832,11 +830,10 @@ mod mac {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::installation::PROVIDER_DEADLINE_MS;
     use mitzo_kernel::ports::Secret;
     use mitzo_relay::HostLink;
     use mitzo_relay::control::LocalBudget;
-
-    const PROVIDER_DEADLINE_MS: u64 = 60_000;
 
     /// A `kerneld.json` written for an earlier build named a budget for the
     /// relay. It still loads, and `serve` says the number is not used.
@@ -864,6 +861,7 @@ mod tests {
             tools: vec![ToolFunction::Read, ToolFunction::Edit, ToolFunction::Shell],
             mitzo_tools: Vec::new(),
             instructions: None,
+            instructions_dir: None,
         }
     }
 
@@ -925,15 +923,45 @@ mod tests {
             h.instructions = standing.map(str::to_owned);
             let plan = plan(&h, PROVIDER_DEADLINE_MS).unwrap();
             let prog = program(&plan, &h, PROVIDER_DEADLINE_MS).unwrap();
-            let (plain, known) = prog.argv_with(&Digest::of(b""));
-            assert!(known);
-            let (text, rest) = told(plain);
+            let (text, rest) = told(&prog.argv_with(&Digest::of(b"")).unwrap());
             assert_eq!(text.as_deref(), standing);
-            let (argv, known) = prog.argv_with(&with_copy);
-            assert!(known);
-            assert_eq!(told(argv), (Some(both), rest));
+            let argv = prog.argv_with(&with_copy).unwrap();
+            assert_eq!(told(&argv), (Some(both), rest));
             mitzo_launcher::check_program(&prog).unwrap();
         }
+    }
+
+    /// Slice 17: a text the application wrote after the daemon started is
+    /// what the harness is told, and it changes neither the manifest nor
+    /// anything else of the launch. A digest with no text gives no program
+    /// to run.
+    #[test]
+    fn a_session_is_told_the_text_its_open_names_or_does_not_start() {
+        let (dir, p, d) = fake_program();
+        let mut h = harness(&p, &d);
+        let bare = plan(&h, PROVIDER_DEADLINE_MS).unwrap();
+        let admitted = manifest(&bare, &h).unwrap().digest();
+        h.instructions_dir = Some(dir.path().to_owned());
+        h.instructions = Some("Be brief.".into());
+        let plan = plan(&h, PROVIDER_DEADLINE_MS).unwrap();
+        let prog = program(&plan, &h, PROVIDER_DEADLINE_MS).unwrap();
+
+        let text = "Keep the lamp lit.\nTrim the wick.";
+        let named = Digest::of(text.as_bytes());
+        let why = prog.argv_with(&named).unwrap_err();
+        assert!(why.starts_with("instructions: "), "{why}");
+
+        let file = dir.path().join(crate::instructions::file_name(&named));
+        std::fs::write(file, text).unwrap();
+        let (given, rest) = told(&prog.argv_with(&named).unwrap());
+        assert_eq!(given, Some(format!("Be brief.\n\n{text}")));
+        assert_eq!(rest, told(&prog.argv).1);
+
+        h.instructions = None;
+        assert_eq!(manifest(&bare, &h).unwrap().digest(), admitted);
+        h.instructions_dir = Some("texts".into());
+        let why = program(&plan, &h, PROVIDER_DEADLINE_MS).unwrap_err();
+        assert!(why.contains("instructions_dir must be absolute"), "{why}");
     }
 
     #[test]
@@ -1272,6 +1300,7 @@ mod tests {
 
     fn block(profile: CredentialProfile, kind: &str, value: &str) -> CredentialBlock {
         CredentialBlock {
+            credential: mitzo_kernel::ids::CredentialRef::None,
             profile,
             kind: kind.into(),
             expiry: None,

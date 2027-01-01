@@ -8,7 +8,9 @@
 mod flow;
 mod reads;
 mod relay;
+mod renewal;
 mod rotation;
+mod writes;
 
 pub use relay::{Clock, RelayLink};
 
@@ -30,8 +32,8 @@ use crate::op::{
     ConnectionId, OpId, OpKind, OpState, ReportKind, TurnEndReason, TurnState, UnknownReason,
 };
 use crate::ports::{
-    Account, AccountState, Backend, ContainOutcome, CredentialProfile, Custodian, IssueError,
-    IssueRequest, Manifest, RandomSource, SelfTestReport, StepObserver, Transport,
+    Account, AccountState, Backend, ContainOutcome, CredentialBlock, CredentialProfile, Custodian,
+    IssueError, IssueRequest, Manifest, RandomSource, SelfTestReport, StepObserver, Transport,
 };
 use crate::record::{
     Admitted, Digest, LaunchParams, Mode, Opener, Receipt, Record, SessionConfig, Step, StopCause,
@@ -114,6 +116,41 @@ pub struct Config {
     /// Section 4.3: the installation's time zone, as minutes east of UTC.
     /// The accounting day is a calendar day there.
     pub utc_offset_minutes: i32,
+    /// Sections 3.8 and 4.7.2: the caps on writes.
+    pub writes: WriteLimits,
+}
+
+/// The caps on the writes that sessions' relays hold (sections 3.8 and
+/// 4.7.2). The caps on one body, on a push's commands and on one session's
+/// held bodies belong to the network profile, and so to the launch
+/// manifest's digest: they move there with the write grammars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WriteLimits {
+    /// The largest body of one push, in bytes.
+    pub push_body: u64,
+    /// The largest body of one API write, in bytes.
+    pub api_body: u64,
+    /// The most commands in one push.
+    pub push_commands: usize,
+    /// All of one session's held bodies, in bytes.
+    pub held_session: u64,
+    /// All of the installation's held bodies, in bytes.
+    pub held_installation: u64,
+    /// Writes of one session in any hour.
+    pub per_hour: usize,
+}
+
+impl Default for WriteLimits {
+    fn default() -> Self {
+        Self {
+            push_body: 128 << 20,
+            api_body: 256 << 10,
+            push_commands: 32,
+            held_session: 512 << 20,
+            held_installation: 2 << 30,
+            per_hour: 60,
+        }
+    }
 }
 
 /// The ports a kernel is started with.
@@ -277,6 +314,9 @@ pub struct Kernel<S: Storage> {
     /// Section 4.3: the budget counts, kept in memory and written every
     /// `budget_interval` requests.
     budget: relay::Counts,
+    /// Section 4.7.4: when each session's GitHub tokens are next to be
+    /// renewed, once a renewal of the instance was tried.
+    renewals: renewal::Next,
     _lock: DataDirLock,
 }
 
@@ -398,6 +438,7 @@ impl<S: Storage + Clone> Kernel<S> {
             started_inputs: BTreeMap::new(),
             sent_on: BTreeMap::new(),
             budget: relay::Counts::default(),
+            renewals: renewal::Next::new(),
             _lock: lock,
         };
         for d in start {
@@ -1815,16 +1856,7 @@ impl<S: Storage> Kernel<S> {
         let mut blocks = Vec::with_capacity(requests.len());
         for request in &requests {
             let issued = self.custodian.issue(request);
-            let failure = match &issued {
-                Err(IssueError::Refused(reason)) => {
-                    Some(("refused", format!("custodian refused: {reason:?}")))
-                }
-                Err(IssueError::Unavailable(why)) => Some(("unavailable", bounded(why))),
-                // The custodian checks this itself; a block that does not
-                // fit is not passed on, whoever is wrong.
-                Ok(b) if b.profile != request.profile => {
-                    Some(("block_mismatch", "block for another profile".to_owned()))
-                }
+            let failure = issue_failure(&issued, request.profile, now).or_else(|| match &issued {
                 // A model block must be of the kind step 7 accepted from
                 // the view, and the session's model on the manifest's list
                 // for that kind: the pairing step 7 would otherwise refuse.
@@ -1838,22 +1870,8 @@ impl<S: Storage> Kernel<S> {
                 {
                     Some(("block_mismatch", "kind or model not as admitted".to_owned()))
                 }
-                // A GitHub block holds installation tokens, which always
-                // expire (section 4.3).
-                Ok(b)
-                    if request.profile == CredentialProfile::Github
-                        && (b.kind != GITHUB_APP_TOKEN || b.expiry.is_none()) =>
-                {
-                    Some((
-                        "block_mismatch",
-                        "not an installation token with an expiry".to_owned(),
-                    ))
-                }
-                Ok(b) if b.expiry.is_some_and(|e| e <= now) => {
-                    Some(("block_expired", "issued an expired block".to_owned()))
-                }
-                Ok(_) => None,
-            };
+                _ => None,
+            });
             if let Some((code, detail)) = failure {
                 self.diagnose(Diagnostic {
                     stage: "credential_issue",
@@ -1879,6 +1897,7 @@ impl<S: Storage> Kernel<S> {
                 profile: b.profile,
                 expiry: b.expiry,
                 reenrolment: false,
+                credential: b.credential,
             })
             .collect();
         // Durable before the block is passed: a failed write is fail-stop
@@ -2299,6 +2318,42 @@ fn receipt_of(records: &[Record]) -> Receipt {
     match records.first() {
         Some(Record::CommandAdmitted { receipt, .. }) => receipt.clone(),
         _ => unreachable!("a command's step starts with its receipt"),
+    }
+}
+
+/// Why what the custodian answered for `profile` is not passed on, if it is
+/// not: a diagnostic's code and detail. A launch and a renewal both read the
+/// answer with it.
+fn issue_failure(
+    issued: &Result<CredentialBlock, IssueError>,
+    profile: CredentialProfile,
+    now: u64,
+) -> Option<(&'static str, String)> {
+    match issued {
+        Err(IssueError::Refused(reason)) => {
+            Some(("refused", format!("custodian refused: {reason:?}")))
+        }
+        Err(IssueError::Unavailable(why)) => Some(("unavailable", bounded(why))),
+        // The custodian checks this itself; a block that does not fit is not
+        // passed on, whoever is wrong.
+        Ok(b) if b.profile != profile => {
+            Some(("block_mismatch", "block for another profile".to_owned()))
+        }
+        // A GitHub block holds installation tokens, which always expire
+        // (section 4.3).
+        Ok(b)
+            if profile == CredentialProfile::Github
+                && (b.kind != GITHUB_APP_TOKEN || b.expiry.is_none()) =>
+        {
+            Some((
+                "block_mismatch",
+                "not an installation token with an expiry".to_owned(),
+            ))
+        }
+        Ok(b) if b.expiry.is_some_and(|e| e <= now) => {
+            Some(("block_expired", "issued an expired block".to_owned()))
+        }
+        Ok(_) => None,
     }
 }
 

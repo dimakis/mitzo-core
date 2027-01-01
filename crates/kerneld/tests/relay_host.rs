@@ -87,6 +87,7 @@ impl Custodian for OneAccount {
 
     fn issue(&mut self, request: &IssueRequest) -> Result<CredentialBlock, IssueError> {
         Ok(CredentialBlock {
+            credential: mitzo_kernel::ids::CredentialRef::None,
             profile: request.profile,
             kind: KIND.into(),
             expiry: None,
@@ -143,6 +144,9 @@ impl Backend for RelayBackend {
         *self.launched.lock().unwrap() = Some((relay, stand_in));
         self.inner.launch(s, i, p, credentials, roots, instructions)
     }
+    fn reenrol(&mut self, s: SessionId, i: InstanceNo, b: &CredentialBlock) {
+        self.inner.reenrol(s, i, b)
+    }
     fn stop(&mut self, s: SessionId, i: InstanceNo) {
         self.inner.stop(s, i)
     }
@@ -198,6 +202,7 @@ fn config() -> Config {
         steer_deadline_ms: 600_000,
         budget_interval: 2,
         utc_offset_minutes: 0,
+        writes: Default::default(),
     }
 }
 
@@ -257,6 +262,7 @@ fn rig(budget: u64) -> Rig {
             tools: Vec::new(),
             mitzo_tools: Vec::new(),
             instructions: None,
+            instructions_dir: None,
         },
     )
     .unwrap();

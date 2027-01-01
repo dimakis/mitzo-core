@@ -15,7 +15,7 @@ use mitzo_kernel::ids::{
 use mitzo_kernel::log::DataDirLock;
 use mitzo_kernel::network::{
     AppId, CheckRecord, ConfiguredRepository, DEFAULT_PROTECTED_REF, InstallationId, NetworkConfig,
-    NetworkProfile, Permission, RepositoryId,
+    NetworkProfile, Permission, Renewal, RepositoryId,
 };
 use mitzo_kernel::op::{ConnectionId, OpId, OpState, TurnState};
 use mitzo_kernel::policy::{Mark, ToolSpec};
@@ -92,6 +92,7 @@ pub fn config(capacity: u64) -> Config {
         steer_deadline_ms: 2_000,
         budget_interval: BUDGET_INTERVAL,
         utc_offset_minutes: 0,
+        writes: Default::default(),
     }
 }
 
@@ -170,6 +171,7 @@ pub fn network() -> NetworkConfig {
             repository("read", REPO_READ, Permission::Read, false),
             repository("reduced", REPO_REDUCED, Permission::Write, false),
         ],
+        renewal: Renewal::default(),
     }
 }
 

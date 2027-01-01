@@ -1,0 +1,48 @@
+format = 1
+id = "ev-call-whole-to-the-owner"
+row = "EV-call-whole"
+title = "The owner can read all of a call at the call limit before answering, and still after the approval has expired and the kernel has restarted"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "event.subscribe"
+input = { subscription = "app", after = "head" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.post", via = "inband", size = 262144 }
+expect = {}
+
+# The call comes before the question.
+[[step]]
+action = "observe.delivered"
+input = { subscription = "app", show = ["arguments"] }
+expect = { events = ["op.proposed c1 tool=mitzo.post arguments=whole", "op.awaiting_approval c1"] }
+
+[[step]]
+action = "event.read"
+input = { after = "start", groups = ["operation"], show = ["arguments"] }
+expect = { events = ["op.proposed c1 tool=mitzo.post arguments=whole", "op.awaiting_approval c1"] }
+
+[[step]]
+action = "clock.advance"
+input = { ms = 120000 }
+expect = { sent = ["harness deny c1 inband expired"] }
+
+[[step]]
+action = "event.read"
+input = { after = "start", groups = ["operation"], show = ["arguments"] }
+expect = { events = ["op.proposed c1 tool=mitzo.post arguments=whole", "op.awaiting_approval c1", "op.denied c1 reason=expired"] }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "event.read"
+input = { after = "start", groups = ["operation"], show = ["arguments"] }
+expect = { events = ["op.proposed c1 tool=mitzo.post arguments=whole", "op.awaiting_approval c1", "op.denied c1 reason=expired"] }

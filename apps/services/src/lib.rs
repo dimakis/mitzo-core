@@ -28,6 +28,9 @@
 //! - **It keeps the session inbox** ([`inbox`]): the queue of input for
 //!   existing sessions that did not come from the owner. Nothing hands a row
 //!   over or delivers one yet.
+//! - **It can read pull requests from GitHub** ([`pull_requests`]), with a
+//!   credential of its own that can only read. Nothing calls this yet: the
+//!   pull-request watch will.
 //! - **It takes from the gateway what only the gateway knows** ([`channel`]):
 //!   the owner's holds, his changes to what services own, and every session's
 //!   state without content. No other caller is accepted there.
@@ -51,6 +54,7 @@ pub mod http;
 pub mod inbox;
 pub mod operations;
 pub mod provider;
+pub mod pull_requests;
 pub mod service;
 pub mod store;
 pub mod tools;
