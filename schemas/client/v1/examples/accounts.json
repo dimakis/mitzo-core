@@ -1,5 +1,5 @@
 {
-  "about": "Samples of account-methods.schema.json. Each names its definition in def. No value here is a key.",
+  "about": "Samples of account-methods.schema.json. Each names its definition in def. No value here is a key. The string $CREDENTIAL stands for a credential's identifier (32 lower-case hex digits): replace it with one before validating. A literal one would trip the public-safety scan, which treats any 32-hex string as a private identifier.",
   "valid": [
     {
       "def": "account.add_key.params",
@@ -87,6 +87,127 @@
     },
     {
       "def": "refusal",
+      "params": {
+        "code": "store_unknown"
+      }
+    },
+    {
+      "def": "account.add_key.result",
+      "params": {
+        "ready": true,
+        "credential": "$CREDENTIAL"
+      }
+    },
+    {
+      "def": "account.replace_key.params",
+      "params": {
+        "label": "work",
+        "credential": "$CREDENTIAL",
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.replace_key.params",
+      "params": {
+        "label": "work",
+        "credential": "none",
+        "models": [
+          "gpt-x",
+          "gpt-y"
+        ],
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.replace_key.result",
+      "params": {
+        "credential": "$CREDENTIAL"
+      }
+    },
+    {
+      "def": "account.remove_key.params",
+      "params": {
+        "label": "work",
+        "credential": "$CREDENTIAL"
+      }
+    },
+    {
+      "def": "account.remove_key.params",
+      "params": {
+        "label": "work",
+        "credential": "none"
+      }
+    },
+    {
+      "def": "account.remove_key.result",
+      "params": {}
+    },
+    {
+      "def": "change_refusal",
+      "params": {
+        "code": "invalid"
+      }
+    },
+    {
+      "def": "change_refusal",
+      "params": {
+        "code": "invalid",
+        "member": "label"
+      }
+    },
+    {
+      "def": "change_refusal",
+      "params": {
+        "code": "invalid",
+        "member": "credential"
+      }
+    },
+    {
+      "def": "change_refusal",
+      "params": {
+        "code": "invalid",
+        "member": "models"
+      }
+    },
+    {
+      "def": "change_refusal",
+      "params": {
+        "code": "invalid",
+        "member": "value"
+      }
+    },
+    {
+      "def": "change_refusal",
+      "params": {
+        "code": "forbidden"
+      }
+    },
+    {
+      "def": "change_refusal",
+      "params": {
+        "code": "account_missing"
+      }
+    },
+    {
+      "def": "change_refusal",
+      "params": {
+        "code": "kind_not_changeable"
+      }
+    },
+    {
+      "def": "change_refusal",
+      "params": {
+        "code": "stale"
+      }
+    },
+    {
+      "def": "change_refusal",
+      "params": {
+        "code": "store_failed"
+      }
+    },
+    {
+      "def": "change_refusal",
       "params": {
         "code": "store_unknown"
       }
@@ -260,6 +381,176 @@
       "why": "the list is closed",
       "params": {
         "code": "capacity"
+      }
+    },
+    {
+      "def": "account.add_key.result",
+      "why": "an added key has an identifier, never none",
+      "params": {
+        "ready": true,
+        "credential": "none"
+      }
+    },
+    {
+      "def": "account.replace_key.params",
+      "why": "it names the credential it replaces",
+      "params": {
+        "label": "work",
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.replace_key.params",
+      "why": "a credential is an identifier or none",
+      "params": {
+        "label": "work",
+        "credential": "latest",
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.replace_key.params",
+      "why": "an identifier is not cut short",
+      "params": {
+        "label": "work",
+        "credential": "0a1b",
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.replace_key.params",
+      "why": "a credential is not null",
+      "params": {
+        "label": "work",
+        "credential": null,
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.replace_key.params",
+      "why": "a value is needed",
+      "params": {
+        "label": "work",
+        "credential": "$CREDENTIAL"
+      }
+    },
+    {
+      "def": "account.replace_key.params",
+      "why": "a value has no spaces",
+      "params": {
+        "label": "work",
+        "credential": "$CREDENTIAL",
+        "value": "x x"
+      }
+    },
+    {
+      "def": "account.replace_key.params",
+      "why": "an empty list of models is left out",
+      "params": {
+        "label": "work",
+        "credential": "$CREDENTIAL",
+        "models": [],
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.replace_key.params",
+      "why": "the kind stays: a key of another kind is a new account",
+      "params": {
+        "label": "work",
+        "credential": "$CREDENTIAL",
+        "kind": "openai-api-key",
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.replace_key.params",
+      "why": "a label is not a path",
+      "params": {
+        "label": "a/b",
+        "credential": "$CREDENTIAL",
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.replace_key.result",
+      "why": "a replaced key has an identifier, never none",
+      "params": {
+        "credential": "none"
+      }
+    },
+    {
+      "def": "account.replace_key.result",
+      "why": "it says which credential it made",
+      "params": {}
+    },
+    {
+      "def": "account.remove_key.params",
+      "why": "it names the credential it removes",
+      "params": {
+        "label": "work"
+      }
+    },
+    {
+      "def": "account.remove_key.params",
+      "why": "a credential is an identifier or none",
+      "params": {
+        "label": "work",
+        "credential": ""
+      }
+    },
+    {
+      "def": "account.remove_key.params",
+      "why": "it takes no key",
+      "params": {
+        "label": "work",
+        "credential": "$CREDENTIAL",
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "def": "account.remove_key.params",
+      "why": "a label is needed",
+      "params": {
+        "credential": "$CREDENTIAL"
+      }
+    },
+    {
+      "def": "account.remove_key.result",
+      "why": "it says nothing else",
+      "params": {
+        "credential": "$CREDENTIAL"
+      }
+    },
+    {
+      "def": "change_refusal",
+      "why": "a refusal has no free text",
+      "params": {
+        "code": "stale",
+        "detail": "x"
+      }
+    },
+    {
+      "def": "change_refusal",
+      "why": "only invalid names a member",
+      "params": {
+        "code": "stale",
+        "member": "credential"
+      }
+    },
+    {
+      "def": "change_refusal",
+      "why": "a kind is not a member of either call",
+      "params": {
+        "code": "invalid",
+        "member": "kind"
+      }
+    },
+    {
+      "def": "change_refusal",
+      "why": "the list is closed",
+      "params": {
+        "code": "label_in_use"
       }
     }
   ]
