@@ -105,6 +105,10 @@ fn stop_signal(kind: SignalKind) -> Result<Signal, String> {
 }
 
 fn main() -> ExitCode {
+    if let Err(e) = mitzo_crypto_provider::check() {
+        eprintln!("mitzo-services: {e}");
+        return ExitCode::FAILURE;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("serve") => boundary::enter()

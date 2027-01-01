@@ -516,12 +516,18 @@ async fn a_list_that_was_not_read_to_its_end_is_no_reading() {
         .await;
     assert!(why.contains("moved"), "{why}");
 
-    // The rest is not there.
-    let missing = json!({"headRefOid": head});
-    let why = Rig::new([answered(&[(7, first.clone())]), answered(&[(7, missing)])])
-        .why_not(7)
-        .await;
-    assert!(why.contains("missing"), "{why}");
+    // The rest is not there, or is said to be nothing at all.
+    let nothing = with(
+        more.clone(),
+        "/commits/nodes/0/commit/statusCheckRollup",
+        Value::Null,
+    );
+    for missing in [json!({"headRefOid": head}), nothing] {
+        let why = Rig::new([answered(&[(7, first.clone())]), answered(&[(7, missing)])])
+            .why_not(7)
+            .await;
+        assert!(why.contains("the rest of its checks is missing"), "{why}");
+    }
 
     // GitHub says there is more, and not where.
     let lost = with(

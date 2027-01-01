@@ -428,11 +428,11 @@ impl Partial {
         if said.head_ref_oid != self.reading.head {
             return Err(MOVED.into());
         }
-        if self.more_checks.take().is_some() {
+        if self.more_checks.is_some() {
             let commits = said.commits.ok_or("the rest of its checks is missing")?;
             self.add_checks(commits)?;
         }
-        if self.more_threads.take().is_some() {
+        if self.more_threads.is_some() {
             let page = said
                 .review_threads
                 .ok_or("the rest of its review threads is missing")?;
@@ -452,7 +452,12 @@ impl Partial {
             return Err(MOVED.into());
         }
         let Some(rollup) = commit.status_check_rollup else {
-            return Ok(());
+            // Nothing has reported on the commit. After a first page that said
+            // there is more, that is a list cut short.
+            return match self.more_checks {
+                None => Ok(()),
+                Some(_) => Err("the rest of its checks is missing".into()),
+            };
         };
         self.more_checks = rollup.contexts.page_info.next()?;
         for context in rollup.contexts.nodes {
