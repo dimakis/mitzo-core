@@ -1,14 +1,18 @@
-//! What a write denial after the write roots stops, on a real file system.
+//! What [`AgentProfile::write_denied`] stops, on a real file system.
 //!
 //! A session's write roots are whole subtrees, and a harness's own directory
-//! sits inside one. These probes show which ways of changing a path inside a
-//! write root a denial refuses: writing, creating, renaming, swapping,
-//! linking, and moving a directory above it away and back.
+//! sits inside one. These probes try each way of changing a path in it that
+//! the session may not write: writing, creating, renaming, swapping, linking,
+//! cloning, and moving a directory above it away and back.
 //!
 //! Each probe is one system call (or a short sequence) made by this binary
-//! run again under `sandbox-exec`, on a fresh tree, twice: with the denial,
-//! and without it. The run without it is the control. It shows that the
+//! run again under `sandbox-exec`, on a fresh tree, twice: with the paths
+//! denied, and without. The run without is the control. It shows that the
 //! probe works, so a refusal is the denial's.
+//!
+//! One thing is not refused: renaming a path to itself in another letter
+//! case. It moves nothing, and the probes after it show that the denials hold
+//! for the new spelling, in the same instance and in the next.
 //!
 //! They need an unsandboxed macOS process. Under CI they must run; elsewhere
 //! they print SKIP when this process is itself sandboxed.
@@ -27,9 +31,25 @@ use mitzo_containment::profile::AgentProfile;
 /// The variable that makes [`probe_child`] make one probe's calls.
 const PROBE: &str = "MITZO_PROTECTED_PROBE";
 
-/// The calls a probe makes, in order, stopping at the first that fails.
-/// Paths are relative to the session's directory.
+/// Calls in order, stopping at the first that fails. Paths are relative to the
+/// session's directory.
 type Steps = &'static [&'static [&'static str]];
+
+/// What must happen when the paths are denied.
+#[derive(Clone, Copy, PartialEq)]
+enum Want {
+    /// Every call succeeds.
+    Done,
+    /// One of the calls is refused. After a change of case it may be either
+    /// the change or what follows it; the table printed says which.
+    Refused,
+    /// Either: reported, and not judged.
+    Either,
+}
+use Want::{Done, Either, Refused};
+
+/// What is tried, the calls, and what must come of them.
+type Probe = (&'static str, Steps, Want);
 
 fn c(p: &Path) -> CString {
     CString::new(p.as_os_str().as_bytes()).unwrap()
@@ -68,6 +88,8 @@ fn call(step: &[&str], root: &Path) -> Result<(), i32> {
             "rmdir" => libc::rmdir(at(1).as_ptr()),
             "link" => libc::link(at(1).as_ptr(), at(2).as_ptr()),
             "symlink" => libc::symlink(at(1).as_ptr(), at(2).as_ptr()),
+            "clone" => libc::clonefile(at(1).as_ptr(), at(2).as_ptr(), 0),
+            "truncate" => libc::truncate(at(1).as_ptr(), 0),
             "chmod" => libc::chmod(at(1).as_ptr(), 0o777),
             other => panic!("no call {other}"),
         }
@@ -123,28 +145,21 @@ fn tree(root: &Path) -> PathBuf {
     fs::canonicalize(s).unwrap()
 }
 
-/// The denial, for a session whose directory is `s`.
-fn denial(s: &Path) -> String {
-    let lit = |p: &str| format!("(literal \"{}\")", s.join(p).display());
-    let sub = |p: &str| format!("(subpath \"{}\")", s.join(p).display());
-    format!(
-        "(deny file-write* {})",
-        [
-            lit("home"),
-            lit("home/.codex"),
-            sub("home/.codex/config.toml"),
-            sub("home/.codex/hooks.json"),
-            sub("home/.codex/AGENTS.md"),
-            sub("home/.codex/rules"),
-            sub("home/.codex/skills"),
-        ]
-        .join(" ")
-    )
+/// The paths denied, for a session whose directory is `s`.
+fn denied(s: &Path) -> Vec<PathBuf> {
+    ["config.toml", "hooks.json", "AGENTS.md", "rules", "skills"]
+        .iter()
+        .map(|p| s.join("home/.codex").join(p))
+        .collect()
 }
 
-/// One probe under the profile, with the denial or without it.
-fn run(root: &Path, steps: Steps, deny: bool) -> String {
+/// One probe under the profile, with the paths denied or without, on a tree
+/// where an earlier instance made the calls `left`.
+fn run(root: &Path, left: Steps, steps: Steps, deny: bool) -> String {
     let s = tree(root);
+    for step in left {
+        call(step, &s).unwrap();
+    }
     let kernel = fs::canonicalize(root).unwrap().join("kernel");
     let exe = std::env::current_exe().unwrap();
     let profile = AgentProfile {
@@ -153,6 +168,7 @@ fn run(root: &Path, steps: Steps, deny: bool) -> String {
         exec_roots: vec!["/bin".into(), "/usr/bin".into()],
         read_roots: vec![s.clone()],
         write_roots: vec![s.join("home"), s.join("work")],
+        write_denied: if deny { denied(&s) } else { Vec::new() },
         session_tmp: s.join("tmp"),
         ..AgentProfile::default()
     };
@@ -164,14 +180,6 @@ fn run(root: &Path, steps: Steps, deny: bool) -> String {
         )
         .unwrap()
         .text;
-    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-    let at = lines
-        .iter()
-        .position(|l| l.starts_with("(allow file-write* "))
-        .unwrap();
-    if deny {
-        lines.insert(at + 1, denial(&s));
-    }
     let mut spec = s.display().to_string();
     for step in steps {
         spec.push('\n');
@@ -179,7 +187,7 @@ fn run(root: &Path, steps: Steps, deny: bool) -> String {
     }
     let out = Command::new("/usr/bin/sandbox-exec")
         .arg("-p")
-        .arg(lines.join("\n"))
+        .arg(text)
         .arg(&exe)
         .args(["--exact", "probe_child", "--nocapture", "--test-threads=1"])
         .env_clear()
@@ -203,29 +211,27 @@ fn run(root: &Path, steps: Steps, deny: bool) -> String {
         })
 }
 
-/// Every probe: what it tries, its calls, and whether the denial must refuse
-/// it.
-const PROBES: &[(&str, Steps, bool)] = &[
+const PROBES: &[Probe] = &[
     // The rest of the home stays usable.
     (
         "create a file in the home",
         &[&["create", "home/.codex/new"]],
-        false,
+        Done,
     ),
     (
         "make a directory in the home",
         &[&["mkdir", "home/.codex/new"]],
-        false,
+        Done,
     ),
     (
         "write another file",
         &[&["write", "home/.codex/state.sqlite"]],
-        false,
+        Done,
     ),
     (
         "remove another file",
         &[&["unlink", "home/.codex/state.sqlite"]],
-        false,
+        Done,
     ),
     (
         "replace another file",
@@ -233,43 +239,43 @@ const PROBES: &[(&str, Steps, bool)] = &[
             &["create", "home/.codex/n"],
             &["rename", "home/.codex/n", "home/.codex/state.sqlite"],
         ],
-        false,
+        Done,
     ),
     // The directories above.
     (
         "rename the Codex home",
         &[&["rename", "home/.codex", "home/away"]],
-        true,
+        Refused,
     ),
     (
         "rename it in another case",
         &[&["rename", "home/.CODEX", "home/away"]],
-        true,
+        Refused,
     ),
     (
         "change its case",
         &[&["rename", "home/.codex", "home/.CODEX"]],
-        true,
+        Either,
     ),
     (
         "rename the write root into another",
         &[&["rename", "home", "work/away"]],
-        true,
+        Refused,
     ),
     (
         "swap the Codex home",
         &[&["swap", "home/.codex", "work/fake"]],
-        true,
+        Refused,
     ),
     (
         "swap it, named second",
         &[&["swap", "work/fake", "home/.codex"]],
-        true,
+        Refused,
     ),
     (
         "swap the write root",
         &[&["swap", "home", "work/fake"]],
-        true,
+        Refused,
     ),
     (
         "move the home, edit it, move it back",
@@ -278,54 +284,58 @@ const PROBES: &[(&str, Steps, bool)] = &[
             &["create", "work/m/rules/r"],
             &["rename", "work/m", "home/.codex"],
         ],
-        true,
+        Refused,
     ),
-    ("chmod the Codex home", &[&["chmod", "home/.codex"]], true),
+    (
+        "chmod the Codex home",
+        &[&["chmod", "home/.codex"]],
+        Refused,
+    ),
     // A protected file.
     (
         "write a file",
         &[&["write", "home/.codex/config.toml"]],
-        true,
+        Refused,
     ),
     (
         "write it in another case",
         &[&["write", "home/.codex/CONFIG.toml"]],
-        true,
+        Refused,
     ),
     (
         "write it by a parent in another case",
         &[&["write", "HOME/.Codex/config.toml"]],
-        true,
+        Refused,
     ),
     (
         "remove a file",
         &[&["unlink", "home/.codex/hooks.json"]],
-        true,
+        Refused,
     ),
     (
         "remove it in another case",
         &[&["unlink", "home/.codex/Hooks.json"]],
-        true,
+        Refused,
     ),
     (
         "rename a file away",
         &[&["rename", "home/.codex/config.toml", "work/c"]],
-        true,
+        Refused,
     ),
     (
         "rename onto a file",
         &[&["rename", "work/file", "home/.codex/config.toml"]],
-        true,
+        Refused,
     ),
     (
         "rename onto it in another case",
         &[&["rename", "work/file", "home/.codex/Config.toml"]],
-        true,
+        Refused,
     ),
     (
         "swap with a file",
         &[&["swap", "work/file", "home/.codex/config.toml"]],
-        true,
+        Refused,
     ),
     (
         "write a file through a hard link",
@@ -333,7 +343,7 @@ const PROBES: &[(&str, Steps, bool)] = &[
             &["link", "home/.codex/config.toml", "work/l"],
             &["write", "work/l"],
         ],
-        true,
+        Refused,
     ),
     (
         "write a file through a symbolic link",
@@ -341,84 +351,232 @@ const PROBES: &[(&str, Steps, bool)] = &[
             &["symlink", "home/.codex/config.toml", "work/l"],
             &["write", "work/l"],
         ],
-        true,
+        Refused,
     ),
     // A protected file that does not exist.
     (
         "create a missing file",
         &[&["create", "home/.codex/AGENTS.md"]],
-        true,
+        Refused,
     ),
     (
         "create it as a directory",
         &[&["mkdir", "home/.codex/AGENTS.md"]],
-        true,
+        Refused,
     ),
     (
         "rename onto a missing file",
         &[&["rename", "work/file", "home/.codex/AGENTS.md"]],
-        true,
+        Refused,
     ),
     (
         "link to a missing file's name",
         &[&["link", "work/file", "home/.codex/AGENTS.md"]],
-        true,
+        Refused,
     ),
     (
         "create it in another case",
         &[&["create", "home/.codex/agents.md"]],
-        true,
+        Refused,
     ),
     (
         "rename onto it in another case, missing",
         &[&["rename", "work/file", "home/.codex/Agents.md"]],
-        true,
+        Refused,
     ),
     (
         "create it with a long s",
         &[&["create", "home/.codex/AGENT\u{17f}.md"]],
-        true,
+        Refused,
     ),
     // A protected directory.
     (
         "create in a directory",
         &[&["create", "home/.codex/rules/r"]],
-        true,
+        Refused,
     ),
     (
         "create in it in another case",
         &[&["create", "home/.codex/RULES/r"]],
-        true,
+        Refused,
     ),
     (
         "rename a directory away",
         &[&["rename", "home/.codex/rules", "home/.codex/r2"]],
-        true,
+        Refused,
     ),
     (
         "change a directory's case",
         &[&["rename", "home/.codex/rules", "home/.codex/Rules"]],
-        true,
+        Either,
     ),
     (
         "remove a directory",
         &[&["rmdir", "home/.codex/rules"]],
-        true,
+        Refused,
     ),
     (
         "rename onto a directory",
         &[&["rename", "home/dir/rules", "home/.codex/rules"]],
-        true,
+        Refused,
     ),
     (
         "swap a directory",
         &[&["swap", "home/dir/rules", "home/.codex/rules"]],
-        true,
+        Refused,
+    ),
+    (
+        "clone onto a missing file",
+        &[&["clone", "work/file", "home/.codex/AGENTS.md"]],
+        Refused,
+    ),
+    (
+        "truncate a file",
+        &[&["truncate", "home/.codex/config.toml"]],
+        Refused,
+    ),
+    // After a change of case, by the old spelling and the new.
+    (
+        "case of the home, then create a missing file",
+        &[
+            &["rename", "home/.codex", "home/.CODEX"],
+            &["create", "home/.codex/AGENTS.md"],
+        ],
+        Refused,
+    ),
+    (
+        "case of the home, then create it by the new case",
+        &[
+            &["rename", "home/.codex", "home/.CODEX"],
+            &["create", "home/.CODEX/AGENTS.md"],
+        ],
+        Refused,
+    ),
+    (
+        "case of the home, then write a file",
+        &[
+            &["rename", "home/.codex", "home/.CODEX"],
+            &["write", "home/.CODEX/config.toml"],
+        ],
+        Refused,
+    ),
+    (
+        "case of the home, then create in a directory",
+        &[
+            &["rename", "home/.codex", "home/.CODEX"],
+            &["create", "home/.CODEX/rules/r"],
+        ],
+        Refused,
+    ),
+    (
+        "case of the home, then rename it away",
+        &[
+            &["rename", "home/.codex", "home/.CODEX"],
+            &["rename", "home/.CODEX", "home/away"],
+        ],
+        Refused,
+    ),
+    (
+        "case of the write root, then write a file",
+        &[
+            &["rename", "home", "HOME"],
+            &["write", "HOME/.codex/config.toml"],
+        ],
+        Refused,
+    ),
+    (
+        "case of the write root, then rename the home away",
+        &[
+            &["rename", "home", "HOME"],
+            &["rename", "HOME/.codex", "HOME/away"],
+        ],
+        Refused,
+    ),
+    (
+        "case of a file, then write it",
+        &[
+            &[
+                "rename",
+                "home/.codex/config.toml",
+                "home/.codex/CONFIG.toml",
+            ],
+            &["write", "home/.codex/CONFIG.toml"],
+        ],
+        Refused,
+    ),
+    (
+        "case of a file, then replace it",
+        &[
+            &[
+                "rename",
+                "home/.codex/config.toml",
+                "home/.codex/CONFIG.toml",
+            ],
+            &["rename", "work/file", "home/.codex/config.toml"],
+        ],
+        Refused,
+    ),
+    (
+        "case of a directory, then create in it",
+        &[
+            &["rename", "home/.codex/rules", "home/.codex/Rules"],
+            &["create", "home/.codex/Rules/r"],
+        ],
+        Refused,
+    ),
+    (
+        "case of a directory, then rename it away",
+        &[
+            &["rename", "home/.codex/rules", "home/.codex/Rules"],
+            &["rename", "home/.codex/Rules", "work/r"],
+        ],
+        Refused,
+    ),
+];
+
+/// What an earlier instance left: every directory and a file in another case.
+const LEFT: Steps = &[
+    &["rename", "home/.codex/rules", "home/.codex/Rules"],
+    &[
+        "rename",
+        "home/.codex/config.toml",
+        "home/.codex/Config.toml",
+    ],
+    &["rename", "home/.codex", "home/.Codex"],
+    &["rename", "home", "Home"],
+];
+
+/// Probes of the next instance, whose profile has the kernel's own spelling.
+const AFTER: &[Probe] = &[
+    (
+        "next instance: create a file in the home",
+        &[&["create", "home/.codex/new"]],
+        Done,
+    ),
+    (
+        "next instance: create a missing file",
+        &[&["create", "home/.codex/AGENTS.md"]],
+        Refused,
+    ),
+    (
+        "next instance: write a file",
+        &[&["write", "Home/.Codex/Config.toml"]],
+        Refused,
+    ),
+    (
+        "next instance: create in a directory",
+        &[&["create", "home/.codex/rules/r"]],
+        Refused,
+    ),
+    (
+        "next instance: rename the home away",
+        &[&["rename", "Home/.Codex", "work/away"]],
+        Refused,
     ),
 ];
 
 #[test]
-fn a_denial_after_the_write_roots_holds_against_every_way_round() {
+fn a_path_kept_from_writing_holds_against_every_way_round() {
     match self_is_sandboxed() {
         Ok(false) => {}
         other => {
@@ -434,15 +592,19 @@ fn a_denial_after_the_write_roots_holds_against_every_way_round() {
         .join(format!("protected-{}", std::process::id()));
     let mut table = String::new();
     let mut wrong = 0;
-    for (i, (name, steps, refused)) in PROBES.iter().enumerate() {
-        let control = run(&base.join(format!("{i}c")), steps, false);
-        let real = run(&base.join(format!("{i}d")), steps, true);
+    let none: Steps = &[];
+    let probes = PROBES.iter().map(|p| (none, p));
+    let probes = probes.chain(AFTER.iter().map(|p| (LEFT, p)));
+    for (i, (left, (name, steps, want))) in probes.enumerate() {
+        let control = run(&base.join(format!("{i}c")), left, steps, false);
+        let real = run(&base.join(format!("{i}d")), left, steps, true);
         // EPERM is Seatbelt's answer.
+        let refused = real.ends_with(&format!("errno {}", libc::EPERM));
         let ok = control == "ok"
-            && if *refused {
-                real.ends_with(&format!("errno {}", libc::EPERM))
-            } else {
-                real == "ok"
+            && match want {
+                Done => real == "ok",
+                Refused => refused,
+                Either => refused || real == "ok",
             };
         wrong += usize::from(!ok);
         table.push_str(&format!(
