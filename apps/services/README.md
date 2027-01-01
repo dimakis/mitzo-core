@@ -70,6 +70,13 @@ crate: nothing under `crates/` may depend on it.
   GitHub says can write. What could not be read whole is an error and never an
   empty answer. **Only the reader is built.** Nothing calls it yet, and the
   configuration has no field for its credential.
+- **It can read the owner's Google calendar** (slice P3, `src/google.rs`),
+  with a sign-in of its own in a file. It can send only a `GET`, or the
+  renewal of that sign-in, and it does not use one that Google says can do
+  more than these reads need. Signed out, refused, unreachable and "there are
+  no events" are four different answers. **Only the reader is built.** No tool
+  calls it yet, and the configuration has no field for the sign-in. Mail and
+  documents follow.
 - **It takes from the gateway what only the gateway knows** (slice 18,
   `src/channel.rs`; `docs/app.md` section 3.4), over one local socket on
   which it accepts no other caller: the owner's holds, his changes to what

@@ -38,6 +38,8 @@
 //! - **It can read pull requests from GitHub** ([`pull_requests`]), with a
 //!   credential of its own that can only read. Nothing calls this yet: the
 //!   pull-request watch will.
+//! - **It can read the owner's Google calendar** ([`google`]), with a sign-in of
+//!   its own that can only read. Nothing calls this yet: the tools will.
 //! - **It takes from the gateway what only the gateway knows** ([`channel`]):
 //!   the owner's holds, his changes to what services own, and every session's
 //!   state without content. No other caller is accepted there.
@@ -57,6 +59,7 @@ pub mod boundary;
 pub mod channel;
 pub mod config;
 pub mod feed;
+pub mod google;
 pub mod http;
 pub mod inbox;
 pub mod knowledge;

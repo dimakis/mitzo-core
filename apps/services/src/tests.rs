@@ -38,6 +38,7 @@ use crate::service::{Registry, Timing};
 use crate::store::Store;
 
 mod channel;
+mod google;
 mod inbox;
 mod knowledge;
 mod provider;

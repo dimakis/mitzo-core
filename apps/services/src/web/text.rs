@@ -79,7 +79,7 @@ const AT_A_TIME: usize = 4 << 10;
 /// The text of the HTML document `html`, which was read from `url`. Empty if
 /// it has none of its own, as when its scripts would fill it in. Once `stop` is
 /// set it ends soon, with only a part.
-pub(super) fn of_html(html: &str, url: &Url, stop: &AtomicBool) -> String {
+pub(crate) fn of_html(html: &str, url: &Url, stop: &AtomicBool) -> String {
     let sink = Sink(RefCell::new(Page {
         base: url.clone(),
         url: url.clone(),

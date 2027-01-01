@@ -30,7 +30,7 @@ pub(crate) mod address;
 pub(crate) mod fetch;
 pub mod provider;
 mod setting;
-mod text;
+pub(crate) mod text;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
