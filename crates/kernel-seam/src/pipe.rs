@@ -1,6 +1,7 @@
 //! The pipe to the judge: one JSON message to a line.
 
-use std::io::{self, BufRead, BufReader, Stdin, Stdout, Write};
+use std::fmt;
+use std::io::{self, BufRead, BufReader, Write};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::Deserialize;
@@ -9,16 +10,21 @@ use serde_json::{Value, json};
 
 use crate::wire::{Ask, Call};
 
-/// The process's input and output. Its clones share them: the kernel's ports
+/// The judge's end of the input and the output. Its clones share them: the kernel's ports
 /// each hold one, and the kernel runs on one thread, so one message is never
 /// written into another.
 #[derive(Debug, Clone)]
 pub struct Pipe(Arc<Mutex<Ends>>);
 
-#[derive(Debug)]
 struct Ends {
-    input: BufReader<Stdin>,
-    output: Stdout,
+    input: Box<dyn BufRead + Send>,
+    output: Box<dyn Write + Send>,
+}
+
+impl fmt::Debug for Ends {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ends").finish_non_exhaustive()
+    }
 }
 
 #[derive(Deserialize)]
@@ -30,9 +36,14 @@ struct Answered<T> {
 impl Pipe {
     /// The process's standard input and output.
     pub fn stdio() -> Self {
+        Self::new(BufReader::new(io::stdin()), io::stdout())
+    }
+
+    /// Any other two ends.
+    fn new(input: impl BufRead + Send + 'static, output: impl Write + Send + 'static) -> Self {
         Self(Arc::new(Mutex::new(Ends {
-            input: BufReader::new(io::stdin()),
-            output: io::stdout(),
+            input: Box::new(input),
+            output: Box::new(output),
         })))
     }
 
@@ -92,9 +103,75 @@ impl Ends {
     }
 
     fn write(&mut self, message: &Value) -> Result<(), String> {
-        let mut out = self.output.lock();
-        writeln!(out, "{message}")
-            .and_then(|()| out.flush())
+        let line = format!("{message}\n");
+        self.output
+            .write_all(line.as_bytes())
+            .and_then(|()| self.output.flush())
             .map_err(|e| format!("the pipe could not be written: {e}"))
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// What the program wrote.
+    #[derive(Debug, Clone, Default)]
+    pub struct Written(Arc<Mutex<Vec<u8>>>);
+
+    impl Written {
+        pub fn lines(&self) -> Vec<String> {
+            let bytes = self.0.lock().unwrap().clone();
+            let text = String::from_utf8(bytes).unwrap();
+            assert!(
+                text.is_empty() || text.ends_with('\n'),
+                "a whole line: {text}"
+            );
+            text.lines().map(str::to_owned).collect()
+        }
+    }
+
+    impl Write for Written {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A pipe to a judge that says `lines`, whatever it is asked.
+    pub fn scripted(lines: &str) -> (Pipe, Written) {
+        let written = Written::default();
+        let input = io::Cursor::new(lines.to_owned().into_bytes());
+        (Pipe::new(input, written.clone()), written)
+    }
+
+    #[test]
+    fn an_ask_is_one_line_and_takes_one_answer() {
+        let (pipe, written) = scripted("{\"answer\": \"judge\"}\n{\"call\": \"counts\"}\n");
+        assert_eq!(pipe.exchange(&Ask::BackendKind), Ok("judge".to_owned()));
+        assert_eq!(written.lines(), [r#"{"ask":{"port":"backend_kind"}}"#]);
+        // The next line is the judge's next call, and then it is done.
+        assert!(matches!(pipe.call(), Ok(Some(Call::Counts {}))));
+        assert!(matches!(pipe.call(), Ok(None)));
+    }
+
+    #[test]
+    fn an_answer_that_cannot_be_read_is_never_taken_for_one() {
+        for line in [
+            "",
+            "\n",
+            "judge\n",
+            "{\"answer\": 3}\n",
+            "{\"answer\": \"judge\", \"and\": 1}\n",
+            "{\"call\": \"counts\"}\n",
+        ] {
+            let (pipe, _) = scripted(line);
+            let answer: Result<String, String> = pipe.exchange(&Ask::BackendKind);
+            assert!(answer.is_err(), "{line:?}");
+        }
     }
 }

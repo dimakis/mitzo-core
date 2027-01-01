@@ -11,8 +11,8 @@ use mitzo_kernel::ids::{InstanceNo, OwnerId, ProviderName, SessionId, ToolName, 
 use mitzo_kernel::op::{ConnectionId, OpId, QueryAnswer};
 use mitzo_kernel::policy::ToolTable;
 use mitzo_kernel::ports::{
-    Account, AccountState, Capabilities, ContainOutcome, CredentialProfile, Dest, HarnessAction,
-    HarnessEvent, Manifest, Outbound, ProviderAction, ProviderMsg,
+    Account, AccountState, Added, Capabilities, ContainOutcome, CredentialBlock, CredentialProfile,
+    Dest, HarnessAction, HarnessEvent, Manifest, Outbound, ProviderAction, ProviderMsg,
 };
 use mitzo_kernel::record::{ContentKind, Digest, LaunchParams, UpstreamReason};
 use mitzo_kernel::reserve::ReserveConfig;
@@ -28,10 +28,10 @@ use serde_json::{Value, json};
 pub enum Call {
     /// `Kernel::start`, once in a process.
     Start { config: Box<Settings>, now: u64 },
-    /// `Kernel::command`, with the message's bytes as text.
+    /// `Kernel::command`, with the message as it was received.
     Command {
         caller: CallerName,
-        raw: String,
+        raw: Raw,
         now: u64,
     },
     /// `Kernel::harness`.
@@ -73,6 +73,24 @@ pub enum Call {
     Counts {},
 }
 
+/// A client's message as its bytes came: text, or any bytes at all.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Raw {
+    Text(String),
+    Bytes(Bytes),
+}
+
+impl Raw {
+    /// The bytes.
+    pub fn into_vec(self) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Text(text) => Ok(text.into_bytes()),
+            Self::Bytes(bytes) => bytes.into_vec(),
+        }
+    }
+}
+
 /// The kernel's configuration, as far as the judge sets it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -82,7 +100,7 @@ pub struct Settings {
     reserve: Reserve,
     manifests: BTreeMap<String, ManifestIn>,
     accounts: BTreeSet<String>,
-    services: BTreeSet<ProviderName>,
+    services: BTreeMap<ProviderName, BTreeSet<SessionId>>,
     max_served_names: usize,
     max_grant_all_ms: u64,
     max_id_draws: u32,
@@ -165,11 +183,7 @@ impl Settings {
                 })
                 .collect(),
             accounts: self.accounts,
-            services: self
-                .services
-                .into_iter()
-                .map(|name| (name, BTreeSet::new()))
-                .collect(),
+            services: self.services,
             max_served_names: self.max_served_names,
             max_grant_all_ms: self.max_grant_all_ms,
             max_id_draws: self.max_id_draws,
@@ -406,6 +420,9 @@ pub enum Ask<'a> {
     StorageOpen {
         name: &'a str,
     },
+    StorageOpenReadOnly {
+        name: &'a str,
+    },
     StorageRename {
         from: &'a str,
         to: &'a str,
@@ -447,8 +464,8 @@ pub enum Ask<'a> {
         session: SessionId,
         instance: InstanceNo,
         params: &'a LaunchParams,
-        /// The values the judge's own custodian issued: never a real one.
-        credentials: Vec<&'a str>,
+        /// What the judge's own custodian issued: never a real credential.
+        credentials: Vec<Value>,
         write_roots: &'a BTreeSet<String>,
         instructions: Digest,
     },
@@ -493,6 +510,12 @@ pub enum Ask<'a> {
         instance: InstanceNo,
         scope: &'a BTreeSet<String>,
     },
+}
+
+/// A block of the enrolment frame, as the kernel hands it to a launch.
+pub fn credential(block: &CredentialBlock) -> Value {
+    json!({ "profile": block.profile, "kind": block.kind, "expiry": block.expiry,
+        "metadata": block.metadata, "value": block.value.expose() })
 }
 
 /// What left the send gate, by the kernel's own names.
@@ -654,6 +677,7 @@ pub struct StatusAnswer {
     state: AccountState,
     expiry: Option<u64>,
     models: BTreeSet<String>,
+    added: Option<Added>,
 }
 
 impl StatusAnswer {
@@ -664,7 +688,7 @@ impl StatusAnswer {
             state: self.state,
             expiry: self.expiry,
             models: self.models,
-            added: None,
+            added: self.added,
         }
     }
 }
@@ -674,8 +698,10 @@ impl StatusAnswer {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum IssueAnswer {
     Block {
+        profile: CredentialProfile,
         kind: String,
         expiry: Option<u64>,
+        metadata: BTreeMap<String, String>,
         value: String,
     },
     Refused {
@@ -714,6 +740,24 @@ mod tests {
                 hex: hex.to_owned(),
             };
             assert!(bytes.into_vec().is_err(), "{len} {hex}");
+        }
+    }
+
+    #[test]
+    fn a_command_can_be_any_bytes() {
+        for (raw, bytes) in [
+            (r#"{"text": "{}"}"#, b"{}".to_vec()),
+            (
+                r#"{"bytes": {"len": 3, "hex": "ff00fe"}}"#,
+                vec![0xff, 0, 0xfe],
+            ),
+        ] {
+            let call =
+                format!(r#"{{"call": "command", "caller": "owner", "raw": {raw}, "now": 1}}"#);
+            let Ok(Call::Command { raw, .. }) = serde_json::from_str(&call) else {
+                panic!("{call}");
+            };
+            assert_eq!(raw.into_vec().unwrap(), bytes);
         }
     }
 
