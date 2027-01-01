@@ -23,10 +23,15 @@
 //! stand-in; a request with any other key is refused and nothing is
 //! forwarded; and the enrolled value is in no access record.
 //!
+//! A second test has two accounts of one kind, one at the harness's address
+//! and one at its own, each relay running beside the other: each upstream
+//! gets its own account's key and never the other's.
+//!
 //! Whether Anthropic's API accepts the owner's credential through the relay
 //! is not shown here. That is a live check, run by hand on Haiku and named
 //! in the pull request, never in CI.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -34,15 +39,18 @@ use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use mitzo_client_transport::account::KeyValue;
 use mitzo_crypto_provider::digest::sha256 as digest;
 use mitzo_harness::HarnessKind;
 use mitzo_kernel::ids::{InstanceNo, SessionId};
 use mitzo_kernel::ports::{CredentialProfile, Custodian, IssueRequest};
-use mitzo_kerneld::custodian::FileCustodian;
-use mitzo_kerneld::session::{HarnessSection, RelaySection, relay_setup};
+use mitzo_kerneld::custodian::{AccountStore, Enrolment, FileCustodian};
+use mitzo_kerneld::session::{
+    AccountAddress, HarnessSection, RelaySection, account_upstreams, relay_setup,
+};
 use mitzo_relay::control::LocalBudget;
 use mitzo_relay::{HostLink, MemoryLog, Relay, StandIn};
-use mitzo_session_harness::{StubUpstream, messages_responder};
+use mitzo_session_harness::{StubResponse, StubUpstream, messages_responder};
 
 const BIN: &str = env!("CARGO_BIN_EXE_mitzo-kerneld");
 const LABEL: &str = "personal";
@@ -184,7 +192,7 @@ fn an_enrolled_claude_account_reaches_the_upstream_only_through_the_sessions_rel
     );
     let stand_in = StandIn::generate().unwrap();
     let presented = stand_in.expose().to_owned();
-    let setup = relay_setup(&r.harness).expect("the relay setup is built");
+    let setup = relay_setup(&r.harness, &BTreeMap::new()).expect("the relay setup is built");
     let host = HostLink::embedded(Arc::new(LocalBudget::new(8)));
     let config = setup("model-path", stand_in, &[block], host).expect("the relay is configured");
     let log = Arc::new(MemoryLog::default());
@@ -230,6 +238,67 @@ fn an_enrolled_claude_account_reaches_the_upstream_only_through_the_sessions_rel
         !records.contains(&presented),
         "the stand-in is in an access record"
     );
+}
+
+/// Two accounts of one kind: the owner's at the harness's address, and a
+/// work key at a gateway with a path and a certificate authority of its own.
+/// Both relays run at once, and each upstream gets its own account's key.
+#[test]
+fn each_account_goes_to_its_own_address_and_never_to_the_others() {
+    const PERSONAL: &str = "sk-ant-api03-mitzo-model-path-test-personal-key";
+    const WORK: &str = "mitzo-model-path-test-gateway-key";
+    let r = rig();
+    let gateway = StubUpstream::start(Arc::new(|_| StubResponse::json(200, "{}".into()))).unwrap();
+    let ca = r.data.join("gateway-ca.pem");
+    std::fs::write(&ca, gateway.ca_pem()).unwrap();
+    let own = AccountAddress {
+        base_url: format!("https://localhost:{}/anthropic", gateway.addr().port()),
+        ca_pem: Some(ca),
+    };
+    let accounts = account_upstreams(&BTreeMap::from([("work".to_owned(), own)])).unwrap();
+    let setup = relay_setup(&r.harness, &accounts).unwrap();
+
+    let store = AccountStore::new(&r.data);
+    let relays = [(LABEL, PERSONAL), ("work", WORK)].map(|(label, value)| {
+        let enrolment = Enrolment {
+            kind: "anthropic-api-key".into(),
+            models: BTreeSet::new(),
+            expiry_ms: None,
+            value: KeyValue::new(value),
+        };
+        store.enrol(label, &enrolment, 1).unwrap();
+        let block = FileCustodian::system(&r.data)
+            .issue(&IssueRequest {
+                label: label.into(),
+                ..request()
+            })
+            .unwrap();
+        let stand_in = StandIn::generate().unwrap();
+        let presented = stand_in.expose().to_owned();
+        let host = HostLink::embedded(Arc::new(LocalBudget::new(8)));
+        let config = setup(label, stand_in, &[block], host).unwrap();
+        let relay = Relay::bind(config, Arc::new(MemoryLog::default()))
+            .unwrap()
+            .spawn()
+            .unwrap();
+        (relay, presented)
+    });
+    for (relay, presented) in &relays {
+        assert_eq!(messages(relay.local_addr(), presented), 200);
+    }
+    for (stub, path, key) in [
+        (&r.stub, "/v1/messages", PERSONAL),
+        (&gateway, "/anthropic/v1/messages", WORK),
+    ] {
+        let seen = stub.requests();
+        assert_eq!(seen.len(), 1, "{path}");
+        assert_eq!(seen[0].path(), path);
+        assert_eq!(seen[0].header("x-api-key"), [key]);
+        assert!(seen[0].header("authorization").is_empty(), "{path}");
+    }
+    for (relay, _) in relays {
+        relay.shutdown();
+    }
 }
 
 /// `account enrol` refuses, at the Mac, a value the relay would refuse at
@@ -306,7 +375,7 @@ fn an_unexpired_enrolment_with_an_expiry_is_issued_with_it() {
     );
     let block = FileCustodian::system(&r.data).issue(&request()).unwrap();
     assert_eq!(block.expiry, Some(u64::try_from(later).unwrap()));
-    let setup = relay_setup(&r.harness).unwrap();
+    let setup = relay_setup(&r.harness, &BTreeMap::new()).unwrap();
     let host = HostLink::embedded(Arc::new(LocalBudget::new(0)));
     assert!(setup("model-path", StandIn::generate().unwrap(), &[block], host).is_ok());
 }

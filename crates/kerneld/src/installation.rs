@@ -426,8 +426,10 @@ mod tests {
             (false, "/launcher/relay"),
             (true, "/launcher/harnesses/0"),
             (true, "/launcher/harnesses/0/relay"),
+            (true, "/launcher/accounts/work"),
         ] {
             let (data, _other) = installation(|c| {
+                c["launcher"]["accounts"] = json!({"work": {"base_url": "https://example.com"}});
                 if list {
                     listed(&mut c["launcher"]);
                 }
