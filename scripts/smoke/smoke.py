@@ -549,7 +549,8 @@ def open_session(gw: Gateway, stage: str, cid: str, expect: dict) -> str | None:
             "harness": "claude-code",
             "account": ACCOUNT,
             "model": MODEL,
-            "instructions": "sha256:" + "0" * 64,
+            # Of no text: a launch refuses a digest it has no text for.
+            "instructions": "sha256:" + hashlib.sha256(b"").hexdigest(),
             "mode": "agent",
             "budget": 100,
         },

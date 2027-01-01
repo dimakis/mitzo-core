@@ -12,6 +12,7 @@
 //! - [`source`]: the events as the hub reads them.
 //! - [`convert`]: wire commands to the kernel's, and answers back.
 //! - [`nolauncher`]: the backend of this build, which launches nothing.
+//! - [`instructions`]: the texts a session can be opened with, by digest.
 //! - [`custodian`]: the owner's model credentials, in files.
 //! - [`process`]: no core dumps.
 //! - [`relay_host`]: the kernel as the host each session's relay asks.
@@ -23,6 +24,7 @@ pub mod credentials;
 pub mod custodian;
 pub mod daemon;
 pub mod events;
+pub mod instructions;
 pub mod nolauncher;
 pub mod process;
 mod providers;
