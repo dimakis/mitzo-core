@@ -10,7 +10,7 @@ commit:
 | `Conventional commits` | `.github/workflows/conventional-commits.yml` | the title and commits are conventional; re-run whenever the title is edited |
 | `Judge (default branch)` | `.github/workflows/judge.yml` (posted by the status App) | the judge named by the protected marker accepted the candidate |
 | `Centaur final LGTM` | `.github/workflows/centaur-gate.yml` | the automated reviewer posted a clean final approval, with zero findings of every kind, for this head |
-| Up to date with `main`, resolved threads, squash only | `main` ruleset | |
+| Up to date with `main`, resolved threads, squash or rebase only | `main` ruleset | |
 | Code-owner review | `protected-paths` ruleset and `.github/CODEOWNERS` | required only when protected paths change |
 
 ## Why the gate statuses are written by a dedicated App
@@ -116,13 +116,38 @@ maintainer pushes the reviewed change to a branch here), and no workflow
 restores an Actions cache, so code under review has no cache to poison. CI's
 `Workflow policy` job enforces the second rule.
 
+## Landing several pull requests together
+
+An ordinary pull request lands with a squash merge. Landing them one at a time
+costs a full run of every check for each, so approved pull requests can land
+together, as a **batch**:
+
+- A batch is an ordinary pull request. Its branch is the tip of `main` plus one
+  commit for each member, with exactly the files its squash merge would give.
+- Each member has already passed every check, with a clean final review and
+  resolved threads, at the head that goes in. The batch itself then passes every
+  check in the table above.
+- It lands with a **rebase merge**, which keeps one commit for each member. A
+  squash merge would turn them into one. Rebase is kept for batches by practice,
+  not by GitHub, which would accept it for any pull request that passes.
+- The `main` ruleset requires the batch to be up to date, so the files on `main`
+  afterwards are exactly the files that were tested. Only the whole batch is
+  tested: a commit in the middle of one was not tested by itself.
+- If a batch fails, nothing lands. Its members go again in smaller batches, and
+  singly in the end.
+- A change to a protected path never joins a batch, nor does any change under
+  `judge/`, which must land before what it is to judge.
+
+GitHub shows a member as closed, not merged. Its closing comment names its
+commit on `main`, and that commit names the pull request and the approved head.
+
 ## Repository settings
 
 Two rulesets are kept as code in [`.github/rulesets/`](../.github/rulesets/):
 
 - **`main`**: pull request required, the five checks above, strict up-to-date,
-  resolved threads, squash only, linear history, no deletion or force-push. It
-  has **no bypass**, so nobody can merge without every check passing.
+  resolved threads, squash or rebase only, linear history, no deletion or
+  force-push. It has **no bypass**, so nobody can merge without every check passing.
 - **`protected-paths`**: code-owner review. Its only bypass is the repository
   admin role, for pull requests.
 
