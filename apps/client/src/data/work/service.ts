@@ -72,8 +72,8 @@ function isListItem(v: unknown): boolean {
     isNullableString(v.parentId) &&
     isNullableString(v.updatedAt) &&
     isString(v.effectiveDisposition) &&
-    isNullableString(v.workLevel) &&
-    typeof v.childCount === 'number'
+    (v.workLevel === undefined || isNullableString(v.workLevel)) &&
+    (v.childCount === undefined || typeof v.childCount === 'number')
   );
 }
 

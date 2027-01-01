@@ -108,7 +108,7 @@ export function Outputs({ itemId }: { itemId: string }) {
     <section className="work-outputs" aria-label="Outputs">
       <div className="output-section-heading">
         <h2>Outputs</h2>
-        <p>
+        <p role={loading ? 'status' : undefined}>
           {loading
             ? 'Loading saved files…'
             : failed
@@ -116,7 +116,6 @@ export function Outputs({ itemId }: { itemId: string }) {
               : `${list.length} saved file${list.length === 1 ? '' : 's'}`}
         </p>
       </div>
-      {loading && <p role="status">Loading saved outputs…</p>}
       {failed && artifacts.refusal && (
         <RefusalLine refusal={artifacts.refusal}>
           <button

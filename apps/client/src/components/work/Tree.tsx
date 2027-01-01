@@ -19,11 +19,13 @@ export function Row({ item }: { item: ListItem }) {
   const expanded = useWorkState((s) => !!s.expanded[item.id]);
   const toggle = useWorkState((s) => s.toggle);
   const { onward } = useTrail();
-  const { childCount } = item;
+  const { childCount, workLevel } = item;
+  // With no count from the service, a row opens, and its level says if it is empty.
+  const opens = childCount === undefined || childCount > 0;
   return (
     <li>
       <div className="work-tree-row">
-        {childCount > 0 ? (
+        {opens ? (
           <button
             type="button"
             className="work-disclosure"
@@ -37,7 +39,7 @@ export function Row({ item }: { item: ListItem }) {
           <span className="work-disclosure" />
         )}
         <span className="work-node-icon">
-          <Icon name={levelIcon(item.workLevel)} size={16} />
+          <Icon name={levelIcon(workLevel)} size={16} />
         </span>
         <div className="work-node-copy">
           <Link className="work-node-title" to={itemPath(item.id)} state={onward}>
@@ -45,8 +47,8 @@ export function Row({ item }: { item: ListItem }) {
             {item.summaryTruncated && '…'}
           </Link>
           <div className="work-node-meta">
-            <span>{levelLabel(item.workLevel)}</span>
-            {childCount > 0 && (
+            {workLevel !== undefined && <span>{levelLabel(workLevel)}</span>}
+            {childCount !== undefined && childCount > 0 && (
               <span>
                 {childCount} {childCount === 1 ? 'child' : 'children'}
               </span>
@@ -57,7 +59,7 @@ export function Row({ item }: { item: ListItem }) {
           <span className="work-node-status">{item.status}</span>
         </div>
       </div>
-      {expanded && childCount > 0 && <Level parentId={item.id} />}
+      {expanded && opens && <Level parentId={item.id} />}
     </li>
   );
 }

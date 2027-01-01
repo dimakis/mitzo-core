@@ -231,13 +231,7 @@ function Workspace({ item }: { item: Item }) {
             </section>
           )}
           {parent && tab !== 'Materials' && <ChildWork item={item} />}
-          {tab === 'Overview' && (
-            <section>
-              <h2>Plans, documents &amp; outputs</h2>
-              <Outputs itemId={item.id} />
-            </section>
-          )}
-          {tab === 'Materials' && <Outputs itemId={item.id} />}
+          {tab !== 'Work' && <Outputs itemId={item.id} />}
           {tab === 'Overview' && <Updates item={item} />}
         </div>
         <Details item={item} brief={tab !== 'Overview'} />

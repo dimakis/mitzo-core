@@ -283,6 +283,16 @@
   overflow: auto;
 }
 
+/* Room between its blocks, and for a list's marks, which today's brief lacks. */
+.readable-brief :is(ul, ol) {
+  padding-inline-start: var(--space-5);
+}
+
+.readable-brief > * + :not(details),
+.readable-brief > details > summary ~ * + * {
+  margin-top: var(--space-3);
+}
+
 .readable-brief > details > summary,
 .work-brief > details > summary {
   min-height: var(--control-height);

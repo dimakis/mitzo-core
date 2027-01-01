@@ -1,5 +1,6 @@
 // A brief as formatted text, from today's components/ReadableBrief.tsx. A long
-// one shows its start; opening it shows the whole brief as it was written.
+// one shows its start; opening it shows the whole brief. Today's start is the
+// source, marks and all; here it is formatted too.
 
 import { useState } from 'react';
 import { Markdown } from '../chat/Markdown';
@@ -16,10 +17,9 @@ export function Brief({ text }: { text: string }) {
       </div>
     );
   }
-  const space = value.lastIndexOf(' ', EXCERPT);
   return (
     <div className="readable-brief">
-      {!expanded && <p>{value.slice(0, space > 0 ? space : EXCERPT).trimEnd()}…</p>}
+      {!expanded && <Markdown text={value} limit={EXCERPT} />}
       <details onToggle={(e) => setExpanded(e.currentTarget.open)}>
         <summary>Full brief</summary>
         {expanded && <Markdown text={value} />}

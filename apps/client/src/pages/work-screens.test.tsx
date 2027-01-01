@@ -108,6 +108,30 @@ describe('the rows', () => {
     expect(within(leaf).queryByRole('button')).toBeNull();
   });
 
+  it('do without the level and the count from a service that does not send them', async () => {
+    const stub = seed();
+    const deliver = stubFetch(stub);
+    const user = userEvent.setup();
+    renderAt(stub, '/work', async (input, init) => {
+      const answer = await deliver(input, init);
+      if (!String(input).endsWith('/items/list')) return answer;
+      const body = await answer.json();
+      for (const item of body.items) {
+        delete item.workLevel;
+        delete item.childCount;
+      }
+      return new Response(JSON.stringify(body), { status: answer.status });
+    });
+    const row = (await screen.findByRole('link', { name: 'Ship the new application' })).closest('li')!;
+    expect(row).not.toHaveTextContent(/Unclassified|child/);
+    await user.click(within(row).getByRole('button', { name: 'Expand Ship the new application' }));
+    expect(await screen.findByRole('link', { name: 'Work tab' })).toBeInTheDocument();
+
+    // No count says nothing of children, so a row without any opens too, and says so.
+    await user.click(screen.getByRole('button', { name: 'Expand Garden shed' }));
+    expect(await screen.findByText('No child work yet.')).toBeInTheDocument();
+  });
+
   it('are the same in the search, and open there', async () => {
     const stub = seed();
     const user = userEvent.setup();
@@ -318,6 +342,9 @@ describe("an item's views", () => {
     renderAt(stub, '/work/long');
     const full = (await screen.findByText('Full brief')).closest('details')!;
     expect(screen.queryByText('the last point')).toBeNull();
+    // Its start is formatted too, and ends at a word.
+    expect(screen.getByText('Port').tagName).toBe('STRONG');
+    expect(screen.getByText(/compared\. Every.*…$/).textContent!.length).toBeLessThanOrEqual(321);
     full.open = true;
     fireEvent(full, new Event('toggle'));
     expect((await screen.findByText('the last point')).tagName).toBe('LI');

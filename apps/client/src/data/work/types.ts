@@ -21,7 +21,8 @@
 // when its store cannot be used.
 //
 // A list row's `workLevel` and `childCount` are what today's page draws its
-// rows from; today's route for the gateway sends both.
+// rows from. A service from before they were added to the list leaves both
+// out, and the tree then does without them.
 //
 // One thing is not in today's interface: `offset` and `limit` on
 // `artifacts/read`. Today's read returns the whole document. The ranged read
@@ -47,10 +48,10 @@ export interface ListItem {
   parentId: string | null;
   updatedAt: string | null;
   effectiveDisposition: 'active' | 'archived' | 'trashed';
-  /** As the item's own read gives it. */
-  workLevel: WorkLevel | null;
-  /** The direct children the listed view would show. */
-  childCount: number;
+  /** As the item's own read gives it. Absent: the service did not say. */
+  workLevel?: WorkLevel | null;
+  /** The direct children the listed view would show. Absent: the service did not say. */
+  childCount?: number;
 }
 
 export interface ListInput {
