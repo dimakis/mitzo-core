@@ -390,7 +390,8 @@
             "body_bytes": 512,
             "request": {"api": {"operation": "comment", "targets": []}}
           }
-        }
+        },
+        "binding_digest": "$DIGEST"
       }
     },
     {
@@ -778,7 +779,8 @@
       "data": {
         "op": "g1.1",
         "policy_revision": 1,
-        "target": {"relay": 1, "instance": 1}, "deadline": 9000
+        "target": {"relay": 1, "instance": 1},
+        "deadline": 9000
       }
     },
     {
