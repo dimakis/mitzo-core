@@ -67,12 +67,14 @@
 //!
 //! `a_services_run_is_told_from_a_chat` (`state.rs`) runs on the real kernel
 //! only: what it checks is how that kernel records who opened a session and
-//! who wrote in it.
+//! who wrote in it. So does `services_know_a_session_as_the_kernel_does`
+//! (`services.rs`), which compares the two processes' views of a session.
 //!
 //! Outside slices 5 to 11, these stay on the fake as well: the device tests
 //! of slice 2 (`tests.rs`, listed above), slice 3's `work.rs`, slice 13's
-//! `working_copies.rs`, and `deliver.rs`, which tests the deliverer's rules
-//! over its own fake kernel. Slice 14's notification tests in
+//! `working_copies.rs`, `services.rs` but for the tests that need a real log,
+//! and `deliver.rs`, which tests the deliverer's rules over its own fake
+//! kernel. Slice 14's notification tests in
 //! `needs_you.rs` run on both. Its push-device registration test is listed
 //! above.
 
@@ -793,6 +795,7 @@ impl Gateway {
                 crate::outbox::Outbox::Memory(Arc::default()),
                 kernel.clone(),
                 crate::outbox::HoldFile::new(None),
+                None,
                 diag.clone(),
                 Duration::from_millis(50),
             )
@@ -876,7 +879,7 @@ pub(super) struct RealRig {
 
 impl RealRig {
     /// A command of the rig's own, as the owner, which the kernel admits.
-    fn admit(&self, command: Command) {
+    pub(super) fn admit(&self, command: Command) {
         tokio::task::block_in_place(|| {
             let (c, generation) = self.kerneld.client();
             let params = CommandParams {
@@ -970,7 +973,13 @@ impl RealRig {
         self.state(session).session.policy_revision
     }
 
-    fn state(&self, session: u64) -> SessionStateResult {
+    /// A report from the harness of `session`.
+    pub(super) fn harness(&self, session: &str, event: HarnessEvent) {
+        self.kerneld.harness(session_no(session), event);
+    }
+
+    /// What the kernel says of the session now.
+    pub(super) fn state(&self, session: u64) -> SessionStateResult {
         tokio::task::block_in_place(|| {
             let (c, _) = self.kerneld.client();
             c.state(
