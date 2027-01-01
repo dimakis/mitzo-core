@@ -40,8 +40,8 @@ CREATE TABLE IF NOT EXISTS services.pull_requests (
 );
 
 -- pull_request_owners: which session each pull request is, what that session
--- was told of it, and the wake that waits. It stays while the repository is
--- not watched, so that nothing is told twice.
+-- was told of it, and the wake that waits. A row goes once the end of the
+-- pull request was told, or when its repository is no longer watched.
 --
 -- kind: owned
 

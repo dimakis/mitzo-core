@@ -1566,6 +1566,7 @@ mod pg_tests {
         a_wake_that_waits_takes_in_what_is_new
         an_ended_pull_request_is_told_and_dropped
         a_pull_request_is_of_the_session_that_pushed_it
+        nothing_is_kept_of_a_repository_that_is_not_watched
     }
 
     /// A hand-over whose transaction is still open when its key is cancelled.
