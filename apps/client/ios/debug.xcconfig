@@ -1,1 +1,2 @@
+#include "config.xcconfig"
 CAPACITOR_DEBUG = true

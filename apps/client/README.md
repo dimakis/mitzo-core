@@ -214,6 +214,7 @@ no notification crosses between them.
 | Push registration | `src/native/push.ts`, through the native bridge: the shell registers with APNs, and the token goes to `POST /api/push/device` once for each login (when the token arrives, and on each sign-in) |
 | A tapped notification | Opens its `path`, a route on the gateway's own origin; anything else is refused (`src/native/route.ts`, tested) |
 | Withdrawal | `ios/App/App/AppDelegate.swift`: a background push `{"withdraw": key}` removes the shown notification for that key. **Best effort**: iOS may delay or drop background pushes and sends none to a force-quit app; the Needs-you list is always current |
+| Answering an approval | In native code, from the notification, without the client: [below](#answering-from-a-notification) |
 | The web | The web bridge has no push; nothing is asked for |
 
 ### The native bridge: the wrapper is swappable
@@ -221,7 +222,7 @@ no notification crosses between them.
 The client never imports a wrapper's packages. It talks to one small
 interface, `NativeBridge` (`src/native/bridge.ts`): the platform, the app's
 version, and push (permission, registration, the token, a tapped
-notification). Planned next, each added to the interface first with a web
+notification, and the digests of the two secrets below). Planned next, each added to the interface first with a web
 fallback: secure storage, haptics, share.
 
 | Adapter | Where | Chosen when |
@@ -234,9 +235,10 @@ fails the build if any other file imports a wrapper's packages (`@capacitor/*`,
 `@tauri-apps/*`). Another shell, Tauri for example, is one new adapter in
 `src/native/` and its line in `index.ts`, plus its native project.
 
-The app holds no credential: the login is the client's `HttpOnly` cookie, and
-a notification carries the item's kind and its chat's name, no content.
-Signing out ends the device's push at the gateway.
+The app holds no login: that is the client's `HttpOnly` cookie. It holds two
+secrets of its own, for the next section only. A push carries the item's kind
+and its chat's name, no content. Signing out ends the device's push and both
+secrets at the gateway.
 
 **Content security policy.** The gateway's policy (`apps/gateway`,
 `client_files`) is unchanged. Capacitor's bridge is injected by the native
@@ -246,7 +248,38 @@ so `script-src 'self'` and `connect-src 'self'` stand. This is to be confirmed
 on the device: if the bridge were blocked, `Capacitor.isNativePlatform()`
 would be false in the app and it would never ask for notifications.
 
-CI builds the client, not the iOS project.
+CI builds the client, not the iOS project. It checks that the project is
+whole and runs the Swift package's tests (`src/native/ios-project.test.ts`).
+
+### Answering from a notification
+
+An approval is approved or rejected from its notification, without opening the
+app (`docs/app.md` section 4.3). The gateway's side is its `phone_answers`
+module.
+
+| Part | Where | What it does |
+|---|---|---|
+| The package | `ios/PhoneAnswers` | The secrets, fetching and checking a request, sending an answer, and every word the phone says about them. No interface and no Capacitor, so `swift test` runs there |
+| The service extension | `ios/App/NotificationService` | iOS runs it before the notification is shown. It fetches the request and puts it in the notification |
+| The view | `ios/App/NotificationView` | The opened notification. Reject is there once it holds the whole request; Approve once the end has been on the screen. `RequestText.swift` is the one place that knows whether a long text is scrolled or paged |
+| The answer | `ios/App/App/NotificationAnswers.swift` | The app's notification delegate. It sends the answer in the background, within about 12 seconds, and replaces the notification if it did not work |
+| The digests | `ios/App/App/PhoneAnswersPlugin.swift` | Gives the client the digests of both secrets, which it registers with the push token |
+
+- **Two secrets, and neither is the login.** The phone makes them, and only
+  their SHA-256 leaves it. One can only read a waiting approval: the app and
+  both extensions have it, in a shared Keychain group. The other can only
+  approve once or reject: it is in the app's own group, which the extensions
+  cannot open. Both stay on this device.
+- **Nothing is offered unless all of the text is there.** Its length and its
+  SHA-256 must be the ones the gateway names. Up to 16 KB travels in the
+  notification; the view fetches a longer one, and checks that it is the same.
+- **A button names the request it was offered for.** iOS can hand one open view
+  a second notification, and does not say which one a button is then for.
+- **An answer is never kept to be sent later.** The phone says "nothing was
+  decided" only when that is certain. A lost reply is asked for once more at
+  once, with the same answer, which has one effect at the gateway.
+- Only Review is registered with iOS, so it is all there is where the view did
+  not load, and on a Watch.
 
 ### Installing it (the owner's steps)
 
@@ -293,13 +326,19 @@ reads it.
    Every `npx cap` command needs `MITZO_GATEWAY_URL`: without it, or with
    anything but an `https://` origin, the command stops and says why rather
    than building an app that cannot reach the gateway. `MITZO_BUNDLE_ID` is
-   optional (default `dev.mitzo.core`); the Xcode project's own identifier is
-   the one that signs, so set it too. In Xcode, target **App** > Signing &
-   Capabilities: choose your team, and set the bundle identifier to your App
-   ID (it must equal `topic` above).
-   Connect the phone, choose it, and Run. A build run from Xcode uses APNs's
-   development environment, hence step 3's default `--environment
-   development` (`production` for TestFlight or the App Store).
+   optional (default `dev.mitzo.core`).
+
+   Your team goes in a file that git ignores, once:
+
+   ```
+   cp ios/local.xcconfig.example ios/local.xcconfig     # then put your Team ID in it
+   ```
+
+   It serves the app and its two extensions, and the App ID can be set there
+   too (it must equal `topic` above). Xcode registers the extensions' own IDs
+   by itself. In Xcode, connect the phone, choose it, and Run. A build run
+   from Xcode uses APNs's development environment, hence step 3's default
+   `--environment development` (`production` for TestFlight or the App Store).
 5. **On the phone.** Allow notifications when asked, and sign in.
 6. **Check it.**
 
@@ -313,8 +352,20 @@ reads it.
    reason and what to check (`BadDeviceToken`: `environment`;
    `DeviceTokenNotForTopic`: `topic`).
 
-The Xcode changes of step 4 (team, bundle ID) stay on your machine; do not
-commit them. `npx cap sync ios` writes `ios/App/App/capacitor.config.json`
+7. **Answer from a notification.** In the phone's Settings, Notifications,
+   Mitzo Core, Show Previews must not be Never. Then, with the phone locked:
+
+   | Ask an agent for | Open the notification, and |
+   |---|---|
+   | A short command | Approve. Face ID comes first, then the command runs |
+   | Another one | Reject. The agent is told |
+   | A long command | Approve is missing until you have scrolled to the end |
+   | A file, in Ask mode | Approve, and look at the file |
+   | Anything, then flight mode | Approve. It says that nothing was decided |
+
+If you set the team or the bundle ID in Xcode before there was a
+`local.xcconfig`, undo that first: `git checkout ios/App/App.xcodeproj`.
+`npx cap sync ios` writes `ios/App/App/capacitor.config.json`
 with your gateway's URL, which is git-ignored.
 
 ## Pipelines

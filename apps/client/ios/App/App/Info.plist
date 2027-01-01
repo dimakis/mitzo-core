@@ -22,6 +22,10 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>MitzoReadsKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)$(MITZO_BUNDLE_ID).reads</string>
+	<key>MitzoAnswersKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)$(MITZO_BUNDLE_ID)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

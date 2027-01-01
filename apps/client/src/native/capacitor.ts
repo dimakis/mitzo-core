@@ -3,11 +3,18 @@
 // onto `NativeBridge`.
 
 import { App } from '@capacitor/app';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { PushNotifications } from '@capacitor/push-notifications';
-import type { NativeBridge, NativePush, Platform } from './bridge';
+import type { AnswerDigests, NativeBridge, NativePush, Platform } from './bridge';
+
+/** The app's own plugin: ios/App/App/PhoneAnswersPlugin.swift. */
+const PhoneAnswers = registerPlugin<{ digests(): Promise<AnswerDigests> }>('PhoneAnswers');
 
 const push: NativePush = {
+  async answerDigests() {
+    // The gateway serves this page to an app that can be older than it.
+    return Capacitor.isPluginAvailable('PhoneAnswers') ? PhoneAnswers.digests() : null;
+  },
   async requestPermission() {
     const p = await PushNotifications.requestPermissions();
     return p.receive === 'granted' ? 'granted' : p.receive === 'denied' ? 'denied' : 'prompt';

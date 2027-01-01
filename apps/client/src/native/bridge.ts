@@ -18,8 +18,23 @@ export type Platform = 'web' | 'ios' | 'android' | 'desktop';
 /** The data a tapped notification carries (the gateway's notice: `key`, `path`). */
 export type NotificationData = Record<string, unknown>;
 
+/**
+ * The SHA-256, in hexadecimal, of the shell's two secrets for answering an
+ * approval from its notification (docs/app.md section 4.3). The secrets stay
+ * in native code.
+ */
+export interface AnswerDigests {
+  reads: string;
+  answers: string;
+}
+
 /** Push through the shell: the APNs (or other) token, and taps. */
 export interface NativePush {
+  /**
+   * What lets this phone answer from a notification, registered with its
+   * token; null in a shell that cannot. Rejects if its secrets cannot be had.
+   */
+  answerDigests(): Promise<AnswerDigests | null>;
   /** Asks the owner for permission; `granted` if notifications may show. */
   requestPermission(): Promise<'granted' | 'denied' | 'prompt'>;
   /** Registers with the push service; the token arrives through `onToken`. */

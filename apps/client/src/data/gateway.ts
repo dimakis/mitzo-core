@@ -2,6 +2,7 @@
 // up; the event stream is in `events.ts`. No React here: screens use the
 // store, and the store uses this.
 
+import type { AnswerDigests } from '../native/bridge';
 import {
   parseHold,
   parseListing,
@@ -170,8 +171,12 @@ export interface Gateway {
    * first, from the gateway's index (docs/app.md sections 3.3 and 4.5).
    */
   turns(id: string): Promise<Result<StateRead<TurnStart[]>>>;
-  /** Registers this device's APNs token for push (the phone app only). */
-  registerPush(token: string): Promise<Result<null>>;
+  /**
+   * Registers this device's APNs token for push (the phone app only), with the
+   * digests that let it answer from a notification. It replaces the last
+   * registration: without digests, those end.
+   */
+  registerPush(token: string, digests: AnswerDigests | null): Promise<Result<null>>;
   /** `GET /api/devices`: every device's login, live or expired, oldest first. */
   devices(): Promise<Result<Device[]>>;
   /** `POST /api/devices/remove`: ends that device's login and push. Safe to send again. */
@@ -422,8 +427,11 @@ export function createGateway(fetchImpl: Fetch = (...a) => fetch(...a), base = '
       }
       return { ok: true, value: { cursor: v.cursor, value: turns as TurnStart[] } };
     },
-    async registerPush(token) {
-      const r = await post('/api/push/device', { token });
+    async registerPush(token, digests) {
+      const r = await post('/api/push/device', {
+        token,
+        ...(digests && { reads_sha256: digests.reads, answers_sha256: digests.answers }),
+      });
       return r.ok ? { ok: true, value: null } : r;
     },
     async devices() {

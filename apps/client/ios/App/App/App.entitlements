@@ -6,5 +6,12 @@
 	     environment; the gateway's push.apns.environment must match. -->
 	<key>aps-environment</key>
 	<string>development</string>
+	<!-- The secret that reads a waiting approval, shared with the two
+	     notification extensions. The one that answers is in the app's own
+	     group, which needs no entry here and which they cannot open. -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)$(MITZO_BUNDLE_ID).reads</string>
+	</array>
 </dict>
 </plist>
