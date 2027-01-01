@@ -57,6 +57,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../migrations/0005_tool_calls_outside.sql"),
     ),
     (
+        "0006_inbox_attempts",
+        include_str!("../migrations/0006_inbox_attempts.sql"),
+    ),
+    (
         "0008_knowledge_part",
         include_str!("../migrations/0008_knowledge_part.sql"),
     ),

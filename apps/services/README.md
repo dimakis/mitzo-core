@@ -72,8 +72,10 @@ crate: nothing under `crates/` may depend on it.
   in a group, and can read it, list what is undelivered, cancel the key and
   remove the group. A row for a session that is closed, or that is not
   known, is refused; the second is not final, because a session that was just
-  opened may not have been forwarded yet. **Only the queue is built.** Nothing hands a row over
-  yet, and nothing delivers one.
+  opened may not have been forwarded yet. What may be sent for a row, and
+  when, is decided and recorded (`src/inbox/attempts.rs`), and a row that
+  waits for a session is refused once the session closes. **Nothing sends
+  yet**, and nothing hands a row over.
 - **It can read pull requests from GitHub** (slice 25,
   `src/pull_requests.rs`; `docs/app.md` section 5.2): a repository's open
   ones with a conditional read, and what each is like, several in one query.
@@ -141,6 +143,11 @@ Its PostgreSQL tables (`migrations/`):
   (`0003_inbox.sql`), **owned**: the session inbox. Rows stay after they are
   delivered, and cancelled keys stay: they are what makes a repeated
   hand-over or cancel give the same answer. Nothing prunes them yet.
+- `services.inbox_attempts` (`0006_inbox_attempts.sql`), **owned**: each
+  command that was made for a row, stored before it can leave. They stay too:
+  a command that had no answer is repeated exactly, and a number is never
+  used twice. Losing this table while rows are undelivered could deliver one
+  twice.
 - `services.sessions` and `services.session_feed`
   (`0004_gateway_channel.sql`), **derived**: every session's state as the
   gateway forwarded it, and the cursor in the kernel's log it is as of.
