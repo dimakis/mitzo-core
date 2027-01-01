@@ -87,6 +87,7 @@ impl Custodian for OneAccount {
 
     fn issue(&mut self, request: &IssueRequest) -> Result<CredentialBlock, IssueError> {
         Ok(CredentialBlock {
+            credential: mitzo_kernel::ids::CredentialRef::None,
             profile: request.profile,
             kind: KIND.into(),
             expiry: None,

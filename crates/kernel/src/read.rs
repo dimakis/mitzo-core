@@ -192,6 +192,8 @@ pub struct AccountView {
     pub renews: bool,
     /// When and by which way it was added, if that was kept.
     pub added: Option<Added>,
+    /// Which credential it holds (revision 26).
+    pub credential: crate::ids::CredentialRef,
 }
 
 /// The accounts read's answer.

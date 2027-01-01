@@ -1298,10 +1298,11 @@ reported it, and where the proposal changes, this section changes with it.
   section 5.8, says what the application does: the key goes straight to
   the custodian, and the application never stores it, logs it or shows it
   back. The accounts page has the form. **Replacing and removing a key
-  from any device** has its rules in revision 26 (kernel 4.3), and the same section 5.8 says what the
-  application shows: a confirm button, the chats that use the key, and a
-  notice on every other signed-in device that cannot be switched off. It
-  is not built; until it is, both are done at the machine.
+  from any device** has its rules in revision 26 (kernel 4.3), and the same
+  section 5.8 says what the application shows: a confirm button, the chats
+  that use the key, and a notice on every other signed-in device that
+  cannot be switched off. The kernel's side is built and the application's
+  is not; until it is, both are done at the machine.
 - **For a chat, the harness, the account and the model are chosen when it
   is opened.** Version 1 of the kernel does not change the model
   mid-session.
