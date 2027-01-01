@@ -854,4 +854,91 @@ faults! {
     /// W8: the body of a write that recovery called unknown goes on being
     /// held.
     HeldBodyOutlivesRestart,
+    /// ENROL-key: a key added under a label in use replaces the one there.
+    AddReplaces,
+    /// ENROL-key: a key that the kernel can not use yet is said to be ready.
+    UnusableKeySaidReady,
+    /// ENROL-key: the accounts read shows the kernel's view and does not ask
+    /// the custodian first.
+    AccountsReadAsksNobody,
+    /// Section 3.12: any caller may read the accounts.
+    AccountsReadByAnyCaller,
+    /// ENROL-key and ENROL-change: any caller may change a key.
+    KeyChangeFromAnyCaller,
+    /// ENROL-key and ENROL-change: a value whose prefix shows another kind is
+    /// taken.
+    ContradictingPrefixAccepted,
+    /// ENROL-change: a replacement is made whatever credential it names.
+    StaleReplacementAccepted,
+    /// ENROL-change: a removal is made whatever credential it names.
+    StaleRemovalAccepted,
+    /// ENROL-change: a credential's ID is made from its value.
+    CredentialIdFromValue,
+    /// ENROL-change: a credential's ID is the account's count of credentials,
+    /// which starts again after a removal.
+    CredentialIdCountsForAccount,
+    /// ENROL-change: `none` names any credential, not only one without an ID.
+    NoneNamesAny,
+    /// ENROL-change: a replacement adds an account that is not there.
+    ReplacementAddsMissing,
+    /// ENROL-change: a device may change a subscription's token.
+    DeviceChangesAnyKind,
+    /// ENROL-change: a replacement that names no models drops the account's.
+    ReplacementDropsModels,
+    /// ENROL-change: the time and way stay those of the earlier credential.
+    ReplacementKeepsOldTrace,
+    /// ENROL-change: the old credential is removed before the new one is
+    /// written, so a write that fails leaves neither.
+    ReplacementRemovesFirst,
+    /// ENROL-change: a removal is answered before it is on the disk.
+    RemovalNotFlushed,
+    /// ENROL-change: a write nobody knows the outcome of is said to have
+    /// failed.
+    UnknownWriteSaidFailed,
+    /// ENROL-change: a view that can not be refreshed turns a change that was
+    /// made into a refusal.
+    ViewFailureRefusesChange,
+    /// ENROL-change: a change of a key needs free space in the log's store.
+    KeyChangeNeedsSpace,
+    /// ENROL-change: a change of a key is recorded.
+    KeyChangeIsRecorded,
+    /// ENROL-change: enrolling at the Mac under a label in use replaces.
+    MacEnrolReplaces,
+    /// ENROL-change: the Mac's commands change an account whatever credential
+    /// they name.
+    MacChangeNamesNothing,
+    /// ENROL-in-use: a replacement reaches the relay of a running launch.
+    ReplacementReachesRunningRelay,
+    /// ENROL-in-use: a replacement stops the sessions on the account.
+    ReplacementStopsSessions,
+    /// ENROL-in-use: a removal stops the sessions on the account.
+    RemovalStopsSessions,
+    /// ENROL-in-use: after a replacement the next launch starts `fresh`.
+    ReplacementStartsFresh,
+    /// ENROL-in-use: a session goes on with the credential of its first
+    /// launch.
+    SessionKeepsFirstCredential,
+    /// ENROL-in-use: a launch takes its credential from the kernel's view.
+    LaunchUsesTheView,
+    /// ENROL-in-use: a launch takes the credential that was there at its
+    /// opening, though another one was by the time it was issued.
+    LaunchUsesCredentialAtOpening,
+    /// ENROL-in-use: a launch on a removed account gets the credential the
+    /// session had last.
+    RemovedCredentialStillIssued,
+    /// ENROL-in-use: a launch with no credential to issue goes on.
+    LaunchGoesOnWithoutCredential,
+    /// ENROL-in-use and row S3: such a launch stops as `launch_failed`.
+    NoCredentialIsLaunchFailed,
+    /// ENROL-in-use: the record names the credential the kernel's view has.
+    IssueRecordsTheView,
+    /// ENROL-in-use: an open or a restart may name an account that is not
+    /// there.
+    MissingAccountAdmitted,
+    /// ENROL-in-use and section 3.5: a launch under another account resumes.
+    AccountChangeResumes,
+    /// ENROL: the relay gets its credential before the issue is recorded.
+    BlockPassedBeforeRecord,
+    /// ENROL: the custodian issues a credential that has expired.
+    ExpiredCredentialIssued,
 }

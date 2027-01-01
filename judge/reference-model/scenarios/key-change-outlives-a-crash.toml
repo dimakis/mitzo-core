@@ -1,0 +1,34 @@
+format = 1
+id = "key-change-outlives-a-crash"
+row = "ENROL-change"
+title = "A replacement and a removal that were answered are still there after a restart"
+
+[[step]]
+action = "account.add_key"
+input = { makes = "k1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "account.add_key"
+input = { label = "other", makes = "o1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k2" }
+expect = { reply = "replaced" }
+
+[[step]]
+action = "account.remove_key"
+input = { label = "other", credential = "o1" }
+expect = { reply = "removed" }
+
+[[step]]
+action = "kernel.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=anthropic-api-key state=usable credential=k2 at=0 by=client",
+], refreshed = true }

@@ -1,0 +1,61 @@
+format = 1
+id = "key-change-made-though-the-view-is-old"
+row = "ENROL-change"
+title = "A change is answered by the store's write alone; the kernel's view of it follows at the next accounts read that can ask"
+
+[[step]]
+action = "account.add_key"
+input = { makes = "k1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "custodian.status"
+input = { answers = false }
+expect = {}
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k2" }
+expect = { reply = "replaced" }
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=anthropic-api-key state=usable credential=k1 at=0 by=client",
+], refreshed = false }
+
+# What a change names is compared with the store, not with the view.
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k3" }
+expect = { reply = "stale" }
+
+[[step]]
+action = "custodian.status"
+input = { answers = true }
+expect = {}
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [
+  "main kind=anthropic-api-key state=usable credential=k2 at=0 by=client",
+], refreshed = true }
+
+[[step]]
+action = "custodian.status"
+input = { answers = false }
+expect = {}
+
+[[step]]
+action = "account.remove_key"
+input = { credential = "k2" }
+expect = { reply = "removed" }
+
+[[step]]
+action = "custodian.status"
+input = { answers = true }
+expect = {}
+
+[[step]]
+action = "accounts.list"
+expect = { accounts = [], refreshed = true }
