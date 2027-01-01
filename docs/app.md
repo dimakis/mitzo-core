@@ -1883,7 +1883,7 @@ is a count: how many of its rows are merged, and how many smoke-tested.
 #### 8.4.1 How to read it
 
 The statuses are as of 2027-01-01, read from this repository's `main` at
-`7de7362`. **Only merged work counts**: an open pull request moves no
+`70538c0`. **Only merged work counts**: an open pull request moves no
 status, and a slice that has one still shows what is on `main`. The seat
 refreshes the table, the count of 8.4.2 and 8.4.3 against a later commit as
 one change, and names that commit here. Each row is one
@@ -1936,9 +1936,9 @@ count of section 8.4.2 with it.
 | Rows | All | none | designed | built | merged | smoke-tested |
 |---|---|---|---|---|---|---|
 | Use 1 | 30 | 3 | 6 | 11 | 10 | 0 |
-| Use 2 | 31 | 16 | 6 | 7 | 2 | 0 |
+| Use 2 | 31 | 16 | 5 | 8 | 2 | 0 |
 | Use 3 | 19 | 12 | 4 | 1 | 2 | 0 |
-| **All** | **80** | **31** | **16** | **19** | **14** | **0** |
+| **All** | **80** | **31** | **15** | **20** | **14** | **0** |
 
 The first snapshot, of 2026-12-15, had 1 of 59 merged; the same 59 rows now
 have 14. The 21 rows from 60 are functions that today's screens have and
@@ -2015,18 +2015,18 @@ the cut-over; then the client's screens, built once, as parity screens.
 | 21 | A second repository attached to a chat | 2 | Not designed | Slice 45, proposed | none | Slice 45, proposed |
 | 22 | Shell commands, tests and builds | 1 | Native, inside the session's containment | The kernel note's section 4.6; I4 | merged | 92, 110, 147. Without network: installing packages is row 24 |
 | 23 | Local commits | 1 | Native, inside the session | Slice 13 | merged | 93, 103, 147 |
-| 24 | Fetch, push, pull requests, package installs | 1 | Through the kernel's network relay, as the agents' own GitHub principal | The kernel's network slice; slices G1 to N10 | built | 47, 209; slices N4 to N10; the agents' GitHub identity |
+| 24 | Fetch, push, pull requests, package installs | 1 | Through the kernel's network relay, as the agents' own GitHub principal | The kernel's network slice; slices G1 to N10 | built | 47, 209, 256, 258, which the installed kernel keeps off; slices N4 to N10; the agents' GitHub identity |
 | 25 | Agents reading pull-request state and CI logs | 1 | The pull-request watch, and the relay | Slice 25; the kernel's network slice | built | 209, the relay's `gh` reads, which no session reaches yet; slices N4 and 25 |
-| 26 | Being woken when a pull request changes | 1 | A wake | Section 5.1; slice 25 | built | 235, the inbox's queue; slices 18 and 25; watching by hand, slice 60, proposed |
+| 26 | Being woken when a pull request changes | 1 | A wake | Section 5.1; slice 25 | built | 235, 251: the inbox's queue and its channel to the gateway; slices 18 and 25; watching by hand, slice 60, proposed |
 | 27 | The merge gate, and the owner's merge | 1 | The merge view | Section 5.3; slice 26 | designed | Slice 26 |
 | 70 | A chat's repository: adding one from the application, and seeing the chat's branch and commit | 2 | Opening a chat; the chat's details | Slice 45, proposed. Repositories are named in the gateway's configuration | none | Slice 45, proposed |
 | | **Agents working together** | | | | | |
-| 28 | Messages between agents | 1 | The session inbox | Section 5.1; slices 18 and 19 | built | 235, the inbox's queue; slices 18 and 19 |
-| 29 | Timers and scheduled prompts | 2 | A wake for one, a pipeline for anything recurring | Section 5.2; slice 18; the orchestration proposal | built | 235, the inbox's queue; slice 18; their list, slice 60, proposed |
+| 28 | Messages between agents | 1 | The session inbox | Section 5.1; slices 18 and 19 | built | 235, 251: the inbox's queue and its channel to the gateway; slices 18 and 19 |
+| 29 | Timers and scheduled prompts | 2 | A wake for one, a pipeline for anything recurring | Section 5.2; slice 18; the orchestration proposal | built | 235, 251: the inbox's queue and its channel to the gateway; slice 18; their list, slice 60, proposed |
 | 30 | An agent proposing a new session; worker sessions | 1 | The tool that opens a session, and its card | Section 4.6; slice 22 | designed | Slice 22; editing a request before it is approved, slice 60, proposed |
 | 31 | Seats and Chiefs of Staff: charter, address, workers | 1 | Seats | Sections 4.6 and 5.3; slices 21 to 23 | designed | Slices 21 to 23; their order, archive and deletion, slice 60, proposed |
 | 32 | A seat's ledgers: what needs the owner, merge queue, workers, decisions, incidents | 1 | Three views and two records | Section 5.3; slice 31 | designed | Slice 31 |
-| 33 | Group review among agents (Symposium) | 2 | Rooms | [The rooms design](rooms.md) | designed | Its slices 1 to 8 and 10 |
+| 33 | Group review among agents (Symposium) | 2 | Rooms | [The rooms design](rooms.md) | built | 237, the data layer of the room view, against recorded entries; its slices 1 to 8 and 10 |
 | 34 | Review by another model family | 2 | A room member on another engine | The rooms design, its slice 9; until then, the existing manual pattern in today's app | designed | Its slice 9; C3 for the second harness |
 | 35 | A library of agent profiles, saved tasks and context packs | 3 | The application's, per the boundary with rooms | Slice 49, proposed | none | Slice 49, proposed |
 | 71 | The agent taskboard: tasks, approving a breakdown, loops with a goal | 3 | Not designed. [The flow runner](flows.md) covers workflows from a template | Slice 61, proposed | none | Slice 61, proposed |
@@ -2060,7 +2060,7 @@ the cut-over; then the client's screens, built once, as parity screens.
 | 57 | Briefings, the daily quote and the hub's inbox, shown in the app | 3 | Not designed | Slice 48, proposed | none | Slice 48, proposed |
 | 74 | The Inbox's past: read marks, archive and undo, and search over it | 2 | The Inbox | Slice 42, proposed. Needs you lists what waits now | none | Slice 42, proposed |
 | 75 | Notification settings, an alert when a turn ends, and answering from a notification | 2 | Settings | Slice 42, proposed. An approval is answered only where the whole request is shown (section 4.3) | none | Slice 42, proposed |
-| 76 | Signing in to a model account, and adding, replacing and removing one, from any device | 2 | Accounts | Section 4.9; the harness proposal, sections 5.7 and 5.8 | built | 224, 239, 241: adding a key; K6 for replacing and removing one, K4 for a personal account |
+| 76 | Signing in to a model account, and adding, replacing and removing one, from any device | 2 | Accounts | Section 4.9; the harness proposal, sections 5.7 and 5.8 | built | 221, 224, 239: adding a key; 241, 242: the kernel's side of replacing and removing one; K6 for the gateway's route and the screens; K7 for a damaged account; K4 for a personal account |
 | 77 | The watch app: what needs the owner, and a chat | 3 | Not designed | Slice 62, proposed | none | Slice 62, proposed |
 | 78 | Settings kept for every device: the defaults of a new chat, the models the picker shows | 2 | Settings | Slice 43, proposed | none | Slice 43, proposed |
 | 79 | On a desktop, the side panel with the Inbox, pull requests and work beside a chat, and the status bar | 2 | The same | Slice 55, proposed | none | Slice 55, proposed |
