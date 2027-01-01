@@ -1,0 +1,87 @@
+format = 1
+id = "in-use-replaced-under-a-running-chat"
+row = "ENROL-in-use"
+title = "A chat that is running keeps the key it was launched with after a replacement; its next launch resumes with the new one"
+
+[[step]]
+action = "account.add_key"
+input = { makes = "k1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "start"
+input = { account = "main" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k2" }
+expect = { reply = "replaced" }
+
+# No turn stops, and nothing is written.
+[[step]]
+action = "observe.log"
+expect = { steps = [] }
+
+[[step]]
+action = "observe.turn"
+input = { turn = "t1" }
+expect = { state = "running" }
+
+[[step]]
+action = "observe.relay"
+expect = { value = "k1" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+# Another turn of the same launch.
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok", sent = ["harness prompt t2"] }
+
+[[step]]
+action = "observe.relay"
+expect = { value = "k1" }
+
+[[step]]
+action = "harness.turn_result"
+expect = {}
+
+[[step]]
+action = "session.restart"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t3" }
+expect = { reply = "ok" }
+
+# To the kernel it is the same account: the launch resumes, the default,
+# which the record leaves unwritten.
+[[step]]
+action = "observe.log"
+expect = { steps = [
+  ["session.opening s1 instance=2", "turn.waiting t3 origin=owner"],
+  ["relay.credential_issued s1 label=main kind=anthropic-api-key profile=model credential=k2"],
+] }
+
+[[step]]
+action = "observe.relay"
+expect = { value = "k2" }
+
+[[step]]
+action = "launch.ready"
+expect = { sent = ["harness prompt t3"] }

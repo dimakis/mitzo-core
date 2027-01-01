@@ -28,6 +28,7 @@ use mitzo_client_transport::wire::{Admitted, CommandRefusal, Mode as WireMode, R
 
 use super::*;
 use crate::outbox::memory::MemoryOutbox;
+use crate::services::{HoldsEnd, hold_link};
 
 const S: u64 = 7;
 
@@ -380,19 +381,21 @@ struct Rig {
     store: Arc<MemoryOutbox>,
     dir: tempfile::TempDir,
     engine: Engine,
-    _handle: Deliverer,
+    handle: Deliverer,
 }
 
 fn engine(
     fake: &Arc<Fake>,
     store: &Arc<MemoryOutbox>,
     dir: &std::path::Path,
+    services: Option<HoldLink>,
 ) -> (Engine, Deliverer) {
     let diag: DiagnosticSink = Arc::new(|_| {});
     let (e, h, _rx) = Engine::new(
         Outbox::Memory(store.clone()),
         fake.clone(),
         HoldFile::new(Some(dir)),
+        services,
         diag,
     );
     (e, h)
@@ -403,23 +406,28 @@ impl Rig {
         let fake = Fake::new();
         let store = Arc::new(MemoryOutbox::default());
         let dir = tempfile::tempdir().unwrap();
-        let (mut engine, handle) = engine(&fake, &store, dir.path());
+        let (mut engine, handle) = engine(&fake, &store, dir.path(), None);
         engine.start(engine.file.read().unwrap()).await;
         Self {
             fake,
             store,
             dir,
             engine,
-            _handle: handle,
+            handle,
         }
     }
 
     /// The gateway restarts over the same store and file.
     async fn restart(&mut self) {
-        let (mut engine, handle) = engine(&self.fake, &self.store, self.dir.path());
+        self.restart_with(None).await;
+    }
+
+    /// The same, with this end of a channel to services, or none.
+    async fn restart_with(&mut self, services: Option<HoldLink>) {
+        let (mut engine, handle) = engine(&self.fake, &self.store, self.dir.path(), services);
         engine.start(engine.file.read().unwrap()).await;
         self.engine = engine;
-        self._handle = handle;
+        self.handle = handle;
     }
 
     async fn ask<T>(&mut self, make: impl FnOnce(Reply<T>) -> Request) -> Result<T, GatewayCode> {
@@ -936,6 +944,7 @@ async fn an_unreadable_hold_file_stops_the_gateway_from_starting() {
         Outbox::Memory(Arc::default()),
         kernel,
         HoldFile::new(Some(dir.path())),
+        None,
         diag,
         Duration::from_millis(50),
     );
@@ -945,4 +954,148 @@ async fn an_unreadable_hold_file_stops_the_gateway_from_starting() {
         b"not json",
         "the file is left as it was"
     );
+}
+
+// ----- A stop and services (slice 18) -----
+
+/// How long a stop waits for services in these tests, whose clock is paused:
+/// it moves only when everything waits on a timer.
+const CONFIRM: Duration = Duration::from_secs(2);
+
+/// A session whose turn runs, and a gateway that has services.
+async fn running_with_services() -> (Rig, HoldsEnd) {
+    let mut r = running().await;
+    let (link, services) = hold_link(CONFIRM);
+    r.restart_with(Some(link)).await;
+    (r, services)
+}
+
+/// The holds published since the last call, by session: whether each says
+/// that services have not confirmed it.
+fn published(updates: &mut broadcast::Receiver<Update>) -> Vec<(u64, bool)> {
+    std::iter::from_fn(|| updates.try_recv().ok())
+        .filter_map(|u| match u {
+            Update::Hold { session, hold } => Some((session, hold?.unconfirmed)),
+            Update::Message(_) => None,
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stops_commands_go_once_services_have_confirmed_its_hold() {
+    let (mut r, mut services) = running_with_services().await;
+    assert!(services.passed_on(&[]).await, "no hold, and that is all");
+    services.connected(true);
+    let mut updates = r.handle.updates();
+    let fake = r.fake.clone();
+    let confirms = tokio::spawn(async move {
+        services.passed_on(&[S]).await;
+        tokio::time::sleep(CONFIRM / 2).await;
+        assert_eq!(fake.texts(), ["turn:start"], "nothing has gone yet");
+        services.confirm();
+    });
+    let hold = r.stop("s1", vec![r.cancel("s1")]).await.unwrap();
+    confirms.await.unwrap();
+    assert!(hold.recorded && !hold.unconfirmed);
+    assert!(matches!(hold.commands[0].answer, StopAnswer::Result { .. }));
+    assert_eq!(r.fake.texts(), ["turn:start", "turn.cancel"]);
+    // It never said that anything was missing.
+    let told = published(&mut updates);
+    assert!(
+        !told.is_empty() && told.iter().all(|h| *h == (S, false)),
+        "{told:?}"
+    );
+    assert!(!r.store.holds()[0].unconfirmed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_goes_ahead_without_services_and_says_so_until_they_confirm() {
+    let (mut r, services) = running_with_services().await;
+    services.connected(true);
+    let mut updates = r.handle.updates();
+    let began = tokio::time::Instant::now();
+    let hold = r.stop("s1", vec![r.cancel("s1")]).await.unwrap();
+    let waited = began.elapsed();
+    assert!(waited >= CONFIRM && waited < CONFIRM * 2, "{waited:?}");
+    assert!(hold.recorded && hold.unconfirmed);
+    assert_eq!(r.fake.texts(), ["turn:start", "turn.cancel"], "it went");
+    // The next stop finds that they do not answer, and does not wait again:
+    // stopping every agent does not take that long for each.
+    let stop = |id: &str, session| {
+        let (id, commands) = (id.to_owned(), vec![]);
+        move |reply| Request::Stop {
+            id,
+            session,
+            commands,
+            reply,
+        }
+    };
+    let began = tokio::time::Instant::now();
+    assert!(r.ask(stop("s2", 8)).await.unwrap().unconfirmed);
+    assert_eq!(began.elapsed(), Duration::ZERO);
+    let told = published(&mut updates);
+    assert!(
+        told.contains(&(S, true)) && told.contains(&(8, true)),
+        "{told:?}"
+    );
+    assert!(r.store.holds().iter().all(|h| h.unconfirmed));
+
+    // Services confirm both later. Nothing else was missing.
+    services.confirm();
+    confirmation(&mut r.engine.services).await;
+    r.engine.on_confirmed().await;
+    assert_eq!(published(&mut updates), [(S, false), (8, false)]);
+    assert!(r.store.holds().iter().all(|h| !h.unconfirmed));
+    // They answer again, so the next stop waits for them.
+    let began = tokio::time::Instant::now();
+    assert!(r.ask(stop("s3", 9)).await.unwrap().unconfirmed);
+    assert!(began.elapsed() >= CONFIRM);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_does_not_wait_for_services_that_are_not_connected() {
+    let (mut r, _services) = running_with_services().await;
+    let began = tokio::time::Instant::now();
+    let hold = r.stop("s1", vec![r.cancel("s1")]).await.unwrap();
+    assert!(hold.unconfirmed);
+    assert_eq!(began.elapsed(), Duration::ZERO);
+    assert_eq!(r.fake.texts(), ["turn:start", "turn.cancel"]);
+    // The gateway starts again: it still says so, and passes the hold on.
+    let (link, mut services) = hold_link(CONFIRM);
+    r.restart_with(Some(link)).await;
+    assert!(services.passed_on(&[S]).await);
+    assert!(r.engine.holds[&S].unconfirmed);
+    services.confirm();
+    r.engine.on_confirmed().await;
+    assert!(!r.engine.holds[&S].unconfirmed);
+}
+
+#[tokio::test]
+async fn without_services_no_stop_waits_for_their_word() {
+    let (mut r, _services) = running_with_services().await;
+    r.stop("s1", vec![r.cancel("s1")]).await.unwrap();
+    // Services are taken out of the gateway's configuration: nobody is left
+    // to confirm the hold, and nothing is handed over that it must keep back.
+    r.restart().await;
+    assert!(!r.engine.holds[&S].unconfirmed);
+    let again = r.stop("s2", vec![]).await.unwrap();
+    assert!(!again.unconfirmed);
+}
+
+/// Services are told that they know every hold only once each is in the
+/// store and the store has been read.
+#[tokio::test]
+async fn a_hold_the_database_has_not_taken_is_passed_on_as_not_yet_all() {
+    let (mut r, mut services) = running_with_services().await;
+    r.store.set_down(true);
+    let hold = r.stop("s1", vec![r.cancel("s1")]).await.unwrap();
+    assert!(!hold.recorded);
+    assert!(!services.passed_on(&[S]).await);
+    let (link, mut services) = hold_link(CONFIRM);
+    r.restart_with(Some(link)).await;
+    assert!(!services.passed_on(&[S]).await, "from the local file");
+    r.store.set_down(false);
+    r.engine.on_tick().await;
+    r.engine.pass_on_holds();
+    assert!(services.passed_on(&[S]).await);
 }

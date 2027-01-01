@@ -28,6 +28,16 @@
       "pattern": "^[0-9a-f]{32}$",
       "description": "The identifier of a turn's or a steer's input (section 2, rule INPUT-ID): 128 random bits as 32 lower-case hex digits, big-endian."
     },
+    "credential_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "description": "The identifier of an enrolled credential (kernel note revision 26, section 4.3, rule ENROL-change): 128 random bits as 32 lower-case hex digits. The custodian makes a new one whenever a credential is enrolled, added or replaced, and uses none twice. It is not made from the value and says nothing about it."
+    },
+    "credential": {
+      "type": "string",
+      "pattern": "^(none|[0-9a-f]{32})$",
+      "description": "Which credential is meant: a credential_id, or none for one saved before revision 26, which has no identifier."
+    },
     "name": {
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",

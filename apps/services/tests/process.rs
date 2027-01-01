@@ -6,6 +6,7 @@
 
 use std::io::Read;
 use std::net::TcpListener;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -117,6 +118,75 @@ fn the_tool_table_is_printed_with_no_configuration() {
     assert_eq!(table, mitzo_services::tools::configured());
 }
 
+/// With a configuration it has only what that sets up: here no tool, as the
+/// file names no provider. `check` says so. Both fail on a file that they
+/// cannot read, with nothing on standard output for the installer to take.
+#[test]
+fn the_tools_and_the_check_follow_a_configuration() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let silent = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let file = config(dir.path(), &silent);
+    let run = |command: &str, file: &Path| {
+        let ran = Command::new(PROGRAM)
+            .args([command, "--config"])
+            .arg(file)
+            .output()
+            .expect("runs");
+        let said = String::from_utf8(ran.stdout).expect("text");
+        (ran.status.success(), said)
+    };
+    assert_eq!(run("tools", &file), (true, "[]\n".to_owned()));
+    assert_eq!(run("check", &file), (true, "tools: none\n".to_owned()));
+    let missing = dir.path().join("missing.json");
+    for command in ["tools", "check"] {
+        assert_eq!(run(command, &missing), (false, String::new()), "{command}");
+    }
+}
+
+/// The variables that a refusal to start names. It may name descriptors too: a
+/// CI runner leaves some of its own open in what it starts.
+fn variables(said: &str) -> Option<&str> {
+    let (_, named) = said.split_once("variables ")?;
+    named.split([';', '\n']).next()
+}
+
+/// Started with nothing in its environment, the program gets past the check
+/// and looks for its configuration, whatever the operating system adds.
+#[test]
+fn a_clean_start_is_not_refused() {
+    let mut child = Command::new(PROGRAM)
+        .args(["serve", "--config", "/nonexistent/services.json"])
+        .env_clear()
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("starts");
+    let said = refusal(&mut child);
+    assert!(said.contains("/nonexistent/services.json"), "{said}");
+}
+
+/// What macOS adds is not accepted with a value that macOS does not give it.
+/// It replaces one that does not begin with the user's ID before the program
+/// runs, so this one does.
+#[test]
+fn a_marked_start_with_a_credential_in_the_systems_variable_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let user = std::fs::metadata(dir.path()).expect("metadata").uid();
+    let mut child = Command::new(PROGRAM)
+        .args(["serve", "--config", "/nonexistent/services.json"])
+        .env_clear()
+        .env("MITZO_SERVICES_CLEAN_START", "1")
+        .env(
+            "__CF_USER_TEXT_ENCODING",
+            format!("0x{user:X}:0x0:{SENTINEL}"),
+        )
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("starts");
+    let said = refusal(&mut child);
+    assert_eq!(variables(&said), Some("__CF_USER_TEXT_ENCODING"), "{said}");
+    assert!(!said.contains(SENTINEL), "{said}");
+}
+
 /// The mark that stands for a clean start does not excuse an unclean one.
 #[test]
 fn a_marked_start_that_holds_a_credential_is_refused() {
@@ -132,7 +202,7 @@ fn a_marked_start_that_holds_a_credential_is_refused() {
         .spawn()
         .expect("starts");
     let said = refusal(&mut child);
-    assert!(said.contains("variables GH_TOKEN"), "{said}");
+    assert_eq!(variables(&said), Some("GH_TOKEN"), "{said}");
     assert!(!said.contains(SENTINEL), "{said}");
 }
 
@@ -154,7 +224,7 @@ fn a_marked_start_that_holds_a_descriptor_is_refused() {
         .spawn()
         .expect("starts");
     let said = refusal(&mut child);
-    assert!(!said.contains("variables"), "{said}");
+    assert_eq!(variables(&said), None, "{said}");
     let (_, numbers) = said.split_once("descriptors ").expect("names descriptors");
     assert!(numbers.trim().split(", ").any(|n| n == "9"), "{said}");
 }

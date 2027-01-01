@@ -441,6 +441,15 @@ pub trait HarnessLauncher {
             }),
         }
     }
+    /// The paths in the session's directories that an instance may read and
+    /// never write, whether or not they exist: what the harness acts on at
+    /// its next start and the kernel writes or removes
+    /// ([`HarnessLauncher::prepare`]). The session's profile denies them
+    /// (`AgentProfile::write_denied` in `mitzo-containment`), as a second
+    /// layer under the preparation. By default none.
+    fn write_denied(&self, _dirs: &SessionDirs) -> Vec<PathBuf> {
+        Vec::new()
+    }
     /// Drive a launched instance. The plan tells the adapter which tools to
     /// declare in-band and which hooks to register.
     fn open(
@@ -614,6 +623,7 @@ mod tests {
             resume: None,
         };
         assert_eq!(claude.prepare(&plan, &dirs), Ok(Preparation::default()));
+        assert!(claude.write_denied(&dirs).is_empty());
         plan.files
             .push(ConfigFile::new(FileRoot::Config, "x".into(), vec![]).unwrap());
         assert_eq!(claude.prepare(&plan, &dirs).unwrap_err().step, "plan");
