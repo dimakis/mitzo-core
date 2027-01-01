@@ -380,6 +380,7 @@ describe('a chat', () => {
     await press('Steer current turn');
     await vi.waitFor(() => expect(posts()).toHaveLength(1));
     await press('Stop generation');
+    await vi.waitFor(() => expect(outbox.of('stop')).toHaveLength(1));
     await stream(s.ev('turn.ended', { turn: TURN_1, reason: 'cancelled' }));
     await press('Send message');
     await vi.waitFor(() => expect(posts()).toHaveLength(2));
