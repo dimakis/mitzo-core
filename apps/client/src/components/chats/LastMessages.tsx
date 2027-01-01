@@ -2,7 +2,7 @@
 // come from the chat's own events, which the store follows while this is shown
 // as it does for the chat's screen. Reading them changes nothing in the chat.
 
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import { originText, streamText } from '../../data/chat/describe';
 import type { ChatSession, TranscriptItem } from '../../data/chat/model';
@@ -13,6 +13,8 @@ const SHOWN = 3;
 const MAX_CHARS = 12_000;
 /** Moving through the list with the keys does not open every chat on the way. */
 const SETTLE_MS = 150;
+/** The stream does not say when it has sent a chat's past: with no message by then, none is expected. */
+const LOADING_MS = 2000;
 
 interface Message {
   key: string;
@@ -69,13 +71,27 @@ export function LastMessages({ chat }: { chat: ChatSession }) {
     return stream ? streamText(stream) : null;
   });
   const messages = useMemo(() => lastMessages(items ?? []), [items]);
+  const live = useChat((s) => s.transcripts[session]?.stream.state === 'live');
+  const [waited, setWaited] = useState(false);
+  useEffect(() => {
+    if (!live) return;
+    const timer = setTimeout(() => setWaited(true), LOADING_MS);
+    return () => {
+      clearTimeout(timer);
+      setWaited(false);
+    };
+  }, [live]);
+  // Known to have none only when nothing has ever happened in it. One that has
+  // may hold none to show here: only tool calls, or text this reader may not read.
+  const none = !chat.lastActivityAt
+    ? 'No messages yet.'
+    : waited
+      ? 'No messages to show.'
+      : 'Loading preview…';
   return (
     <>
       {stopped && <p role="status">{stopped}</p>}
-      {messages.length === 0 && !stopped && (
-        // Known to have none only when nothing has ever happened in it.
-        <p role="status">{chat.lastActivityAt ? 'Loading preview…' : 'No messages yet.'}</p>
-      )}
+      {messages.length === 0 && !stopped && <p role="status">{none}</p>}
       {messages.map((m) => (
         <article
           key={m.key}

@@ -118,6 +118,7 @@ beforeEach(() => {
 afterEach(() => {
   // Unmount first: a mounted app would check the login again when the store resets.
   cleanup();
+  vi.useRealTimers();
   localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -185,6 +186,24 @@ describe('the chat list', () => {
     expect(names()).toHaveLength(5);
     await press('Show closed');
     expect(names()).toHaveLength(4);
+  });
+
+  it('keeps a closed chat out of the filters, whatever it left open', async () => {
+    views = [
+      chat('5', 'A closed plan', 1, { state: 'closed', outcome_unknown: true }),
+      chat('6', 'An abandoned plan', 2, { state: 'abandoned', awaiting_approval: true, ...running }),
+      chat('1', 'List the files', 30, { outcome_unknown: true }),
+    ];
+    await open();
+    await row('List the files');
+    expect(within(filters()).getAllByRole('button').map((b) => b.textContent!.trim())).toEqual([
+      'All',
+      'Active 0',
+      'Needs you 1',
+      'Show closed 2',
+    ]);
+    await press('Needs you');
+    expect(names()).toEqual(['List the files']);
   });
 
   it('says that a list is empty only once it is known to be', async () => {
@@ -262,6 +281,18 @@ describe('the chat list', () => {
     expect(screen.queryByRole('button', { name: /show latest/ })).toBeNull();
   });
 
+  it('counts as updated only the chats it shows', async () => {
+    await open();
+    await row('Older plan');
+    await press('Needs you');
+    act(() => screen.getByRole('searchbox', { name: 'Search conversations' }).focus());
+    // Not one that needs the owner, so nothing here would move.
+    await writeIn('3');
+    expect(screen.queryByRole('button', { name: /show latest/ })).toBeNull();
+    await writeIn('2', 60);
+    expect(await screen.findByRole('button', { name: /^1 updated · show latest/ })).toBeVisible();
+  });
+
   it('keeps the page and its search when the window is made wide', async () => {
     await open();
     await row('Plan the week');
@@ -319,6 +350,30 @@ describe('on a phone', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     // Nothing follows the chat once it is closed.
     expect(FakeSource.opened.filter((o) => o.url.includes('&session=1')).at(-1)!.readyState).toBe(2);
+  });
+
+  it('the preview of a chat with no message to show says so, once it has had time to load', async () => {
+    await open();
+    await row('List the files');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for List the files' }));
+    const peek = screen.getByRole('dialog', { name: 'Preview List the files' });
+    await pass(200);
+    const own = FakeSource.opened.find((o) => o.url.endsWith('&session=1'))!;
+    const s = script('1');
+    // A reader that may not read content is sent the turn without it.
+    const unread = { ...prompt(TURN_1, ''), content: undefined };
+    own.send(
+      s.ev('session.opening', opening()),
+      s.ev('session.open', { instance: 1 }),
+      s.ev('turn.started', unread),
+    );
+    await pass(1000);
+    expect(within(peek).getByText('Loading preview…')).toBeInTheDocument();
+    await pass(1500);
+    expect(within(peek).getByText('No messages to show.')).toBeInTheDocument();
+    expect(within(peek).queryByText('Loading preview…')).toBeNull();
   });
 
   it('a long press opens the actions and not the chat; a tap opens the chat', async () => {
@@ -415,6 +470,24 @@ describe('in a wide window', () => {
     await screen.findByRole('menu');
     await userEvent.click(screen.getByRole('heading', { name: 'Chats' }));
     expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('beside an open chat, the list has the same order, and those that need the owner first', async () => {
+    await open('/chats/1');
+    const side = await screen.findByRole('region', { name: 'Conversations' });
+    const group = (name: string) =>
+      within(within(side).getByRole('region', { name }))
+        .getAllByRole('link')
+        .map((l) => l.querySelector('.session-panel-item-summary')!.textContent);
+    await within(side).findByText('Older plan');
+    expect(group('Needs you')).toEqual(['Plan the week']);
+    expect(group('Recent conversations')).toEqual(['Count the lines', 'List the files', 'Older plan']);
+    await writeIn('3');
+    // A moment later, as on the page.
+    expect(group('Recent conversations').at(-1)).toBe('Older plan');
+    await vi.waitFor(() => expect(group('Recent conversations')[0]).toBe('Older plan'), {
+      timeout: 3000,
+    });
   });
 
   it('keeps the width the pane is given', async () => {

@@ -16,8 +16,7 @@ import { useChatOrder } from '../components/chats/useChatOrder';
 import { useDesktop } from '../components/desktop/useDesktop';
 import { ConnectionLine, Page } from '../components/Page';
 import { inTurn } from '../components/SessionStatus';
-import { needsOwner } from '../data/chat/describe';
-import { groupChats } from '../data/chat/lists';
+import { chatsIn, grouped, isLive } from '../data/chat/lists';
 import { chatName, type ChatSession } from '../data/chat/model';
 import { useChat } from '../data/chat/store';
 import '../styles/chats.css';
@@ -53,26 +52,25 @@ export function Chats() {
   const [over, setOver] = useState<Over>();
   const close = useCallback(() => setOver(undefined), []);
 
-  const groups = useMemo(() => groupChats(sessions), [sessions]);
-  const chats = useMemo(
-    () => [...groups.needsYou, ...groups.others, ...groups.closed],
-    [groups],
-  );
+  const chats = useMemo(() => chatsIn(sessions), [sessions]);
   const scroller = useRef<HTMLDivElement>(null);
   const browsing = useBrowsing(scroller);
   const query = search.trim().toLowerCase();
   const held = browsing || over !== undefined || query !== '';
-  const { ordered, updated, showLatest } = useChatOrder(chats, held);
+  const { ordered, isBehind, showLatest } = useChatOrder(chats, held);
 
-  const closed = new Set(groups.closed);
+  const { needsYou, closed } = grouped(ordered);
+  const live = ordered.filter(isLive);
   const lists = {
-    all: showClosed ? ordered : ordered.filter((c) => !closed.has(c)),
-    active: ordered.filter(active),
-    attention: ordered.filter(needsOwner),
+    all: showClosed ? ordered : live,
+    active: live.filter(active),
+    attention: needsYou,
   };
   const visible = query
     ? ordered.filter((c) => chatName(c).toLowerCase().includes(query))
     : lists[filter];
+  // Those this list does not show would not be seen to move.
+  const updated = visible.filter(isBehind).length;
   const { caption, empty } = FILTERS[filter];
 
   // The first is shown until one is chosen, as in today's.
@@ -151,7 +149,7 @@ export function Chats() {
                   {FILTERS[f].label} {f !== 'all' && <span>{lists[f].length}</span>}
                 </button>
               ))}
-              {closed.size > 0 && (
+              {closed.length > 0 && (
                 <button
                   type="button"
                   aria-pressed={showClosed}
@@ -160,7 +158,7 @@ export function Chats() {
                     setFilter('all');
                   }}
                 >
-                  Show closed <span>{closed.size}</span>
+                  Show closed <span>{closed.length}</span>
                 </button>
               )}
             </div>
@@ -187,7 +185,7 @@ export function Chats() {
               ? 'Loading…'
               : query
                 ? 'No matching conversations'
-                : filter === 'all' && closed.size > 0
+                : filter === 'all' && closed.length > 0
                   ? 'No open conversations'
                   : empty}
           </p>

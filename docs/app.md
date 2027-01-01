@@ -996,7 +996,9 @@ a reply, because prose cannot be listed.
 - **The list holds still while the owner is in it.** A chat that does
   something new moves up a moment later. While the owner scrolls, types or
   has a chat's actions open, nothing moves, and the list says how many chats
-  have changed, with a button that shows the latest.
+  have changed, with a button that shows the latest. The chat list beside
+  an open chat keeps the same order, with the chats that need the owner in a
+  group of their own, first.
 - **A chat can be looked at without opening it**: its state, last messages,
   mode and budget, beside the list in a wide window and over it on a phone.
 - **A row's state is the kernel's state**, in words: starting; working

@@ -1,14 +1,16 @@
 // The chat list beside a chat, from today's components/SessionPanel.tsx: the
-// same groups and words as the list's own page, from the same store. Search,
-// pins, the tree and a row's actions (rename, delete, details) are not here:
-// neither the kernel nor the gateway has them yet.
+// same words and order as the list's own page, from the same store, with the
+// chats that need the owner in a group of their own, first. Search, pins, the
+// tree and a row's actions (rename, delete, details) are not here.
 
-import { memo, useMemo, useState } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
 import { Link, useMatch } from 'react-router-dom';
-import { groupChats, lastWritten } from '../../data/chat/lists';
+import { chatsIn, grouped } from '../../data/chat/lists';
 import { chatName, type ChatSession } from '../../data/chat/model';
 import { useChat } from '../../data/chat/store';
 import { Icon } from '../chat/Icon';
+import { useBrowsing } from '../chats/useBrowsing';
+import { lastActive, useChatOrder } from '../chats/useChatOrder';
 import { SessionStatus } from '../SessionStatus';
 
 const ChatRow = memo(function ChatRow({
@@ -30,7 +32,7 @@ const ChatRow = memo(function ChatRow({
       >
         <span className="session-panel-item-text">
           <span className="session-panel-item-summary">{chatName(chat)}</span>
-          <SessionStatus chat={chat} now={now} at={lastWritten(chat)} />
+          <SessionStatus chat={chat} now={now} at={lastActive(chat)} />
         </span>
       </Link>
     </div>
@@ -42,7 +44,9 @@ export function ChatPanel() {
   const sessions = useChat((s) => s.sessions);
   const listed = useChat((s) => s.listed);
   const [showClosed, setShowClosed] = useState(false);
-  const groups = useMemo(() => groupChats(sessions), [sessions]);
+  const chats = useMemo(() => chatsIn(sessions), [sessions]);
+  const scroller = useRef<HTMLDivElement>(null);
+  const groups = grouped(useChatOrder(chats, useBrowsing(scroller)).ordered);
   // Times are as of this render; nothing ticks (FE-12).
   const now = Date.now();
   const group = (title: string, chats: ChatSession[]) =>
@@ -60,7 +64,7 @@ export function ChatPanel() {
         <Icon name="edit" size={16} />
         New Chat
       </Link>
-      <div className="session-panel-list">
+      <div className="session-panel-list" ref={scroller}>
         {group('Needs you', groups.needsYou)}
         {group('Recent conversations', groups.others)}
         {groups.needsYou.length + groups.others.length === 0 && (

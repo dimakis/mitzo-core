@@ -1,7 +1,8 @@
-// The order of the chat list, from today's hooks/useSessionOrder.ts: by when
-// each chat last did something. A chat that does something new moves up a
-// moment later, not at once, and not while the list is held still: then the
-// page says how many would move, and moves them when asked.
+// The order of the chat list, the page's and the one beside an open chat, from
+// today's hooks/useSessionOrder.ts: by when each chat last did something. A
+// chat that does something new moves up a moment later, not at once, and not
+// while the list is held still: then the page says how many would move, and
+// moves them when asked.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChatSession } from '../../data/chat/model';
@@ -35,14 +36,15 @@ export function useChatOrder(chats: ChatSession[], held: boolean) {
   }
 
   const rank = (c: ChatSession) => ranks.get(c.view.session) ?? -1;
-  const updated = chats.filter((c) => lastActive(c) > rank(c)).length;
+  /** It did something since the list was put in order. */
+  const isBehind = (c: ChatSession) => lastActive(c) > rank(c);
 
   const showLatest = useCallback(() => {
     movedAt.current = Date.now();
     setRanks(new Map(ranksOf(latest.current)));
   }, []);
 
-  const waiting = updated > 0 && !held;
+  const waiting = !held && chats.some(isBehind);
   useEffect(() => {
     if (!waiting) return;
     const wait = Math.max(BATCH_MS, movedAt.current + BETWEEN_MOVES_MS - Date.now());
@@ -53,5 +55,5 @@ export function useChatOrder(chats: ChatSession[], held: boolean) {
   const ordered = [...chats].sort(
     (a, b) => rank(b) - rank(a) || Number(b.view.session) - Number(a.view.session),
   );
-  return { ordered, updated, showLatest };
+  return { ordered, isBehind, showLatest };
 }
