@@ -30,12 +30,13 @@ of the design as section 4.
 2e4f6ef0, which this document was written against; and revision 21,
 accepted on 2026-12-14 and amended on 2026-12-17, which replaces it. The
 note is kept in the owner's private workspace, and its public copy is
-`docs/kernel.md`, now of revision 24. Revision 22 added the
+`docs/kernel.md`, now of revision 26. Revision 22 added the
 network writes, revision 23 changed what a revocation and a change of
-mode name, and revision 24 gave tool calls a size limit of their own and
-lets an API key be added from any device. A
+mode name, revision 24 gave tool calls a size limit of their own and
+lets an API key be added from any device, and revision 26 lets one be
+replaced or removed from any device. A
 citation here by section number is to that copy: the revisions
-number their sections alike, and where revisions 21 to 24 changed a rule the
+number their sections alike, and where revisions 21 to 26 changed a rule the
 copy marks it with that revision and governs (section 13). Where this document
 says what the kernel does, the note governs. The orchestration
 proposal (`docs/orchestration.md`, pull request 28). Three studies of the
@@ -1296,9 +1297,11 @@ reported it, and where the proposal changes, this section changes with it.
   of the kernel note has the call (kernel 4.3), and `docs/harnesses.md`,
   section 5.8, says what the application does: the key goes straight to
   the custodian, and the application never stores it, logs it or shows it
-  back. The accounts page has the form. Replacing and removing a key from
-  any device is decided too, and waits for a later revision; until then
-  both are done at the machine.
+  back. The accounts page has the form. **Replacing and removing a key
+  from any device** has its rules in revision 26 (kernel 4.3), and the same section 5.8 says what the
+  application shows: a confirm button, the chats that use the key, and a
+  notice on every other signed-in device that cannot be switched off. It
+  is not built; until it is, both are done at the machine.
 - **For a chat, the harness, the account and the model are chosen when it
   is opened.** Version 1 of the kernel does not change the model
   mid-session.
@@ -2329,7 +2332,7 @@ says where this document follows it.
      by revision and commit, and by section where it needs one, until the
      public copy of the note exists. That copy has landed (pull request
      58, `docs/kernel.md`), and it is now the copy
-     of revision 24, which this document cites by section.
+     of revision 26, which this document cites by section.
 
   Three more were decided in revision 20 of the kernel design note:
 
@@ -2374,7 +2377,9 @@ says where this document follows it.
   Revision 23, accepted on 2026-12-30, changes what a revocation and a
   change of mode name. Revision 24, accepted the same day, gives tool calls
   and their results limits of their own and lets an API key be added from
-  any device, and `docs/kernel.md` is now its reviewed copy. The decision
+  any device. Revision 26, accepted on 2026-12-31, lets one be replaced or
+  removed from any device, and `docs/kernel.md` is now its reviewed copy.
+  Revision 25 is proposed and not in the copy. The decision
   on the knowledge store's upkeep (section 12.2) is one of its options.
   This document was written against revision 20. Its citations by
   section number still find the same sections, and where revision 21
@@ -2385,7 +2390,8 @@ says where this document follows it.
   revisions 21 and 22 has not been made. For revision 23, only the
   passages that say what a command names were checked (section 3.2). For
   revision 24, only the passages on approval cards (section 4.3) and on
-  adding an API key (section 4.9) were.
+  adding an API key (section 4.9) were. For revision 26, only the passage
+  on replacing and removing one (section 4.9) was.
 - **That a seat's decisions and incidents become updates on its work item**
   is this document's reading of "the ledgers must work". The owner asked
   that they work, not how they are stored.
