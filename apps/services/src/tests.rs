@@ -584,6 +584,7 @@ mod rig {
             steer_pending: false,
             policy_revision: 1,
             mode: Mode::Agent,
+            overrides: None,
             budget: 100,
             spent: 0,
             powers: vec![],

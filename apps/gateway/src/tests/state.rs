@@ -101,6 +101,7 @@ pub(super) fn answer(
                 "claude-oauth".into(),
                 BTreeSet::from(["opus".to_owned()]),
             )]),
+            tools: None,
         }]),
     };
     Ok(StateResult { cursor, answer })
@@ -117,6 +118,7 @@ fn view(n: u64, state: SessionStateName) -> SessionView {
         steer_pending: false,
         policy_revision: 1,
         mode: WireMode::Agent,
+        overrides: None,
         budget: 100,
         spent: 0,
         powers: vec![],

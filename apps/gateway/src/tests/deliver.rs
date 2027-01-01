@@ -233,6 +233,7 @@ impl Port for Fake {
                 steer_pending: m.steer.is_some(),
                 policy_revision: 1,
                 mode: WireMode::Agent,
+                overrides: None,
                 budget: 100,
                 spent: 0,
                 powers: vec![],

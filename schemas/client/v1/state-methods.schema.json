@@ -204,6 +204,14 @@
         "mode": {
           "$ref": "common.schema.json#/$defs/mode"
         },
+        "overrides": {
+          "type": "array",
+          "items": {
+            "$ref": "command.schema.json#/$defs/tool_name"
+          },
+          "uniqueItems": true,
+          "description": "The grant's named-tool overrides (section 3.11), in name order, as of policy_revision: what a session.set_overrides naming that revision replaces. Absent from a kernel before revision 33, which is not an empty list."
+        },
         "budget": {
           "$ref": "common.schema.json#/$defs/u64",
           "description": "The session's budget, in requests."
@@ -424,6 +432,36 @@
         ]
       }
     },
+    "tool_view": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "command.schema.json#/$defs/tool_name"
+        },
+        "class": {
+          "$ref": "common.schema.json#/$defs/effect_class"
+        },
+        "mark": {
+          "enum": [
+            "none",
+            "always_asks",
+            "asks_until_allowed"
+          ],
+          "description": "none: the mode decides. always_asks: it asks in every mode, and an override that names it is refused invalid. asks_until_allowed: it asks in every mode until an override names it (revision 33). A read_only tool has none."
+        },
+        "opens_session": {
+          "type": "boolean",
+          "description": "Its provider may open a session for it (section 3.5). Such a tool is always marked always_asks."
+        }
+      },
+      "required": [
+        "class",
+        "mark",
+        "name",
+        "opens_session"
+      ]
+    },
     "manifest_view": {
       "type": "object",
       "additionalProperties": false,
@@ -462,6 +500,13 @@
             "uniqueItems": true
           },
           "description": "The credential kinds it may be opened with, each with its models."
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/tool_view"
+          },
+          "description": "The Mitzo tools of its table, in name order. No native tool is listed: no override can name one. Absent from a kernel before revision 33."
         }
       },
       "required": [
