@@ -3,7 +3,8 @@
 //! A named service (application spec, section 3.1: the tool provider, the
 //! pull-request watch and the flow runner) is one thread of this process with
 //! its own connection. The tool provider's is to the kernel, where it runs
-//! the calls it is sent ([`provider`]). Every other one follows the gateway's
+//! the calls it is sent ([`provider`]), and so is the web provider's
+//! ([`crate::web`]). Every other one follows the gateway's
 //! feed — read, subscribe, persist its cursor ([`feed`]) — and nothing else;
 //! what it *does* with the state it follows arrives with the slice that owns
 //! it.
@@ -35,9 +36,12 @@ use mitzo_client_events::Name;
 
 use crate::config::Config;
 use crate::feed::{self, Connect, Follower, Status};
+use crate::knowledge::Library;
 use crate::provider::{self, ToolProvider};
 use crate::store::Store;
 use crate::tools;
+use crate::web::Web;
+use crate::web::provider::{self as web_provider, WebProvider};
 use crate::{Diagnostic, DiagnosticSink};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -107,6 +111,8 @@ enum Work {
     Feed(Follower),
     /// It runs tool calls for the kernel.
     Tools(ToolProvider),
+    /// It reads the web for the kernel.
+    Web(WebProvider),
 }
 
 /// Why a named service's session ended.
@@ -121,6 +127,7 @@ impl Work {
         match self {
             Work::Feed(f) => &f.name,
             Work::Tools(p) => &p.name,
+            Work::Web(p) => &p.name,
         }
     }
 
@@ -128,6 +135,7 @@ impl Work {
         match self {
             Work::Feed(f) => f.timing,
             Work::Tools(p) => p.timing,
+            Work::Web(p) => p.timing,
         }
     }
 
@@ -150,6 +158,13 @@ impl Work {
             Work::Tools(p) => {
                 provider::run_session(p, store, handle, stop, status).map_err(|e| Failure {
                     stage: "provider",
+                    code: e.code(),
+                    detail: e.to_string(),
+                })
+            }
+            Work::Web(p) => {
+                web_provider::run_session(p, handle, stop, status).map_err(|e| Failure {
+                    stage: "web_provider",
                     code: e.code(),
                     detail: e.to_string(),
                 })
@@ -199,7 +214,7 @@ impl Registry {
     /// Builds the registry from the checked configuration and the call
     /// timing (the configuration's own for a served process, a faster one
     /// for tests), each named service connecting to the gateway's feed
-    /// socket and the tool provider to the kernel's. Nothing runs yet.
+    /// socket and the two providers to the kernel's. Nothing runs yet.
     pub fn new(
         config: &Config,
         timing: Timing,
@@ -248,9 +263,29 @@ impl Registry {
                 name: name.clone(),
                 credential: p.credential.clone(),
                 timing,
-                connect: kernel,
+                connect: Arc::clone(&kernel),
+                // Half of a call, so that its answer can still be recorded.
+                knowledge: Arc::new(Library::new(
+                    config.knowledge.clone(),
+                    Arc::clone(&diag),
+                    timing.call_timeout / 2,
+                )),
+                work_items: p.work_items.clone(),
+                diag: Arc::clone(&diag),
             };
             entries.insert(name, Entry::new(Work::Tools(provider)));
+            if let Some(w) = &p.web {
+                let name = crate::web::provider_name();
+                let web = Web::new(Arc::clone(&w.way), w.setting.clone(), Arc::clone(&diag));
+                let provider = WebProvider {
+                    name: name.clone(),
+                    credential: w.credential.clone(),
+                    timing,
+                    connect: kernel,
+                    web: Arc::new(web),
+                };
+                entries.insert(name, Entry::new(Work::Web(provider)));
+            }
         }
         Registry {
             entries,
@@ -319,9 +354,10 @@ impl Registry {
     }
 
     /// Stops one named service and waits for its thread to end: at most one
-    /// tick for a call to the feed, and one `call_timeout` for a write to
-    /// the store. It blocks, so an async caller runs it on a blocking
-    /// thread. A service that is not running is a no-op.
+    /// tick for a call to the feed, one `call_timeout` for a write to the
+    /// store, and two requests to the work-item service. It blocks, so an
+    /// async caller runs it on a blocking thread. A service that is not
+    /// running is a no-op.
     pub fn stop(&self, name: &Name) -> Result<(), ServiceError> {
         let entry = self.entry(name)?;
         let mut run = lock(&entry.run);

@@ -6,6 +6,7 @@
 
 use std::io::Read;
 use std::net::TcpListener;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -117,6 +118,50 @@ fn the_tool_table_is_printed_with_no_configuration() {
     assert_eq!(table, mitzo_services::tools::configured());
 }
 
+/// The variables that a refusal to start names. It may name descriptors too: a
+/// CI runner leaves some of its own open in what it starts.
+fn variables(said: &str) -> Option<&str> {
+    let (_, named) = said.split_once("variables ")?;
+    named.split([';', '\n']).next()
+}
+
+/// Started with nothing in its environment, the program gets past the check
+/// and looks for its configuration, whatever the operating system adds.
+#[test]
+fn a_clean_start_is_not_refused() {
+    let mut child = Command::new(PROGRAM)
+        .args(["serve", "--config", "/nonexistent/services.json"])
+        .env_clear()
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("starts");
+    let said = refusal(&mut child);
+    assert!(said.contains("/nonexistent/services.json"), "{said}");
+}
+
+/// What macOS adds is not accepted with a value that macOS does not give it.
+/// It replaces one that does not begin with the user's ID before the program
+/// runs, so this one does.
+#[test]
+fn a_marked_start_with_a_credential_in_the_systems_variable_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let user = std::fs::metadata(dir.path()).expect("metadata").uid();
+    let mut child = Command::new(PROGRAM)
+        .args(["serve", "--config", "/nonexistent/services.json"])
+        .env_clear()
+        .env("MITZO_SERVICES_CLEAN_START", "1")
+        .env(
+            "__CF_USER_TEXT_ENCODING",
+            format!("0x{user:X}:0x0:{SENTINEL}"),
+        )
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("starts");
+    let said = refusal(&mut child);
+    assert_eq!(variables(&said), Some("__CF_USER_TEXT_ENCODING"), "{said}");
+    assert!(!said.contains(SENTINEL), "{said}");
+}
+
 /// The mark that stands for a clean start does not excuse an unclean one.
 #[test]
 fn a_marked_start_that_holds_a_credential_is_refused() {
@@ -132,7 +177,7 @@ fn a_marked_start_that_holds_a_credential_is_refused() {
         .spawn()
         .expect("starts");
     let said = refusal(&mut child);
-    assert!(said.contains("variables GH_TOKEN"), "{said}");
+    assert_eq!(variables(&said), Some("GH_TOKEN"), "{said}");
     assert!(!said.contains(SENTINEL), "{said}");
 }
 
@@ -154,7 +199,7 @@ fn a_marked_start_that_holds_a_descriptor_is_refused() {
         .spawn()
         .expect("starts");
     let said = refusal(&mut child);
-    assert!(!said.contains("variables"), "{said}");
+    assert_eq!(variables(&said), None, "{said}");
     let (_, numbers) = said.split_once("descriptors ").expect("names descriptors");
     assert!(numbers.trim().split(", ").any(|n| n == "9"), "{said}");
 }

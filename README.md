@@ -23,9 +23,19 @@ are here. The kernel that uses them is not yet.
 | Ask, Agent and Auto permission modes | Further modes |
 | Bounded storage: at capacity, new work is refused | Retention and redaction |
 
-None of the security properties above is deferred: every caller is
-authenticated, and each of those guarantees is checked by a judge that kernel
-changes cannot edit.
+None of the security properties above is deferred, and every caller is
+authenticated. What checks them today:
+
+- the kernel's own tests, on every pull request;
+- the admission suites, which run the real Claude Code against a scripted model
+  when a change touches what they test;
+- the judge's scenarios for operations, against the real kernel, on every pull
+  request.
+
+A separate judge, which kernel changes cannot edit, is meant to check every
+guarantee. It does not yet: the other scenarios still run only against a model
+of the kernel (`judge/kernel-adapter/states.toml` lists them), and the required
+Judge check only proves that a change builds.
 
 ## Layout
 
@@ -94,6 +104,8 @@ crates/
                       callers' credentials made at the machine, the client
                       transport, the records-to-events mapping, a launchd
                       definition (no session launcher yet)
+  kernel-seam/        the kernel with every port on a pipe, so that the judge
+                      can hold them; only the judge runs it
 apps/                 the application on the kernel; it may depend on crates/,
                       never the reverse (a test enforces it)
   gateway/            device sign-in, commands forwarded unchanged under the
@@ -113,7 +125,7 @@ apps/                 the application on the kernel; it may depend on crates/,
 contract/             protected: kernel contract and transition table
 schemas/              protected: shared wire and record schemas
 judge/                scenario runner, scenarios, reference model,
-                      checker, planted bugs, waivers, and the
+                      kernel adapter, checker, planted bugs, waivers, and the
                       JUDGING_REVISION marker
 .github/              protected: CI, the Judge and the review gates
 ```
@@ -151,9 +163,9 @@ table. `.github/CODEOWNERS` lists every path:
   2026-12-22 decision; a later revision of the note will reflect it. Until
   then, `.github/CODEOWNERS` and this section are the current rule.
 
-The judge's runner is in place, but no scenarios are defined yet, so the judge
-only checks that the candidate builds and says plainly that this is not
-conformance.
+The Judge check itself runs no scenarios yet: it only checks that the candidate
+builds, and says plainly that this is not conformance. CI already runs the first
+family of scenarios against the kernel (`judge/kernel-adapter/`).
 
 ## Contributing
 

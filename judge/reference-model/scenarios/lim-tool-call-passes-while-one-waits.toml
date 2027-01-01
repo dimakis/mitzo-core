@@ -1,0 +1,29 @@
+format = 1
+id = "lim-tool-call-passes-while-one-waits"
+row = "LIM-tool-content"
+title = "The owner is not asked about the call that passes the tool limit, and the question before it ends with the turn"
+
+[[step]]
+action = "config"
+input = { tool_limit = 400000 }
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "mitzo.post", via = "inband", size = 250000 }
+expect = {}
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "mitzo.post", via = "inband", size = 250000 }
+expect = { sent = ["harness deny c1 inband cancelled", "harness deny c2 inband cancelled", "harness interrupt t1"] }
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["op.proposed c2 tool=mitzo.post"], ["op.cancelled c1 reason=turn_cancelled", "op.cancelled c2 reason=turn_cancelled", "turn.cancelling t1 cause=tool_limit"]] }

@@ -385,6 +385,12 @@ impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
                         r.code
                     )));
                 }
+                Err(ClientError::ChangeKey(r)) => {
+                    return Err(StepError::Protocol(format!(
+                        "a refusal to change a key, for a command: {:?}",
+                        r.code
+                    )));
+                }
                 Err(ClientError::Protocol(why)) => return Err(StepError::Protocol(why)),
                 Err(ClientError::Command(r)) => r.code,
             };

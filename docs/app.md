@@ -30,13 +30,14 @@ of the design as section 4.
 2e4f6ef0, which this document was written against; and revision 21,
 accepted on 2026-12-14 and amended on 2026-12-17, which replaces it. The
 note is kept in the owner's private workspace, and its public copy is
-`docs/kernel.md`, now of revision 26. Revision 22 added the
+`docs/kernel.md`, now of revision 27. Revision 22 added the
 network writes, revision 23 changed what a revocation and a change of
 mode name, revision 24 gave tool calls a size limit of their own and
-lets an API key be added from any device, and revision 26 lets one be
-replaced or removed from any device. A
+lets an API key be added from any device, revision 26 lets one be
+replaced or removed from any device, and revision 27 lets an account whose
+file is damaged be seen and removed from any device. A
 citation here by section number is to that copy: the revisions
-number their sections alike, and where revisions 21 to 26 changed a rule the
+number their sections alike, and where revisions 21 to 27 changed a rule the
 copy marks it with that revision and governs (section 13). Where this document
 says what the kernel does, the note governs. The orchestration
 proposal (`docs/orchestration.md`, pull request 28). Three studies of the
@@ -1302,10 +1303,15 @@ reported it, and where the proposal changes, this section changes with it.
   section 5.8, says what the application does: the key goes straight to
   the custodian, and the application never stores it, logs it or shows it
   back. The accounts page has the form. **Replacing and removing a key
-  from any device** has its rules in revision 26 (kernel 4.3), and the same section 5.8 says what the
-  application shows: a confirm button, the chats that use the key, and a
-  notice on every other signed-in device that cannot be switched off. It
-  is not built; until it is, both are done at the machine.
+  from any device** has its rules in revision 26 (kernel 4.3), and the same
+  section 5.8 says what the application shows: a confirm button, the chats
+  that use the key, and a notice on every other signed-in device that
+  cannot be switched off. The kernel's side is built and the application's
+  is not; until it is, both are done at the machine.
+  **An account whose saved file is damaged** is shown as that on every
+  device, and can be removed from any of them, unless it can still be read
+  that it is a subscription: that one is removed at the machine (revision
+  27; the same section 5.8). That is not built.
 - **For a chat, the harness, the account and the model are chosen when it
   is opened.** Version 1 of the kernel does not change the model
   mid-session.
@@ -1334,8 +1340,8 @@ reported it, and where the proposal changes, this section changes with it.
   here, and each open session's requests against its budget. A new chat is
   offered a budget of 1,000 requests (the owner's decision, 2026-12-30). The
   owner can choose another number when the chat is opened, and change it at
-  any time after: here before it is spent, or in Needs you once it is. The
-  form for a new chat shows the day's count and cap beside the budget. There
+  any time after: here before it is spent, or in Needs you once it is. A
+  new chat's settings show the day's count and cap beside the budget. There
   is no number for each account, because the kernel counts for each session
   and for the day only (note section 4.3), and a sum made here could differ
   from what it enforces. A spent budget or a refused credential is an item
@@ -1880,19 +1886,17 @@ is a count: how many of its rows are merged, and how many smoke-tested.
 
 #### 8.4.1 How to read it
 
-The statuses are as of 2026-12-15, read from this repository's `main` at
-`e71bb03` and its open pull requests. **Merges after that snapshot are not
-yet reflected**, so the table can understate progress. Among them: the
-gateway's APNs push and device routes (rows 47 and 50), the memory
-maintenance shadow-run runbook and script (8.4.3's background workload),
-the chat screens, and real contained sessions through the daemon. The
-seat refreshes the table, the count of 8.4.2 and 8.4.3 against a later
-commit as one change, and names that commit here. Each row is one
+The statuses are as of 2027-01-01, read from this repository's `main` at
+`70538c0`. **Only merged work counts**: an open pull request moves no
+status, and a slice that has one still shows what is on `main`. The seat
+refreshes the table, the count of 8.4.2 and 8.4.3 against a later commit as
+one change, and names that commit here. Each row is one
 function of today's app, with four columns besides its design:
 
 - **Use**: how often the owner uses the function today. **1** is several
   times a day, **2** is most weeks, **3** is rarely, or once. **Every value
-  in this column is inferred, and none is yet the owner's.** The method:
+  in this column is inferred, and none is yet the owner's.** The method for
+  rows 1 to 59:
   the order of his daily flows in section 8.3, which was itself inferred
   from the three studies; the working rules of the seat that sequences
   this work, which name the functions its term and workers use every day
@@ -1900,7 +1904,8 @@ function of today's app, with four columns besides its design:
   gate, work items); and, as a weak proxy, how much of today's app's code
   for the function changed in the 30 days before 2026-12-10 (the server
   survival map: every pull-request watch and seat file, 4 of 26 OpenShell
-  files). No session log was counted. His word replaces any value.
+  files). Rows 60 to 80 are a guess from where the control sits in today's
+  screens. No session log was counted. His word replaces any value.
 - **Status**: how far the function's own pieces (in the kernel, the
   gateway and a client screen) have got. **none**, **designed** and
   **built** name the furthest any of those pieces has got; **merged** and
@@ -1911,132 +1916,165 @@ function of today's app, with four columns besides its design:
   shell, row 50) is named under Owner and counted in that row, not this
   one.
   - **none**: no section or slice in this repository designs any of its
-    pieces.
+    pieces. A slice that is only proposed (34 to 63) leaves the row at none.
   - **designed**: a section, or a slice with acceptance tests, designs at
-    least one of its pieces, merged or in the open pull request named; none
-    of its own code exists.
-  - **built**: some of its code exists, merged or in an open pull request,
-    and not every piece is on `main`.
-  - **merged**: everything the owner needs to use it is on `main`.
+    least one of its pieces; none of its own code is on `main`.
+  - **built**: some of its code is on `main`, and not every piece is.
+  - **merged**: everything the owner needs to use it is on `main`. It does
+    not say that he has used it: [the milestones document](mvp.md) has the
+    lines that are done only when they pass on his installation.
   - **smoke-tested**: merged, and the end-to-end smoke test runs it on
     every pull request.
-- **Owner**: the open pull requests that carry it, and then the slices of
-  section 9, of the build brief's steps I1 to I5, or of another document.
-  "None" means nobody carries it yet.
+- **Owner**: the merged pull requests that carry it, and then the slices of
+  section 9, of the milestones document (G, N, P, C and R), of the harness
+  proposal (K), or of another document. "Proposed" marks a slice nobody has
+  started or agreed to.
 
-Once this table is on `main`, the seat updates a row when the pull request
-that moves it merges, and the count of section 8.4.2 with it. The first such
-update brings the snapshot above forward to a named commit.
+The seat updates a row when the pull request that moves it merges, and the
+count of section 8.4.2 with it.
 
 #### 8.4.2 The count
 
-**1 of 59 functions merged, 0 smoke-tested.**
+**14 of 80 functions merged, 0 smoke-tested.**
 
 | Rows | All | none | designed | built | merged | smoke-tested |
 |---|---|---|---|---|---|---|
-| Use 1 | 26 | 1 | 16 | 8 | 1 | 0 |
-| Use 2 | 19 | 9 | 6 | 4 | 0 | 0 |
-| Use 3 | 14 | 7 | 4 | 3 | 0 | 0 |
-| **All** | **59** | **17** | **26** | **15** | **1** | **0** |
+| Use 1 | 30 | 3 | 6 | 11 | 10 | 0 |
+| Use 2 | 31 | 16 | 5 | 8 | 2 | 0 |
+| Use 3 | 19 | 12 | 4 | 1 | 2 | 0 |
+| **All** | **80** | **31** | **15** | **20** | **14** | **0** |
 
-The one merged row is signing in and out. Of the 26 functions used several
-times a day, 25 are designed or further and 1 is not designed at all: the
-phone app itself (row 50). Nothing has run integrated yet,
-which is why the owner put the walking skeleton first (section 8.4.3).
+The first snapshot, of 2026-12-15, had 1 of 59 merged; the same 59 rows now
+have 14. The 21 rows from 60 are functions that today's screens have and
+no row named. Of the functions marked as used several times a day,
+10 of 30 are merged, 11 are built in part, 6 are designed
+and 3 have no design.
+
+**No row is smoke-tested, and most cannot be as the smoke test stands.** It
+runs on every pull request on Linux, which has no containment, so
+`session.open` is refused there. It covers signing in, reading events by
+cursor and a restart of the daemon, and no row rests on those alone. The run
+that opens a real session is on macOS, by the owner. The gateway's own tests
+against the real kernel (pull requests 168 and 169) do run on every pull
+request.
 
 #### 8.4.3 The thread every row rides on
 
 The owner decided the order on 2026-12-15: first the walking skeleton, with
 an end-to-end smoke test on every pull request; then a real background
 workload on the kernel, run beside today's scheduled job until he approves
-the cut-over; then the client's screens, built once, as parity screens. So
-no row below is smoke-tested until this thread runs end to end.
+the cut-over; then the client's screens, built once, as parity screens.
 
 | Piece | Status | Owner |
 |---|---|---|
-| The kernel library: the log, recovery, admission, the send gate, operations, turns, steers, the policy, budgets, rotation | merged | 43, 38, 53, 61, 62, 63, 64, 66, 68, 78, 79 |
-| The client wire: event and command schemas, their crate, the transport over one socket | merged | 32, 35, 65, 67, 70 |
-| The kernel as a service on one socket (I2) | built | 69 |
-| The launcher: the kernel's backend on macOS containment (I4) | built | 83 |
-| Claude Code driven by the daemon (I4) | built | The adapter crate is merged; its driver and the daemon's wiring are I4's next pull requests |
-| The gateway: sign-in, commands passed through, events by cursor (I3) | merged | 71, 72 |
+| The kernel library: the log, recovery, admission, the send gate, operations, turns, steers, the policy, budgets, rotation | merged | 43, 38, 53, 61, 62, 63, 64, 66, 68, 78, 79, 205, 222 |
+| The client wire: event and command schemas, their crate, the transport over one socket | merged | 32, 35, 65, 67, 70, 95, 97, 221 |
+| The kernel as a service on one socket (I2) | merged | 69 |
+| The launcher: the kernel's backend on macOS containment (I4) | merged | 83, 93, 147 |
+| Claude Code driven by the daemon (I4) | merged | 86, 92, 199 |
+| The gateway: sign-in, commands passed through, events by cursor (I3) | merged | 71, 72, 99 |
 | The client: the shell and the sign-in screen on the new data layer (I3) | merged | 73, 74 |
-| The prototype manifest: every admission suite but the network one (section 8.1) | built | Suites 4, 5, 7 and 8 merged (41, 44, 46, 48); suite 6 open (49, 54); their CI open (76) |
-| Revision 21 of the kernel note: grants and enrolment | built | 80, 81, 82 |
-| The end-to-end smoke test on every pull request | none | Assigned; starts when 69 merges |
-| A real background workload: the hub's memory upkeep as a pipeline on the kernel | designed | The orchestration proposal, slices 1 to 12 |
+| The prototype manifest: every admission suite but the network one (section 8.1) | merged | 41, 44, 46, 48, 49, 76, 104, 173. One recorded run of every suite on one commit is line 2.5 of the milestones document |
+| Revision 21 of the kernel note: grants and enrolment | merged | 80, 81, 82, 89, 91 |
+| The end-to-end smoke test on every pull request | merged | 85, on Linux; 96 adds the real session on macOS, which the owner runs |
+| Tools of Mitzo's own, called by a session and run by the services process | built | 175, 182, 192, 207, 210. No slice's tools are on `main` yet |
+| A real background workload: the hub's memory upkeep on the kernel | built | 88, 100, 122; its runs are listed by 214. The cut-over is the owner's |
 
 #### 8.4.4 The checklist
 
 | # | Function of today's app | Use | In the new application | Where it is designed or sliced | Status | Owner |
 |---|---|---|---|---|---|---|
 | | **Chats** | | | | | |
-| 1 | A chat on Claude Code: open, write, stop, close | 1 | Chats | Slices 9 to 13 | built | 69, 83; I4; slices 9 to 13 |
-| 2 | Steering a running turn; messages waiting behind it | 1 | One rule for the owner's messages | Section 4.5; slice 10 | built | Kernel steers merged (61); slice 10 |
-| 3 | Ask, Agent and Auto, changed at any time | 1 | The chat's header | Slices 10 and 12 | built | Kernel policy merged (62); slices 10 and 12 |
-| 4 | Approving and rejecting tool calls | 1 | Approvals | Section 4.3; slice 8 | built | Kernel gate and policy merged (38, 62); I5; slice 8 |
+| 1 | A chat on Claude Code: open, write, stop, close | 1 | Chats | Slices 9 to 13 | merged | 92, 101, 103, 105, 108, 131, 149, 151, 217 |
+| 2 | Steering a running turn; messages waiting behind it | 1 | One rule for the owner's messages | Section 4.5; slice 10 | merged | 61, 108, 131. Choosing the order is row 62 |
+| 3 | Ask, Agent and Auto, changed at any time | 1 | The chat's header | Slices 10 and 12 | merged | 62, 148, 205 |
+| 4 | Approving and rejecting tool calls | 1 | Approvals | Section 4.3; slice 8 | merged | 38, 62, 106, 114, 125, 233. Allowing for the rest of a chat is row 68 |
 | 5 | An agent's question to the owner | 1 | Questions | Section 4.3; slice 20 | designed | Slice 20 |
-| 6 | After a restart: what was in flight, and nothing re-run | 3 | The restart line, and Acknowledge | Section 4.5; the build brief's I5 | built | Kernel recovery merged (43, 38); I5 |
-| 7 | A chat on Codex | 2 | The same chat, with controls by the harness's capabilities | Section 4.9; the harness proposal; the kernel's admission of that manifest | built | 51; that manifest's admission suites |
-| 8 | Chats on the hosted sandbox backend (OpenShell) | 3 | Not in version 1 of the kernel | **Required for the switch, to slice** (section 4.9) | none | None |
-| 9 | Agent loops on other providers' interfaces, OpenAI's especially | 3 | Not in version 1 of the kernel | **Required for the switch, to slice** (section 4.9) | built | The relay's OpenAI upstream is merged (37); the loop: none |
-| 10 | Every kind of model account, for every engine above | 2 | Accounts and models | Section 4.9: version 1's four kinds in the harness proposal; beyond them **required, to slice** | built | 82; beyond the four kinds: none |
-| 11 | Several model accounts, the picker, usage | 1 | Accounts and models | Section 4.9; slices 13 and 24 | designed | Slices 13 and 24 |
-| 12 | Model credentials held outside today's app | 3 | Enrolled with the kernel; the relay holds them | Section 10; the kernel note's enrolment | built | 82 |
-| 13 | Images and files attached to a message | 2 | Not designed | **To slice** | none | None |
-| 14 | Context in use, and compaction | 1 | The chat's header; the seat card | Sections 4.5 and 4.6; slice 9 | designed | Slice 9; the kernel's decoding of compaction is not scheduled |
-| 15 | The chat list, names, nesting | 1 | Chats: the list | Section 4.4; slice 11 | designed | Slice 11 |
-| 16 | Searching and reading old chats, by the owner and by agents | 2 | Not designed | **To slice** | none | None |
-| 17 | A fresh context for a long-running agent | 2 | Fresh context, same seat | Section 4.6; slice 23 | designed | Slice 23 |
-| 18 | One chat on several devices, caught up after a disconnect | 1 | Events by cursor | Section 3.3; slices 5 and 6 | built | Gateway and data layer merged (71, 73); slices 5 and 6 |
-| 19 | Restarting or updating the application without stopping chats | 2 | A gateway restart stops no turn | Section 3.4; the build brief's test 5 | built | 69; I4 |
+| 6 | After a restart: what was in flight, and nothing re-run | 3 | The restart line, and Acknowledge | Section 4.5; the build brief's I5 | merged | 43, 38, 109, 152, 168 |
+| 7 | A chat on Codex | 2 | The same chat, with controls by the harness's capabilities | Section 4.9; the harness proposal; the kernel's admission of that manifest | built | 51, 163, 167, 170, 199, 231; slice C3 |
+| 8 | Chats on the hosted sandbox backend (OpenShell), and the page that manages its sandboxes | 3 | Not in version 1 of the kernel | **Required for the switch** (section 4.9); slice 59, proposed | none | Slice 59, proposed |
+| 9 | Agent loops on other providers' interfaces, OpenAI's especially | 3 | Not in version 1 of the kernel | **Required for the switch** (section 4.9); slice 59, proposed | built | 37, the relay's OpenAI upstream; for the loop, slice 59, proposed |
+| 10 | Every kind of model account, for every engine above | 2 | Accounts and models | Section 4.9: version 1's four kinds in the harness proposal; beyond them **required** | built | 82, 167; K3; beyond the four kinds, slice 59, proposed |
+| 11 | Several model accounts, the picker, usage | 1 | Accounts and models | Section 4.9; slices 13 and 24 | built | 105, 212; model names, each account's models and when it last worked, slice 43, proposed. What an open chat uses is row 60; signing in from the phone is row 76 |
+| 12 | Model credentials held outside today's app | 3 | Enrolled with the kernel; the relay holds them | Section 10; the kernel note's enrolment | merged | 82, 92, 110, 224 |
+| 13 | Images and files attached to a message | 2 | Not designed | Slice 41, proposed | none | Slice 41, proposed |
+| 14 | Context in use, and compaction | 1 | The chat's header; the seat card | Sections 4.5 and 4.6; slices 9 and 21 | built | 150, 173, 217: compaction is carried and shown. No adapter reports the context in use: slice 36, proposed |
+| 15 | The chat list, names, nesting | 1 | Chats: the list | Section 4.4; slice 11 | built | 99, 128, 129, 233; nesting is slice 22 |
+| 16 | Searching and reading old chats, by the owner and by agents | 2 | Not designed | Slice 40, proposed | none | Slice 40, proposed |
+| 17 | A fresh context for a long-running agent | 2 | Fresh context, same seat | Section 4.6; slice 23 | built | 92 and 212: the kernel's fresh start, used to continue on another account; slice 23 |
+| 18 | One chat on several devices, caught up after a disconnect | 1 | Events by cursor | Section 3.3; slices 5 and 6 | merged | 32, 71, 73, 128, 168, 169 |
+| 19 | Restarting or updating the application without stopping chats | 2 | A gateway restart stops no turn | Section 3.4; the build brief's test 5 | merged | 69, 92, 168 |
+| 60 | Which account, model and thinking level an open chat uses, and changing them | 1 | The chat's header and settings | Section 4.9 fixes them at the open and does not say where they are shown | none | Slice 34, proposed |
+| 61 | Seeing the agent work as it happens: text as it is written, its thinking, what a sub-agent or a background task does | 1 | The transcript | Slice 35, proposed | none | Slice 35, proposed |
+| 62 | Queueing a message instead of steering; reordering, editing and sending what waits; sending again after a usage limit | 1 | What waits, below the transcript | Slice 37, proposed: it changes the one rule of section 4.5 | none | Slice 37, proposed |
+| 63 | Replying to a message with a quote; a reaction on an agent's message | 2 | The message's menu | Slices 38 and 39, proposed | none | Slices 38 and 39, proposed |
+| 64 | Drafts that survive a reload, and their list | 2 | Kept on the device | Slice 38, proposed | none | Slice 38, proposed |
+| 65 | Renaming, archiving and deleting a chat | 2 | The chat's menu | Slice 39, proposed. The kernel has no deletion of a session | none | Slice 39, proposed |
+| 66 | Pins: chats in the list, chats and work items on Today | 2 | Chats; Today | Slice 39, proposed | none | Slice 39, proposed |
+| 67 | Links between chats, and the chat another came from | 3 | The chat's panel | Slice 39, proposed | none | Slice 39, proposed |
+| 68 | Allowing a tool for the rest of a chat, and access reused by other chats | 1 | One grant for each chat, with its named-tool overrides | The kernel note's section 3.11, for Mitzo's own tools only; slice 56, proposed | built | 62, 95; slice 56, proposed |
+| 69 | Small aids in a chat: its links collected, jumping to the top or the end, the running turn's time, a larger composer, diagrams | 2 | The same | Slice 38, proposed | none | Slice 38, proposed |
 | | **Work in repositories** | | | | | |
-| 20 | A working copy for a chat | 1 | Opening a chat | Slice 13 | built | 83 makes the session's working directory; slice 13 |
-| 21 | A second repository attached to a chat | 2 | Not designed | **To slice** | none | None |
-| 22 | Shell commands, tests and builds | 1 | Native, inside the session's containment | The kernel note's section 4.6; I4 | built | 83; I4 |
-| 23 | Local commits | 1 | Native, inside the session | Slice 13 | designed | Slice 13 |
-| 24 | Fetch, push, pull requests, package installs | 1 | Through the kernel's network relay, as the agents' own GitHub principal | The kernel's network slice | built | 47; the agents' GitHub identity |
-| 25 | Agents reading pull-request state and CI logs | 1 | The pull-request watch, and the relay | Slice 25; the kernel's network slice | designed | Slice 25; 47 |
-| 26 | Being woken when a pull request changes | 1 | A wake | Section 5.1; slice 25 | designed | Slice 25 |
+| 20 | A working copy for a chat | 1 | Opening a chat | Slice 13 | merged | 103, 105, 147 |
+| 21 | A second repository attached to a chat | 2 | Not designed | Slice 45, proposed | none | Slice 45, proposed |
+| 22 | Shell commands, tests and builds | 1 | Native, inside the session's containment | The kernel note's section 4.6; I4 | merged | 92, 110, 147. Without network: installing packages is row 24 |
+| 23 | Local commits | 1 | Native, inside the session | Slice 13 | merged | 93, 103, 147 |
+| 24 | Fetch, push, pull requests, package installs | 1 | Through the kernel's network relay, as the agents' own GitHub principal | The kernel's network slice; slices G1 to N10 | built | 47, 209, 256, 258, which the installed kernel keeps off; slices N4 to N10; the agents' GitHub identity |
+| 25 | Agents reading pull-request state and CI logs | 1 | The pull-request watch, and the relay | Slice 25; the kernel's network slice | built | 209, the relay's `gh` reads, which no session reaches yet; slices N4 and 25 |
+| 26 | Being woken when a pull request changes | 1 | A wake | Section 5.1; slice 25 | built | 235, 251: the inbox's queue and its channel to the gateway; slices 18 and 25; watching by hand, slice 60, proposed |
 | 27 | The merge gate, and the owner's merge | 1 | The merge view | Section 5.3; slice 26 | designed | Slice 26 |
+| 70 | A chat's repository: adding one from the application, and seeing the chat's branch and commit | 2 | Opening a chat; the chat's details | Slice 45, proposed. Repositories are named in the gateway's configuration | none | Slice 45, proposed |
 | | **Agents working together** | | | | | |
-| 28 | Messages between agents | 1 | The session inbox | Section 5.1; slices 18 and 19 | designed | Slices 18 and 19 |
-| 29 | Timers and scheduled prompts | 2 | A wake for one, a pipeline for anything recurring | Section 5.2; slice 18; the orchestration proposal | designed | Slice 18 |
-| 30 | An agent proposing a new session; worker sessions | 1 | The tool that opens a session, and its card | Section 4.6; slice 22 | designed | Slice 22 |
-| 31 | Seats and Chiefs of Staff: charter, address, workers | 1 | Seats | Sections 4.6 and 5.3; slices 21 to 23 | designed | Slices 21 to 23 |
+| 28 | Messages between agents | 1 | The session inbox | Section 5.1; slices 18 and 19 | built | 235, 251: the inbox's queue and its channel to the gateway; slices 18 and 19 |
+| 29 | Timers and scheduled prompts | 2 | A wake for one, a pipeline for anything recurring | Section 5.2; slice 18; the orchestration proposal | built | 235, 251: the inbox's queue and its channel to the gateway; slice 18; their list, slice 60, proposed |
+| 30 | An agent proposing a new session; worker sessions | 1 | The tool that opens a session, and its card | Section 4.6; slice 22 | designed | Slice 22; editing a request before it is approved, slice 60, proposed |
+| 31 | Seats and Chiefs of Staff: charter, address, workers | 1 | Seats | Sections 4.6 and 5.3; slices 21 to 23 | designed | Slices 21 to 23; their order, archive and deletion, slice 60, proposed |
 | 32 | A seat's ledgers: what needs the owner, merge queue, workers, decisions, incidents | 1 | Three views and two records | Section 5.3; slice 31 | designed | Slice 31 |
-| 33 | Group review among agents (Symposium) | 2 | Rooms | The rooms design (pull request 29, proposed) | designed | 29; its slices 1 to 8 and 10 |
-| 34 | Review by another model family | 2 | A room member on another engine | The rooms design, its slice 9; until then, the existing manual pattern in today's app | designed | 29; 51 for the second harness |
-| 35 | A library of agent profiles and saved tasks | 3 | The application's, per the boundary with rooms | **To slice** | none | None |
+| 33 | Group review among agents (Symposium) | 2 | Rooms | [The rooms design](rooms.md) | built | 237, the data layer of the room view, against recorded entries; its slices 1 to 8 and 10 |
+| 34 | Review by another model family | 2 | A room member on another engine | The rooms design, its slice 9; until then, the existing manual pattern in today's app | designed | Its slice 9; C3 for the second harness |
+| 35 | A library of agent profiles, saved tasks and context packs | 3 | The application's, per the boundary with rooms | Slice 49, proposed | none | Slice 49, proposed |
+| 71 | The agent taskboard: tasks, approving a breakdown, loops with a goal | 3 | Not designed. [The flow runner](flows.md) covers workflows from a template | Slice 61, proposed | none | Slice 61, proposed |
 | | **Work items** | | | | | |
-| 36 | Items, briefs, artifacts, lifecycle, teams, the chats assigned to an item | 1 | The Work tab and the work-item tools | Section 3.6; slices 3 and 16 | designed | Slices 3 and 16 |
+| 36 | Items, briefs, artifacts, lifecycle, teams, the chats assigned to an item | 1 | The Work tab and the work-item tools | Section 3.6; slices 3 and 16 | built | 127, against a stub; slice 16; the owner's own changes to an item and its chats, slices 44 and 63, proposed |
 | 37 | The existing items themselves | 3 | Cleaned up, lifted out and migrated | Slices 28 to 30 | designed | Slices 28 to 30 |
+| 72 | The owner's controls on an item: creating one, priority, sorting and categories, archive and trash, pause, upload and earlier versions | 2 | The Work tab | Slice 44, proposed. The service's interface for the gateway has none of these | none | Slice 44, proposed |
 | | **Knowledge** | | | | | |
 | 38 | Published knowledge in a session's instructions, and read by agents | 1 | Knowledge | Section 3.7; slice 17 | designed | Slice 17 |
 | 39 | Saving drafts to the knowledge store; capturing notes from a chat; searching it; its upkeep | 2 | The knowledge store's interface, with the Markdown backend as the default | Section 3.10; slice 32 | designed | Slice 32 |
-| 40 | The existing entries' audience labels | 3 | Set before the switch by the labelling pass, reviewed by the owner, and run again for entries today's app writes until it retires | Section 3.10 designs the labelling pass and its two cases; it is in no slice yet | designed | None |
+| 40 | The existing entries' audience labels | 3 | Set before the switch by the labelling pass, reviewed by the owner, and run again for entries today's app writes until it retires | Section 3.10 designs the labelling pass and its two cases | designed | Slice 57, proposed |
 | | **Outside services** | | | | | |
-| 41 | Connections: credentials kept on the server side, and requests made through them | 2 | Tool providers, with anything that writes outside marked as always asking | **To slice**, one provider at a time | none | None |
-| 42 | Documents, calendar and mail reads | 2 | A tool provider | **To slice** | none | None |
-| 43 | Web search and page fetches | 2 | A tool provider | **To slice** | none | None |
-| 44 | The home dashboard | 3 | A tool provider | **To slice** | none | None |
-| 45 | The tool library, and building a tool | 3 | Tool providers | **To slice** | none | None |
+| 41 | Connections: credentials kept on the server side, and requests made through them | 2 | Tool providers, with anything that writes outside marked as always asking | Slice P3, for the reads; slice 47, proposed, for adding and managing one | designed | P3; slice 47, proposed |
+| 42 | Documents, calendar and mail reads | 2 | A tool provider | Slice P3 | designed | P3 |
+| 43 | Web search and page fetches | 2 | A tool provider | Slice P3 | designed | P3 |
+| 44 | The home dashboard | 3 | A tool provider | Slice 47, proposed | none | Slice 47, proposed |
+| 45 | The tool library, and building a tool | 3 | Tool providers | Slice 58, proposed | none | Slice 58, proposed |
+| 73 | The calendar page | 3 | Not designed | Slice 48, proposed | none | P3 for the read; slice 48, proposed |
 | | **The owner's own surfaces** | | | | | |
-| 46 | What needs me, and the inbox | 1 | Needs you | Section 4.2; slice 7 | designed | Slice 7 |
-| 47 | Notifications on the phone | 1 | Needs you | Section 4.2; slice 14 | designed | Slice 14; the phone shell (row 50) |
+| 46 | What needs me, and the inbox | 1 | Needs you | Section 4.2; slice 7 | built | 106, 109, 116, 233: the kernel's items. A failed turn and an input that could not be delivered are not listed yet: slice 42, proposed |
+| 47 | Notifications on the phone | 1 | Needs you | Section 4.2; slice 14 | merged | 112, 115, 116, 119, 134; the phone shell (row 50). For a waiting approval only: the rest is row 75 |
 | 48 | Signing in and out on a device | 1 | Sign-in | Section 3.8; slice 2 | merged | 71, 73 |
-| 49 | Devices: listing and removing them; a login that expires and is renewed | 2 | Sign-in | Section 3.8; slice 2 | built | Device logins merged (71); slice 2 |
-| 50 | The phone app: installed, with push notifications, biometric unlock and the route to the owner's machine | 1 | One web client in a thin native shell | Section 4.10; decision 3. Not sliced | none | None |
+| 49 | Devices: listing and removing them; a login that expires and is renewed | 2 | Sign-in | Section 3.8; slice 2 | merged | 71, 160, 161 |
+| 50 | The phone app: installed, with push notifications, biometric unlock and the route to the owner's machine | 1 | One web client in a thin native shell | Section 4.10; decision 3 | built | 110, 118, 119; biometric unlock, slice 54, proposed |
 | 51 | A new person's first install and first hour | 3 | Zero to hero | Section 4.12; slice 33 | designed | Slice 33 |
-| 52 | Background jobs and their results | 2 | Pipelines | Section 4.8; slice 4; the orchestration proposal | designed | Slice 4 |
-| 53 | A terminal on the owner's machine | 3 | Not designed | **To slice** | none | None |
-| 54 | Viewing files and changes; previews of generated pages | 2 | Not designed; anything of a session's goes through the session (section 4.5) | **To slice** | none | None |
-| 55 | Voice in and out | 3 | Not designed | **To slice** | none | None |
-| 56 | Commands and skills typed in the composer | 2 | Not designed | **To slice** | none | None |
-| 57 | Briefings and the hub's inbox, shown in the app | 3 | Not designed | **To slice** | none | None |
+| 52 | Background jobs and their results | 2 | Pipelines | Section 4.8; slice 4; the orchestration proposal | built | 214, the runs on the kernel; slice 4 |
+| 53 | A terminal on the owner's machine | 3 | Not designed | Slice 52, proposed | none | Slice 52, proposed |
+| 54 | Viewing files and changes; previews of generated pages | 2 | Not designed; anything of a session's goes through the session (section 4.5) | Slice 46, proposed | none | Slice 46, proposed |
+| 55 | Voice in and out | 3 | Not designed | Slice 51, proposed | none | Slice 51, proposed |
+| 56 | Commands and skills typed in the composer | 2 | Not designed | Slice 50, proposed | none | Slice 50, proposed |
+| 57 | Briefings, the daily quote and the hub's inbox, shown in the app | 3 | Not designed | Slice 48, proposed | none | Slice 48, proposed |
+| 74 | The Inbox's past: read marks, archive and undo, and search over it | 2 | The Inbox | Slice 42, proposed. Needs you lists what waits now | none | Slice 42, proposed |
+| 75 | Notification settings, an alert when a turn ends, and answering from a notification | 2 | Settings | Slice 42, proposed. An approval is answered only where the whole request is shown (section 4.3) | none | Slice 42, proposed |
+| 76 | Signing in to a model account, and adding, replacing and removing one, from any device | 2 | Accounts | Section 4.9; the harness proposal, sections 5.7 and 5.8 | built | 221, 224, 239: adding a key; 241, 242: the kernel's side of replacing and removing one; K6 for the gateway's route and the screens; K7 for a damaged account; K4 for a personal account |
+| 77 | The watch app: what needs the owner, and a chat | 3 | Not designed | Slice 62, proposed | none | Slice 62, proposed |
+| 78 | Settings kept for every device: the defaults of a new chat, the models the picker shows | 2 | Settings | Slice 43, proposed | none | Slice 43, proposed |
+| 79 | On a desktop, the side panel with the Inbox, pull requests and work beside a chat, and the status bar | 2 | The same | Slice 55, proposed | none | Slice 55, proposed |
 | | **Running it** | | | | | |
-| 58 | Backups and restore | 3 | The database's backup and restore | Slice 27 | designed | Slice 27 |
-| 59 | Version and update; logs and traces | 2 | Not designed | **To slice** | none | None |
+| 58 | Backups and restore | 3 | The database's backup and restore | Slice 27 | designed | Slice 27; its page, slice 53, proposed |
+| 59 | Version and update; logs and traces | 2 | At the owner's machine (`docs/install.md`); nothing in the client | Slice 53, proposed | built | 110, the update by hand; slice 53, proposed |
+| 80 | The machine's free disk space, and what can be freed | 3 | Not designed | Slice 53, proposed | none | Slice 53, proposed |
+
+Rows 60 to 80 were added on 2027-01-01 and stand with the group they belong
+to; the numbers of the others are unchanged.
 
 Not counted: an adapter for Google's Gemini interactive interface, which
 the owner put after the switch on 2026-12-14 (section 12.2). Today's app
@@ -2044,14 +2082,21 @@ also has machinery that is not a function, such as the deployment pause,
 the read quota shim and the second publication route; section 7 says why
 none of it is carried over.
 
-A row marked "to slice" is not designed in this document. Each needs a
-slice of its own before the switch, or the owner's decision to drop it.
+A row whose Owner column names a proposed slice is what section 13 calls
+"to slice", whatever its status: the row, or the part of it that slice
+covers, needs the slice built or the owner's decision to drop it. He has
+dropped none so far. Rows 8, 9, 10 and 40 are the exception. They name a
+proposed slice too, but the switch requires them, so for them the question
+is when, not whether.
 
-This list was drawn from the three studies, from the tools today's app
+Rows 1 to 59 were drawn from the three studies, from the tools today's app
 gives its agents, and, for rows 6, 12, 18, 19, 22 and 57, from the
-capability audit and the survival map of today's server. It is not an
-inventory of today's screens, and it is the owner's and the seat's to
-correct (section 13).
+capability audit and the survival map of today's server. On 2027-01-01 the
+list was checked against the code of today's screens, phone and desktop
+(today's app at `60985ea`), which gave rows 60 to 80 and the wider wording
+of rows 8, 35 and 57. It is still not an inventory: a row groups many small
+controls, a merged row can lack one of them, and today's app keeps changing.
+It is the owner's and the seat's to correct (section 13).
 
 ## 9. Build slices
 
@@ -2160,7 +2205,48 @@ switches to the new application (section 8.4), beyond the slices above.
 | 32 | **The knowledge store's interface**, with the Markdown backend as the default, and its tools for agents and the owner | One conformance suite runs write, accept, read, list, search, provenance, export and import against every backend, and the Markdown backend passes it. A repeated write with the same request ID returns the same revision; a write naming a stale revision is refused as a conflict. Accept is refused from the services process and accepted only from an owner's command through the gateway, and only for the latest draft. Nothing a write or a consolidation turn does changes an accepted entry. List returns every accepted entry at or below its audience exactly once across its pages, and the publication built for an audience equals the accepted entries at or below that audience. An owner-only entry, and an unlabelled one, appear in no publication, and a session given the public audience finds neither in its instructions or through the read-only tool. Read, list and search never return an entry above the caller's audience; a tool call that names a wider audience than its session's gets the session's, and a session with none gets public entries only. A backend that cannot enforce audiences refuses any entry that is not public. A store that cannot be read is an error with its reason, never an empty answer. Provenance returns unknown where it does not know. An export from one backend imported into another has equal counts and hashes, with every revision, provenance and audience. Nothing in the new application reads the Markdown backend's files outside the backend. A commit that today's app makes to those files appears as a new revision on the next read, list or search. An entry merged to the accepted branch outside the application is listed as accepted; one committed to any other branch is a draft. An entry with a missing or invalid audience label is returned to the owner only, never to a session, whatever audience the session has. A label record changed on the accepted branch by a merge, not by the owner's accept, widens nothing: the entry is the owner's only until he accepts a label, and a narrower label merged that way also leaves it the owner's only. A revision of an entry's file keeps its label. Running the labelling pass twice leaves one waiting draft per unlabelled entry, and none for an entry with an accepted label or a waiting draft. The owner's one command taking an unconfirmed label from the branch writes and accepts one label draft, and a repeat of that command has one effect. Declining a draft by accepting another audience leaves the declined draft without effect, and the pass drafts nothing more for that entry. Declining a label merged onto the branch by accepting another audience makes that audience take effect at once, the entry is no longer shown as unconfirmed, and a later change to the record on the branch makes it unconfirmed again. No operation rejects a label. A change of backend is refused until the owner has recorded that today's app is retired. |
 | 33 | **Zero to hero** | On a clean machine, the checklist walks every step of section 4.12, from install to a room in which an agent has posted and a work item with a linked chat. With the work-item service unreachable, the Work tab says it is unavailable and why, never an empty list, and the steps before it stay usable. Each step's done state is computed from the state it needs, and an expired account makes step 2 not done again. Every empty screen in section 4.12 shows its text and its one action. Every failure in section 4.12 is produced from a fixture and shows its own reason and next action, and a failure in one step leaves the steps that do not depend on it usable. The installer's first knowledge publication is verified and empty, so a first chat opens with no warning about it. |
 
-The rows of section 8.4 marked "to slice", and rooms, are not sliced here.
+**Proposed: what the checklist has no slice for.** None of these is started
+or agreed. Each covers rows of section 8.4.4, or parts of them, that no
+other slice carries.
+The owner may drop a row, and its slice goes with it, except rows 8 to 10
+and 40, which the switch requires. They are in no order;
+the last column says what each one waits for. A slice that needs a change to
+the kernel's contract starts with a revision of the kernel design note.
+
+| # | Slice | Rows | Acceptance tests | Needs |
+|---|---|---|---|---|
+| 34 | **What an open chat runs on**: its account, model and thinking level, in the header and the settings | 60 | The header names the account and the model of the instance that runs, also after "Continue on another account" and for a chat an agent opened. A level is offered only where the harness has one. A chat whose record is missing says "unknown", never a guess. | The kernel's session view, or a record the gateway keeps of the opens it forwards; the slice settles which |
+| 35 | **The agent's work as it happens**: text in parts, thinking, and what sub-agents and background tasks do | 61 | A recorded stream of parts gives the same transcript as the whole pieces. A device that connects in the middle shows the text so far, once. Parts do not fill the kernel's log. A sub-agent's calls are shown under the call that started it. | The kernel's contract; the adapters |
+| 36 | **Context in use**: the adapters report it, and the header, the seat card and the chat's details show it | 14 | The figure follows the harness's own report, and drops after a compaction. A harness that reports none shows none, and says so. | The adapters; the event schema already has the content kind |
+| 37 | **What waits, in the owner's hands**: queue or steer, order, edit, send now, and send again after a usage limit | 62 | A queued message is never sent as a steer. A new order is the same on every device and survives a restart. An edit of a message already handed over is refused and says so. The rule that one steer is pending at a time still holds. | The gateway's outbox; for the limit, the relay's recognition of one |
+| 38 | **Aids in the client**: drafts on the device, quoting a message, links collected, jumping, the turn's time, a larger composer, retry buttons | 63, 64, 69 | A draft survives a reload and a sign-in, and is cleared when its message is stored. A device that cannot store one says so. A quote is sent as part of the text and can be told from the owner's own words. | The client only |
+| 39 | **The owner's marks on a chat**: name, archive, pins, links to other chats, reactions | 63, 65, 66, 67 | A name the owner gives replaces the computed one on every device. Archiving a chat hides it, stops nothing, and can be undone. Nothing here reaches the kernel or a session. | The gateway's store. Deletion needs the kernel's contract and is not in this slice |
+| 40 | **Search in chats**, for the owner and as a tool for agents | 16 | A phrase from an old message finds its chat and opens it there. An agent's search returns only chats it may read, with a bound and a cursor. A search over an index that is behind says so. | A design for which chats an agent may read; slice 15 |
+| 41 | **Images and files in a message** | 13 | An image sent from the phone reaches the model and is shown in the transcript on every device. A file over the limit is refused before it is sent. A harness that takes no image has the control disabled, with the reason. | The kernel's contract; the relay, which refuses images today |
+| 42 | **The Inbox's past, and notifications**: failed turns and undelivered input in Needs you, read marks, archive and undo, settings, an alert when a turn ends | 46, 74, 75 | A failed turn is one item until it is dismissed or a later turn completes. Archive hides an item on every device and can be undone; it never answers a request. Quiet hours hold back alerts and lose none of the items. No notification carries content. | The gateway |
+| 43 | **Settings for every device**: a new chat's defaults, the models the picker shows, and on the accounts page each account's models by name, when it last worked, and Start chat | 11, 78 | A default that can no longer be used is not applied, and the new chat says why. Hiding a model never changes a chat that uses it. | The gateway's store |
+| 44 | **The owner's controls on work items**: create, priority, sort and category, archive, trash and restore, pause, upload, earlier versions | 36, 72 | Each is refused on a stale revision and changes nothing. Trash can be undone. A lost answer sends the same request again and has one effect. | The work-item service's interface; slice 29 |
+| 45 | **A chat's repositories**: add one from the application, a second one in a chat, and the chat's branch and commit | 21, 70 | An added repository is used only after the owner confirms its identity. A second working copy belongs to the same session, and its removal touches no other. The branch shown is the session's own, as of a stated time. | The gateway; for the branch, the session (section 4.5) |
+| 46 | **A chat's files**: what it made, changed files, pages, documents, and sharing one | 54 | A file is read through its session and never from the host. A page runs in an isolated frame with no network. A file whose session is closed says whether it can still be read. | A design first; the kernel's contract or a tool provider |
+| 47 | **Connections in the application**: add, test, replace and remove one for an outside service, the home dashboard among them | 41, 44 | A credential goes from the device to its store once and is never shown back. Removing a connection ends its use by every session at once. A test that fails says which step failed. | P3 |
+| 48 | **Calendar, briefings, the daily quote and the hub's inbox** | 57, 73 | Each page names its source and its time. A source that cannot be read is an error with a retry, never an empty page. The day is the device's own. | P3 |
+| 49 | **Agent profiles, saved tasks and context packs** | 35 | A chat opened with a profile records the profile's revision. Editing a profile changes no open chat. Retiring one keeps the chats that used it readable. | Slices 17 and 32; the boundary with rooms |
+| 50 | **Commands and skills in the composer** | 56 | The list shows what the chat's harness offers, and a command that cannot run is disabled with its reason. Text that only looks like a command is sent as text. | A design for where skills come from; perhaps the kernel's contract |
+| 51 | **Voice**: dictation, and reading a message aloud | 55 | Dictated text goes to the composer and is never sent by itself. With the service down, the button says so and typing is unaffected. | A service |
+| 52 | **A terminal on the owner's machine** | 53 | It opens only from a signed-in device, after the passphrase, and ends with the device's login. No agent can reach it. A connection that returns shows the same shell. | A design first: it is outside the kernel's containment |
+| 53 | **The machine**: version and update, service health and logs, backups and disk space | 58, 59, 80 | The page shows the installed commit and the newest one. A part that cannot be read says so by name. Nothing is deleted without the owner's confirmation of a list. | The gateway; slice 27 for backups |
+| 54 | **The phone app's last pieces**: biometric unlock, sharing a file, a notice of a new version | 50 | After a biometric unlock the login is the device's own and can be removed like any other. Without biometrics the passphrase works. | The native bridge |
+| 55 | **The desktop's side panel and status bar** | 79 | The panel draws the same lists as their own pages, from the same stores. Folding and width are kept on the device. | Slices 25 and 31 for two of its lists |
+| 56 | **Allow for the rest of this chat** | 68 | It names the tool it allows, is shown in the chat's settings, and can be taken back there. It never covers a call the policy always asks about. | The client, for Mitzo's own tools; the kernel's contract for anything native |
+| 57 | **The labelling pass** of section 3.10 | 40 | The criteria on labels in slice 32. Every existing entry has one draft label or an accepted one, and the owner has reviewed the drafts. | Slice 32 |
+| 58 | **The tool library**: what tools there are, which chats can call them, and building one | 45 | The list is the providers' own tables. A tool whose provider is down is shown with that reason. A tool the owner builds is a read unless it is marked as always asking. | Slice 15; P3 |
+| 59 | **A design for the other engines**: the hosted sandbox backend, agent loops on other providers' interfaces, and the account kinds they need | 8, 9, 10 | A document with its own slices, reviewed and put to the owner. It says what each engine costs to admit, and what the switch would lose without it. | The kernel's contract |
+| 60 | **Lists the owner manages**: timers, watched pull requests, seats | 26, 29, 30, 31 | A paused timer wakes nothing. Stopping a watch leaves the pull request's own state readable. An archived seat keeps its ledgers and can be restored. | Slices 18, 21 and 25 |
+| 61 | **Agent tasks**: a list of tasks, approval of a breakdown, and a loop with a goal | 71 | To be written once the flow runner's picker (`docs/flows.md`, slice 9a) exists, for what it does not cover. | The flow runner |
+| 62 | **The watch app** | 77 | It shows the same Needs-you list and count as the phone. It offers Approve only where it shows the whole request. | A native application; a login it can hold |
+| 63 | **An item's chats**: its lead and worker, opening and choosing them, and holding an item's work | 36 | An item names the chats assigned to it, and each chat its item. Choosing another chat is refused on a stale revision. A hold names every chat it reached and every chat it did not. | Slices 16, 21 and 22; the work-item service's interface |
+
+Rooms are not sliced here.
 
 ## 10. What this asks of others
 
@@ -2336,7 +2422,7 @@ says where this document follows it.
      by revision and commit, and by section where it needs one, until the
      public copy of the note exists. That copy has landed (pull request
      58, `docs/kernel.md`), and it is now the copy
-     of revision 26, which this document cites by section.
+     of revision 27, which this document cites by section.
 
   Three more were decided in revision 20 of the kernel design note:
 
@@ -2382,7 +2468,9 @@ says where this document follows it.
   change of mode name. Revision 24, accepted the same day, gives tool calls
   and their results limits of their own and lets an API key be added from
   any device. Revision 26, accepted on 2026-12-31, lets one be replaced or
-  removed from any device, and `docs/kernel.md` is now its reviewed copy.
+  removed from any device. Revision 27, accepted on 2027-01-01, lets an
+  account whose file is damaged be removed from any device too, and
+  `docs/kernel.md` is now its reviewed copy.
   Revision 25 is proposed and not in the copy. The decision
   on the knowledge store's upkeep (section 12.2) is one of its options.
   This document was written against revision 20. Its citations by
@@ -2394,8 +2482,8 @@ says where this document follows it.
   revisions 21 and 22 has not been made. For revision 23, only the
   passages that say what a command names were checked (section 3.2). For
   revision 24, only the passages on approval cards (section 4.3) and on
-  adding an API key (section 4.9) were. For revision 26, only the passage
-  on replacing and removing one (section 4.9) was.
+  adding an API key (section 4.9) were. For revisions 26 and 27,
+  only the passage on replacing and removing one (section 4.9) was.
 - **That a seat's decisions and incidents become updates on its work item**
   is this document's reading of "the ledgers must work". The owner asked
   that they work, not how they are stored.

@@ -157,6 +157,9 @@ impl<S: Storage> Kernel<S> {
                 None,
                 HarnessAction::InBandNotRun { call, reason: code },
             ),
+            // No harness waits for a write. Its relay is told through a
+            // destination of its own, which comes with the release (row W2).
+            OpKind::R => {}
         }
     }
 
@@ -285,7 +288,7 @@ impl<S: Storage> Kernel<S> {
         self.state
             .ops
             .values()
-            .filter(|o| o.turn == turn)
+            .filter(|o| o.turn == Some(turn))
             .map(|o| o.id)
             .collect()
     }
@@ -490,7 +493,7 @@ impl<S: Storage> Kernel<S> {
             deadline: now + self.cfg.cancel_deadline_ms,
         };
         let in_flight = self.state.ops.values().any(|o| {
-            o.turn == turn
+            o.turn == Some(turn)
                 && o.kind == OpKind::N
                 && o.state == OpState::Dispatching
                 && self.has_left(o.id, sid)
@@ -1061,10 +1064,12 @@ impl<S: Storage> Kernel<S> {
         let Some(s) = self.state.sessions.get(&o.session) else {
             return Err(DenyReason::StaleAuthority);
         };
-        let turn_running = self
-            .state
-            .turns
-            .get(&o.turn)
+        // A write belongs to no turn, so it always fails here: nothing can
+        // dispatch one until check one (section 4.7.3) is built with the
+        // release (row W2).
+        let turn_running = o
+            .turn
+            .and_then(|t| self.state.turns.get(&t))
             .is_some_and(|t| t.state == TurnState::Running);
         let grant_ok = !s.revoked && s.grant_expiry.is_none_or(|e| now < e);
         let spec = self.tool_spec(o.session, &o.tool);
@@ -1080,7 +1085,7 @@ impl<S: Storage> Kernel<S> {
             && grant_ok
             && policy_ok;
         let provider_ok = match o.kind {
-            OpKind::N => true,
+            OpKind::N | OpKind::R => true,
             OpKind::K => spec
                 .as_ref()
                 .and_then(ToolSpec::provider)
@@ -1128,7 +1133,8 @@ impl<S: Storage> Kernel<S> {
         if o.not_applied {
             return None;
         }
-        let ended = self.state.turns.get(&o.turn).and_then(|t| match t.state {
+        let turn = o.turn.and_then(|t| self.state.turns.get(&t));
+        let ended = turn.and_then(|t| match t.state {
             TurnState::Ended { reason } => t.ended_at.map(|at| (reason, at)),
             _ => None,
         });
@@ -1244,7 +1250,7 @@ impl<S: Storage> Kernel<S> {
             OpKind::K => self
                 .tool_spec(o.session, &o.tool)
                 .and_then(|t| t.provider().cloned()),
-            OpKind::N => None,
+            OpKind::N | OpKind::R => None,
         };
         Record::OpDispatching {
             op,
@@ -1301,11 +1307,18 @@ impl<S: Storage> Kernel<S> {
                     );
                 }
             }
+            // `revalidate` refuses every write, so none is dispatched.
+            OpKind::R => self.diagnose(Diagnostic {
+                stage: "dispatch",
+                code: "write_has_no_release",
+                session: Some(o.session),
+                detail: op.to_string(),
+            }),
         }
     }
 
     /// The session's running turn, if it has one.
-    fn running_turn(&self, sid: SessionId) -> Option<TurnId> {
+    pub(super) fn running_turn(&self, sid: SessionId) -> Option<TurnId> {
         self.state.sessions.get(&sid)?.turn.filter(|t| {
             self.state
                 .turns
@@ -1341,7 +1354,12 @@ impl<S: Storage> Kernel<S> {
                     .inband_open
                     .iter()
                     .copied()
-                    .filter(|op| self.state.ops.get(op).is_some_and(|o| o.turn == *turn))
+                    .filter(|op| {
+                        self.state
+                            .ops
+                            .get(op)
+                            .is_some_and(|o| o.turn == Some(*turn))
+                    })
                     .collect();
                 for op in ended {
                     self.inband_open.remove(&op);
@@ -1449,7 +1467,7 @@ impl<S: Storage> Kernel<S> {
             op,
             session: sid,
             instance,
-            turn,
+            turn: Some(turn),
             op_kind: spec.kind(),
             tool: tool.clone(),
             tool_call: call.to_owned(),
@@ -1461,6 +1479,7 @@ impl<S: Storage> Kernel<S> {
             class: spec.effect(),
             policy: s.policy,
             held: Some(spec.held()),
+            write: None,
         };
         if let Some(code) = self.too_large(op, spec, args, canonical.len() as u64, &proposed) {
             self.deny_1a(sid, report, call, code);
@@ -1578,6 +1597,8 @@ impl<S: Storage> Kernel<S> {
             config: Some(Box::new(config)),
             launched: None,
             serves: Vec::new(),
+            // A provider's open is given no network (see `network_grant`).
+            network: None,
         };
         Some(opening.encoded_len())
     }
@@ -1949,10 +1970,9 @@ impl<S: Storage> Kernel<S> {
             // Allow only while the instance is current, the turn is running
             // and the gate is open. An old allow is never replayed.
             OpState::Dispatching => {
-                let turn_running = self
-                    .state
-                    .turns
-                    .get(&o.turn)
+                let turn_running = o
+                    .turn
+                    .and_then(|t| self.state.turns.get(&t))
                     .is_some_and(|t| t.state == TurnState::Running);
                 let current = self.state.sessions[&sid].instance == o.instance;
                 if turn_running && current && self.gate_open(sid) {
@@ -1977,6 +1997,20 @@ impl<S: Storage> Kernel<S> {
             _ => deny(self),
         }
         Ok(())
+    }
+
+    /// Section 3.10: a result counts against its turn's tool limit. An
+    /// operation of no turn (R) counts against none.
+    fn result_check(
+        &mut self,
+        sid: SessionId,
+        turn: Option<TurnId>,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        match turn {
+            Some(turn) => self.tool_check(sid, turn, now).map(|_| ()),
+            None => Ok(()),
+        }
     }
 
     /// Rows 15, 16, 20, 20a, 27 and 29 for a native tool's result.
@@ -2061,7 +2095,8 @@ impl<S: Storage> Kernel<S> {
                 )
             }
             OpState::Dispatching => {
-                let turn = self.state.turns.get(&o.turn).map(|t| t.state);
+                let turn = o.turn.and_then(|t| self.state.turns.get(&t));
+                let turn = turn.map(|t| t.state);
                 let record = match turn {
                     // Row 16.
                     Some(TurnState::Cancelling { .. }) if is_error => Record::OpInterrupted {
@@ -2090,7 +2125,7 @@ impl<S: Storage> Kernel<S> {
                 }
                 // Section 3.10: the result counts against the turn's tool
                 // limit.
-                self.tool_check(sid, o.turn, now).map(|_| ())
+                self.result_check(sid, o.turn, now)
             }
             // Row 20: an identical repeat is nothing; anything else is a
             // violation, recorded once for the instance.
@@ -2237,7 +2272,7 @@ impl<S: Storage> Kernel<S> {
             .ops
             .values()
             .filter(|o| {
-                o.turn == turn
+                o.turn == Some(turn)
                     && o.kind == OpKind::N
                     && o.state == OpState::Dispatching
                     && !self.queued_only(o.id, sid)
@@ -2627,7 +2662,7 @@ impl<S: Storage> Kernel<S> {
                 }
                 // Section 3.10: the result counts against the turn's tool
                 // limit.
-                self.tool_check(sid, o.turn, now)?;
+                self.result_check(sid, o.turn, now)?;
             }
             // Row 18: on any connection, in any epoch.
             OpState::OutcomeUnknown { .. } => {
@@ -2641,7 +2676,7 @@ impl<S: Storage> Kernel<S> {
                     }],
                     now,
                 )?;
-                self.tool_check(sid, o.turn, now)?;
+                self.result_check(sid, o.turn, now)?;
             }
             // Row 20: an identical repeat is nothing; a contradiction is the
             // provider's violation, and its connection is dropped.
@@ -2792,10 +2827,24 @@ impl<S: Storage> Kernel<S> {
     /// again when its turn comes, because an earlier one may have changed
     /// the state it applies to.
     pub(super) fn clock(&mut self, now: u64) -> Result<(), Refusal> {
+        self.apply_all_due(now, |_| true)
+    }
+
+    /// As [`clock`](Self::clock), for a call a relay made and waits on. A
+    /// renewal (`RENEW`) asks the custodian and then hands the block to a
+    /// relay, perhaps the one that is waiting, so it is left for the next
+    /// call that no relay waits on: at the latest the next tick.
+    pub(super) fn clock_for_relay(&mut self, now: u64) -> Result<(), Refusal> {
+        self.apply_all_due(now, |d| !matches!(d, Due::Renewal(_)))
+    }
+
+    /// Apply what is due by `now` and `takes` takes, in time order.
+    fn apply_all_due(&mut self, now: u64, takes: impl Fn(&Due) -> bool) -> Result<(), Refusal> {
         // Revision 21: installation-level expiries go first (section 3.9).
         self.expire_grants_all(now)?;
         loop {
             let mut due = self.due(now);
+            due.retain(|(_, d)| takes(d));
             if due.is_empty() {
                 return Ok(());
             }
@@ -2822,6 +2871,12 @@ impl<S: Storage> Kernel<S> {
             if s.state == SessionState::Opening && launch <= now {
                 due.push((launch, Due::LaunchDeadline(s.id)));
             }
+            // Section 4.7.4 (`RENEW`).
+            if let Some(at) = self.renewal_at(s)
+                && at <= now
+            {
+                due.push((at, Due::Renewal(s.id)));
+            }
         }
         for o in self.state.ops.values() {
             match o.state {
@@ -2843,8 +2898,9 @@ impl<S: Storage> Kernel<S> {
                 }
                 // Row 23: the native deadline, whose clock stops while any
                 // operation of the session awaits approval; a sub-agent start
-                // has none.
-                OpState::Dispatching => {
+                // has none. A write has neither deadline: its own is the
+                // relay's (row W6).
+                OpState::Dispatching if o.kind == OpKind::N => {
                     if !self.has_left(o.id, o.session)
                         || self
                             .tool_spec(o.session, &o.tool)
@@ -2852,7 +2908,9 @@ impl<S: Storage> Kernel<S> {
                     {
                         continue;
                     }
-                    let Some(at) = o.dispatched_at else { continue };
+                    let (Some(at), Some(turn)) = (o.dispatched_at, o.turn) else {
+                        continue;
+                    };
                     let s = &self.state.sessions[&o.session];
                     if s.pause_since.is_some() {
                         continue;
@@ -2864,10 +2922,10 @@ impl<S: Storage> Kernel<S> {
                     let running = self
                         .state
                         .turns
-                        .get(&o.turn)
+                        .get(&turn)
                         .is_some_and(|t| t.state == TurnState::Running);
                     if running && deadline <= now {
-                        due.push((deadline, Due::NativeDeadline(o.session, o.turn)));
+                        due.push((deadline, Due::NativeDeadline(o.session, turn)));
                     }
                 }
                 _ => {}
@@ -2914,6 +2972,7 @@ impl<S: Storage> Kernel<S> {
                     self.commit(vec![revoked], now).map(|_| ())
                 }
             }
+            Due::Renewal(sid) => self.renew(sid, now),
             Due::LaunchDeadline(sid) => {
                 self.stop_session(sid, StopCause::LaunchDeadline, Vec::new(), now)
             }
@@ -3011,6 +3070,7 @@ impl<S: Storage> Kernel<S> {
 enum Due {
     GrantExpiry(SessionId),
     LaunchDeadline(SessionId),
+    Renewal(SessionId),
     ApprovalExpiry(OpId),
     ProviderDeadline(OpId),
     NativeDeadline(SessionId, TurnId),

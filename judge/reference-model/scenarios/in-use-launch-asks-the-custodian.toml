@@ -1,0 +1,59 @@
+format = 1
+id = "in-use-launch-asks-the-custodian"
+row = "ENROL-in-use"
+title = "A launch takes its key from the custodian and not from the kernel's view, so a view that could not be refreshed never launches a session on the earlier key"
+
+[[step]]
+action = "account.add_key"
+input = { makes = "k1" }
+expect = { reply = "added" }
+
+[[step]]
+action = "custodian.status"
+input = { answers = false }
+expect = {}
+
+[[step]]
+action = "account.replace_key"
+input = { credential = "k1", makes = "k2" }
+expect = { reply = "replaced" }
+
+[[step]]
+action = "session.open"
+input = { account = "main" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.relay"
+expect = { value = "k2" }
+
+[[step]]
+action = "observe.records"
+expect = { records = [
+  "relay.credential_issued s1 label=main kind=anthropic-api-key profile=model credential=k2",
+  "session.opening s1 instance=1 mode=agent account=main",
+] }
+
+# Removed, and the view still has it: the open is admitted, and its launch
+# fails.
+[[step]]
+action = "account.remove_key"
+input = { credential = "k2" }
+expect = { reply = "removed" }
+
+[[step]]
+action = "session.open"
+input = { session = "s2", account = "main" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.relay"
+input = { session = "s2" }
+expect = { value = "none" }
+
+[[step]]
+action = "observe.records"
+expect = { records = [
+  "session.opening s2 instance=1 mode=agent account=main",
+  "session.stopping s2 cause=credential_unavailable",
+] }
