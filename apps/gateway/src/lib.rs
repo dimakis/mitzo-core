@@ -27,7 +27,7 @@
 //!   time for services to confirm its hold, and never depends on them.
 //! - **An API key passes through, once.** The owner adds one from a signed-in
 //!   device; the gateway hands it to the kernel, keeps none of it, and
-//!   records the try ([`add_key`], [`key_tries`]).
+//!   records the try ([`secret_form`], [`add_key`], [`key_tries`]).
 //! - **Working copies are made before an open.** For a chat on one of the
 //!   repositories the owner configured, a new clone the session will own
 //!   ([`working_copies`]). The device names it in the open it makes; the
@@ -56,6 +56,7 @@ pub mod outbox;
 pub mod passphrase;
 pub mod pg;
 pub mod push;
+pub mod secret_form;
 pub mod service_feed;
 pub mod services;
 pub mod work_items;
