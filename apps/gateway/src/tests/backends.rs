@@ -37,7 +37,9 @@
 //!   `devices_are_listed_and_removing_one_ends_only_its_login`,
 //!   `a_live_login_is_renewed_with_the_passphrase_and_an_expired_one_is_not`.
 //! - `feed.rs`: `the_feed_refuses_every_command_and_forwards_none`.
-//! - `outbox.rs`: `bad_requests_are_refused_and_reach_nothing`; and in
+//! - `outbox.rs`: `bad_requests_are_refused_and_reach_nothing`, and the
+//!   tests of who may stop a session with the database down, which the
+//!   kernel has no part in, but for the one that stops a turn; and in
 //!   `a_message_needs_a_login_and_goes_once_as_a_turn`, which runs on both,
 //!   only the check of the command's ID under the gateway's reserved prefix
 //!   (the real kernel's log shows the one turn and its text, not the
@@ -114,6 +116,7 @@ use mitzo_kerneld::daemon::{Clock, Daemon, Effects, Options, system_clock};
 
 use super::*;
 use crate::kernel::Connector;
+use crate::outbox::memory::MemoryOutbox;
 
 /// The test approval's prompt and arguments: content, which no notice and
 /// no Needs-you item may carry.
@@ -144,6 +147,22 @@ pub(super) use both;
 /// The gateway's routes, as a device calls them.
 pub(super) trait Front {
     fn app(&self) -> &Arc<App>;
+
+    /// Its logins, where they are in memory.
+    fn memory(&self) -> &MemoryLogins {
+        match &self.app().logins {
+            Logins::Memory(m) => m,
+            Logins::Postgres(_) => unreachable!("a memory store"),
+        }
+    }
+
+    /// The live login a cookie carries.
+    fn login_of(&self, cookie: &str) -> crate::logins::Login {
+        match self.memory().check(cookie.split_once('=').unwrap().1) {
+            crate::logins::Check::Live(l) => l,
+            other => panic!("{other:?}"),
+        }
+    }
 
     async fn call(&self, req: Request<Body>) -> (StatusCode, axum::http::HeaderMap, Value) {
         let r = router(self.app().clone()).oneshot(req).await.unwrap();
@@ -235,12 +254,20 @@ pub(super) trait Front {
 pub(super) struct Setup {
     /// The kernel's hub.
     pub(super) hub: HubConfig,
-    /// With the deliverer of the owner's messages, over a store in memory.
+    /// With the deliverer of the owner's messages, over `outbox`.
     pub(super) deliverer: bool,
+    /// Its store, in memory: a test that takes it down keeps a copy.
+    pub(super) outbox: Arc<MemoryOutbox>,
     /// A sessions read gives up on the gateway's index after 500 ms on the
     /// real kernel too, as it always does on the fake: for a test that keeps
     /// no index, where the wait can only run out.
     pub(super) short_index_wait: bool,
+}
+
+impl Setup {
+    fn store(&self) -> Option<Outbox> {
+        self.deliverer.then(|| Outbox::Memory(self.outbox.clone()))
+    }
 }
 
 /// An approval waiting on the owner: operation `op` of `session` (`g1.1` for
@@ -416,7 +443,8 @@ impl Front for Rig {
 
 impl TestRig for Rig {
     fn start(setup: Setup) -> Self {
-        Rig::build(OWNER_SECRET, setup.hub, setup.deliverer)
+        let outbox = setup.store();
+        Rig::build(OWNER_SECRET, setup.hub, memory_logins(), outbox)
     }
 
     fn diags(&self) -> &Arc<Mutex<Vec<Diagnostic>>> {
@@ -903,7 +931,7 @@ impl Gateway {
     /// Prints each diagnostic before handing it to `diag`: a device is told
     /// only `outcome_unknown`, and a failed test's output then says why (the
     /// deadline, or a lost connection).
-    pub(super) fn start(kerneld: &Kerneld, deliverer: bool, diag: DiagnosticSink) -> Self {
+    pub(super) fn start(kerneld: &Kerneld, outbox: Option<Outbox>, diag: DiagnosticSink) -> Self {
         let diag: DiagnosticSink = Arc::new(move |d: Diagnostic| {
             eprintln!("gateway: {}: {}: {}", d.stage, d.code, d.detail);
             diag(d);
@@ -914,7 +942,7 @@ impl Gateway {
             server.attach(theirs)?;
             Ok(ours)
         });
-        Self::over(kerneld, connector, REAL_TIMING, deliverer, diag)
+        Self::over(kerneld, connector, REAL_TIMING, outbox, diag)
     }
 
     /// The same, reaching the kernel through `connector`.
@@ -922,13 +950,13 @@ impl Gateway {
         kerneld: &Kerneld,
         connector: Connector,
         timing: Timing,
-        deliverer: bool,
+        outbox: Option<Outbox>,
         diag: DiagnosticSink,
     ) -> Self {
         let kernel = Kernel::with_timing(connector, kerneld.secret.clone(), diag.clone(), timing);
-        let deliverer = deliverer.then(|| {
+        let deliverer = outbox.map(|outbox| {
             crate::deliver::spawn(
-                crate::outbox::Outbox::Memory(Arc::default()),
+                outbox,
                 kernel.clone(),
                 crate::outbox::HoldFile::new(None),
                 None,
@@ -940,7 +968,7 @@ impl Gateway {
         let pump = kernel.start_subscription().unwrap();
         let mut app = App::new(
             kernel,
-            Logins::Memory(MemoryLogins::default()),
+            memory_logins(),
             PassphraseHash::hash_with(PASSPHRASE, 1_000).unwrap(),
             24,
             diag,
@@ -963,13 +991,6 @@ impl Gateway {
     fn stop_pump(&mut self) {
         if let Some(p) = self.pump.take() {
             tokio::task::block_in_place(|| p.stop());
-        }
-    }
-
-    pub(super) fn memory(&self) -> &MemoryLogins {
-        match &self.app.logins {
-            Logins::Memory(m) => m,
-            Logins::Postgres(_) => unreachable!(),
         }
     }
 }
@@ -1233,11 +1254,12 @@ impl Front for RealRig {
 impl TestRig for RealRig {
     fn start(setup: Setup) -> Self {
         let clock = TestClock::default();
+        let outbox = setup.store();
         let kerneld = Kerneld::start(setup.hub, clock.clock());
         let diags = Arc::new(Mutex::new(Vec::new()));
         let d = diags.clone();
         let diag: DiagnosticSink = Arc::new(move |x| d.lock().unwrap().push(x));
-        let mut gateway = Gateway::start(&kerneld, setup.deliverer, diag);
+        let mut gateway = Gateway::start(&kerneld, outbox, diag);
         if setup.short_index_wait {
             Arc::get_mut(&mut gateway.app)
                 .expect("nothing else holds the app yet")

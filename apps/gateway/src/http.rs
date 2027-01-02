@@ -44,7 +44,10 @@
 //! | `POST /api/needs-you/dismiss` `{id}` | "Not needed": dismisses a finished item for every device, once |
 //!
 //! Every request but sign-in needs a live login; the two `phone` requests
-//! need a secret that lasts as long as one. Answers:
+//! need a secret that lasts as long as one. The store is asked each time.
+//! While it does not answer, each is refused `store_unavailable`, but for
+//! `POST /api/stop` from a device whose login the store lately said is live
+//! ([`crate::logins::LATELY_MS`]). Answers:
 //!
 //! - `200 {"result": …}`: the kernel's command result, or its current-state
 //!   read's result (`{cursor, …}`), in its own shape.
@@ -109,12 +112,12 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use crate::add_key::{self, AddKeys};
 use crate::client_files::{ClientFiles, security_headers};
-use crate::deliver::{Deliverer, Update, reserved_command_id};
+use crate::deliver::{Deliverer, Update, now_ms, reserved_command_id};
 use crate::instructions::{self, Texts};
 use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, code_str};
-use crate::logins::{Check, DEVICE_MAX, Login, Logins, PhoneDigests, is_push_token};
+use crate::logins::{Check, DEVICE_MAX, Login, Logins, PhoneDigests, StoreError, is_push_token};
 use crate::needs_you::{DismissStore, Dismissable, NeedsYou};
-use crate::outbox::decimal;
+use crate::outbox::{bounded, decimal};
 use crate::passphrase::PassphraseHash;
 use crate::phone_answers;
 use crate::profiles::{self, Profiles};
@@ -372,7 +375,34 @@ pub(crate) async fn signed_in(app: &App, headers: &HeaderMap) -> Result<Login, R
     let Some(token) = cookie_token(headers) else {
         return Err(refusal(GatewayCode::NotSignedIn));
     };
-    match app.logins.check(token).await {
+    admitted(app, app.logins.check(token).await)
+}
+
+/// The same, for stopping a session and for nothing else: a stop does not
+/// depend on the database (application spec, section 3.5). The store is asked
+/// first, as for every request. Only if it fails to answer, or has not within
+/// the deadline of the other store calls a stop makes, is a login accepted
+/// that it lately said is live ([`Logins::lately_live`]).
+async fn signed_in_to_stop(app: &App, headers: &HeaderMap) -> Result<Login, Response> {
+    let Some(token) = cookie_token(headers) else {
+        return Err(refusal(GatewayCode::NotSignedIn));
+    };
+    let checked = bounded("check", app.logins.check(token)).await;
+    if let Err(e) = &checked
+        && let Some(login) = app.logins.lately_live(token)
+    {
+        app.report(
+            "login_check",
+            "store_unavailable",
+            format!("{e}; login {} may stop a session meanwhile", login.id),
+        );
+        return Ok(login);
+    }
+    admitted(app, checked)
+}
+
+fn admitted(app: &App, checked: Result<Check, StoreError>) -> Result<Login, Response> {
+    match checked {
         Ok(Check::Live(l)) => Ok(l),
         Ok(Check::Expired) => Err(refusal(GatewayCode::LoginExpired)),
         Ok(Check::Unknown) => Err(refusal(GatewayCode::NotSignedIn)),
@@ -1097,11 +1127,16 @@ struct StopRequest {
 }
 
 /// `POST /api/stop`: one recorded stop: the hold, then the device's cancel
-/// or restart, forwarded as made.
+/// or restart, forwarded as made. It works while the database is down.
 async fn stop(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
-    let d = match deliverer(&app, &uri, &headers, true).await {
-        Ok(d) => d,
-        Err(r) => return r,
+    if let Err(r) = same_origin(&headers, &uri) {
+        return r;
+    }
+    if let Err(r) = signed_in_to_stop(&app, &headers).await {
+        return r;
+    }
+    let Some(d) = app.deliverer.clone() else {
+        return refusal(GatewayCode::StoreUnavailable);
     };
     let Some(req) = json_body::<StopRequest>(&headers, &body) else {
         return refusal(GatewayCode::BadRequest);
@@ -1513,10 +1548,7 @@ fn kernel_event(e: &LoggedEvent) -> SseEvent {
 
 /// The monotonic instant of a wall-clock expiry.
 fn expiry_instant(expires_at_ms: i64) -> tokio::time::Instant {
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-    let left = u64::try_from(expires_at_ms.saturating_sub(now_ms)).unwrap_or(0);
+    let left = u64::try_from(expires_at_ms.saturating_sub(now_ms())).unwrap_or(0);
     tokio::time::Instant::now() + Duration::from_millis(left)
 }
 
