@@ -387,6 +387,13 @@ The flows design's own slices, with its acceptance tests. Its slices 0 to
 4b depend on nothing MVP 2 builds. Slice 5 can be written against a stub of
 the pull-request watch; slices 6 to 9a need P1, the inbox and that watch.
 
+Since the snapshot, F-1b (#157), F-2 (#155), F-4a (#156), F-4b (#162) and
+F-5 (#172) were merged. In January 2027 the code of the finished slices,
+`apps/flows` and `schemas/flows`, was taken out, because nothing used it
+yet. The track is still planned. Commit `33b956dffeb1` holds the code, and
+`git checkout 33b956dffeb1 -- apps/flows schemas/flows` brings it back; the
+top of [flows.md](flows.md) lists what else to put back with it.
+
 | # | Slice | Build | Integrates after | Acceptance tests |
 |---|---|---|---|---|
 | F-0 | The shared line in `app.md` and `orchestration.md` (docs) | Merged (#143) | Nothing | flows.md slice 0. |
