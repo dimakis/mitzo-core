@@ -28,6 +28,10 @@
 //! | `GET /api/knowledge` | `{revision}`: the owner's published knowledge that a chat opened now would be told, or `knowledge_unavailable` with `why` |
 //! | `POST /api/instructions` `{working_copy, knowledge}` | What a chat about to open is told, `{digest, text, parts}` ([`crate::instructions`]). `knowledge` is `latest`, or `none` if the owner chose to open without it. The open names the digest |
 //! | `GET /api/instructions/DIGEST` | The same, for a chat that was opened with `DIGEST` |
+//! | `GET /api/profiles` | The owner's agent profiles ([`crate::profiles`]), the oldest first, each with its newest revision: `{profiles: [{id, retired, latest: {revision, saved_at, device, definition, imported}}]}`. `imported` is there only when true |
+//! | `GET /api/profiles/ID/revisions?before=N` | `{revisions: […]}`: profile `ID`'s revisions, the newest first, 20 at most. `before` reads on from there; revision 1 is the last |
+//! | `POST /api/profiles/save` `{id, from, request, definition, imported}` | The profile's next revision, edited from revision `from`, or a new profile if that is 0: `{profile}`. The same `request` again makes no second one |
+//! | `POST /api/profiles/retire` `{id, retired}` | Takes a profile out of a new chat's choices, or brings it back: `{profile}` |
 //! | `POST /api/push/device` `{token, reads_sha256?, answers_sha256?}` | This device's APNs token: notifications go to it until it signs out. With it, both or neither, the SHA-256 (64 hexadecimal digits) of its two notification secrets; registering without them ends them |
 //! | `DELETE /api/push/device` | Ends this device's push, and its notification secrets. Its login is unchanged. |
 //! | `POST /api/phone/request` `{item, from?}` | A waiting approval whole, for the phone's notification ([`crate::phone_answers`]). Takes the phone's reading secret, and no login |
@@ -50,7 +54,8 @@
 //!   (`unknown_session`), 503 (`read_failed`), or otherwise 409.
 //! - `{"gateway": {"code": …}}`: the gateway's own refusal (see
 //!   [`GatewayCode`]), with 400, 401, 403, 404, 409, 429 or 503.
-//!   `knowledge_unavailable` also has `why`, the code of the reason.
+//!   `invalid_profile` also has `why`, the name of the field, and
+//!   `knowledge_unavailable` has one, the code of the reason.
 //! - `200 {"message": …}`, `{"hold": …}` or `{"messages": […], "holds":
 //!   […]}`: the gateway's record of the owner's messages and holds.
 //!
@@ -109,6 +114,7 @@ use crate::needs_you::{DismissStore, Dismissable, NeedsYou};
 use crate::outbox::decimal;
 use crate::passphrase::PassphraseHash;
 use crate::phone_answers;
+use crate::profiles::{self, Profiles};
 use crate::work_items::{self, WorkItems};
 use crate::working_copies::{CopyError, WorkingCopies};
 use crate::{Diagnostic, DiagnosticSink};
@@ -151,6 +157,8 @@ pub struct App {
     pub working_copies: Option<WorkingCopies>,
     /// What chats are told when they open.
     pub instructions: Texts,
+    /// The owner's agent profiles.
+    pub profiles: Profiles,
     /// One working copy is made at a time.
     copying: tokio::sync::Mutex<()>,
     /// The Needs-you index, kept by [`crate::needs_you::follow`].
@@ -200,6 +208,7 @@ impl App {
             deliverer: None,
             working_copies: None,
             instructions: Texts::memory(None),
+            profiles: Profiles::memory(),
             copying: tokio::sync::Mutex::new(()),
             needs_you: Arc::new(NeedsYou::new()),
             dismissals: Arc::new(DismissStore::memory()),
@@ -249,6 +258,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/knowledge", get(instructions::knowledge))
         .route("/api/instructions", post(instructions::prepare))
         .route("/api/instructions/{digest}", get(instructions::read))
+        .route("/api/profiles", get(profiles::list))
+        .route("/api/profiles/{id}/revisions", get(profiles::revisions))
+        .route("/api/profiles/save", post(profiles::save))
+        .route("/api/profiles/retire", post(profiles::retire))
         .route(
             "/api/push/device",
             post(push_register).delete(push_unregister),
@@ -278,20 +291,25 @@ async fn client_file(State(app): State<Arc<App>>, method: Method, uri: Uri) -> R
     }
 }
 
-fn status_for(code: GatewayCode) -> StatusCode {
+pub(crate) fn status_for(code: GatewayCode) -> StatusCode {
     match code {
         GatewayCode::NotSignedIn | GatewayCode::LoginExpired | GatewayCode::SignInRefused => {
             StatusCode::UNAUTHORIZED
         }
-        GatewayCode::BadRequest => StatusCode::BAD_REQUEST,
-        GatewayCode::UnknownRepository => StatusCode::NOT_FOUND,
+        GatewayCode::BadRequest | GatewayCode::InvalidProfile => StatusCode::BAD_REQUEST,
+        GatewayCode::UnknownRepository
+        | GatewayCode::UnknownProfile
+        | GatewayCode::UnknownAccount
+        | GatewayCode::UnknownModel => StatusCode::NOT_FOUND,
         GatewayCode::ForbiddenOrigin => StatusCode::FORBIDDEN,
         GatewayCode::SignInThrottled => StatusCode::TOO_MANY_REQUESTS,
         GatewayCode::UnknownMessage | GatewayCode::UnknownInstructions => StatusCode::NOT_FOUND,
         GatewayCode::IdReused
         | GatewayCode::NotWaiting
         | GatewayCode::KnowledgeUnavailable
-        | GatewayCode::InstructionsTooLong => StatusCode::CONFLICT,
+        | GatewayCode::InstructionsTooLong
+        | GatewayCode::ProfileExists
+        | GatewayCode::ProfileChanged => StatusCode::CONFLICT,
         GatewayCode::StoreUnavailable
         | GatewayCode::KernelUnreachable
         | GatewayCode::KernelCredentialRefused
@@ -1494,7 +1512,11 @@ where
 
 /// The kernel's answer to one current-state read, or the response that
 /// refuses it.
-async fn state_answer<T, P>(app: &Arc<App>, method: &'static str, params: P) -> Result<T, Response>
+pub(crate) async fn state_answer<T, P>(
+    app: &Arc<App>,
+    method: &'static str,
+    params: P,
+) -> Result<T, Response>
 where
     T: DeserializeOwned + Send + 'static,
     P: Serialize + Send + 'static,
