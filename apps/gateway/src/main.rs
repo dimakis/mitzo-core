@@ -7,8 +7,9 @@
 //!
 //! `serve` reads `FILE` (see the `config` module), applies the gateway's
 //! migrations, starts the deliverer of the owner's waiting messages, connects to the kernel daemon's socket as the owner, and
-//! serves devices. Stopping it, or a device's going away, changes nothing at
-//! the kernel.
+//! serves devices. Stopping it (SIGTERM, which launchd sends, or SIGINT, a
+//! terminal's Ctrl-C), or a device's going away, changes nothing at the
+//! kernel.
 //!
 //! `passphrase` reads the owner's passphrase from standard input and prints
 //! the hash to put in `passphrase_hash`.
@@ -20,6 +21,7 @@
 mod listener;
 
 use std::io::BufRead;
+use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -42,6 +44,7 @@ use mitzo_gateway::reactions::Reactions;
 use mitzo_gateway::service_feed;
 use mitzo_gateway::services::{self, Services, changes::ServiceChanges};
 use mitzo_gateway::{Diagnostic, DiagnosticSink, stderr_diagnostics};
+use tokio::signal::unix::{SignalKind, signal};
 
 const USAGE: &str = "usage:
   mitzo-gateway serve --config FILE
@@ -157,10 +160,33 @@ async fn push_test(cfg: Config) -> Result<(), String> {
     Ok(())
 }
 
+/// Completes when this process is told to stop: launchd sends SIGTERM, and a
+/// terminal SIGINT. It listens from this call on, so a signal that arrives
+/// before it is awaited is not lost.
+fn stop_signal() -> Result<Pin<Box<impl Future<Output = ()> + Send>>, String> {
+    let listen = |kind: SignalKind| {
+        signal(kind).map_err(|e| format!("listen for signal {}: {e}", kind.as_raw_value()))
+    };
+    let mut terminate = listen(SignalKind::terminate())?;
+    let mut interrupt = listen(SignalKind::interrupt())?;
+    Ok(Box::pin(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    }))
+}
+
 async fn serve(cfg: Config) -> Result<(), String> {
     let diag = stderr_diagnostics();
+    let mut stop = stop_signal()?;
     let store = PgLogins::new(cfg.database.clone(), diag.clone());
-    store.migrate().await.map_err(|e| e.to_string())?;
+    // Nothing has started yet, so a stop does not wait for it: a migration
+    // that has not committed is rolled back.
+    tokio::select! {
+        migrated = store.migrate() => migrated.map_err(|e| e.to_string())?,
+        () = &mut stop => return Ok(()),
+    }
     // Handed to the Needs-you index, which notifies (slice 14).
     let push: Arc<dyn Push> = match cfg.push {
         Some(c) => {
@@ -301,9 +327,8 @@ async fn serve(cfg: Config) -> Result<(), String> {
     let handle = listener::Handle::new();
     let shutdown = handle.clone();
     tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            shutdown.shutdown();
-        }
+        stop.await;
+        shutdown.shutdown();
     });
     eprintln!("mitzo-gateway: listening on {}", cfg.listen);
     let tls = match &cfg.tls {
