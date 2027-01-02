@@ -30,14 +30,17 @@ of the design as section 4.
 2e4f6ef0, which this document was written against; and revision 21,
 accepted on 2026-12-14 and amended on 2026-12-17, which replaces it. The
 note is kept in the owner's private workspace, and its public copy is
-`docs/kernel.md`, now of revision 27. Revision 22 added the
+`docs/kernel.md`, now of revision 32. Revision 22 added the
 network writes, revision 23 changed what a revocation and a change of
 mode name, revision 24 gave tool calls a size limit of their own and
 lets an API key be added from any device, revision 26 lets one be
 replaced or removed from any device, and revision 27 lets an account whose
-file is damaged be seen and removed from any device. A
+file is damaged be seen and removed from any device. Revision 25, accepted
+after them, lets a chat show a reply as it is written, the model's thinking
+and a sub-agent's work, revision 31 lets an approval be answered from a
+notification, and revision 32 lets one edit name several files. A
 citation here by section number is to that copy: the revisions
-number their sections alike, and where revisions 21 to 27 changed a rule the
+number their sections alike, and where revisions 21 to 27, 31 and 32 changed a rule the
 copy marks it with that revision and governs (section 13). Where this document
 says what the kernel does, the note governs. The orchestration
 proposal (`docs/orchestration.md`, pull request 28). Three studies of the
@@ -995,9 +998,8 @@ same cap. The card shows the expiry the kernel recorded for its operation.
 **Answering from a notification** (the owner, 2027-01-01: every kind of
 approval can be approved and rejected, on the iPhone and on the Apple Watch).
 The rules are `EV-notify` and `EV-summary` of the kernel note's revision 31,
-which the owner accepted on 2027-01-01. Approving a file whose contents are
-not shown is new in that revision, so **it ships only once `docs/kernel.md`
-has revision 31**; until then such a request offers Reject and Review.
+which the owner accepted on 2027-01-01 and which `docs/kernel.md` has.
+Approving a file whose contents are not shown is new in that revision.
 
 The push that passes through Apple still carries no content. An extension of
 the phone app, run by iOS before the notification is shown, fetches the
@@ -2363,7 +2365,7 @@ the kernel's contract starts with a revision of the kernel design note.
 | 61 | **Agent tasks**: a list of tasks, approval of a breakdown, and a loop with a goal | 71 | To be written once the flow runner's picker (`docs/flows.md`, slice 9a) exists, for what it does not cover. | The flow runner |
 | 62 | **The watch app** | 77 | It shows the same Needs-you list and count as the phone. It answers an approval by the rules of section 4.3 for a notification. | A native application; a login it can hold. The small Watch app of slice 64 only shows a notification, and needs no login |
 | 63 | **An item's chats**: its lead and worker, opening and choosing them, and holding an item's work | 36 | An item names the chats assigned to it, and each chat its item. Choosing another chat is refused on a stale revision. A hold names every chat it reached and every chat it did not. | Slices 16, 21 and 22; the work-item service's interface |
-| 64 | **Answering from a notification** (asked for by the owner, 2027-01-01) | 75 | The push carries no content. The reading secret cannot answer, the answering secret can only approve once or reject, and both end with the login. An answer is refused, and the phone says why, when the request expired, was answered already, or is not the one that was shown. The same answer delivered twice has one effect. With the gateway out of reach the phone says that nothing was decided; with a lost reply, that it is not known. Approve is not there before the end of the request has been on the screen, where the app's own view did not load, or on a Watch without the small Watch app; Reject is. Once the small Watch app is installed, the system's view offers Review alone on both devices. With nothing fetched there is only Review. A rejection is taken before the last part of a long text has come, and where the gateway cannot show the request. An open view that gets a second notification offers no answer, and an answer button that names another request than its notification's sends nothing. Each kind of approval the kernel can raise is approved once and rejected once from the iPhone, and approved once and rejected once from the small Watch app, which is part of this slice and is built after the iPhone part. If the owner's Watch fails one of the checks of section 4.3, its Approve moves to slice 62. **The text**, a test for each: a long command, an API body, a message and a new session's instructions come whole; a target or a warning is never cut; file contents at 50 lines and 4 KiB are shown, and one line or one byte more gives every path, the sizes and that the contents are not shown; each earlier operation that approving releases is there with its state; bidi and zero-width characters come as their codes, in a target too; a line break in the session's text cannot pass for a line of the application's; arguments that do not match the recorded digest give no Approve | The gateway, with the second change that section 4.3 names: a rejection that names only the approval, the check of the arguments' digest, and long file contents left out; the native shell. For approving a file whose contents are not shown, revision 31 in `docs/kernel.md`. For a push or another write to GitHub, a form of it in the client schema, which has none yet |
+| 64 | **Answering from a notification** (asked for by the owner, 2027-01-01) | 75 | The push carries no content. The reading secret cannot answer, the answering secret can only approve once or reject, and both end with the login. An answer is refused, and the phone says why, when the request expired, was answered already, or is not the one that was shown. The same answer delivered twice has one effect. With the gateway out of reach the phone says that nothing was decided; with a lost reply, that it is not known. Approve is not there before the end of the request has been on the screen, where the app's own view did not load, or on a Watch without the small Watch app; Reject is. Once the small Watch app is installed, the system's view offers Review alone on both devices. With nothing fetched there is only Review. A rejection is taken before the last part of a long text has come, and where the gateway cannot show the request. An open view that gets a second notification offers no answer, and an answer button that names another request than its notification's sends nothing. Each kind of approval the kernel can raise is approved once and rejected once from the iPhone, and approved once and rejected once from the small Watch app, which is part of this slice and is built after the iPhone part. If the owner's Watch fails one of the checks of section 4.3, its Approve moves to slice 62. **The text**, a test for each: a long command, an API body, a message and a new session's instructions come whole; a target or a warning is never cut; file contents at 50 lines and 4 KiB are shown, and one line or one byte more gives every path, the sizes and that the contents are not shown; each earlier operation that approving releases is there with its state; bidi and zero-width characters come as their codes, in a target too; a line break in the session's text cannot pass for a line of the application's; arguments that do not match the recorded digest give no Approve | The gateway, with the second change that section 4.3 names: a rejection that names only the approval, the check of the arguments' digest, and long file contents left out; the native shell. For approving a file whose contents are not shown, revision 31 in `docs/kernel.md`, which it has. For a push or another write to GitHub, a form of it in the client schema, which has none yet |
 
 Rooms are not sliced here.
 
@@ -2541,7 +2543,7 @@ says where this document follows it.
      by revision and commit, and by section where it needs one, until the
      public copy of the note exists. That copy has landed (pull request
      58, `docs/kernel.md`), and it is now the copy
-     of revision 27, which this document cites by section.
+     of revision 32, which this document cites by section.
 
   Three more were decided in revision 20 of the kernel design note:
 
@@ -2588,10 +2590,14 @@ says where this document follows it.
   and their results limits of their own and lets an API key be added from
   any device. Revision 26, accepted on 2026-12-31, lets one be replaced or
   removed from any device. Revision 27, accepted on 2027-01-01, lets an
-  account whose file is damaged be removed from any device too, and
-  `docs/kernel.md` is now its reviewed copy.
-  Revision 25 is proposed and not in the copy. The decision
-  on the knowledge store's upkeep (section 12.2) is one of its options.
+  account whose file is damaged be removed from any device too.
+  Revision 25, accepted the same day, adds the reply as it is written, the
+  thinking and sub-agents' work, a limit for a write at a stop and an
+  installation ID. Revision 31, accepted after it, lets an approval be
+  answered from a notification. Revision 32, accepted last, lets one edit
+  name several files, and `docs/kernel.md` is now its reviewed
+  copy. The decision
+  on the knowledge store's upkeep (section 12.2) is an option of revision 21, E2(b).
   This document was written against revision 20. Its citations by
   section number still find the same sections, and where revision 21
   changed a rule this document relies on, the copy governs: for example,
@@ -2602,7 +2608,12 @@ says where this document follows it.
   passages that say what a command names were checked (section 3.2). For
   revision 24, only the passages on approval cards (section 4.3) and on
   adding an API key (section 4.9) were. For revisions 26 and 27,
-  only the passage on replacing and removing one (section 4.9) was.
+  only the passage on replacing and removing one (section 4.9) was. For
+  revision 31, only the passage on answering from a notification (section 4.3)
+  was. For revisions 25 and 32, none was. Slice 35 follows in a change of its
+  own. The passage on approval cards (section 4.3) does not say yet that the card for a file edit lists every path
+  the edit names, and where each moved file goes, as revision 32 requires
+  (kernel section 3.12, `EV-edit-paths`).
 - **That a seat's decisions and incidents become updates on its work item**
   is this document's reading of "the ledgers must work". The owner asked
   that they work, not how they are stored.
