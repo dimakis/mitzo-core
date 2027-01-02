@@ -209,9 +209,10 @@ struct Caller {
 }
 
 /// A session's state as a service may read it: the owner's view without the
-/// pending seed's text, which is content. Every field is named, with no `..`,
-/// so a field added to either view does not build until someone has decided
-/// here whether a service may see it.
+/// pending seed's text, which is content, and without the overrides, which
+/// only the owner's clients use. Every field is named, with no `..`, so a field
+/// added to either view does not build until someone has decided here whether a
+/// service may see it.
 fn for_a_service(view: SessionView) -> SessionView {
     let SessionView {
         session,
@@ -223,6 +224,7 @@ fn for_a_service(view: SessionView) -> SessionView {
         steer_pending,
         policy_revision,
         mode,
+        overrides: _owners,
         budget,
         spent,
         powers,
@@ -246,6 +248,7 @@ fn for_a_service(view: SessionView) -> SessionView {
         steer_pending,
         policy_revision,
         mode,
+        overrides: None,
         budget,
         spent,
         powers,

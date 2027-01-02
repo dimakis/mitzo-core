@@ -232,6 +232,18 @@ with the source (`opened`, `owner` or `grant_all`); none of them gives
 read. The pending seed's text is content: only the owner's read carries
 it, and a service sees only who set it.
 
+`overrides` is the list of tools allowed in that session without asking
+(revision 33). `session.set_overrides` replaces the whole list, so a client
+changes the list it read and names the `policy_revision` of the same answer: if
+the list has changed since, the command is `stale` and nothing is lost. Without
+the member the list is not known, and a client does not change it. Only the
+owner's read carries it: a service does not see it.
+
+A manifest's `tools` are its Mitzo tools, each with its name, `class`, `mark` and
+whether it opens a session (revision 33). An override may name one whose mark is
+not `always_asks`. So a client offers to allow a tool in a chat only if it finds
+it here with the mark `asks_until_allowed` or `none`, and the class `effectful`.
+
 An account's `added_at` and `added_by` say when its credential was added and
 which way: `mac` or `client` (revision 24). One added before that was kept
 has neither. After `account.replace_key` they are the new credential's.
@@ -574,6 +586,10 @@ and `credential` on `relay.credential_issued`, on an account and in the result
 of `account.add_key`. Names the note leaves to this schema: the form of an
 identifier, and the second refusal's `member`.
 
+Revision 33 adds two members to the current-state reads: a session's
+`overrides` and a manifest's `tools`. The names of a tool's members, and `none`
+for a tool without a mark, are this schema's.
+
 The command lists follow kernel note revision 20, which spells them out: the
 refusal codes are section 3.5's code table, in its order, and the methods and
 their members are those of `crates/kernel` (`admission.rs`). The kernel's
@@ -624,3 +640,9 @@ the three when it carries the member, so **clients are updated before the
 kernel**. A client from this change on reads both: the member is optional, and
 an event or an account without it is read as `none`. The kernel sends it from
 the change that serves the two new methods.
+
+**Revision 33 adds to version 1**, by the same exception: `overrides` on a
+session and `tools` on a manifest. Readers from before this change refuse an
+answer that carries either, so **they are updated before the kernel**. Both
+members are optional, and a reader takes an answer without them as not saying.
+The kernel sends them from a later change.

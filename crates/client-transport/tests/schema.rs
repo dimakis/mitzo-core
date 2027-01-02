@@ -658,7 +658,7 @@ fn state_methods_and_views_agree() {
         AccountStateName, AccountView, AccountsListResult, AddedBy, CapabilitiesView, GrantAllView,
         InstallationStateResult, InstallationView, ManifestView, ManifestsListResult, PendingStart,
         PendingView, PowerSource, PowerView, SessionStateName, SessionStateResult, SessionView,
-        SessionsListResult, TurnStateName, TurnView, method,
+        SessionsListResult, ToolMark, ToolView, TurnStateName, TurnView, method,
     };
     let s = schema("state-methods.schema.json");
     let d = defs(&s);
@@ -684,6 +684,7 @@ fn state_methods_and_views_agree() {
         steer_pending: true,
         policy_revision: 5,
         mode: Mode::Agent,
+        overrides: Some(["mail_send".to_owned()].into()),
         budget: 100,
         spent: 7,
         powers: vec![PowerView {
@@ -706,6 +707,20 @@ fn state_methods_and_views_agree() {
     let v = serde_json::to_value(&view).unwrap();
     let sv = &d["session_view"];
     assert_eq!(keys(&v), keys(&sv["properties"]), "session_view");
+    // A kernel before revision 33 leaves the overrides out. That is not an
+    // empty list, and neither is `null`.
+    let mut old = v.clone();
+    old.as_object_mut().unwrap().remove("overrides");
+    let read: SessionView = serde_json::from_value(old).unwrap();
+    assert_eq!(read.overrides, None);
+    let mut none = v.clone();
+    none["overrides"] = json!([]);
+    let read: SessionView = serde_json::from_value(none.clone()).unwrap();
+    assert_eq!(read.overrides, Some(BTreeSet::new()));
+    assert_eq!(serde_json::to_value(&read).unwrap(), none);
+    let mut null = v.clone();
+    null["overrides"] = Value::Null;
+    assert!(serde_json::from_value::<SessionView>(null).is_err());
     assert_eq!(
         keys(&v["turn"]),
         keys(&sv["properties"]["turn"]["properties"])
@@ -782,6 +797,12 @@ fn state_methods_and_views_agree() {
             ["claude-haiku-5-5".to_owned()].into(),
         )]
         .into(),
+        tools: Some(vec![ToolView {
+            name: "mail_send".into(),
+            class: serde_json::from_value(json!("effectful")).unwrap(),
+            mark: ToolMark::AsksUntilAllowed,
+            opens_session: false,
+        }]),
     };
     let v = serde_json::to_value(&manifest).unwrap();
     let mv = &d["manifest_view"]["properties"];
@@ -790,6 +811,22 @@ fn state_methods_and_views_agree() {
         keys(&v["capabilities"]),
         keys(&mv["capabilities"]["properties"])
     );
+    let tool = &d["tool_view"]["properties"];
+    assert_eq!(keys(&v["tools"][0]), keys(tool), "tool_view");
+    let marks = [
+        ToolMark::None,
+        ToolMark::AlwaysAsks,
+        ToolMark::AsksUntilAllowed,
+    ];
+    let marks: Vec<String> = marks
+        .iter()
+        .map(|m| json!(m).as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(marks, enum_of(&tool["mark"]));
+    let mut old = v.clone();
+    old.as_object_mut().unwrap().remove("tools");
+    let read: ManifestView = serde_json::from_value(old).unwrap();
+    assert_eq!(read.tools, None);
 
     // Closed lists, in schema order.
     let names = |all: Vec<Value>| -> Vec<String> {
