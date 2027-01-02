@@ -14,9 +14,12 @@
 //! know — starts every named service the file names, and listens on the
 //! loopback control surface (see the `http` module).
 //!
-//! Stopping it stops no turn: each named service is stopped cleanly (its
-//! feed session ends, its cursor stays), and nothing here has ever sent a
-//! command to the kernel, in any name.
+//! If `FILE` has `provider.inbox`, it also sends the session inbox's rows to
+//! the kernel, as turns and steers (see the `inbox` module).
+//!
+//! Stopping it stops no turn. What sends the inbox's rows is stopped first, and
+//! then each named service, cleanly: its connection ends and its cursor stays.
+//! A command that had no answer by then is repeated exactly by the next start.
 //!
 //! `check` says what `FILE` sets up, and fails if the publication, the
 //! documents new chats start with or the web setting it names cannot be used
@@ -35,6 +38,8 @@ use mitzo_services::channel::{self, Channel, Server};
 use mitzo_services::check;
 use mitzo_services::config::{self, Config};
 use mitzo_services::http;
+use mitzo_services::inbox::attempts::Checks;
+use mitzo_services::inbox::deliver::Deliverer;
 use mitzo_services::knowledge::part;
 use mitzo_services::service::Registry;
 use mitzo_services::stderr_diagnostics;
@@ -92,9 +97,9 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         _ = interrupt.recv() => return Ok(()),
     }
     let gateway = Channel::new();
-    // These end with this function, and what they had not committed is
-    // rolled back: the gateway sends it again, and the publication is looked
-    // at again.
+    // What these had not committed when they are stopped is rolled back: the
+    // gateway sends it again, the publication is looked at again, and the
+    // inbox goes on from what is stored.
     let mut background = tokio::task::JoinSet::new();
     if let Some(g) = cfg.gateway.take() {
         let listener = channel::listen(&g.socket).map_err(|e| format!("the channel: {e}"))?;
@@ -113,7 +118,23 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         Arc::clone(&diag),
     ));
     let knowledge = registry.knowledge();
-    background.spawn(part::keep(knowledge, store.clone(), diag, part::EVERY));
+    background.spawn(part::keep(
+        knowledge,
+        store.clone(),
+        Arc::clone(&diag),
+        part::EVERY,
+    ));
+    if cfg.provider.as_ref().is_some_and(|p| p.inbox.is_some()) {
+        let deliverer = Deliverer::new(
+            store.clone(),
+            gateway.clone(),
+            registry.connections(),
+            Checks::default(),
+            cfg.timing(),
+            diag,
+        );
+        background.spawn(deliverer.run());
+    }
     // One that does not start is reported as a diagnostic.
     registry.start_all();
     for (name, status) in registry.statuses() {
@@ -131,6 +152,9 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
             }
         })
         .await;
+    // First what hands rows over, so that none leaves while the connections
+    // to the kernel end.
+    background.shutdown().await;
     // Every named service is stopped cleanly and its thread joined, so a
     // stopped process leaves only stored cursors behind.
     tokio::task::spawn_blocking(move || registry.stop_all())

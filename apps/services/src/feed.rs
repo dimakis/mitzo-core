@@ -41,8 +41,8 @@
 //! live subscription may stay silent for as long as the feed has nothing to
 //! say. A failing or unreachable feed is returned as a failure for the
 //! caller to report and retry, never turned into an empty success. While
-//! the feed is down nothing is handed over and no turn is touched: this
-//! process sends no command at all.
+//! the feed is down nothing is handed over and no turn is touched: nothing
+//! here sends a command.
 
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
@@ -205,20 +205,20 @@ impl Status {
 /// The bound is not a read timeout on the socket: the client reads its
 /// whole connection on one thread, so a socket that times out would end a
 /// live subscription whenever the feed is quiet for that long.
-pub(crate) struct Link<'a> {
+pub(crate) struct Link {
     client: Client,
     /// The same connection, to cut it from another thread.
     control: UnixStream,
     timing: Timing,
-    stop: &'a AtomicBool,
+    stop: Arc<AtomicBool>,
 }
 
-impl<'a> Link<'a> {
+impl Link {
     /// Connects.
     pub(crate) fn connect(
         connect: &Connect,
         timing: Timing,
-        stop: &'a AtomicBool,
+        stop: &Arc<AtomicBool>,
     ) -> std::io::Result<Self> {
         let stream = connect()?;
         let control = stream.try_clone()?;
@@ -226,7 +226,7 @@ impl<'a> Link<'a> {
             client: Client::from_stream(stream)?,
             control,
             timing,
-            stop,
+            stop: Arc::clone(stop),
         })
     }
 
@@ -258,8 +258,18 @@ impl<'a> Link<'a> {
                 return;
             }
         }
+        self.cut();
+    }
+
+    /// Ends the connection, and with it every call that waits.
+    pub(crate) fn cut(&self) {
         // An error here means that the connection is closed already.
         let _closed = self.control.shutdown(Shutdown::Both);
+    }
+
+    /// Whether the connection has ended.
+    pub(crate) fn has_ended(&self) -> bool {
+        self.client.is_closed()
     }
 }
 
@@ -336,7 +346,7 @@ pub fn run_session(
     follower: &Follower,
     store: &Store,
     handle: &tokio::runtime::Handle,
-    stop: &AtomicBool,
+    stop: &Arc<AtomicBool>,
     status: &Mutex<Status>,
     on_news: &dyn Fn(News<'_>),
 ) -> Result<Cursor, FeedFailure> {
@@ -402,7 +412,7 @@ const LOWEST: Position = Position::new(0, 0);
 /// one event is asked for after the lowest position there is. Its answer is
 /// not used. A log is never un-rotated, so asking after the call also covers
 /// a rotation just before it.
-fn still_from_the_beginning(link: &Link<'_>) -> Result<(), FeedFailure> {
+fn still_from_the_beginning(link: &Link) -> Result<(), FeedFailure> {
     let asked = link.call(|c| {
         c.read(&ReadParams {
             after: After::Cursor(LOWEST),
@@ -427,7 +437,7 @@ fn still_from_the_beginning(link: &Link<'_>) -> Result<(), FeedFailure> {
 
 /// Hands over the current state of every session the service is served, and
 /// returns the cursor that is as of.
-fn current_states(s: &Session<'_>, link: &Link<'_>) -> Result<After, FeedFailure> {
+fn current_states(s: &Session<'_>, link: &Link) -> Result<After, FeedFailure> {
     let read = link.call(|c| {
         c.state::<SessionsListResult>(method::SESSIONS_LIST, &SessionsListParams::default())
     });
@@ -454,7 +464,7 @@ fn current_states(s: &Session<'_>, link: &Link<'_>) -> Result<After, FeedFailure
 
 /// Reads pages from `after` to the log's head, applying each page's cursor.
 /// Returns `None` when `stop` is set.
-fn catch_up(s: &Session<'_>, link: &Link<'_>, after: After) -> Result<Option<After>, FeedFailure> {
+fn catch_up(s: &Session<'_>, link: &Link, after: After) -> Result<Option<After>, FeedFailure> {
     let mut after = after;
     loop {
         if s.stop.load(Ordering::Relaxed) {
@@ -486,7 +496,7 @@ fn catch_up(s: &Session<'_>, link: &Link<'_>, after: After) -> Result<Option<Aft
 
 /// Follows the live subscription from `after` until it ends or `stop` is
 /// set.
-fn live(s: &Session<'_>, link: &Link<'_>, after: After) -> Live {
+fn live(s: &Session<'_>, link: &Link, after: After) -> Live {
     let subscribed = link.call(|c| {
         let params = SubscribeParams {
             after,

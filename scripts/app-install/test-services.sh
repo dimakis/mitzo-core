@@ -164,7 +164,7 @@ LOADED="$all" expect_ok "status: the services work" run "$h" status
   pass "status names the tools and what is left out" || fail "status: $LAST"
 FAIL=services LOADED="$all" expect_refused "status: services that do not answer" "DOWN mitzo-services: curl" run "$h" status
 for case in '"store": true|"ok": false|store does not answer' '"connected": true|"connected": false|gateway is not connected' \
-  '"cursor": null, "last_error": null|"last_error": "provider_refused: x"|mitzo: provider_refused' '"running": true|"running": false|mitzo: not running'; do
+  '"cursor": null, "last_error": null|"last_error": "caller_refused: x"|mitzo: caller_refused' '"running": true|"running": false|mitzo: not running'; do
   python3 - "$case" >"$h/health" <<'PY'
 import sys
 old, new, _ = sys.argv[1].split("|")

@@ -4,7 +4,8 @@
 //! pull-request watch and the flow runner) is one thread of this process with
 //! its own connection. The tool provider's is to the kernel, where it runs
 //! the calls it is sent ([`provider`]), and so is the web provider's
-//! ([`crate::web`]). Every other one follows the gateway's
+//! ([`crate::web`]). The inbox's only holds the connection that its rows are
+//! sent over ([`connections`]). Every other one follows the gateway's
 //! feed — read, subscribe, persist its cursor ([`feed`]) — and nothing else;
 //! what it *does* with the state it follows arrives with the slice that owns
 //! it.
@@ -37,6 +38,7 @@ use mitzo_client_events::Name;
 use crate::config::Config;
 use crate::feed::{self, Connect, Follower, Status};
 use crate::gws::Gws;
+use crate::inbox::connections::{self, Connections, InboxService};
 use crate::knowledge::Library;
 use crate::parallel::{self, ParallelProvider, Runs};
 use crate::provider::{self, ToolProvider};
@@ -114,6 +116,8 @@ enum Work {
     Tools(ToolProvider),
     /// It runs the calls of tools that reach the internet.
     Parallel(ParallelProvider),
+    /// It holds the connection for the inbox's rows that no agent made.
+    Inbox(InboxService),
 }
 
 /// Why a named service's session ended.
@@ -124,19 +128,12 @@ struct Failure {
 }
 
 impl Work {
-    fn name(&self) -> &Name {
-        match self {
-            Work::Feed(f) => &f.name,
-            Work::Tools(p) => &p.name,
-            Work::Parallel(p) => &p.name,
-        }
-    }
-
     fn timing(&self) -> Timing {
         match self {
             Work::Feed(f) => f.timing,
             Work::Tools(p) => p.timing,
             Work::Parallel(p) => p.timing,
+            Work::Inbox(i) => i.timing,
         }
     }
 
@@ -145,7 +142,7 @@ impl Work {
         &self,
         store: &Store,
         handle: &tokio::runtime::Handle,
-        stop: &AtomicBool,
+        stop: &Arc<AtomicBool>,
         status: &Mutex<Status>,
     ) -> Result<(), Failure> {
         match self {
@@ -170,6 +167,11 @@ impl Work {
                     detail: e.to_string(),
                 })
             }
+            Work::Inbox(i) => connections::run_session(i, stop, status).map_err(|e| Failure {
+                stage: "inbox",
+                code: e.code(),
+                detail: e.to_string(),
+            }),
         }
     }
 }
@@ -197,6 +199,7 @@ impl Entry {
 pub struct Registry {
     entries: BTreeMap<Name, Entry>,
     knowledge: Arc<Library>,
+    connections: Arc<Connections>,
     store: Store,
     handle: tokio::runtime::Handle,
     diag: DiagnosticSink,
@@ -265,6 +268,7 @@ impl Registry {
             // Half of a call, so that its answer can still be recorded.
             timing.call_timeout / 2,
         ));
+        let connections = Arc::new(Connections::default());
         if let Some(p) = &config.provider {
             let name = tools::provider_name();
             let provider = ToolProvider {
@@ -272,6 +276,7 @@ impl Registry {
                 credential: p.credential.clone(),
                 timing,
                 connect: Arc::clone(&kernel),
+                connections: Arc::clone(&connections),
                 knowledge: Arc::clone(&knowledge),
                 work_items: p.work_items.clone(),
                 diag: Arc::clone(&diag),
@@ -300,10 +305,23 @@ impl Registry {
                 let gws = Gws::new(g.program.clone(), Arc::clone(&g.renews), Arc::clone(&diag));
                 parallel(crate::gws::provider_name(), &g.credential, Arc::new(gws));
             }
+            if let Some(credential) = &p.inbox {
+                let service = InboxService {
+                    credential: credential.clone(),
+                    timing,
+                    connect: Arc::clone(&kernel),
+                    connections: Arc::clone(&connections),
+                };
+                entries.insert(
+                    connections::service_name(),
+                    Entry::new(Work::Inbox(service)),
+                );
+            }
         }
         Registry {
             entries,
             knowledge,
+            connections,
             store,
             handle,
             diag,
@@ -313,6 +331,11 @@ impl Registry {
     /// The owner's published knowledge, which the tool provider reads.
     pub fn knowledge(&self) -> Arc<Library> {
         Arc::clone(&self.knowledge)
+    }
+
+    /// The connections to the kernel that the inbox's rows go over.
+    pub fn connections(&self) -> Arc<Connections> {
+        Arc::clone(&self.connections)
     }
 
     fn entry(&self, name: &Name) -> Result<&Entry, ServiceError> {
@@ -352,7 +375,7 @@ impl Registry {
         // answer reports it at once; the thread clears it when it ends.
         lock(&entry.status).running = true;
         let stop = Arc::new(AtomicBool::new(false));
-        let work = entry.work.clone();
+        let (named, work) = (name.clone(), entry.work.clone());
         let store = self.store.clone();
         let handle = self.handle.clone();
         let stopping = Arc::clone(&stop);
@@ -360,7 +383,7 @@ impl Registry {
         let diag = Arc::clone(&self.diag);
         let spawned = std::thread::Builder::new()
             .name(format!("service-{name}"))
-            .spawn(move || supervise(work, store, handle, stopping, status, diag));
+            .spawn(move || supervise(&named, &work, store, handle, stopping, status, diag));
         match spawned {
             Ok(thread) => {
                 *run = Some(Run { stop, thread });
@@ -454,7 +477,8 @@ impl Drop for Running {
 /// One named service's thread: run its session, and on failure report
 /// it, wait, and run it again, until the stop flag is set.
 fn supervise(
-    work: Work,
+    name: &Name,
+    work: &Work,
     store: Store,
     handle: tokio::runtime::Handle,
     stop: Arc<AtomicBool>,
@@ -481,7 +505,7 @@ fn supervise(
                     diag(Diagnostic {
                         stage: e.stage,
                         code: e.code,
-                        detail: format!("{} {}: {}", e.code, work.name(), e.detail),
+                        detail: format!("{} {name}: {}", e.code, e.detail),
                     });
                     reported = Some(e.detail);
                 }

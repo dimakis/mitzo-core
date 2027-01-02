@@ -385,6 +385,38 @@ fn gws_is_configured_with_its_own_credential_and_program() {
     assert!(err.contains("unknown field `token`"), "{err}");
 }
 
+/// The inbox's rows are sent with a credential of their own, which is not shown.
+/// Without it nothing sends them.
+#[test]
+fn the_inbox_is_configured_with_its_own_credential() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secret = secret_file(dir.path(), "provider", "provider-secret");
+    let own = secret_file(dir.path(), "inbox", "inbox-secret");
+    let load = |more: serde_json::Value, services: &[(&str, PathBuf)]| {
+        let mut file: serde_json::Value =
+            serde_json::from_str(&config_json(Path::new("/tmp/feed.sock"), services))
+                .expect("JSON");
+        file["provider"] =
+            serde_json::json!({"kernel_socket": "/tmp/kernel.sock", "credential_file": secret});
+        if !more.is_null() {
+            file["provider"]["inbox"] = more;
+        }
+        load_config(dir.path(), &file.to_string())
+    };
+    let inbox = |cfg: &Config| cfg.provider.as_ref().expect("configured").inbox.clone();
+    let named = serde_json::json!({"credential_file": own});
+    let cfg = load(named.clone(), &[]).expect("loads");
+    assert_eq!(inbox(&cfg).as_deref(), Some("inbox-secret"));
+    assert!(!format!("{cfg:?}").contains("inbox-secret"));
+    let none = load(serde_json::Value::Null, &[("inbox", own.clone())]).expect("loads");
+    assert_eq!(inbox(&none), None);
+
+    let err = load(named, &[("inbox", own)]).expect_err("its name");
+    assert!(err.contains("the inbox's"), "{err}");
+    let err = load(serde_json::json!({"credential": "x"}), &[]).expect_err("no such field");
+    assert!(err.contains("unknown field `credential`"), "{err}");
+}
+
 /// A credential file readable by others is refused.
 #[test]
 fn a_credential_readable_by_others_is_refused() {
@@ -1164,7 +1196,7 @@ fn after_a_rotation_a_service_goes_on_from_the_current_states() {
         );
         let store = Store::Memory(Arc::clone(&rows));
         let status = Mutex::new(crate::feed::Status::stopped());
-        let stop = AtomicBool::new(false);
+        let stop = Arc::new(AtomicBool::new(false));
         // What it is handed: each session of the states, and each event.
         let news = Mutex::new(Vec::new());
         let on_news = |n: News<'_>| {
@@ -1253,7 +1285,7 @@ fn a_service_that_falls_behind_is_cut_off_and_catches_up() {
     );
     let store = Store::memory();
     let status = Mutex::new(crate::feed::Status::stopped());
-    let stop = AtomicBool::new(false);
+    let stop = Arc::new(AtomicBool::new(false));
     let (stall, stalled) = (AtomicBool::new(false), AtomicBool::new(false));
     let seen = Mutex::new(BTreeSet::new());
     let on_news = |news: News<'_>| {

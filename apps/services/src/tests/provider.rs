@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use mitzo_client_events::After;
 use mitzo_client_transport::ids::{Digest as WireDigest, OpId, SessionId as WireSession};
 use mitzo_client_transport::provider::{Invoke, ProviderRequest};
-use mitzo_client_transport::wire::{Admitted, Command, Mode, ReadParams, SessionConfig};
+use mitzo_client_transport::wire::{
+    Admitted, Command, Mode, ReadParams, ServeEntry, SessionConfig,
+};
 use mitzo_client_transport::{Client, ProviderInbound};
 use mitzo_journal::FailStop;
 use mitzo_kernel::fake::{FakeBackend, FakeRandom, FakeTransport, TransportHandle};
@@ -29,6 +31,7 @@ use crate::tools;
 use crate::work_service::WorkService;
 
 mod gws;
+mod inbox;
 mod search;
 mod web;
 pub(super) mod work;
@@ -50,6 +53,8 @@ struct Kerneld {
     web: String,
     /// The Google provider's.
     gws: String,
+    /// The inbox's service's.
+    service: String,
     harness: TransportHandle,
     daemon: Daemon,
     _dir: tempfile::TempDir,
@@ -115,6 +120,7 @@ impl Kerneld {
         let secret = |caller: &str| callers.add(caller).expect("added").1;
         let (owner, credential) = (secret("owner"), secret("provider:mitzo"));
         let (web, gws) = (secret("provider:web"), secret("provider:gws"));
+        let service = secret("service:mitzo");
         let (backend, fake) = FakeBackend::new();
         fake.script(|s| {
             let usable = Account::usable(session::ANTHROPIC_KINDS[0]);
@@ -151,6 +157,7 @@ impl Kerneld {
             credential: credential.to_string(),
             web: web.to_string(),
             gws: gws.to_string(),
+            service: service.to_string(),
             harness,
             daemon,
             _dir: dir,
@@ -202,19 +209,49 @@ impl Kerneld {
         web: Option<config::Web>,
         gws: Option<config::Gws>,
     ) -> Services {
+        let provider = config::Provider {
+            work_items,
+            web,
+            gws,
+            ..self.provider(credential)
+        };
+        self.services_from(store, provider, knowledge)
+    }
+
+    /// The provider `mitzo`, and what sends the inbox's rows.
+    fn services_sending(&self, store: Store) -> Services {
+        let provider = config::Provider {
+            inbox: Some(self.service.clone()),
+            ..self.provider(&self.credential)
+        };
+        self.services_from(store, provider, None)
+    }
+
+    /// The provider `mitzo` alone, as it is configured.
+    fn provider(&self, credential: &str) -> config::Provider {
+        config::Provider {
+            kernel_socket: PathBuf::new(),
+            credential: credential.to_owned(),
+            work_items: None,
+            web: None,
+            gws: None,
+            inbox: None,
+        }
+    }
+
+    fn services_from(
+        &self,
+        store: Store,
+        provider: config::Provider,
+        knowledge: Option<Source>,
+    ) -> Services {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()
             .expect("runtime");
         let mut config = test_config(Path::new("/nonexistent/feed.sock"), &[]);
-        config.provider = Some(config::Provider {
-            kernel_socket: PathBuf::new(),
-            credential: credential.to_owned(),
-            work_items,
-            web,
-            gws,
-        });
+        config.provider = Some(provider);
         config.knowledge = knowledge;
         let (connect, opened) = self.connector();
         let registry = Registry::over_connectors(
@@ -229,7 +266,7 @@ impl Kerneld {
         Services {
             registry,
             opened,
-            _runtime: runtime,
+            runtime,
         }
     }
 
@@ -292,8 +329,9 @@ impl Kerneld {
         self.session_in(id, Mode::Auto)
     }
 
-    /// The same, in `mode`.
-    fn session_in(&self, id: &str, mode: Mode) -> SessionId {
+    /// An open session in `mode` with no turn, where the owner gave the grants
+    /// `serves`.
+    fn open(&self, id: &str, mode: Mode, serves: Vec<ServeEntry>) -> SessionId {
         let open = Command::SessionOpen {
             config: SessionConfig {
                 harness: session::HARNESS.into(),
@@ -307,13 +345,19 @@ impl Kerneld {
                 write_roots: Some(vec!["/workspace".into()]),
             },
             opened_for: None,
-            serves: Vec::new(),
+            serves,
         };
         let Admitted::Opened { session } = self.command(format!("open-{id}"), open) else {
             panic!("not opened");
         };
         let sid = SessionId(session.0);
         self.harness(sid, HarnessEvent::Ready);
+        sid
+    }
+
+    /// The same as [`Self::session`], in `mode`.
+    fn session_in(&self, id: &str, mode: Mode) -> SessionId {
+        let sid = self.open(id, mode, Vec::new());
         let expect = self.drive(move |k, _| k.state().sessions[&sid].revision.0);
         let submit = Command::SubmitTurn {
             session: WireSession(sid.0),
@@ -433,7 +477,7 @@ impl Kerneld {
 struct Services {
     registry: Registry,
     opened: Arc<AtomicUsize>,
-    _runtime: tokio::runtime::Runtime,
+    runtime: tokio::runtime::Runtime,
 }
 
 impl Services {
@@ -630,7 +674,7 @@ fn a_replaced_data_directory_gets_nothing_of_the_old_ones() {
     // The old credential is not one of its own.
     let services = new.services_as(store.clone(), &old.credential);
     services.start();
-    services.failed_with("provider_refused");
+    services.failed_with("caller_refused");
     services.stop();
     // With its own, the services process does not connect, and says why.
     let services = new.services(store.clone());
@@ -695,7 +739,7 @@ fn a_credential_that_is_not_the_providers_is_refused_and_reported() {
     let k = Kerneld::new();
     let services = k.services_as(Store::memory(), &k.owner);
     services.start();
-    services.failed_with("provider_refused");
+    services.failed_with("caller_refused");
 }
 
 /// A call as the kernel sends one.

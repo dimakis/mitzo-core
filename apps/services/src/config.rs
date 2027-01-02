@@ -26,7 +26,8 @@
 //!     "gws": {
 //!       "credential_file": "/path/gws-provider-credential",
 //!       "program": "/path/to/gws"
-//!     }
+//!     },
+//!     "inbox": {"credential_file": "/path/service-mitzo-credential"}
 //!   },
 //!   "knowledge": {
 //!     "publications": "/path/to/publications",
@@ -53,7 +54,7 @@
 //! - `feed_socket` is the gateway's service feed socket
 //!   (`gateway.json`'s `service_feed.socket`). Every named service below
 //!   connects there as `service:<name>`; the gateway's configuration decides
-//!   which sessions' state it receives. This process sends no command on it:
+//!   which sessions' state it receives. No command is sent on it:
 //!   the feed refuses commands from every caller.
 //! - `provider`, which may be left out, makes this process run Mitzo's own
 //!   tools (`src/tools.rs`). It connects to the kernel's client socket as
@@ -86,6 +87,13 @@
 //!   `gws` in `providers` too. It is the named service `gws`. `program` is the
 //!   `gws` program, which holds the owner's sign-in: there is no field for a
 //!   Google credential. If it is not there, the tool says so at each call.
+//! - `provider.inbox`, which may be left out, makes this process send the
+//!   session inbox's rows to the kernel (`src/inbox/connections.rs`). Its
+//!   credential is the one `mitzo-kerneld credential add service:mitzo` made:
+//!   the service has the tool provider's name, so that the owner grants
+//!   `deliver` to one name. It is the named service `inbox`, so no entry of
+//!   `services` may have that name. Without it no row is sent to any session,
+//!   and the rows wait.
 //! - `knowledge`, which may be left out, names the owner's published knowledge
 //!   (`src/knowledge.rs`): the directory that holds the publications, and the
 //!   name of the directory in each that holds its files. Every session may
@@ -109,10 +117,11 @@
 //!   right, and not a symbolic link. What is checked is the opened file, so
 //!   one swapped in at that path is checked too. The mode of the directory
 //!   that holds it, and access-control lists, are not checked: who may
-//!   replace the file is the directory's to say. The one kernel credential
-//!   here is a provider's, which can answer the calls it is sent and command
-//!   no session. There is no field for the owner's, which the kernel refuses
-//!   under a provider's name, and none for a GitHub login of any kind. Both
+//!   replace the file is the directory's to say. The kernel
+//!   credentials here are providers' and one service's. They answer the calls
+//!   they are sent, and the name `mitzo` can send input to the sessions where
+//!   the owner granted it `deliver`, and nothing else. There is no field for
+//!   the owner's, which the kernel refuses under another's name, and none for a GitHub login of any kind. Both
 //!   belong to the gateway, which is the point of there being two processes.
 //! - Every path is absolute.
 
@@ -127,6 +136,7 @@ use mitzo_client_events::Name;
 use serde::Deserialize;
 
 use crate::gws;
+use crate::inbox::connections;
 use crate::knowledge::{self, Source};
 use crate::service::Timing;
 use crate::store;
@@ -180,6 +190,8 @@ pub struct Provider {
     pub web: Option<Web>,
     /// The Google provider, if agents may use the owner's Google Workspace.
     pub gws: Option<Gws>,
+    /// The credential of `service:mitzo`, if the inbox's rows are sent.
+    pub inbox: Option<String>,
 }
 
 /// How agents use the owner's Google Workspace.
@@ -228,6 +240,7 @@ impl std::fmt::Debug for Provider {
             .field("work_items", &self.work_items)
             .field("web", &self.web)
             .field("gws", &self.gws)
+            .field("inbox", &self.inbox.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -274,6 +287,14 @@ struct FileProvider {
     web: Option<FileWeb>,
     #[serde(default)]
     gws: Option<FileGws>,
+    #[serde(default)]
+    inbox: Option<FileInbox>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileInbox {
+    credential_file: PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
@@ -384,9 +405,12 @@ fn check(f: &FileConfig) -> Result<Config, String> {
                 (tools::provider_name(), true),
                 (web::provider_name(), p.web.is_some()),
                 (gws::provider_name(), p.gws.is_some()),
+                (connections::service_name(), p.inbox.is_some()),
             ] {
                 if taken && services.contains_key(&name) {
-                    return Err(format!("service {name} has a tool provider's name"));
+                    return Err(format!(
+                        "service {name} has a tool provider's name, or the inbox's"
+                    ));
                 }
             }
             Some(Provider {
@@ -399,6 +423,11 @@ fn check(f: &FileConfig) -> Result<Config, String> {
                     .transpose()?,
                 web: p.web.as_ref().map(web_of).transpose()?,
                 gws: p.gws.as_ref().map(gws_of).transpose()?,
+                inbox: p
+                    .inbox
+                    .as_ref()
+                    .map(|i| read_secret(&i.credential_file))
+                    .transpose()?,
             })
         }
     };
