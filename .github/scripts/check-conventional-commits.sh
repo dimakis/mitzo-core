@@ -2,7 +2,8 @@
 # Check that a pull request title and its commits follow Conventional Commits.
 # Usage: check-conventional-commits.sh <base-sha> <head-sha>
 # The PR title is read from the PR_TITLE environment variable, because a squash
-# merge uses it as the commit subject on the default branch.
+# merge uses it as the commit subject on the default branch. A rebase merge uses
+# the commits' own subjects there.
 set -euo pipefail
 
 base=${1:?usage: check-conventional-commits.sh <base-sha> <head-sha>}

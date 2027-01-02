@@ -171,7 +171,8 @@ family of scenarios against the kernel (`judge/kernel-adapter/`).
 
 1. Branch from `main`; never commit to `main` directly.
 2. Use [Conventional Commits](https://www.conventionalcommits.org/) for commit
-   messages and the pull request title (the squash commit uses the title).
+   messages and the pull request title. Either can become a subject on `main`:
+   a squash merge uses the title, and a rebase merge keeps each commit's own.
 3. Before pushing:
    ```sh
    cargo fmt --all --check
@@ -224,7 +225,8 @@ does the following:
 3. Sets its `CENTAUR_STATUS_APP_PRIVATE_KEY` secret from the key file. The key
    is passed to `gh secret set` on standard input and is never printed or
    written anywhere. Once the secret is set, later runs need no key file.
-4. Allows squash merges only.
+4. Allows squash and rebase merges, and no merge commits. Rebase is for landing
+   several pull requests together: see [`docs/merge-gate.md`](docs/merge-gate.md).
 5. Checks that the App can post. A user token cannot list App installations,
    so this is checked end to end: the gate workflow's App-token step succeeds
    only when the App is installed with `statuses: write` and the key matches.

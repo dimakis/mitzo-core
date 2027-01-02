@@ -1,8 +1,9 @@
 name: Conventional commits
 
 # Separate from CI so that editing the pull request title re-runs only this
-# check. The squash merge uses the title as the commit subject on main, so a
-# rename after CI passed must be validated again.
+# check. A squash merge uses the title as the commit subject on main, so a
+# rename after CI passed must be validated again. A rebase merge keeps the
+# commits' own subjects, which this checks too.
 on:
   pull_request:
     branches: [main]

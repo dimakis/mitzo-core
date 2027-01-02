@@ -17,7 +17,8 @@
 #   3. The environment secret CENTAUR_STATUS_APP_PRIVATE_KEY, read from
 #      --private-key-file. Never printed or stored; the GitHub CLI encrypts it
 #      locally. Without the file, an existing secret is kept as it is.
-#   4. Squash merges only.
+#   4. Squash and rebase merges, no merge commits. Rebase lands batches: see
+#      docs/merge-gate.md, "Landing several pull requests together".
 #   5. The status App can post: it is installed on the repository with
 #      statuses: write and the key matches. Installing it is a manual step. This
 #      is checked end to end through the gate workflow's App-token step; when
@@ -47,7 +48,7 @@ AUTH_CHANGED=0 # this run changed the App ID, login or key
 APP_OK=0       # step 5 passed
 
 # The header comment above, without its marks.
-usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while (($#)); do
   case $1 in
@@ -208,11 +209,11 @@ elif [[ -n ${env_json:-} ]]; then
 fi
 
 # ------------------------------------------------------------- 4. merge methods
-step "4. Squash merges only"
-want_merge='{"allow_squash_merge":true,"allow_merge_commit":false,"allow_rebase_merge":false}'
+step "4. Squash and rebase merges only"
+want_merge='{"allow_squash_merge":true,"allow_merge_commit":false,"allow_rebase_merge":true}'
 have_merge=$(jq -c '{allow_squash_merge, allow_merge_commit, allow_rebase_merge}' <<<"$repo_json")
 if [[ $have_merge == "$want_merge" ]]; then
-  ok "squash only"
+  ok "squash and rebase only"
 else
   change "merge methods $have_merge -> $want_merge"
   when_apply send --method PATCH "repos/$REPO" --input - <<<"$want_merge"
