@@ -494,6 +494,8 @@ mod mac {
         // What anyone else who reads this `kerneld.json` says it runs.
         let installed = FileConfig::read(dir)?
             .installed()?
+            .into_iter()
+            .next()
             .ok_or("no launcher section")?;
         let manifest = manifest_line(&installed.manifest);
 

@@ -37,6 +37,7 @@ fn an_agent_searches_in_every_mode_and_the_owner_is_not_asked() {
             },
             way: Arc::clone(&stub) as _,
         }),
+        None,
     );
     let started = services.registry.start(&web::provider_name());
     started.expect("starts");

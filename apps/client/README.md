@@ -195,7 +195,9 @@ request runs and leaves the Inbox, and a new chat answers its first message.
 No agent runs, and no key is kept.
 
 It opens in Mitzo's preview, which gives a page no network, no storage and no
-address of its own, and at most 5 MB. Anything the made-up gateway has no
+address of its own, and at most 5 MB. On a phone that preview is about 358 by
+565 points and already inside the safe areas, so the page is built without any
+and its shell never scrolls. Anything the made-up gateway has no
 answer for, any failure and any link out of the client is said under the bar.
 
 To show a new screen or case:

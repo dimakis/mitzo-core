@@ -37,7 +37,7 @@ pub(super) fn open(session: u64) -> SessionNow {
     }
 }
 
-fn cursor(seq: u64) -> Cursor {
+pub(super) fn cursor(seq: u64) -> Cursor {
     Cursor::try_from(format!("c1.{seq}.0")).expect("a cursor")
 }
 
@@ -500,14 +500,14 @@ fn the_channel_is_configured_with_a_socket_and_a_credential() {
 }
 
 /// Session 7's events, as the kernel would log them.
-struct Log(FakeSource);
+pub(super) struct Log(FakeSource);
 
 impl Log {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Log(FakeSource::new(1, 1_000))
     }
 
-    fn step(&self, events: Vec<Event>) -> Vec<LoggedEvent> {
+    pub(super) fn step(&self, events: Vec<Event>) -> Vec<LoggedEvent> {
         let session = EvSessionId::from_number(7);
         let step = events.into_iter().map(|e| {
             let named = e.scope() == mitzo_client_events::Scope::Session;
@@ -517,7 +517,7 @@ impl Log {
     }
 }
 
-fn stripped(events: &[LoggedEvent]) -> Vec<LoggedEvent> {
+pub(super) fn stripped(events: &[LoggedEvent]) -> Vec<LoggedEvent> {
     let mut events = events.to_vec();
     for e in &mut events {
         e.event.strip_content();
@@ -525,11 +525,11 @@ fn stripped(events: &[LoggedEvent]) -> Vec<LoggedEvent> {
     events
 }
 
-fn sha() -> Digest {
+pub(super) fn sha() -> Digest {
     Digest::new(format!("sha256:{}", "ab".repeat(32))).expect("a digest")
 }
 
-fn opening(instance: u32) -> Event {
+pub(super) fn opening(instance: u32) -> Event {
     Event::SessionOpening(SessionOpening {
         instance,
         backend: "macos-local".into(),
@@ -544,11 +544,11 @@ fn opening(instance: u32) -> Event {
     })
 }
 
-fn opened(instance: u32) -> Event {
+pub(super) fn opened(instance: u32) -> Event {
     Event::SessionOpen(SessionOpen { instance })
 }
 
-fn started(turn: u128) -> Event {
+pub(super) fn started(turn: u128) -> Event {
     Event::TurnStarted(TurnStarted {
         turn: EvTurnId::from_bits(turn),
         origin: Origin::Owner,
@@ -561,7 +561,7 @@ fn started(turn: u128) -> Event {
     })
 }
 
-fn ended(turn: u128) -> Event {
+pub(super) fn ended(turn: u128) -> Event {
     Event::TurnEnded(TurnEnded {
         turn: EvTurnId::from_bits(turn),
         reason: TurnEndReason::Completed,
