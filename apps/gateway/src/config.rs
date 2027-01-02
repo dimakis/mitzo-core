@@ -75,7 +75,7 @@ use serde::Deserialize;
 use crate::apns::{ApnsConfig, Environment, ProviderKey, is_topic};
 use crate::passphrase::PassphraseHash;
 use crate::service_feed::{FeedConfig, FeedService};
-use crate::services::ServicesConfig;
+use crate::services::{KERNEL_NAME, ServicesConfig};
 use crate::work_items::WorkItems;
 use crate::working_copies::{FileWorkingCopies, WorkingCopies};
 
@@ -266,6 +266,14 @@ pub struct Config {
     pub working_copies: Option<WorkingCopies>,
     /// Push through APNs, if configured.
     pub push: Option<ApnsConfig>,
+}
+
+impl Config {
+    /// The name of the service a new chat's open is to grant `deliver` to:
+    /// none without a services process, which is who would deliver.
+    pub fn service_name(&self) -> Option<&'static str> {
+        self.services.as_ref().map(|_| KERNEL_NAME)
+    }
 }
 
 /// Reads and checks `path`.
@@ -464,6 +472,7 @@ mod tests {
         let cred = write(d.path(), "services", "channel-secret\n", 0o600);
         let block = serde_json::json!({"socket": "/run/c.sock", "credential_file": cred});
         let c = with_services(d.path(), block.clone()).unwrap();
+        assert_eq!(c.service_name(), Some("mitzo"));
         let s = c.services.expect("a channel");
         assert_eq!(s.credential, "channel-secret");
         assert_eq!(s.confirm, Duration::from_secs(2));
@@ -474,6 +483,7 @@ mod tests {
         assert_eq!(s.confirm, Duration::from_millis(250));
         let none = config(d.path(), "127.0.0.1:8443", false, 0o600).unwrap();
         assert!(none.services.is_none());
+        assert_eq!(none.service_name(), None);
     }
 
     #[test]

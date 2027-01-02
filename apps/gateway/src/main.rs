@@ -178,6 +178,7 @@ fn stop_signal() -> Result<Pin<Box<impl Future<Output = ()> + Send>>, String> {
 }
 
 async fn serve(cfg: Config) -> Result<(), String> {
+    let service_name = cfg.service_name();
     let diag = stderr_diagnostics();
     let mut stop = stop_signal()?;
     let store = PgLogins::new(cfg.database.clone(), diag.clone());
@@ -313,6 +314,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
         app.client = Some(ClientFiles::load(dir)?);
     }
     app.work_items = cfg.work_items;
+    app.service_name = service_name;
     app.deliverer = Some(messages);
     if let Some(copies) = &cfg.working_copies {
         // Before any request: what a stopped gateway's clone left behind.

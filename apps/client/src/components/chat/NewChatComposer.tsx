@@ -6,7 +6,7 @@
 import { streamText } from '../../data/chat/describe';
 import { useChat } from '../../data/chat/store';
 import { useOpen, type OpenChoice } from '../../data/open/store';
-import { describeRefusal } from '../../data/refusals';
+import { describeOpenRefusal, describeRefusal } from '../../data/refusals';
 import { useSession } from '../../data/store';
 import type { ComposerProps } from './Composer';
 import { Icon } from './Icon';
@@ -110,7 +110,9 @@ export function useNewChatComposer(
     : uncertain
       ? 'The chat may have opened'
       : (problem?.text ?? streamLine ?? (loading ? 'Loading settings…' : 'Ready'));
-  const refusal = attempt?.refusal && describeRefusal(attempt.refusal);
+  const refusal =
+    attempt?.refusal &&
+    describeOpenRefusal(attempt.refusal, attempt.envelope?.command.serves !== undefined);
 
   return {
     summary,

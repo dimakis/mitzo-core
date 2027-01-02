@@ -45,6 +45,11 @@ use crate::{Diagnostic, DiagnosticSink};
 use changes::ServiceChanges;
 use wire::{SessionNow, ToGateway, ToServices};
 
+/// The name the services process has at the kernel, as a service and as the
+/// provider of Mitzo's tools. A device names it in `serves` on a chat's open,
+/// so that the session inbox may deliver there (kernel note, section 3.5).
+pub const KERNEL_NAME: &str = "mitzo";
+
 /// Where services listen, and how the gateway shows who it is.
 pub struct ServicesConfig {
     /// Their socket.

@@ -35,6 +35,8 @@ let manifests: unknown[];
 /** The kernel's count for the day, and its cap. */
 let day: Record<string, number>;
 let commandAnswer: () => Response | Promise<Response>;
+/** What `GET /api/me` says of the services process: nothing, without one. */
+let services: { services?: string };
 let repositoriesAnswer: () => Response;
 
 /** The gateway's outbox and holds. */
@@ -45,6 +47,7 @@ beforeEach(() => {
   day = { day_count: 12 };
   manifests = [CLAUDE, CODEX];
   commandAnswer = () => opened('7');
+  services = {};
   repositoriesAnswer = () => json(200, { repositories: [{ name: 'project' }] });
   outbox = new FakeOutbox();
   vi.stubGlobal('EventSource', FakeSource);
@@ -59,6 +62,7 @@ beforeEach(() => {
             device: 'iPhone',
             expires_at: 1_900_000_000_000,
             kernel: { state: 'connected', owner: 'o1', generation: 3 },
+            ...services,
           });
         case '/api/manifests':
           return json(200, { result: { cursor: 'start', manifests } });
@@ -456,6 +460,34 @@ describe('a new chat that does not open', () => {
     expect(posted()).toEqual([]);
     expect(window.location.pathname).toBe('/new');
     expect(sendButton()).toBeEnabled();
+  });
+
+  it('names the likely reason when an open that lets the services deliver is not valid', async () => {
+    services = { services: 'mitzo' };
+    commandAnswer = () => json(409, { refused: { code: 'invalid' } });
+    await newChat();
+    await write('Hello');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The chat did not open. The kernel did not accept the request. Most likely the services on ' +
+        'the Mac were set up or removed since Mitzo last started there. Restart Mitzo on the Mac, ' +
+        'which cuts off any running turn, then try again. If that does not help, reload Mitzo here.',
+    );
+    expect(field()).toHaveValue('Hello');
+    expect(sendButton()).toBeEnabled();
+  });
+
+  it.each([
+    ['another refusal of such an open', 'mitzo', 'budget'],
+    ['an open without services', undefined, 'invalid'],
+  ])('does not name it for %s', async (_what, name, code) => {
+    services = name ? { services: name } : {};
+    commandAnswer = () => json(409, { refused: { code } });
+    await newChat();
+    await write('Hello');
+    const d = describeRefusal({ source: 'command', code });
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      `The chat did not open. ${d.text} ${d.next}`,
+    );
   });
 
   it('after a lost answer offers only Try again, which sends the same command and then the message', async () => {

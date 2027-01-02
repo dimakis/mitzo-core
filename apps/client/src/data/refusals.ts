@@ -191,6 +191,22 @@ const NETWORK: Table = {
   unexpected_answer: t('The gateway answered something unexpected.', 'Reload Mitzo.'),
 };
 
+/**
+ * The text for a chat that did not open. The kernel answers `invalid` to a
+ * grant for a name it was not started with, and does not say that this was it:
+ * so for an open that `grants` one, this is named as the likely reason.
+ */
+export function describeOpenRefusal(r: Refusal, grants: boolean): RefusalText {
+  return grants && r.source === 'command' && r.code === 'invalid'
+    ? t(
+        'The kernel did not accept the request. Most likely the services on the Mac were set up ' +
+          'or removed since Mitzo last started there.',
+        'Restart Mitzo on the Mac, which cuts off any running turn, then try again. If that does ' +
+          'not help, reload Mitzo here.',
+      )
+    : describeRefusal(r);
+}
+
 /** The text for a refusal. Never throws; an unknown code is named. */
 export function describeRefusal(r: Refusal): RefusalText {
   const table =

@@ -572,6 +572,35 @@ async fn the_wrong_kernel_credential_refuses_every_command() {
     );
 }
 
+/// The name goes into an open's `serves`, and the kernel knows the services
+/// process by the one it uses itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_learns_the_services_name_only_where_they_are_configured() {
+    for configured in [None, Some(crate::services::KERNEL_NAME)] {
+        let mut rig = Rig::new();
+        Arc::get_mut(&mut rig.app).unwrap().service_name = configured;
+        let cookie = rig.sign_in().await;
+        let (s, _, me) = rig
+            .call(
+                Request::get("/api/me")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK);
+        let mut members: Vec<_> = me.as_object().unwrap().keys().map(String::as_str).collect();
+        members.sort_unstable();
+        match configured {
+            None => assert_eq!(members, ["device", "expires_at", "kernel"]),
+            Some(_) => {
+                assert_eq!(members, ["device", "expires_at", "kernel", "services"]);
+                assert_eq!(me["services"], mitzo_services::tools::PROVIDER);
+            }
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unreachable_kernel_is_said_so() {
     let diag: DiagnosticSink = Arc::new(|_| {});
