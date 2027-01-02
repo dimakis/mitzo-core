@@ -33,6 +33,27 @@ fn start(dir: &Path, port: u16, database: &str) -> Child {
         .expect("starts")
 }
 
+/// What `ready` gives, once it does. Fails the test if `child` ends first or
+/// takes too long.
+fn reached<T>(child: &mut Child, mut ready: impl FnMut() -> std::io::Result<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let why = match ready() {
+            Ok(t) => return t,
+            Err(e) => e,
+        };
+        if let Some(status) = child.try_wait().expect("wait") {
+            panic!("ended while starting: {status}");
+        }
+        if Instant::now() >= deadline {
+            child.kill().expect("kill");
+            child.wait().expect("reap");
+            panic!("does not get there: {why}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Sends `child` the signal and waits for it to end. One that the signal
 /// kills has no exit code, so it is not a success.
 fn stopped_by(child: &mut Child, signal: &str) -> ExitStatus {
@@ -62,10 +83,11 @@ fn a_signal_stops_a_gateway_that_waits_for_its_database() {
     for signal in ["-TERM", "-INT"] {
         let dir = tempfile::tempdir().expect("tempdir");
         let silent = TcpListener::bind("127.0.0.1:0").expect("listen");
+        silent.set_nonblocking(true).expect("does not block");
         let port = silent.local_addr().expect("address").port();
         let database = format!("host=127.0.0.1 port={port} user=x dbname=x");
         let mut child = start(dir.path(), 0, &database);
-        let _connection = silent.accept().expect("connects");
+        let _connection = reached(&mut child, || silent.accept());
         let status = stopped_by(&mut child, signal);
         assert!(status.success(), "{signal}: {status}");
     }
@@ -89,18 +111,8 @@ async fn a_signal_stops_a_serving_gateway_by_its_own_shutdown() {
         let address = free.local_addr().expect("address");
         drop(free);
         let mut child = start(dir.path(), address.port(), &database);
-        let deadline = Instant::now() + Duration::from_secs(20);
         // Held while it stops: a device's open connection does not keep it.
-        let _device = loop {
-            if let Ok(device) = TcpStream::connect(address) {
-                break device;
-            }
-            if let Some(status) = child.try_wait().expect("wait") {
-                panic!("ended while starting: {status}");
-            }
-            assert!(Instant::now() < deadline, "does not serve");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        };
+        let _device = reached(&mut child, || TcpStream::connect(address));
         let status = stopped_by(&mut child, signal);
         assert!(status.success(), "{signal}: {status}");
     }
