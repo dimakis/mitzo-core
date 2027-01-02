@@ -17,8 +17,8 @@ use mitzo_client_events::{
     SessionId as EvSessionId,
 };
 use mitzo_client_transport::account::{
-    ADD_KEY, AddKeyParams, AddKeyRefusal, AddKeyRefusalCode, AddKeyResult, ApiKeyKind,
-    ChangeKeyRefusal, ChangeKeyRefusalCode, ChangeMember, KeyValue, Member, REMOVE_KEY,
+    ADD_KEY, AccountCredential, AddKeyParams, AddKeyRefusal, AddKeyRefusalCode, AddKeyResult,
+    ApiKeyKind, ChangeKeyRefusal, ChangeKeyRefusalCode, ChangeMember, KeyValue, Member, REMOVE_KEY,
     REPLACE_KEY, RemoveKeyParams, RemoveKeyResult, ReplaceKeyParams, ReplaceKeyResult,
 };
 use mitzo_client_transport::ids::{GeneralId, SessionId};
@@ -52,7 +52,7 @@ struct FakeService {
     /// Each key added: its label and its value.
     keys: Mutex<Vec<(String, String)>>,
     /// Each key changed: its label, the credential named, and the new value.
-    changed: Mutex<Vec<(String, CredentialRef, Option<String>)>>,
+    changed: Mutex<Vec<(String, AccountCredential, Option<String>)>>,
     /// If set, the next command signals the first sender when it starts,
     /// then waits on the receiver before it answers.
     hold: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
@@ -74,7 +74,7 @@ impl Service for FakeService {
     fn replace_key(&self, p: ReplaceKeyParams) -> Result<ReplaceKeyResult, ChangeKeyRefusal> {
         let value = Some(p.value.expose().to_owned());
         let mut changed = self.changed.lock().unwrap();
-        changed.push((p.label, p.credential, value));
+        changed.push((p.label, p.credential.into(), value));
         Ok(ReplaceKeyResult {
             credential: CredentialId::from_bits(changed.len() as u128),
         })
@@ -882,20 +882,22 @@ fn the_owner_changes_a_key_by_the_credential_it_names() {
         value: KeyValue::new(value.clone()),
     });
     assert_eq!(replaced.unwrap().credential, CredentialId::from_bits(1));
-    match c.remove_key(&RemoveKeyParams {
-        label: "work".into(),
-        credential: CredentialRef::None,
-    }) {
-        Err(ClientError::ChangeKey(r)) => {
-            assert_eq!(r, ChangeKeyRefusal::bare(ChangeKeyRefusalCode::Stale));
+    let unreadable = AccountCredential::Unreadable;
+    for credential in [CredentialRef::None.into(), unreadable] {
+        let label = "work".into();
+        match c.remove_key(&RemoveKeyParams { label, credential }) {
+            Err(ClientError::ChangeKey(r)) => {
+                assert_eq!(r, ChangeKeyRefusal::bare(ChangeKeyRefusalCode::Stale));
+            }
+            other => panic!("{other:?}"),
         }
-        other => panic!("{other:?}"),
     }
     assert_eq!(
         *rig.service.changed.lock().unwrap(),
         vec![
-            ("work".to_owned(), named, Some(value)),
-            ("work".to_owned(), CredentialRef::None, None)
+            ("work".to_owned(), named.into(), Some(value)),
+            ("work".to_owned(), CredentialRef::None.into(), None),
+            ("work".to_owned(), unreadable, None)
         ]
     );
     // The connection goes on.
@@ -1002,7 +1004,7 @@ fn a_change_from_anyone_else_or_malformed_goes_nowhere() {
     let c = rig.owner();
     match c.remove_key(&RemoveKeyParams {
         label: "a b".into(),
-        credential: CredentialRef::None,
+        credential: CredentialRef::None.into(),
     }) {
         Err(ClientError::ChangeKey(r)) => {
             assert_eq!(r, ChangeKeyRefusal::invalid(Some(ChangeMember::Label)));

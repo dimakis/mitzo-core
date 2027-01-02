@@ -1,8 +1,8 @@
 //! `account.add_key`, `account.replace_key` and `account.remove_key` on the
 //! client wire, version 1 (`schemas/client/v1/account-methods.schema.json`;
-//! kernel note revisions 24 and 26, section 4.3, rules `ENROL-key` and
-//! `ENROL-change`): the owner adds, replaces or removes an API key from a
-//! client.
+//! kernel note revisions 24, 26 and 27, section 4.3, rules `ENROL-key`,
+//! `ENROL-change` and `ENROL-unreadable`): the owner adds, replaces or removes
+//! an API key from a client.
 //!
 //! None is a command: they have no command ID, receipt, digest, record or
 //! event. **Nothing here says any of the value.** Its type prints as
@@ -11,11 +11,13 @@
 //! quote what they could not read.
 //!
 //! A replacement and a removal name the credential they change, so one that
-//! is late or repeated is refused `stale`.
+//! is late or repeated is refused `stale`. An account whose file cannot be used
+//! has no credential to name, and a removal names it by the word `unreadable`.
 
 use std::collections::BTreeSet;
 use std::fmt;
 
+use mitzo_client_events::ids::InvalidValue;
 use mitzo_client_events::{CredentialId, CredentialRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -58,6 +60,62 @@ impl ApiKeyKind {
         match self {
             Self::Anthropic => "anthropic-api-key",
             Self::OpenAi => "openai-api-key",
+        }
+    }
+}
+
+/// What a removal names, and what `accounts.list` shows as an account's
+/// credential (`state-methods.schema.json`, `account_credential`): a
+/// credential, or the word `unreadable` for an account whose file cannot be
+/// used (revision 27). A replacement never names the word, and no event has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum AccountCredential {
+    /// The credential the account holds.
+    Held(CredentialRef),
+    /// The account is in the state `unreadable`.
+    Unreadable,
+}
+
+impl AccountCredential {
+    /// Reads an identifier, `none` or `unreadable`.
+    pub fn new(s: &str) -> Result<Self, InvalidValue> {
+        if s == "unreadable" {
+            return Ok(Self::Unreadable);
+        }
+        CredentialRef::new(s)
+            .map(Self::Held)
+            .map_err(|_| InvalidValue {
+                what: "credential",
+                rule: "must be 'none', 'unreadable' or 32 lower-case hexadecimal digits",
+            })
+    }
+}
+
+impl From<CredentialRef> for AccountCredential {
+    fn from(c: CredentialRef) -> Self {
+        Self::Held(c)
+    }
+}
+
+impl TryFrom<String> for AccountCredential {
+    type Error = InvalidValue;
+    fn try_from(s: String) -> Result<Self, InvalidValue> {
+        Self::new(&s)
+    }
+}
+
+impl From<AccountCredential> for String {
+    fn from(v: AccountCredential) -> String {
+        v.to_string()
+    }
+}
+
+impl fmt::Display for AccountCredential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Held(c) => c.fmt(f),
+            Self::Unreadable => f.write_str("unreadable"),
         }
     }
 }
@@ -183,9 +241,9 @@ impl ReplaceKeyParams {
 pub struct RemoveKeyParams {
     /// The account's label.
     pub label: String,
-    /// The credential the owner was shown. If the account now holds another,
-    /// the call is `stale`.
-    pub credential: CredentialRef,
+    /// The credential the owner was shown, or `unreadable`. If the account
+    /// now holds another, or can be used after all, the call is `stale`.
+    pub credential: AccountCredential,
 }
 
 impl RemoveKeyParams {
@@ -198,7 +256,9 @@ impl RemoveKeyParams {
         };
         let refused = |m| ChangeKeyRefusal::invalid(Some(m));
         let label = label_of(o).ok_or_else(|| refused(ChangeMember::Label))?;
-        let credential = credential_of(o).ok_or_else(|| refused(ChangeMember::Credential))?;
+        let credential = text(o, "credential")
+            .and_then(|s| AccountCredential::new(s).ok())
+            .ok_or_else(|| refused(ChangeMember::Credential))?;
         if !only(o, &["label", "credential"]) {
             return Err(ChangeKeyRefusal::invalid(None));
         }
@@ -385,7 +445,8 @@ pub enum ChangeKeyRefusalCode {
     AccountMissing,
     /// The account is not an API key: it is changed at the Mac.
     KindNotChangeable,
-    /// The account holds another credential than the one named, and is
+    /// The account holds another credential than the one named, or its file
+    /// cannot be used and was not named so, or was and can be. It is
     /// unchanged.
     Stale,
     /// The custodian says it wrote nothing.

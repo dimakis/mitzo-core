@@ -287,6 +287,52 @@ describe('the accounts screen', () => {
     expect(within(await row('work')).getByRole('group')).not.toHaveAttribute('open');
   });
 
+  it('shows an account whose saved file can’t be used, and the others as they are', async () => {
+    const broken = (label: string, over: Record<string, unknown>) => ({
+      label,
+      renews: false,
+      ...over,
+    });
+    accounts = [
+      broken('cut-off', { state: 'unreadable', reason: 'damaged', credential: 'unreadable' }),
+      broken('later', { state: 'unknown', reason: 'newer', kind: 'openai-api-key' }),
+      broken('open', { state: 'unreadable', reason: 'exposed', credential: 'unreadable' }),
+      account('work', { kind: 'anthropic-api-key' }),
+    ];
+    // An earlier refusal by the provider hides none of it.
+    items = [refusedItem('1', 'open')];
+    await open('/accounts');
+    const row = (name: string) => screen.findByRole('listitem', { name });
+    const cut = await row('cut-off');
+    expect(cut).toHaveTextContent('Kind not known');
+    expect(cut).toHaveTextContent('Its saved file is damaged. No chat can start on it.');
+    // Enrolling again under its name is refused while the file is there.
+    expect(within(cut).queryByRole('group')).toBeNull();
+    expect(await row('later')).toHaveTextContent('OpenAI API key');
+    expect(await row('later')).toHaveTextContent('A newer version of Mitzo saved it');
+    const exposed = await row('open');
+    await vi.waitFor(() =>
+      expect(exposed).toHaveTextContent('The model provider refused the credential.'),
+    );
+    expect(exposed).toHaveTextContent('Treat the key as leaked');
+    expect(within(exposed).queryByRole('group')).toBeNull();
+    expect(await row('work')).toHaveTextContent('Ready to use');
+  });
+
+  it.each([
+    ['a usable account with no kind', { state: 'usable' }],
+    ['an unreadable account that does not say why', { state: 'unreadable' }],
+    ['a state it does not know', { state: 'locked', kind: 'openai-api-key', reason: 'x' }],
+  ])('refuses an answer with %s', async (_, over) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    accounts = [account('personal'), { label: 'odd', renews: false, ...over }];
+    await open('/accounts');
+    const region = await screen.findByRole('region', { name: 'Accounts' });
+    expect(await within(region).findByRole('alert')).toHaveTextContent(
+      'Couldn’t read the accounts.',
+    );
+  });
+
   it('forgets everything when it closes', async () => {
     await open('/accounts');
     await within(await today()).findByText('1,234 model requests');

@@ -12,9 +12,9 @@
 use mitzo_client_events::{CredentialId, CredentialRef, Name};
 use mitzo_client_transport::ids::{SessionId as WSession, TurnId as WTurn};
 use mitzo_client_transport::state::{
-    AccountStateName, AccountView, AddedBy, CapabilitiesView, GrantAllView, InstallationView,
-    ManifestView, PendingStart, PendingView, PowerSource, PowerView, SessionStateName, SessionView,
-    StateAnswer, StateRequest, TurnStateName, TurnView,
+    AccountReason, AccountStateName, AccountView, AddedBy, CapabilitiesView, GrantAllView,
+    InstallationView, ManifestView, PendingStart, PendingView, PowerSource, PowerView,
+    SessionStateName, SessionView, StateAnswer, StateRequest, TurnStateName, TurnView,
 };
 use mitzo_client_transport::wire::{CallerName, Mode, ReadRefusal, ReadRefusalCode, StartKind};
 use mitzo_journal::Storage;
@@ -226,14 +226,16 @@ fn installation(v: kread::InstallationView) -> Result<InstallationView, ReadRefu
 fn account(v: kread::AccountView) -> AccountView {
     AccountView {
         label: v.label,
-        kind: v.kind,
+        kind: Some(v.kind),
         state: match v.state {
             AccountState::Usable => AccountStateName::Usable,
             AccountState::Expired => AccountStateName::Expired,
             AccountState::Refused => AccountStateName::Refused,
             AccountState::NotEnrolled => AccountStateName::NotEnrolled,
         },
-        reason: v.reason.map(upstream_reason),
+        reason: v
+            .reason
+            .map(|r| AccountReason::Upstream(upstream_reason(r))),
         expiry: v.expiry,
         renews: v.renews,
         added_at: v.added.map(|a| a.at),
@@ -241,7 +243,7 @@ fn account(v: kread::AccountView) -> AccountView {
             kports::AddedBy::Mac => AddedBy::Mac,
             kports::AddedBy::Client => AddedBy::Client,
         }),
-        credential: Some(credential_ref(v.credential)),
+        credential: Some(credential_ref(v.credential).into()),
     }
 }
 

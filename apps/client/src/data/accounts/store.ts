@@ -54,13 +54,18 @@ function isObject(v: unknown): v is Record<string, unknown> {
 }
 
 const ACCOUNT_STATES = new Set(['usable', 'expired', 'refused', 'not_enrolled']);
+/** The states of an account whose saved file can't be used: only these may leave the kind out. */
+const FILE_STATES = new Set(['unreadable', 'unknown']);
 
 function parseAccount(v: unknown): AccountView | null {
   return isObject(v) &&
     typeof v.label === 'string' &&
-    typeof v.kind === 'string' &&
     typeof v.state === 'string' &&
-    ACCOUNT_STATES.has(v.state) &&
+    (ACCOUNT_STATES.has(v.state)
+      ? typeof v.kind === 'string'
+      : FILE_STATES.has(v.state) &&
+        typeof v.reason === 'string' &&
+        (v.kind === undefined || typeof v.kind === 'string')) &&
     typeof v.renews === 'boolean' &&
     (v.reason === undefined || typeof v.reason === 'string') &&
     (v.expiry === undefined || typeof v.expiry === 'number') &&

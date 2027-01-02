@@ -1,0 +1,314 @@
+{
+  "about": "Samples of account_view in state-methods.schema.json: what accounts.list shows of one account. The string $CREDENTIAL stands for a credential's identifier, as in accounts.json.",
+  "valid": [
+    {
+      "account": {
+        "label": "work",
+        "state": "usable",
+        "renews": false,
+        "kind": "openai-api-key"
+      }
+    },
+    {
+      "account": {
+        "label": "work",
+        "state": "usable",
+        "renews": false,
+        "kind": "openai-api-key",
+        "credential": "none"
+      }
+    },
+    {
+      "account": {
+        "label": "work",
+        "state": "usable",
+        "renews": false,
+        "kind": "openai-api-key",
+        "added_at": 1,
+        "added_by": "client",
+        "credential": "$CREDENTIAL"
+      }
+    },
+    {
+      "account": {
+        "label": "work",
+        "state": "expired",
+        "renews": false,
+        "kind": "anthropic-oauth",
+        "reason": "credential_expired",
+        "expiry": 1,
+        "credential": "$CREDENTIAL"
+      }
+    },
+    {
+      "account": {
+        "label": "work",
+        "state": "refused",
+        "renews": false,
+        "kind": "openai-api-key",
+        "reason": "limit_reached",
+        "credential": "$CREDENTIAL"
+      }
+    },
+    {
+      "account": {
+        "label": "work",
+        "state": "not_enrolled",
+        "renews": false,
+        "kind": "openai-api-key",
+        "credential": "none"
+      }
+    },
+    {
+      "account": {
+        "label": "work",
+        "state": "unreadable",
+        "renews": false,
+        "reason": "damaged",
+        "credential": "unreadable"
+      }
+    },
+    {
+      "account": {
+        "label": "work",
+        "state": "unreadable",
+        "renews": false,
+        "kind": "anthropic-oauth",
+        "reason": "damaged",
+        "credential": "unreadable"
+      }
+    },
+    {
+      "account": {
+        "label": "work",
+        "state": "unreadable",
+        "renews": false,
+        "kind": "openai-api-key",
+        "reason": "exposed",
+        "credential": "unreadable"
+      }
+    },
+    {
+      "account": {
+        "label": "work",
+        "state": "unreadable",
+        "renews": false,
+        "reason": "exposed",
+        "credential": "unreadable"
+      }
+    },
+    {
+      "account": {
+        "label": "work",
+        "state": "unknown",
+        "renews": false,
+        "reason": "read_failed"
+      }
+    },
+    {
+      "account": {
+        "label": "work",
+        "state": "unknown",
+        "renews": false,
+        "reason": "newer"
+      }
+    },
+    {
+      "account": {
+        "label": "work",
+        "state": "unknown",
+        "renews": false,
+        "kind": "openai-api-key",
+        "reason": "newer"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "why": "only a file that cannot be used leaves the kind out",
+      "account": {
+        "label": "work",
+        "state": "usable",
+        "renews": false,
+        "credential": "$CREDENTIAL"
+      }
+    },
+    {
+      "why": "the word is for a file that cannot be used",
+      "account": {
+        "label": "work",
+        "state": "usable",
+        "renews": false,
+        "kind": "openai-api-key",
+        "credential": "unreadable"
+      }
+    },
+    {
+      "why": "a provider does not refuse a file",
+      "account": {
+        "label": "work",
+        "state": "refused",
+        "renews": false,
+        "kind": "openai-api-key",
+        "reason": "damaged"
+      }
+    },
+    {
+      "why": "it says why",
+      "account": {
+        "label": "work",
+        "state": "unreadable",
+        "renews": false,
+        "credential": "unreadable"
+      }
+    },
+    {
+      "why": "a provider's reason is not about the file",
+      "account": {
+        "label": "work",
+        "state": "unreadable",
+        "renews": false,
+        "reason": "credential_refused",
+        "credential": "unreadable"
+      }
+    },
+    {
+      "why": "a file that could not be read may be good",
+      "account": {
+        "label": "work",
+        "state": "unreadable",
+        "renews": false,
+        "reason": "read_failed",
+        "credential": "unreadable"
+      }
+    },
+    {
+      "why": "a newer version's file may be good",
+      "account": {
+        "label": "work",
+        "state": "unreadable",
+        "renews": false,
+        "reason": "newer",
+        "credential": "unreadable"
+      }
+    },
+    {
+      "why": "it says how it is named",
+      "account": {
+        "label": "work",
+        "state": "unreadable",
+        "renews": false,
+        "reason": "damaged"
+      }
+    },
+    {
+      "why": "no identifier in such a file is relied on",
+      "account": {
+        "label": "work",
+        "state": "unreadable",
+        "renews": false,
+        "reason": "exposed",
+        "credential": "$CREDENTIAL"
+      }
+    },
+    {
+      "why": "nor its expiry",
+      "account": {
+        "label": "work",
+        "state": "unreadable",
+        "renews": false,
+        "reason": "exposed",
+        "credential": "unreadable",
+        "expiry": 1
+      }
+    },
+    {
+      "why": "nor when it was added",
+      "account": {
+        "label": "work",
+        "state": "unreadable",
+        "renews": false,
+        "reason": "exposed",
+        "credential": "unreadable",
+        "added_at": 1,
+        "added_by": "mac"
+      }
+    },
+    {
+      "why": "it says why",
+      "account": {
+        "label": "work",
+        "state": "unknown",
+        "renews": false,
+        "kind": "openai-api-key"
+      }
+    },
+    {
+      "why": "a damaged file is unreadable",
+      "account": {
+        "label": "work",
+        "state": "unknown",
+        "renews": false,
+        "reason": "damaged"
+      }
+    },
+    {
+      "why": "an exposed file is unreadable",
+      "account": {
+        "label": "work",
+        "state": "unknown",
+        "renews": false,
+        "reason": "exposed"
+      }
+    },
+    {
+      "why": "a client cannot name it",
+      "account": {
+        "label": "work",
+        "state": "unknown",
+        "renews": false,
+        "reason": "newer",
+        "credential": "unreadable"
+      }
+    },
+    {
+      "why": "no identifier in such a file is relied on",
+      "account": {
+        "label": "work",
+        "state": "unknown",
+        "renews": false,
+        "reason": "newer",
+        "credential": "$CREDENTIAL"
+      }
+    },
+    {
+      "why": "nor its expiry",
+      "account": {
+        "label": "work",
+        "state": "unknown",
+        "renews": false,
+        "reason": "newer",
+        "expiry": 1
+      }
+    },
+    {
+      "why": "nothing was read, so there is no kind",
+      "account": {
+        "label": "work",
+        "state": "unknown",
+        "renews": false,
+        "kind": "openai-api-key",
+        "reason": "read_failed"
+      }
+    },
+    {
+      "why": "the list is closed",
+      "account": {
+        "label": "work",
+        "state": "locked",
+        "renews": false,
+        "kind": "openai-api-key"
+      }
+    }
+  ]
+}

@@ -22,9 +22,11 @@ export interface ManifestView {
 /** `account_view`: one enrolled credential. Never the secret. */
 export interface AccountView {
   label: string;
-  kind: string;
-  state: 'usable' | 'expired' | 'refused' | 'not_enrolled';
-  /** Row B3's reason, when expired or refused. */
+  /** Left out only for a file that can't be used, when it doesn't say or the kernel doesn't know it. */
+  kind?: string;
+  /** The last two are for an account whose saved file can't be used (kernel 4.3, `ENROL-unreadable`). */
+  state: 'usable' | 'expired' | 'refused' | 'not_enrolled' | 'unreadable' | 'unknown';
+  /** Row B3's reason, when expired or refused; the file's, when unreadable or unknown. */
   reason?: string;
   expiry?: number;
   renews: boolean;
@@ -37,7 +39,7 @@ export interface AccountView {
 /** One account as the picker offers it for one harness. */
 export interface AccountChoice {
   label: string;
-  kind: string;
+  kind?: string;
   /** Whether it can be chosen for this harness now. */
   usable: boolean;
   /** Why not, in words, when it cannot. */
@@ -70,8 +72,27 @@ function upstream(reason: string | undefined): string {
   return `: ${UPSTREAM[reason] ?? reason}`;
 }
 
+/** Why an account's saved file can't be used, for people. */
+const FILE_REASONS: Record<string, string> = {
+  damaged: 'Its saved file is damaged.',
+  exposed: 'Other users of the Mac can open its saved file. Treat the key as leaked.',
+  newer: 'A newer version of Mitzo saved it, and this one can’t read it.',
+  read_failed: 'Its saved file can’t be read just now.',
+};
+
+/** Whether `account`'s saved file can't be used, and so nothing starts on it. */
+export function fileUnusable(account: AccountView): boolean {
+  return account.state === 'unreadable' || account.state === 'unknown';
+}
+
+/** Why `account`'s saved file can't be used. */
+export function fileReason(account: AccountView): string {
+  return FILE_REASONS[account.reason ?? ''] ?? 'Its saved file can’t be used.';
+}
+
 /** The account kinds, for people. An open set: an unknown kind shows as it is. */
-export function kindName(kind: string): string {
+export function kindName(kind: string | undefined): string {
+  if (kind === undefined) return 'Kind not known';
   // docs/harnesses.md section 5's kinds.
   const names: Record<string, string> = {
     'anthropic-api-key': 'Anthropic API key',
@@ -85,7 +106,11 @@ export function kindName(kind: string): string {
 /** How `account` can be used with `manifest`. */
 export function accountChoice(manifest: ManifestView, account: AccountView): AccountChoice {
   const base = { label: account.label, kind: account.kind };
-  const models = manifest.accounts[account.kind];
+  // First: such an account may have no kind to go by.
+  if (fileUnusable(account)) {
+    return { ...base, usable: false, why: fileReason(account), models: [] };
+  }
+  const models = account.kind === undefined ? undefined : manifest.accounts[account.kind];
   if (models === undefined) {
     return {
       ...base,

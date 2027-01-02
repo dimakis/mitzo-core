@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { accountChoice, pickerChoices, type AccountView } from './picker';
+import { accountChoice, kindName, pickerChoices, type AccountView } from './picker';
 import { ACCOUNTS, CLAUDE, CODEX } from './test-fixtures';
 
 describe('the picker', () => {
@@ -53,6 +53,26 @@ describe('the picker', () => {
     });
     const [claude] = pickerChoices([CLAUDE], [ACCOUNTS[0]]);
     expect(claude.kindsWithoutAccount).toEqual(['anthropic-oauth']);
+  });
+
+  it('shows an account whose saved file can’t be used with why, its kind known or not', () => {
+    const why = (state: 'unreadable' | 'unknown', reason: string, kind?: string) =>
+      accountChoice(CLAUDE, { label: 'bad', state, reason, renews: false, kind });
+    expect(why('unreadable', 'damaged')).toEqual({
+      label: 'bad',
+      kind: undefined,
+      usable: false,
+      why: 'Its saved file is damaged.',
+      models: [],
+    });
+    expect(why('unreadable', 'exposed', 'anthropic-api-key')).toMatchObject({
+      usable: false,
+      why: expect.stringContaining('Treat the key as leaked.'),
+    });
+    // The harness would take the kind, and the reason is still the file's.
+    expect(why('unknown', 'newer', 'anthropic-api-key').why).toContain('newer version');
+    expect(why('unknown', 'read_failed').why).toContain('can’t be read just now');
+    expect(kindName(undefined)).toBe('Kind not known');
   });
 
   it('shows an account in a state from a newer kernel, and does not offer it', () => {

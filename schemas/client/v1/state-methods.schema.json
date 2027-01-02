@@ -96,11 +96,11 @@
           "items": {
             "$ref": "#/$defs/account_view"
           },
-          "description": "Each enrolled credential, in label order."
+          "description": "Each account the custodian has a file for, in label order. From revision 27 that includes one whose file it cannot use."
         },
         "refreshed": {
           "type": "boolean",
-          "description": "Whether the kernel asked the custodian for this answer and heard about every account (revision 24). False: this is the kernel's last view, and an account added or changed since may be missing or out of date."
+          "description": "Whether the kernel asked the custodian for this answer and heard about every account (revision 24). False: it did not. If the custodian could not be asked at all, this is the kernel's last view, and an account added or changed since may be missing or out of date. From revision 27 one account whose file could not be read just now is shown unknown with read_failed, and the others are up to date. A file that cannot be used for any other reason is an answer and does not make this false."
         }
       },
       "required": [
@@ -361,6 +361,20 @@
         "self_test_passed"
       ]
     },
+    "account_file_reason": {
+      "description": "Why an account's file cannot be used (revision 27, section 4.3, rule ENROL-unreadable): the first that fits, in this order. read_failed, with state unknown: the system did not let the custodian read it just now, which often passes by itself. exposed, with unreadable: other users of the Mac may read or change it, so the key may be good and someone else may have it. newer, with unknown: it is whole and holds something this version does not know, so a newer version saved it. damaged, with unreadable: what is there is not an account.",
+      "enum": [
+        "read_failed",
+        "exposed",
+        "newer",
+        "damaged"
+      ]
+    },
+    "account_credential": {
+      "type": "string",
+      "pattern": "^(none|unreadable|[0-9a-f]{32})$",
+      "description": "A credential of common.schema.json, or the word unreadable (revision 27), which names an account by that state because the identifier is in the file that cannot be used. Only accounts.list and account.remove_key have the word."
+    },
     "account_view": {
       "type": "object",
       "additionalProperties": false,
@@ -370,19 +384,29 @@
         },
         "kind": {
           "type": "string",
-          "description": "The credential kind."
+          "description": "The credential kind. From revision 27, left out for an account in state unreadable or unknown when the kind cannot be read from its file or is not one the kernel knows."
         },
         "state": {
           "enum": [
             "usable",
             "expired",
             "refused",
-            "not_enrolled"
-          ]
+            "not_enrolled",
+            "unreadable",
+            "unknown"
+          ],
+          "description": "unreadable and unknown (revision 27, section 4.3, rule ENROL-unreadable) are for an account whose file the custodian cannot use. No session starts on one. unreadable: account.remove_key can name it by that word. unknown: the key may be good, and a client cannot remove it."
         },
         "reason": {
-          "$ref": "common.schema.json#/$defs/upstream_refusal",
-          "description": "Row B3's reason, when expired or refused."
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/upstream_refusal"
+            },
+            {
+              "$ref": "#/$defs/account_file_reason"
+            }
+          ],
+          "description": "Row B3's reason, when expired or refused. From revision 27, always present for unreadable and unknown, and from account_file_reason."
         },
         "expiry": {
           "$ref": "common.schema.json#/$defs/millis",
@@ -404,17 +428,16 @@
           "description": "Which way: mac, by the command at the Mac; client, by account.add_key or account.replace_key over an owner's connection. Present exactly when added_at is."
         },
         "credential": {
-          "$ref": "common.schema.json#/$defs/credential",
-          "description": "Which credential the account holds (revision 26). account.replace_key and account.remove_key name it. Absent from a kernel before that revision, and read as none."
+          "$ref": "#/$defs/account_credential",
+          "description": "Which credential the account holds (revision 26). account.replace_key and account.remove_key name it. Absent from a kernel before that revision, and read as none. From revision 27 it is the word unreadable for an account in that state, and is absent for one that is unknown, which a client can neither replace nor remove."
         }
       },
       "required": [
-        "kind",
         "label",
         "renews",
         "state"
       ],
-      "description": "The kernel's view of an enrolled credential. Never the secret, any part of it, its length or a digest of it.",
+      "description": "The kernel's view of an enrolled credential. Never the secret, any part of it, its length or a digest of it. Of a file that cannot be used it says the state, the reason and, if it can be read, the kind, and nothing else.",
       "dependentRequired": {
         "added_at": [
           "added_by"
@@ -422,7 +445,138 @@
         "added_by": [
           "added_at"
         ]
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "unreadable",
+                  "unknown"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "expiry"
+                  ]
+                },
+                {
+                  "required": [
+                    "added_at"
+                  ]
+                },
+                {
+                  "required": [
+                    "added_by"
+                  ]
+                }
+              ]
+            }
+          },
+          "else": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "reason": {
+                "$ref": "common.schema.json#/$defs/upstream_refusal"
+              },
+              "credential": {
+                "$ref": "common.schema.json#/$defs/credential"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "unreadable"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "credential"
+            ],
+            "properties": {
+              "reason": {
+                "enum": [
+                  "exposed",
+                  "damaged"
+                ]
+              },
+              "credential": {
+                "const": "unreadable"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "unknown"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reason": {
+                "enum": [
+                  "read_failed",
+                  "newer"
+                ]
+              }
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "credential"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "reason": {
+                "const": "read_failed"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "kind"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
     },
     "manifest_view": {
       "type": "object",

@@ -32,6 +32,7 @@ interface Call {
 
 let calls: Call[];
 let manifests: unknown[];
+let accounts: unknown[];
 /** The kernel's count for the day, and its cap. */
 let day: Record<string, number>;
 let commandAnswer: () => Response | Promise<Response>;
@@ -44,6 +45,7 @@ beforeEach(() => {
   calls = [];
   day = { day_count: 12 };
   manifests = [CLAUDE, CODEX];
+  accounts = ACCOUNTS;
   commandAnswer = () => opened('7');
   repositoriesAnswer = () => json(200, { repositories: [{ name: 'project' }] });
   outbox = new FakeOutbox();
@@ -63,7 +65,7 @@ beforeEach(() => {
         case '/api/manifests':
           return json(200, { result: { cursor: 'start', manifests } });
         case '/api/accounts':
-          return json(200, { result: { cursor: 'start', accounts: ACCOUNTS } });
+          return json(200, { result: { cursor: 'start', accounts } });
         case '/api/repositories':
           return repositoriesAnswer();
         case '/api/working-copies':
@@ -301,6 +303,26 @@ describe('a new chat’s settings', () => {
     const panel = await settings('Account');
     expect(panel.getByRole('button', { name: /^openai/ })).toHaveTextContent(
       'OpenAI API key. No agent on the Mac runs OpenAI API key accounts.',
+    );
+  });
+
+  it('say what is wrong with an account whose saved file can’t be used', async () => {
+    const broken = { renews: false, state: 'unreadable', credential: 'unreadable' };
+    accounts = [
+      { ...broken, label: 'cut-off', reason: 'damaged' },
+      { ...broken, label: 'open', reason: 'exposed', kind: 'anthropic-api-key' },
+      ...ACCOUNTS,
+    ];
+    await newChat();
+    // Neither is the account a chat starts on unasked.
+    expect(screen.getByText('work-key · model-large · Agent')).toBeVisible();
+    const panel = await settings('Account');
+    const choice = (name: RegExp) => panel.getByRole('button', { name });
+    expect(choice(/^cut-off/)).toBeDisabled();
+    expect(choice(/^cut-off/)).toHaveTextContent('Kind not known. Its saved file is damaged.');
+    expect(choice(/^open(?!ai)/)).toBeDisabled();
+    expect(choice(/^open(?!ai)/)).toHaveTextContent(
+      'Anthropic API key. Other users of the Mac can open its saved file. Treat the key as leaked.',
     );
   });
 
