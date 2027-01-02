@@ -247,7 +247,20 @@ fn record_crc(key: &FileHeader, record: &[u8]) -> u32 {
     c.finish()
 }
 
-/// Decode the record at `off` in `buf` (the whole device). Checks structure and
+/// How many bytes [`decode_record`] looks at, given the bytes from the
+/// record's start: the size the record claims, if they start with a header
+/// that could be one, and a header's otherwise.
+pub(crate) fn claimed_size(b: &[u8]) -> usize {
+    let n = match b.get(..RECORD_HEADER_LEN as usize) {
+        Some(h) if h[0..4] == RECORD_MAGIC => le_u32(&h[4..8]),
+        _ => 0,
+    };
+    let n = if n > MAX_PAYLOAD { 0 } else { n };
+    record_size(u64::from(n)) as usize
+}
+
+/// Decode the record at `off` in `buf`, which ends where the device does or
+/// holds at least [`claimed_size`] bytes from `off`. Checks structure and
 /// checksum only; the sequence is recovery's business.
 pub(crate) fn decode_record(
     buf: &[u8],

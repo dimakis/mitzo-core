@@ -1,9 +1,9 @@
 //! Recovery: what the device's bytes prove, and nothing more.
 //!
-//! [`recover`] reads the whole device and returns the longest valid prefix of
-//! records: each one structurally valid, checksummed under this generation,
-//! with the next sequence number and a possible acknowledged count. What any
-//! caller was told plays no part.
+//! [`recover`] reads the whole device, a piece at a time, and returns the
+//! longest valid prefix of records: each one structurally valid, checksummed
+//! under this generation, with the next sequence number and a possible
+//! acknowledged count. What any caller was told plays no part.
 //!
 //! After the prefix, the rest of the device must be zeros (never written, or
 //! scrubbed). If it is not, the bytes after the prefix are **debris** and
@@ -28,8 +28,13 @@ use std::io;
 
 use crate::device::StorageDevice;
 use crate::format::{
-    Envelope, FILE_HEADER_LEN, FileHeader, HeaderError, Invalid, RECORD_ALIGN, decode_record,
+    Envelope, FILE_HEADER_LEN, FileHeader, HeaderError, Invalid, RECORD_ALIGN, RECORD_HEADER_LEN,
+    RawRecord, claimed_size, decode_record,
 };
+
+/// How much recovery reads at a time. It holds no more of the device than
+/// this and the one record it is looking at.
+const CHUNK: usize = 1 << 20;
 
 /// Whether some process was told that a recovered record was durable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,45 +174,110 @@ impl std::error::Error for RecoveryError {
     }
 }
 
-/// Read every byte of the device.
-pub(crate) fn read_all(dev: &mut impl StorageDevice) -> io::Result<Vec<u8>> {
-    let len = dev.length()?;
-    let len = usize::try_from(len)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "device too large to read"))?;
-    let mut buf = vec![0u8; len];
-    let mut at = 0;
-    while at < len {
-        let got = dev.read(at as u64, &mut buf[at..])?;
-        if got == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "device returned fewer bytes than its length",
-            ));
-        }
-        at += got;
+/// The part of the device recovery is looking at.
+struct Window<R> {
+    read: R,
+    /// The device's length.
+    len: u64,
+    /// How much to read at a time.
+    chunk: usize,
+    /// Where `buf` starts on the device.
+    start: u64,
+    buf: Vec<u8>,
+}
+
+impl<R: FnMut(u64, &mut [u8]) -> io::Result<usize>> Window<R> {
+    /// The device's bytes from `at`: at least `want` of them, or all there
+    /// are.
+    fn bytes(&mut self, at: u64, want: usize) -> Result<&[u8], RecoveryError> {
+        let held = usize::try_from(at.wrapping_sub(self.start))
+            .ok()
+            .filter(|&skip| skip <= self.buf.len());
+        let left = usize::try_from(self.len.saturating_sub(at)).unwrap_or(usize::MAX);
+        let skip = match held {
+            Some(skip) if self.buf.len() - skip >= want.min(left) => skip,
+            _ => {
+                // Keep what is held from `at` on, and read on from there.
+                self.buf.drain(..held.unwrap_or(self.buf.len()));
+                self.start = at;
+                let mut have = self.buf.len();
+                self.buf.resize(want.max(self.chunk).min(left), 0);
+                while have < self.buf.len() {
+                    let got = (self.read)(at + have as u64, &mut self.buf[have..])
+                        .map_err(RecoveryError::Device)?;
+                    if got == 0 {
+                        return Err(RecoveryError::Device(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "device returned fewer bytes than its length",
+                        )));
+                    }
+                    have += got;
+                }
+                0
+            }
+        };
+        Ok(&self.buf[skip..])
     }
-    Ok(buf)
+
+    /// The record at `at`, as [`decode_record`] finds it.
+    fn record(
+        &mut self,
+        at: u64,
+        key: &FileHeader,
+    ) -> Result<Result<(RawRecord, usize), Invalid>, RecoveryError> {
+        let size = claimed_size(self.bytes(at, RECORD_HEADER_LEN as usize)?);
+        Ok(decode_record(self.bytes(at, size)?, 0, key))
+    }
+
+    /// One past the last nonzero byte at or after `from`, or `from`. Reads
+    /// every byte to the end of the device.
+    fn nonzero_end(&mut self, from: u64) -> Result<u64, RecoveryError> {
+        let (mut at, mut end) = (from, from);
+        while at < self.len {
+            let bytes = self.bytes(at, 1)?;
+            // Nearly all of it is zeros, which this tells quickest.
+            if bytes.iter().fold(0, |any, b| any | b) != 0
+                && let Some(last) = bytes.iter().rposition(|&b| b != 0)
+            {
+                end = at + last as u64 + 1;
+            }
+            at += bytes.len() as u64;
+        }
+        Ok(end)
+    }
 }
 
 /// Recover the log on `dev`. Reads only; changes nothing.
 pub fn recover(dev: &mut impl StorageDevice) -> Result<Recovery, RecoveryError> {
-    let buf = read_all(dev).map_err(RecoveryError::Device)?;
-    recover_bytes(&buf)
+    let len = dev.length().map_err(RecoveryError::Device)?;
+    recover_from(|at, buf| dev.read(at, buf), len, CHUNK)
 }
 
-/// Recover from the device's bytes.
-pub fn recover_bytes(buf: &[u8]) -> Result<Recovery, RecoveryError> {
-    let header = FileHeader::decode(buf).map_err(RecoveryError::Header)?;
+/// Recover from `len` bytes that `read` reads, `chunk` or so at a time.
+fn recover_from(
+    read: impl FnMut(u64, &mut [u8]) -> io::Result<usize>,
+    len: u64,
+    chunk: usize,
+) -> Result<Recovery, RecoveryError> {
+    let mut device = Window {
+        read,
+        len,
+        chunk,
+        start: 0,
+        buf: Vec::new(),
+    };
+    let first = device.bytes(0, FILE_HEADER_LEN as usize)?;
+    let header = FileHeader::decode(first).map_err(RecoveryError::Header)?;
     let generation = header.generation;
     let mut records = Vec::new();
-    let mut off = FILE_HEADER_LEN as usize;
+    let mut off = FILE_HEADER_LEN;
     let mut expected = header.first_seq;
     let mut acked_floor = header.first_seq;
     let first_invalid = loop {
-        if off >= buf.len() {
+        if off >= len {
             break None;
         }
-        match decode_record(buf, off, &header) {
+        match device.record(off, &header)? {
             Err(why) => break Some(why),
             Ok((raw, size)) => {
                 if raw.seq != expected {
@@ -217,9 +287,9 @@ pub fn recover_bytes(buf: &[u8]) -> Result<Recovery, RecoveryError> {
                     break Some(Invalid::Acknowledgement);
                 }
                 acked_floor = raw.acked;
-                records.push((raw.seq, off as u64, raw.envelope));
+                records.push((raw.seq, off, raw.envelope));
                 expected += 1;
-                off += size;
+                off += size as u64;
             }
         }
     };
@@ -230,16 +300,12 @@ pub fn recover_bytes(buf: &[u8]) -> Result<Recovery, RecoveryError> {
     let committed_end = header.first_seq.saturating_add(header.committed);
     if expected < committed_end {
         return Err(RecoveryError::CommittedMissing {
-            offset: end as u64,
+            offset: end,
             seq: expected,
             committed_end,
         });
     }
-    let debris_end = buf
-        .iter()
-        .rposition(|&b| b != 0)
-        .map_or(0, |p| p + 1)
-        .max(end);
+    let debris_end = device.nonzero_end(end)?;
     let tail = match first_invalid {
         Some(reason) if debris_end > end => {
             let mut discarded = 0u64;
@@ -252,27 +318,27 @@ pub fn recover_bytes(buf: &[u8]) -> Result<Recovery, RecoveryError> {
             // scan steps over it rather than into its payload.
             let mut at = end;
             while at < debris_end {
-                match decode_record(buf, at, &header) {
+                match device.record(at, &header)? {
                     Ok((raw, size)) => {
                         // A witness must be a possible record: later than the
                         // gap, and not claiming itself acknowledged.
                         if raw.seq > expected && raw.acked <= raw.seq && raw.acked > expected {
                             return Err(RecoveryError::CorruptAcknowledged {
-                                offset: end as u64,
+                                offset: end,
                                 seq: expected,
                                 reason,
                                 witness_seq: raw.seq,
                             });
                         }
                         discarded += 1;
-                        at += size;
+                        at += size as u64;
                     }
-                    Err(_) => at += RECORD_ALIGN as usize,
+                    Err(_) => at += RECORD_ALIGN,
                 }
             }
             Tail::Torn {
-                offset: end as u64,
-                debris_end: debris_end as u64,
+                offset: end,
+                debris_end,
                 reason,
                 discarded_valid_records: discarded,
             }
@@ -300,8 +366,8 @@ pub fn recover_bytes(buf: &[u8]) -> Result<Recovery, RecoveryError> {
         records,
         acknowledged_through,
         next_seq: expected,
-        end_offset: end as u64,
-        device_length: buf.len() as u64,
+        end_offset: end,
+        device_length: len,
         tail,
     })
 }
@@ -310,6 +376,21 @@ pub fn recover_bytes(buf: &[u8]) -> Result<Recovery, RecoveryError> {
 mod tests {
     use super::*;
     use crate::format::{decode_record, encode_record};
+
+    /// Recover from the device's bytes, `chunk` or so at a time.
+    fn recover_chunked(b: &[u8], chunk: usize) -> Result<Recovery, RecoveryError> {
+        let read = |at: u64, buf: &mut [u8]| {
+            let from = &b[at as usize..];
+            let n = buf.len().min(from.len());
+            buf[..n].copy_from_slice(&from[..n]);
+            Ok(n)
+        };
+        recover_from(read, b.len() as u64, chunk)
+    }
+
+    fn recover_bytes(b: &[u8]) -> Result<Recovery, RecoveryError> {
+        recover_chunked(b, CHUNK)
+    }
 
     const KEY: FileHeader = FileHeader {
         generation: 3,
@@ -472,6 +553,54 @@ mod tests {
         );
         assert_eq!(rec.tail, Tail::Clean);
         assert_eq!(rec.next_seq, 4);
+    }
+
+    /// Whatever the size of a chunk, recovery finds what it finds with the
+    /// whole device in one: over sound logs, torn tails, corruption of
+    /// acknowledged records and damaged headers, with records, witnesses and
+    /// the last byte of the debris across the edges of chunks.
+    #[test]
+    fn the_size_of_a_chunk_changes_nothing() {
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut draw = |below: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % below as u64) as usize
+        };
+        // Clean, torn, corrupt, a lost committed record, a bad header.
+        let mut seen = [0; 5];
+        for _ in 0..2_000 {
+            let key = FileHeader {
+                committed: draw(3) as u64,
+                ..KEY
+            };
+            let mut b = key.encode().to_vec();
+            for seq in 0..draw(8) as u64 {
+                let payload = vec![seq as u8 + 1; draw(90)];
+                let acked = seq.saturating_sub(draw(2) as u64);
+                b.extend(encode_record(&key, seq, acked, &Envelope::new(1, payload)));
+            }
+            b.resize(b.len() + draw(300), 0);
+            for _ in 0..draw(3) {
+                let at = draw(b.len());
+                b[at] ^= 1 << draw(8);
+            }
+            let whole = recover_chunked(&b, b.len());
+            seen[match &whole {
+                Ok(r) if r.tail == Tail::Clean => 0,
+                Ok(_) => 1,
+                Err(RecoveryError::CorruptAcknowledged { .. }) => 2,
+                Err(RecoveryError::CommittedMissing { .. }) => 3,
+                Err(_) => 4,
+            }] += 1;
+            let whole = format!("{whole:?}");
+            for chunk in [1, 31, 32, 33, 64, 100, 257] {
+                let chunked = format!("{:?}", recover_chunked(&b, chunk));
+                assert_eq!(chunked, whole, "chunks of {chunk}");
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 50), "{seen:?}");
     }
 
     #[test]
