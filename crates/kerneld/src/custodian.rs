@@ -67,6 +67,11 @@ fn is_api_key(kind: &str) -> bool {
     ApiKeyKind::ALL.iter().any(|k| k.as_str() == kind)
 }
 
+/// The key of a model credential's metadata that holds the label of its
+/// account. An account can have an address of its own, so the relay's setup
+/// has to know whose credential it was given.
+pub const ACCOUNT_LABEL: &str = "account";
+
 /// The longest label.
 pub const LABEL_MAX: usize = 64;
 
@@ -723,7 +728,7 @@ impl Custodian for FileCustodian {
             profile: CredentialProfile::Model,
             kind: stored.kind,
             expiry: stored.expiry_ms,
-            metadata: BTreeMap::new(),
+            metadata: BTreeMap::from([(ACCOUNT_LABEL.to_owned(), request.label.clone())]),
             credential: stored.credential,
             value: Secret::new(stored.value.expose()),
         })

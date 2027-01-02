@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <!-- As Mitzo's preview has it, for a browser that opens the file by itself. -->
     <meta
       http-equiv="Content-Security-Policy"
@@ -15,6 +15,8 @@
         margin: 0;
         background: #1b1b1f;
       }
+      /* Never taller than its window: a shell that scrolls around a page that
+         scrolls keeps the finger from the composer. */
       .preview {
         position: fixed;
         inset: 0;

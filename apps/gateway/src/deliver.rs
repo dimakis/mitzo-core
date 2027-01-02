@@ -276,9 +276,16 @@ fn valid_id(id: &str) -> bool {
 /// may not use it, so the two never collide in the kernel's command IDs.
 pub const ATTEMPT_PREFIX: &str = "gw.";
 
-/// Whether a device-made command uses the gateway's reserved prefix.
+/// The prefix of every command ID the gateway makes for an answer given on
+/// a phone's notification ([`crate::phone_answers`]). Reserved likewise.
+pub const PHONE_PREFIX: &str = "phone.";
+
+/// Whether a device-made command uses one of the gateway's reserved
+/// prefixes.
 pub fn reserved_command_id(id: &GeneralId) -> bool {
-    id.as_str().starts_with(ATTEMPT_PREFIX)
+    [ATTEMPT_PREFIX, PHONE_PREFIX]
+        .iter()
+        .any(|p| id.as_str().starts_with(p))
 }
 
 /// The command ID of message `id`'s `n`-th command: `gw.<id>.<n>`. The

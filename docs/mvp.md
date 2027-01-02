@@ -106,7 +106,7 @@ network but the model relay, and it is marked a prototype.
 |---|---|---|---|
 | 4.1 | Needs you from the kernel's rows (slice 7) | merged (#106, #109) | |
 | 4.2 | Approval cards that last and stay listed, with "Ask again" (slice 8) | merged (#114). How long they last is line 2.7 | |
-| 4.3 | A notification on the phone for each item, withdrawn when answered, carrying no content (slice 14) | merged: the push seam and APNs (#112, #119), the phone app (#118), notify and withdraw (#115), a notification opening its item (#116) | **owner's step**: the APNs key (section 5, step 7) |
+| 4.3 | A notification on the phone for each item, withdrawn when answered, its push carrying no content (slice 14) | merged: the push seam and APNs (#112, #119), the phone app (#118), notify and withdraw (#115), a notification opening its item (#116) | **owner's step**: the APNs key (section 5, step 7) |
 
 ### 2.5 Work
 
@@ -526,7 +526,7 @@ expect. Send the seat the outputs listed at the end.
 4. **The macOS smoke** (#96): `scripts/smoke.sh` from the same Terminal.
    Expect a real contained session opened, a daemon restart survived, the
    session closed and no process left.
-5. **The daily install** (`docs/install.md` steps 1 to 7), where `S` is
+5. **The daily install** (`docs/install.md` steps 1 to 8, without 7), where `S` is
    now `scripts/app-install/app-install.sh`: `S install`, `S postgres`,
    `S kerneld`, `S tls`, `S gateway`, `S plists`, `S start`, then
    `S status`. Expect the gateway to answer at
