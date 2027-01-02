@@ -1,6 +1,5 @@
 // A page's sessions in groups: those that need the owner, the others, and the
-// ended ones behind "Show closed" (docs/app.md section 4.4). The chat list and
-// the Pipelines page share it; each draws its own rows.
+// ended ones behind "Show closed". The Pipelines page draws its own rows in it.
 
 import { useState, type ReactNode } from 'react';
 import type { Groups } from '../data/chat/lists';

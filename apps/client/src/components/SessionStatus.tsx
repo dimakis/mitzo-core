@@ -20,11 +20,14 @@ export function SessionStatus({
   chat,
   now,
   at,
+  label,
 }: {
   chat: ChatSession;
   now: number;
   /** The time shown; nothing for 0, which is not known. */
   at: number;
+  /** What happened then. */
+  label?: string;
 }) {
   const state = activity(chat);
   return (
@@ -39,7 +42,12 @@ export function SessionStatus({
         )}
         {chatStateText(chat)}
       </span>
-      {at > 0 && <time dateTime={new Date(at).toISOString()}>{relativeTime(at, now)}</time>}
+      {at > 0 && (
+        <time dateTime={new Date(at).toISOString()}>
+          {label && `${label} `}
+          {relativeTime(at, now)}
+        </time>
+      )}
     </span>
   );
 }

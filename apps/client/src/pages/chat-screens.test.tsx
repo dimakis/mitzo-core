@@ -197,35 +197,33 @@ const posts = () =>
   outbox.of('post').map((r) => r.body as { id: string; session: string; text: string });
 
 describe('the chat list', () => {
-  it('lists the sessions the gateway reads, those that need the owner first, and opens one', async () => {
+  it('lists the sessions the gateway reads, the latest active first, and opens one', async () => {
     views = [
-      wireView('2', { name: 'Idle chat', name_source: 'first_input', last_input_at: 3_000 }),
+      wireView('2', { name: 'Idle chat', name_source: 'first_input', last_activity_at: 3_000 }),
       wireView('1', {
         name: 'List the files',
         name_source: 'first_input',
-        last_input_at: 2_000,
+        last_activity_at: 2_000,
         awaiting_approval: true,
         turn: { turn: TURN_1, state: 'running' },
       }),
       wireView('3', { state: 'closed' }),
-      wireView('5', { name: 'Older chat', name_source: 'first_input', last_input_at: 1_000 }),
+      wireView('5', { name: 'Older chat', name_source: 'first_input', last_activity_at: 1_000 }),
     ];
     listCursor = 'c1.50.0';
     await open('/chats');
-    const needs = await screen.findByRole('region', { name: 'Needs you' });
-    expect(within(needs).getByRole('link', { name: 'Open List the files' })).toHaveTextContent(
-      'Waiting for you',
-    );
-    // The rest by when the owner last wrote.
-    const chats = screen.getByRole('region', { name: 'Chats' });
-    expect(within(chats).getAllByRole('link').map((l) => l.getAttribute('aria-label'))).toEqual([
+    const waiting = await screen.findByRole('link', { name: 'Open List the files' });
+    expect(waiting).toHaveTextContent('Waiting for you');
+    const rows = screen.getAllByRole('link', { name: /^Open / });
+    expect(rows.map((l) => l.getAttribute('aria-label'))).toEqual([
       'Open Idle chat',
+      'Open List the files',
       'Open Older chat',
     ]);
-    expect(within(chats).getByRole('link', { name: 'Open Idle chat' })).toHaveTextContent('Idle');
+    expect(rows[0]).toHaveTextContent('Idle');
     // Closed chats sit behind "Show closed"; a chat with no input is named by its number.
     expect(screen.queryByRole('link', { name: 'Open Chat 3' })).toBeNull();
-    await userEvent.click(screen.getByRole('button', { name: 'Show closed (1)' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Show closed 1' }));
     expect(screen.getByRole('link', { name: 'Open Chat 3' })).toHaveTextContent('Closed');
     // Nothing was read from the start of the log for the list.
     expect(FakeSource.opened.map((s) => s.url)).toEqual(['/api/events?after=c1.50.0']);
@@ -247,7 +245,7 @@ describe('the chat list', () => {
     views = [];
     listCursor = 'c1.50.0';
     await open('/chats');
-    expect(await screen.findByText('No open chats.')).toBeInTheDocument();
+    expect(await screen.findByText('Start your first conversation')).toBeInTheDocument();
     views = [
       wireView('8', { name: 'Plan the release', name_source: 'first_input', last_input_at: 9 }),
     ];

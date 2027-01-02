@@ -2,20 +2,39 @@
 // WorkspacePageHeading.tsx: a phone's masthead, the page's heading, and the page.
 
 import type { ReactNode } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import { streamText } from '../data/chat/describe';
 import { useChat } from '../data/chat/store';
 import { describeRefusal } from '../data/refusals';
 import { useSession } from '../data/store';
+import { Icon } from './chat/Icon';
 import { MitzoBrand } from './shell';
 import '../styles/chat-shared.css';
 import '../styles/page.css';
 
-/** A phone's masthead over a page; in a wide window the rail has the brand. */
+/** Focuses the chat list's search within the tap, when that page is shown already. */
+const focusSearch = () => document.getElementById('conversation-search')?.focus();
+
+/**
+ * A phone's masthead over a page: the brand, and on every page but Today the
+ * way to the chat list's search. In a wide window the rail has the brand.
+ */
 export function Masthead({ children }: { children: ReactNode }) {
+  const { pathname } = useLocation();
   return (
     <div className="workspace-frame">
       <header className="workspace-masthead">
         <MitzoBrand />
+        {pathname !== '/' && (
+          <Link
+            to="/chats#conversation-search"
+            className="header-action"
+            aria-label="Search chats"
+            onClick={focusSearch}
+          >
+            <Icon name="search" />
+          </Link>
+        )}
       </header>
       {children}
     </div>

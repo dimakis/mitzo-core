@@ -5,7 +5,9 @@
 import { needsOwner } from './describe';
 import type { ChatSession } from './model';
 
-const ENDED = new Set(['closed', 'abandoned']);
+/** Neither closed nor abandoned. */
+export const isLive = (c: ChatSession) =>
+  c.view.state !== 'closed' && c.view.state !== 'abandoned';
 
 /** When the owner last wrote to a chat, else its latest event this device saw; 0 if neither. */
 export function lastWritten(c: ChatSession): number {
@@ -22,37 +24,34 @@ export interface Groups {
 const latestFirst = (at: (c: ChatSession) => number) => (a: ChatSession, b: ChatSession) =>
   at(b) - at(a) || Number(b.view.session) - Number(a.view.session);
 
-/** Those that need the owner, the rest, and the ended, each by `at` and then the newest session first. */
-function group(all: ChatSession[], at: (c: ChatSession) => number): Groups {
-  const order = latestFirst(at);
-  const live = all.filter((c) => !ENDED.has(c.view.state));
+/** Those that need the owner, the rest, and the ended, each in the order given. An ended one needs nobody. */
+export function grouped(all: ChatSession[]): Groups {
+  const live = all.filter(isLive);
   return {
-    needsYou: live.filter(needsOwner).sort(order),
-    others: live.filter((c) => !needsOwner(c)).sort(order),
-    closed: all.filter((c) => ENDED.has(c.view.state)).sort(order),
+    needsYou: live.filter(needsOwner),
+    others: live.filter((c) => !needsOwner(c)),
+    closed: all.filter((c) => !isLive(c)),
   };
 }
 
-/** The chat list's groups, by when the owner last wrote. */
-export function groupChats(sessions: Record<string, ChatSession>): Groups {
-  return group(
-    Object.values(sessions).filter((c) => !c.run),
-    (c) => c.lastOwnerInputAt,
-  );
+/** Every chat, in no order: a list keeps its own (`useChatOrder`). */
+export function chatsIn(sessions: Record<string, ChatSession>): ChatSession[] {
+  return Object.values(sessions).filter((c) => !c.run);
 }
 
 /** The owner's latest open chats, by when he last wrote. */
 export function recentChats(sessions: Record<string, ChatSession>, count: number): ChatSession[] {
-  return Object.values(sessions)
-    .filter((c) => !c.run && !ENDED.has(c.view.state))
+  return chatsIn(sessions)
+    .filter(isLive)
     .sort(latestFirst(lastWritten))
     .slice(0, count);
 }
 
 /** The background runs' groups, by when each last did something. */
 export function groupRuns(sessions: Record<string, ChatSession>): Groups {
-  return group(
-    Object.values(sessions).filter((c) => c.run),
-    (c) => c.lastActivityAt,
+  return grouped(
+    Object.values(sessions)
+      .filter((c) => c.run)
+      .sort(latestFirst((c) => c.lastActivityAt)),
   );
 }

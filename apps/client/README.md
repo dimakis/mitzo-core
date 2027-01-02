@@ -27,6 +27,7 @@ signing out.
 | `src/data/rooms/` | The rooms' data layer (below): `entries.ts` (a room's log entries, checked), `room.ts` (the fold: members, objects, verdicts, holds and the budget), `store.ts` (follows an open room and sends the owner's acts), `describe.ts` (the words) |
 | `src/components/`, `src/pages/` | Screens. They read the stores and call their actions; they never call the gateway or open a stream themselves |
 | `src/components/chat/` | The parts of an open chat, ported from today's chat screen: its header and settings, a new chat's settings (`newChatChoices.ts` holds what the owner picked and the defaults for the rest) and first message, the messages with their markdown and code blocks, the tool activity (`activity.ts` gathers neighbouring calls, `toolText.ts` words them), the approval card and the composer |
+| `src/components/chats/`, `src/pages/Chats.tsx` | The chat list, ported from today's: its row, the actions on a chat, the look at a chat without opening it (`LastMessages.tsx` follows that chat's own events while it is shown), and the list's order (`useChatOrder.ts`, `useBrowsing.ts`) |
 | `src/components/accounts/` | The form that adds an API key, and the notice, over every screen, of a key added on another device |
 | `src/components/secrets/` | `SecretField.tsx`, the field a secret is typed in: never in React's state, and cleared when it is sent and when the app is left |
 | `src/components/Page.tsx`, `src/components/MainNav.tsx` | What the screens share: the frame of every page but a chat (a phone's masthead and the heading), and the one navigation, a phone's tab bar and a wide window's rail |
@@ -153,7 +154,8 @@ running), and this device's login is renewed with the passphrase
 (`GET /api/devices`, `POST /api/devices/remove`, `POST /api/devices/renew`).
 
 In a wide window the navigation and the chat list beside a chat fold and
-resize, and stay as left on this device (`localStorage`). Not here yet, from
+resize, and so does the chat shown beside the Chats page's list; they stay as
+left on this device (`localStorage`). Not here yet, from
 today's desktop: the resources panel and the status bar.
 
 ## Rules for porting a screen

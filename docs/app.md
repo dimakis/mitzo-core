@@ -1113,11 +1113,20 @@ a reply, because prose cannot be listed.
 
 ### 4.4 Chats: the list
 
-- **Grouped by who a chat answers to.** Chats that need the owner come
-  first. Then one collapsed row for each seat, with its workers nested. Then
-  the chats the owner started, by when he last wrote. A chat that another
-  chat opened is nested under it; the kernel's log says which opened which.
-  Closed chats sit behind "Show closed".
+- **One list, the latest active first**, as in today's app: by a chat's
+  latest input or turn's end, as the gateway says it. Filters show the active
+  chats and those that need the owner, each with its count. Search is by
+  title. Closed chats sit behind "Show closed". Seats, with their workers,
+  and a chat nested under the one that opened it (the kernel's log says which
+  opened which) come later, as today's Seats row and Tree filter.
+- **The list holds still while the owner is in it.** A chat that does
+  something new moves up a moment later. While the owner scrolls, types or
+  has a chat's actions open, nothing moves, and the list says how many chats
+  have changed, with a button that shows the latest. The chat list beside
+  an open chat keeps the same order, with the chats that need the owner in a
+  group of their own, first.
+- **A chat can be looked at without opening it**: its state, last messages,
+  mode and budget, beside the list in a wide window and over it on a phone.
 - **A row's state is the kernel's state**, in words: starting; working
   (with the tool that is running and for how long); waiting for you; idle;
   stopping; could not be shown stopped; closed; abandoned. "Waiting for
@@ -1501,7 +1510,7 @@ exists only on the web.
 | A stuck delivery shows no cause and no way out | Every message is in one named state, a waiting one shows the operation it waits behind, and it can be taken back or the turn stopped (4.5) | The steer outcomes; operation events; one order of inputs for each session |
 | Needs you is incomplete | One list from four sources, each of which says when it could not be read; questions are a tool, not prose (4.2, 4.3) | The kernel's table of what needs the owner |
 | A worker's status is hidden, and "waiting for you" looks busy | The seat card counts workers by the kernel's state; nothing is folded (4.6) | Session, turn and usage events |
-| The chat list is overloaded, with untitled rows | Grouped by who a chat answers to; a name is computed, never missing (4.4) | Each open records what it was opened for |
+| The chat list is overloaded, with untitled rows | One list with filters for what is active and what needs the owner; a name is computed, never missing (4.4) | Each open records what it was opened for |
 
 ### 4.12 Zero to hero: a new person's first hour
 
@@ -2278,7 +2287,7 @@ No application slice asks for a change to the judge.
 | 8 | **Approval cards** | A tool's approval answered after thirty minutes works, under a manifest whose admitted hold is at least that long. A network write's card shows its own, shorter expiry, and an answer after it gets the kernel's receipt. Answered on one device, it leaves a second on the next event. An expired approval stays listed; "Ask again" submits one standard turn. A late answer shows the kernel's receipt. "Switch to Auto" sends a mode change and the waiting approval resolves by the kernel's rule. The gateway restarting with an approval pending changes nothing. |
 | 9 | **Chat transcript** | A recorded session renders to a stable result. A long chat opens at its end and pages backwards. Content is rendered and never interpreted: a fixture whose content imitates an approval card produces no card. |
 | 10 | **Writing, steering and stopping** | Each steer outcome shows its sentence and its action. A message sent offline is delivered once on return. A second message sent while a steer is pending is held, and is sent when that steer has an outcome (read, discarded or not delivered) or the turn ends; at no point are two of the owner's steers pending in one turn. A held message can be taken back. A steer the kernel records as not delivered goes as the next turn with the same text; one recorded as discarded or unknown is not sent again without the owner. A cancel naming a turn that has ended says so and cancels nothing. A waiting message names the operation in flight. A stopped chat says that processes may still be running; "Stop everything" restarts the instance and shows "stopping" until containment reports. With services down, Stop still cancels the turn, "Stop everything" and "Stop all agents" still restart after the configured wait, and the stop shows "stop incomplete" with that reason until services confirm the hold. With services up, no cancel or restart reaches the kernel before services have confirmed the hold. A plain Stop is shown complete when the turn has ended and the hold is confirmed, with the instance still open. A seat edit or a row's cancelling made while services are down is shown as pending, and takes effect when they return; it is never shown as failed. A session quiesced with a handed-over, unanswered command at its current revision shows "quiesced, stop unconfirmed". A stop whose restart is refused as stale, or whose gateway stops part-way, shows "stop incomplete" for that session, keeps its hold, and sends nothing more until a device completes it. A session whose restart was admitted shows "stopping" until the kernel records it quiesced, including while its turn is still cancelling, and "could not be shown stopped" if the kernel records that. A restart that has no effect, because the session already had no instance, shows "stopped" from the session's state and not from a receipt. A command handed over before a stop and admitted after it makes the stop incomplete again. "Stop all agents" with one session opening, one that cannot be shown stopped and one refused for capacity lists those three as not stopped, each with its reason. |
-| 11 | **Chat list and names** | No row in any fixture is untitled. Chats that need the owner sort first. Each kernel session state has its own wording, and "waiting for you" is never shown as working. A chat opened by another is nested under it. |
+| 11 | **Chat list and names** | No row in any fixture is untitled. Chats sort by their latest activity, and the filter for those that need the owner has them all. Each kernel session state has its own wording, and "waiting for you" is never shown as working. A chat opened by another is nested under it. |
 
 **Wave 2. When the kernel's core and event interface run a session against
 a stub model.**
