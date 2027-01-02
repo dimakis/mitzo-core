@@ -1,0 +1,161 @@
+{
+  "about": "What npm 11.21 sent to a stub registry for npm install, npm ci and npm audit, recorded by tests/npm_capture.rs (phase 1). The packages are made up; an audit's body is shown uncompressed. Re-record with that test when the profile changes.",
+  "header_names": [
+    "accept",
+    "accept-encoding",
+    "connection",
+    "content-encoding",
+    "content-length",
+    "content-type",
+    "host",
+    "if-none-match",
+    "npm-auth-type",
+    "npm-command",
+    "pacote-integrity",
+    "pacote-pkg-id",
+    "pacote-req-type",
+    "pacote-version",
+    "user-agent"
+  ],
+  "npm_version": "11.21.3",
+  "requests": [
+    {
+      "body": null,
+      "headers": {
+        "accept": "*/*"
+      },
+      "if_current": false,
+      "method": "GET",
+      "target": "/@acme/scoped/-/scoped-2.0.0.tgz"
+    },
+    {
+      "body": null,
+      "headers": {
+        "accept": "*/*"
+      },
+      "if_current": false,
+      "method": "GET",
+      "target": "/plain/-/plain-1.1.0.tgz"
+    },
+    {
+      "body": null,
+      "headers": {
+        "accept": "*/*"
+      },
+      "if_current": false,
+      "method": "GET",
+      "target": "/scripted/-/scripted-1.0.0.tgz"
+    },
+    {
+      "body": null,
+      "headers": {
+        "accept": "application/json"
+      },
+      "if_current": false,
+      "method": "GET",
+      "target": "/@acme%2fscoped"
+    },
+    {
+      "body": null,
+      "headers": {
+        "accept": "application/json"
+      },
+      "if_current": false,
+      "method": "GET",
+      "target": "/plain"
+    },
+    {
+      "body": null,
+      "headers": {
+        "accept": "application/json"
+      },
+      "if_current": false,
+      "method": "GET",
+      "target": "/scripted"
+    },
+    {
+      "body": null,
+      "headers": {
+        "accept": "application/json"
+      },
+      "if_current": true,
+      "method": "GET",
+      "target": "/@acme%2fscoped"
+    },
+    {
+      "body": null,
+      "headers": {
+        "accept": "application/json"
+      },
+      "if_current": true,
+      "method": "GET",
+      "target": "/plain"
+    },
+    {
+      "body": null,
+      "headers": {
+        "accept": "application/json"
+      },
+      "if_current": true,
+      "method": "GET",
+      "target": "/scripted"
+    },
+    {
+      "body": null,
+      "headers": {
+        "accept": "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*"
+      },
+      "if_current": false,
+      "method": "GET",
+      "target": "/@acme%2fscoped"
+    },
+    {
+      "body": null,
+      "headers": {
+        "accept": "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*"
+      },
+      "if_current": false,
+      "method": "GET",
+      "target": "/plain"
+    },
+    {
+      "body": null,
+      "headers": {
+        "accept": "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*"
+      },
+      "if_current": true,
+      "method": "GET",
+      "target": "/@acme%2fscoped"
+    },
+    {
+      "body": null,
+      "headers": {
+        "accept": "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*"
+      },
+      "if_current": true,
+      "method": "GET",
+      "target": "/plain"
+    },
+    {
+      "body": {
+        "@acme/scoped": [
+          "2.0.0"
+        ],
+        "plain": [
+          "1.1.0"
+        ],
+        "scripted": [
+          "1.0.0"
+        ]
+      },
+      "headers": {
+        "accept": "*/*",
+        "content-encoding": "gzip",
+        "content-type": "application/json"
+      },
+      "if_current": false,
+      "method": "POST",
+      "target": "/-/npm/v1/security/advisories/bulk"
+    }
+  ]
+}

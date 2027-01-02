@@ -3,7 +3,8 @@
 //! A named service (application spec, section 3.1: the tool provider, the
 //! pull-request watch and the flow runner) is one thread of this process with
 //! its own connection. The tool provider's is to the kernel, where it runs
-//! the calls it is sent ([`provider`]). Every other one follows the gateway's
+//! the calls it is sent ([`provider`]), and so is the web provider's
+//! ([`crate::web`]). Every other one follows the gateway's
 //! feed — read, subscribe, persist its cursor ([`feed`]) — and nothing else;
 //! what it *does* with the state it follows arrives with the slice that owns
 //! it.
@@ -35,9 +36,13 @@ use mitzo_client_events::Name;
 
 use crate::config::Config;
 use crate::feed::{self, Connect, Follower, Status};
+use crate::gws::Gws;
+use crate::knowledge::Library;
+use crate::parallel::{self, ParallelProvider, Runs};
 use crate::provider::{self, ToolProvider};
 use crate::store::Store;
 use crate::tools;
+use crate::web::Web;
 use crate::{Diagnostic, DiagnosticSink};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -107,6 +112,8 @@ enum Work {
     Feed(Follower),
     /// It runs tool calls for the kernel.
     Tools(ToolProvider),
+    /// It runs the calls of tools that reach the internet.
+    Parallel(ParallelProvider),
 }
 
 /// Why a named service's session ended.
@@ -121,6 +128,7 @@ impl Work {
         match self {
             Work::Feed(f) => &f.name,
             Work::Tools(p) => &p.name,
+            Work::Parallel(p) => &p.name,
         }
     }
 
@@ -128,6 +136,7 @@ impl Work {
         match self {
             Work::Feed(f) => f.timing,
             Work::Tools(p) => p.timing,
+            Work::Parallel(p) => p.timing,
         }
     }
 
@@ -150,6 +159,13 @@ impl Work {
             Work::Tools(p) => {
                 provider::run_session(p, store, handle, stop, status).map_err(|e| Failure {
                     stage: "provider",
+                    code: e.code(),
+                    detail: e.to_string(),
+                })
+            }
+            Work::Parallel(p) => {
+                parallel::run_session(p, handle, stop, status).map_err(|e| Failure {
+                    stage: p.runs.stage(),
                     code: e.code(),
                     detail: e.to_string(),
                 })
@@ -180,6 +196,7 @@ impl Entry {
 /// The named services, by name.
 pub struct Registry {
     entries: BTreeMap<Name, Entry>,
+    knowledge: Arc<Library>,
     store: Store,
     handle: tokio::runtime::Handle,
     diag: DiagnosticSink,
@@ -199,7 +216,7 @@ impl Registry {
     /// Builds the registry from the checked configuration and the call
     /// timing (the configuration's own for a served process, a faster one
     /// for tests), each named service connecting to the gateway's feed
-    /// socket and the tool provider to the kernel's. Nothing runs yet.
+    /// socket and the providers to the kernel's. Nothing runs yet.
     pub fn new(
         config: &Config,
         timing: Timing,
@@ -242,22 +259,60 @@ impl Registry {
                 (name.clone(), Entry::new(Work::Feed(follower)))
             })
             .collect();
+        let knowledge = Arc::new(Library::new(
+            config.knowledge.clone(),
+            Arc::clone(&diag),
+            // Half of a call, so that its answer can still be recorded.
+            timing.call_timeout / 2,
+        ));
         if let Some(p) = &config.provider {
             let name = tools::provider_name();
             let provider = ToolProvider {
                 name: name.clone(),
                 credential: p.credential.clone(),
                 timing,
-                connect: kernel,
+                connect: Arc::clone(&kernel),
+                knowledge: Arc::clone(&knowledge),
+                work_items: p.work_items.clone(),
+                diag: Arc::clone(&diag),
             };
             entries.insert(name, Entry::new(Work::Tools(provider)));
+            let mut parallel = |name: Name, credential: &str, runs: Arc<dyn Runs>| {
+                let provider = ParallelProvider {
+                    name: name.clone(),
+                    credential: credential.to_owned(),
+                    timing,
+                    connect: Arc::clone(&kernel),
+                    runs,
+                };
+                entries.insert(name, Entry::new(Work::Parallel(provider)));
+            };
+            if let Some(w) = &p.web {
+                let web = Web::new(
+                    Arc::clone(&w.way),
+                    w.setting.clone(),
+                    w.search.clone(),
+                    Arc::clone(&diag),
+                );
+                parallel(crate::web::provider_name(), &w.credential, Arc::new(web));
+            }
+            if let Some(g) = &p.gws {
+                let gws = Gws::new(g.program.clone(), Arc::clone(&g.renews), Arc::clone(&diag));
+                parallel(crate::gws::provider_name(), &g.credential, Arc::new(gws));
+            }
         }
         Registry {
             entries,
+            knowledge,
             store,
             handle,
             diag,
         }
+    }
+
+    /// The owner's published knowledge, which the tool provider reads.
+    pub fn knowledge(&self) -> Arc<Library> {
+        Arc::clone(&self.knowledge)
     }
 
     fn entry(&self, name: &Name) -> Result<&Entry, ServiceError> {
@@ -319,9 +374,10 @@ impl Registry {
     }
 
     /// Stops one named service and waits for its thread to end: at most one
-    /// tick for a call to the feed, and one `call_timeout` for a write to
-    /// the store. It blocks, so an async caller runs it on a blocking
-    /// thread. A service that is not running is a no-op.
+    /// tick for a call to the feed, one `call_timeout` for a write to the
+    /// store, and two requests to the work-item service. It blocks, so an
+    /// async caller runs it on a blocking thread. A service that is not
+    /// running is a no-op.
     pub fn stop(&self, name: &Name) -> Result<(), ServiceError> {
         let entry = self.entry(name)?;
         let mut run = lock(&entry.run);

@@ -1,22 +1,50 @@
 # Mitzo kernel, version 1: scope and lifecycle
 
-**Public copy of kernel design note revision 27 (accepted). Pinned to
-the private source at commit 8a6e3605. Normative where it states rules.**
+**Public copy of kernel design note revision 32 (accepted). Pinned to
+the private source at commit d752e08e. Normative where it states rules.**
 
 The kernel design note is written and reviewed in the owner's private
-workspace. The owner accepted revision 27 on 2027-01-01 (decision
-V27; section 20.9). Revision 27 is the contract the builders code to. It replaces
-revision 26, which the owner accepted on 2026-12-31 (decision V26;
-section 19.8). Revision 25 is proposed separately and is not in this text;
-section 18 is kept for it. This file is a reviewed copy of revision 27, for this
+workspace. The owner accepted revision 32 on 2027-01-01 (decision
+V32; section 25.9). Revision 32 is the contract the builders code to. It replaces
+revision 31 (decision V31; section 24.8), which replaced revision 25 (decision
+V28; section 18.10), both accepted the same day. Revision 25 keeps its number,
+although 26 and 27 were accepted before it. The numbers 28 to 30 are given to
+other work, and sections 21 to 23 are kept for them. This file is a reviewed copy of
+revision 32, for this
 public repository, made under the owner's decision D10 (section 13.1), so
 that documents here can link to the contract instead of citing a private
 note by section number.
 
-**What revision 27 changes** is that an account whose saved key file is
+**What revision 32 changes** is that one edit may name several files, and that
+it is allowed only if every one of them is inside the session's write roots
+(sections 3.11 and 4.6, `POL-N-edit-paths` and `MAN-edit-paths`). One file
+outside, and the whole edit is denied. Codex edits this way; until now the
+kernel could read one path only. An edit by Claude Code is decided as before.
+No row changes. Section 25 lists every change.
+
+**What revision 31 changed** is that every kind of approval can be answered
+from a notification, on the phone and on the watch (section 3.12,
+`EV-notify`). The application's own view there shows the whole request, by
+scrolling or in pages. For the contents of a long file it may show the name and
+the size instead, and say that the contents are not shown (`EV-summary`). No
+row changes, and the kernel changes nothing. Section 24 lists every change.
+
+**What revision 25 changed** is four things. A chat can show a reply as it is
+written, the model's thinking, how full the context is, and a sub-agent's
+work under the call that started it; text that is still being written is
+shown and never stored (sections 3.10, 3.12 and 3.12.1). A network write that
+was already released when its session stops gets up to five seconds to report
+what became of it, and the stop itself waits for nothing (section 4.7.1,
+`REL-stop`). The log has an installation ID, so a service can tell that the
+data directory was replaced (section 3.12.2). And two paths are in the launch
+manifest's digest by role, so the same manifest can be tested on one Mac and
+used on another (section 4.6, `MAN-role`). Section 18 lists every change.
+None of revisions 25, 31 and 32 is built yet.
+
+**What revision 27 changed** is that an account whose saved key file is
 damaged can be removed from any device the owner is signed in on (section
 4.3, `ENROL-unreadable`). For that, every device is first shown that the
-file is damaged, which none is today. A file that only looks bad, after a
+file is damaged, which none was before. A file that only looks bad, after a
 rollback or a passing disk error, is told apart and cannot be removed from a
 device, because its key may be good. It also corrects one statement of
 revision 26: a turn sent to a chat whose account is gone is refused before
@@ -31,7 +59,7 @@ done at the Mac (section 4.3, `ENROL-change`, `ENROL-in-use` and
 cannot undo a later change. A running chat keeps the key it was launched
 with, and its next launch uses the new one. The owner's other devices show
 every change. No row of the transition table changes. Section 19 lists
-every change. It is being built (pull requests 241 and 242).
+every change. The kernel has it (pull requests 241 and 242).
 
 **What revision 24 changed** is three things. An agent can write a normal
 file in one call: a tool call has a size limit of its own, 256 KiB, where
@@ -78,8 +106,8 @@ when a later revision of the note is accepted and a new copy is reviewed.
   from the public copy", below.
 - **Section numbers are the source's**, so a citation by section number
   holds for both. A reference to an omitted section (4.3.1, 4.3.2, 4.5, 10
-  to 12, 15.5, 15.6, 16.5, 16.6, 17.7, 17.8, 19.7, 19.9, 20.7, 20.8, and
-  most of 13 and 14) points into the private source.
+  to 12, 15.5, 15.6, 16.5, 16.6, 17.7, 17.8, 18.8, 18.9, 19.7, 19.9, 20.7,
+  20.8, 24.6, 24.7, 25.7, 25.8, and most of 13 and 14) points into the private source.
 - **"Contract"**, as in "contract 7.5" or "contract section 6.4", and
   "revision 4", refer to an earlier and fuller design that this note
   narrows. It is not public. Where the two disagree about version 1, this
@@ -96,6 +124,12 @@ when a later revision of the note is accepted and a new copy is reviewed.
 - **One cross-reference corrected.** In section 3.12, `history_rotated`'s
   resume position is "the cursor bullet above"; the source says "below",
   but the cursor bullet comes earlier in the same list. No rule changes.
+- **Three statements about revision 25 corrected.** The head of section 3 and
+  the table in section 18.3 now name row S1 among the rows that revision 25
+  changes, and the sentence after suite 3's table in section 4.7.7 now counts
+  the five rows that revision 25 adds. The source leaves S1 out of both lists
+  and still counts eighty-four; the next revision of it corrects all three. The
+  rows themselves are as the source has them. No rule changes.
 - **One open item was closed with the copy of revision 22.** Section 15.4
   says the MVP plan's wording is still to be matched to decision V20.
   `docs/mvp.md` was matched in the pull request that made the copy of
@@ -114,8 +148,8 @@ when a later revision of the note is accepted and a new copy is reviewed.
   in a run, `[src]` read in source, `[doc]` read in documentation, `[NV]`
   not verified.
 
-**Nothing in revisions 22 to 24, 26 and 27 had been modelled or run** when each
-was written. Section 9 lists what is
+**Nothing in revisions 22 to 27, 31 and 32 had been modelled or run** when each was
+written, but for the captures section 18.4 gives. Section 9 lists what is
 not verified.
 
 **How to read this note.** The parts that say what version 1 must do are
@@ -129,16 +163,18 @@ owner's decisions on revision 20's eleven questions, section 14 his
 decisions on revision 21's three, what was still open, and the per-tool
 approval expiry, section 15 his decisions on revision 22's three, what
 that revision changes and what is still open, section 16 the same for
-revision 23, section 17 the same for revision 24, section 19 the same for
-revision 26, and section 20 the same for revision 27. Each change revisions 21 to 27 made in sections 1 to 9 names its
+revision 23, section 17 the same for revision 24, section 18 the same for
+revision 25, section 19 the same for revision 26, section 20 the same for
+revision 27, section 24 the same for revision 31, and section 25 the same for
+revision 32. Each change these revisions made in sections 1 to 9 names its
 revision where it is made.
 
 ## Omitted from the public copy
 
 | Section | What was cut |
 |---|---|
-| Front matter | The provenance record: the list of sources, who verified what and when, and the change notes of revisions 1 to 27. |
-| Status preamble | The review milestones of revisions 16 to 27 and how each acceptance was relayed. This header replaces it. |
+| Front matter | The provenance record: the list of sources, who verified what and when, and the change notes of revisions 1 to 27, 31 and 32. |
+| Status preamble | The review milestones of revisions 16 to 27, 31 and 32 and how each acceptance was relayed. This header replaces it. |
 | 3.5 | One sentence on who orders the build work for the `fresh` start kind. |
 | 4.3 | One paragraph comparing the design with the existing application's network access, and a defect found in that application. |
 | 4.3.1, 4.3.2 | The record of experiment 3's terminal runs and of the live relay turn. |
@@ -153,8 +189,11 @@ revision where it is made.
 | 15 | The list of inputs; in 15.1, one finding's number in a private report; 15.5 (what this copy takes); 15.6 (the answers to the reviews of revision 22); in 15.7, which commits were accepted and reviewed, and where the last checks are recorded. Kept: 15.1 to 15.4 and 15.7. |
 | 16 | The list of inputs; 16.5 (what this copy takes); 16.6 (the answers to the review of revision 23). In 16.7, where the acceptance was given, and a question the owner asked before it with the answer he got. Kept: the head of the section, 16.1 to 16.4 and 16.7. |
 | 17 | The list of inputs; 17.7 (what this copy takes); 17.8 (the answers to the reviews of revision 24). In 17.9, where the acceptance was given and who relayed the questions. Kept: the head of the section, 17.1 to 17.6 and 17.9. |
+| 18 | 18.8 (what this copy takes); 18.9 (the answers to the reviews of revision 25). In 18.10, where the questions and the acceptance were put and answered. Kept: the head of the section, 18.1 to 18.7 and 18.10. |
 | 19 | 19.7 (what this copy takes); 19.9 (the answers to the review of revision 26). In 19.8, where the acceptance was given and who relayed the questions. Kept: the head of the section, 19.1 to 19.6 and 19.8. |
 | 20 | 20.7 (what this copy takes); 20.8 (the answers to the review of revision 27). In 20.9, where the acceptance was given and who relayed the question. Kept: the head of the section, 20.1 to 20.6 and 20.9. |
+| 24 | 24.6 (what this copy takes); 24.7 (the answers to the reviews of revision 31). In 24.8, where the questions were put and answered. Kept: the head of the section, 24.1 to 24.5 and 24.8. |
+| 25 | 25.7 (the answers to the reviews of revision 32); 25.8 (what this copy takes). In 25.9, where the questions were put and answered. Kept: the head of the section, 25.1 to 25.6 and 25.9. |
 | Throughout | Identifiers of private conversations, messages, work items and reports, and the names of reviewers. |
 
 ## 1. What version 1 is
@@ -412,10 +451,18 @@ a revocation and a change of mode or overrides name (section 16).
 Revision 24 changes rows 1a, 4 and T4, and adds trace F8 (section 3.10).
 It adds no row and renumbers nothing (section 17).
 
+Revision 25 changes rows W4, W6 and W6a, S1, S4, S5 and S6, and step R0. It
+adds trace F9 (section 3.10) and sections 3.12.1 and 3.12.2. It adds no row
+and renumbers nothing (section 18).
+
 Revision 26 changes no row and adds none (section 19).
 
 Revision 27 writes into row S8's guard a check that the kernel as built
 already makes. It adds no row (section 20).
+
+Revision 31 changes no row and adds none (section 24).
+
+Revision 32 changes no row and adds none (section 25).
 
 **What the judge may build from first.** Rows 1 to 30 for native tools and
 in-band Mitzo tools, the turn rows, the session rows except S10,
@@ -527,6 +574,11 @@ Notes on the rows:
   kernel and never taken from the call's arguments; and the deadline. A
   provider needs the session ID to decide what that session may do with its
   data. Asked for by the capability audit.
+- **The key is only unique within one installation** (revision 25). If the
+  data directory is replaced or put back from an older copy, a new
+  operation can get an ID an earlier one had. So a provider keeps its
+  results by operation ID in a table that belongs to one installation, and
+  answers only from the current one (section 3.12.2).
 - **One service may be both a provider and a client.** The Mitzo server
   provides tools and also submits turns: a message from one session to
   another is a tool call by the first whose provider submits a turn, or a
@@ -604,7 +656,7 @@ follows the valid records that survived, never what a caller was told**
 
 | # | Step | Rule |
 |---|---|---|
-| R0 | Start | Take the exclusive lock on the data directory. If it is held, exit. Read the log. An incomplete final record (a torn tail) is discarded and counted. Any other record that cannot be read means the log cannot be trusted. That start ends here: the kernel admits nothing, writes nothing, not even an epoch, says why, and exits. Before it exits it runs the start-up self-test (section 4.4.1), which needs no log. If the self-test passes, it ends the processes of every marker pair it finds under the marker root, by membership, and leaves the markers. If the self-test fails, it ends nothing and says that too: a membership check that has not been shown to work is never used to kill. If the log can be trusted, the start goes on: write a new epoch, higher than any in the log. After a rotation the current generation carries the epoch that was in force (section 3.10), so the new one is higher than every earlier epoch too. If that write fails, section 3.10 applies. |
+| R0 | Start | Take the exclusive lock on the data directory. If it is held, exit. Read the log. An incomplete final record (a torn tail) is discarded and counted. Any other record that cannot be read means the log cannot be trusted. Nor can it be, from revision 25, if two records give different installation IDs; a record that gives none, an epoch from an older kernel for one, agrees with any (section 3.12.2). That start ends here: the kernel admits nothing, writes nothing, not even an epoch, says why, and exits. Before it exits it runs the start-up self-test (section 4.4.1), which needs no log. If the self-test passes, it ends the processes of every marker pair it finds under the marker root, by membership, and leaves the markers. If the self-test fails, it ends nothing and says that too: a membership check that has not been shown to work is never used to kill. If the log can be trusted, the start goes on: write a new epoch, higher than any in the log, and with it the installation's ID (revision 25; section 3.12.2): the one the log gives, or a new one if no record gives any. After a rotation the current generation carries the epoch that was in force (section 3.10), so the new one is higher than every earlier epoch too. If that write fails, section 3.10 applies. |
 | R1 | Containment | For each backend in use (the macOS terms are given; section 2): run the start-up self-test (section 4.4.1). Then, for every launch with a durable intent and no recorded quiescence, whether or not a process was ever registered for it, and leaving out the launches of `abandoned` sessions: if the machine has rebooted since the launch (row S10), record it quiesced; otherwise end it by membership and record the outcome, `session.quiesced` or `session.unavailable {reason}`. For a launch recorded quiesced whose markers are not recorded removed, remove them and record that. For an `abandoned` session whose launch was recorded under an earlier boot (the boot identity confirmed as for row S10), remove its markers and record that; its state does not change. Remove marker directories that no intent names. End every relay process recorded under an earlier epoch, by its recorded identity; a session whose relay cannot be shown gone is `unavailable {relay}`. Bind again every quarantined relay port (section 3.5), before any session opens; a port bound again here is released when its launch is recorded quiesced, as in row S5. Resume each budget count, for the day and for each session that is neither `closed` nor `abandoned`, at its last written value plus N, and write the resumed value before any relay request is answered (section 4.3). If the self-test fails, each session not yet quiesced is `unavailable {self_test}` and no local session starts. Nothing else in this table can substitute for this step. |
 | R2 | `proposed`, `awaiting_approval` | → `denied {kernel_restart}`. No dispatch record exists, so nothing was sent. |
 | R3 | `dispatching` (N) | → `outcome_unknown {kernel_restart, local}`. The allow may or may not have been sent, and the tool may have finished or been stopped part-way by R1. Only the owner's acknowledgement ends it (rows 19 and 27). |
@@ -998,12 +1050,12 @@ Rules that go with the turn rows:
 
 | # | From | Trigger | Guard | Durable write, first | Then | To |
 |---|---|---|---|---|---|---|
-| S1 | — | `session.open` is admitted | The start-up self-test passed in this epoch; the launch manifest is an admitted one (section 4.6); the storage reserve holds; the session's budget and the daily cap have room (section 4.3); the backend's reservation is made (on macOS: a relay port outside the quarantine is bound); and, if the caller is a provider, the rules for opening a session from inside another hold (below) | `session.opening {instance 1, backend, manifest digest, the backend's launch parameters (on macOS: the rendered profile's digest and parameters, the relay's port and the boot identity; sections 2 and 4.6), the session instructions' digest, the grant's named-tool overrides, opened_for if any}` | Start the session's relay on that port; run the gated launch, which creates the markers and records the launch intent itself (section 4.4.1) | `opening` |
+| S1 | — | `session.open` is admitted | The start-up self-test passed in this epoch; the launch manifest is an admitted one (section 4.6); the storage reserve holds; the session's budget and the daily cap have room (section 4.3); the backend's reservation is made (on macOS: a relay port outside the quarantine is bound); and, if the caller is a provider, the rules for opening a session from inside another hold (below) | `session.opening {instance 1, backend, manifest digest, the backend's launch parameters (on macOS: the rendered profile's digest, the parameter values not held elsewhere, the relay's port and the boot identity; sections 2 and 4.6), the session instructions' digest, the grant's named-tool overrides, opened_for if any}` | Start the session's relay on that port; run the gated launch, which creates the markers and records the launch intent itself (section 4.4.1) | `opening` |
 | S2 | `opening` | The launch is released, and the adapter reports its launch handshake complete within the launch deadline. The handshake is what the harness needs before it can take a prompt: for Claude Code, the answer to `initialize`; for Codex, that and the answer to its thread start or resume, on which its tools and instructions are delivered. A handshake step that fails or is refused is a failed launch step (row S3): the gate never opens and no prompt is written. | — | `session.open {instance n}`, with `turn.started` for a waiting turn if there still is one | Open the send gate; write the waiting turn's prompt, if there is one | `open` |
 | S3 | `opening` | Any launch step fails; the launch deadline passes; the owner closes the session or revokes its grant; or the grant reaches its own expiry | — | `session.stopping {cause}`, with row T7 | Stop: shut the relay, end the session by containment | `stopping` |
-| S4 | `open` | Any of: row T6; row T10a; rows 17, 20 (a harness instance that contradicts its own result), 20a, 22, 24 or 26, or row 29 for a result that came before its action was sent; a native result that no allow explains (section 3.2, notes); the instance exits or its channel closes; a turn has ended with a steer left over that row T10 does not make into a turn (cause `steer_unresolved`; each such steer is recorded `steer.discarded`); a turn has ended and a close or a restart was requested while it existed (as the cause of its cancel, or while it was already `cancelling`); the owner closes or restarts the session while it has no turn that is `running`, `cancelling` or `waiting`; the grant is revoked or reaches its own expiry; the relay fails; a turn is cancelled with a native operation in flight on a harness whose interrupt cannot stop a running tool (row T4; cause `interrupt_cannot_stop`) | — | `session.stopping {cause}`, in the same durable step as the cause's own records, rows 10, 29 and 30 and row T7, and `steer.discarded` for every written steer that has no outcome yet, whatever the cause | Close the send gate, detach the instance's channel, stop the relay answering, then end the session by containment | `stopping` |
-| S5 | `stopping` | Containment returns quiesced | — | `session.quiesced` | Do the backend's clean-up and record it (on macOS: remove the markers). Release the backend's reservation (the relay's port). If the removal fails, the session is still `quiesced`, and the removal is tried again at the next submit and at the next start (step R1). | `quiesced` |
-| S6 | `stopping` | Containment returns unavailable | — | `session.unavailable {reason}` | Tell the owner, naming the session and its marker directory. The backend's clean-up is not done and its reservation stays (on macOS: the markers stay, and the relay's port stays quarantined). | `unavailable` |
+| S4 | `open` | Any of: row T6; row T10a; rows 17, 20 (a harness instance that contradicts its own result), 20a, 22, 24 or 26, or row 29 for a result that came before its action was sent; a native result that no allow explains (section 3.2, notes); the instance exits or its channel closes; a turn has ended with a steer left over that row T10 does not make into a turn (cause `steer_unresolved`; each such steer is recorded `steer.discarded`); a turn has ended and a close or a restart was requested while it existed (as the cause of its cancel, or while it was already `cancelling`); the owner closes or restarts the session while it has no turn that is `running`, `cancelling` or `waiting`; the grant is revoked or reaches its own expiry; the relay fails; a turn is cancelled with a native operation in flight on a harness whose interrupt cannot stop a running tool (row T4; cause `interrupt_cannot_stop`) | — | `session.stopping {cause}`, in the same durable step as the cause's own records, rows 10, 29 and 30 and row T7, and `steer.discarded` for every written steer that has no outcome yet, whatever the cause; from revision 25, also row W2a's records, and row W6's when the cause is `relay_failed` (section 4.7.1, `REL-stop`) | Close the send gate, detach the instance's channel, stop the relay answering, then end the session by containment | `stopping` |
+| S5 | `stopping` | Containment returns quiesced | From revision 25: every released write of the session has its outcome (section 4.7.1, `REL-stop`). Until then the result is kept, nothing is recorded for it and the session stays `stopping`; the row is taken in the step that records the last such outcome, at the relay's stop deadline at the latest. A kernel restart in between loses the kept result, and step R1 and row W8 settle both | `session.quiesced` | Do the backend's clean-up and record it (on macOS: remove the markers). Release the backend's reservation (the relay's port). If the removal fails, the session is still `quiesced`, and the removal is tried again at the next submit and at the next start (step R1). | `quiesced` |
+| S6 | `stopping` | Containment returns unavailable | From revision 25: as row S5, the wait included | `session.unavailable {reason}` | Tell the owner, naming the session and its marker directory. The backend's clean-up is not done and its reservation stays (on macOS: the markers stay, and the relay's port stays quarantined). | `unavailable` |
 | S7 | `unavailable` | The owner asks for a retry, or the kernel restarts (step R1) | For an owner's retry: the session is under its retry limit (section 3.8); past it the retry is refused `limit`. The session's allowance paid for each retry when the session opened (section 3.10), so a retry is never refused `capacity`. | `session.stopping {retry}` | End the session by containment again | `stopping` |
 | S8 | `quiesced` | A turn is submitted (row T1) | The grant is not revoked; no close was requested; the self-test passed in this epoch; no operation of the session is `outcome_unknown` (section 5); the harness, the account and the model that the launch would use pass the checks of an open (section 3.5, "What an open names"; stated in revision 27, as built); the earlier launch's markers are recorded removed; the session's budget and the daily cap have room (section 4.3); the backend's reservation is made. If the guard fails the submit is refused, with the reason, and the session offers playback only. | `session.opening {instance n+1, backend, manifest digest, the backend's launch parameters, the session instructions' digest}`, with `turn.waiting` | Start a new relay on that port; run the gated launch, with a new marker pair. The start kind is `resume`, where the new instance resumes the harness's saved state, or `fresh {seed}`, where it starts with no saved state and the seed, if there is one, in front of its first input. Which it is comes from the pending launch configuration (section 3.5, the start kind). | `opening` |
 | S9 | `quiesced` | A close was requested, or the owner closes now | — | `session.closed` | — | `closed` |
@@ -1253,7 +1305,15 @@ Rules that go with the session rows:
   digest (R28). The profile's digest is one of those parameters and is
   not a second field. The owner reads the parameters themselves; a
   service reads only the digest, because the parameters name the relay
-  port and the boot identity.
+  port and the boot identity. **It covers the launch parameters that the
+  same record holds, and nothing else** (revision 25; so it is as built).
+  The two real paths of `MAN-role` are among them (section 4.6), and so is
+  the digest of the profile as rendered. A value that is left out because it
+  is held elsewhere is not rebuilt for this digest. A change in it still
+  changes `launch_digest` if the value is in the profile, through the
+  profile's digest. So `launch_digest` can always be checked from the record
+  alone. To read a value that is left out, the owner needs the session's
+  configuration or the manifest that the record names.
 - `closed` is recorded only after `quiesced`. `turn.ended` never implies
   quiesced.
 - **A close or a restart is never lost.** Its command is recorded when it is
@@ -1727,6 +1787,9 @@ whether it is harmless. So the rule is by envelope, not by content:
 
 - An unknown variant **inside an envelope the schema marks display-only** is
   dropped and counted.
+- **Live text is outside this rule's reach** (revision 25; section 3.12.1).
+  It is not a message any row reads. A piece of it that cannot be read is
+  dropped and counted, and the session goes on.
 - Anything else unknown or invalid is a protocol violation by its sender.
   What that means depends on the sender:
   - **A harness instance.** Row 26 applies to every native operation in
@@ -1780,7 +1843,12 @@ session is open, so there is no retry count), and the shell timeout
 `T_shell` and margin `M` a manifest sets for the R expiry (section
 4.7.5), and, from revision 24, the size of one tool call (below), a
 turn's tool limit (section 3.10) and the bytes in one page of events, in
-one delivery and in a subscriber's buffer (section 3.12). At a limit the kernel refuses new work for that session with
+one delivery and in a subscriber's buffer (section 3.12), and, from
+revision 25, the relay's stop deadline (section 4.7.1), a turn's shown
+limit and the store's shown floor (section 3.10), and the size of a live
+piece, the size of a live notice and the time between two (section
+3.12.1). Those about what is shown refuse nothing and cancel nothing. At
+any other limit the kernel refuses new work for that session with
 a stable error (row 1a, or section 3.6 step 9), or cancels the turn, which
 then ends `limit`. Two limits are not configured: at most one steer of a
 turn is pending at a time (row T9, `steer_pending`), and a provider is
@@ -2024,7 +2092,7 @@ too many large tools from one whose model wrote too much.
 
 | Limit | What counts against it | Cause | Set aside for the turn? |
 |---|---|---|---|
-| The **content limit**, as before | The input, steers, a seed, and what the harness streams: the model's output, usage and compaction | `content_limit`, as before | Yes, all of it, when the turn is admitted |
+| The **content limit**, as before | The input, steers, a seed, and what the harness streams: the model's output~~, usage~~ and compaction (revision 25: usage is shown-only, below) | `content_limit`, as before | Yes, all of it, when the turn is admitted |
 | The **tool limit**, 16 MiB | Each tool call and each tool result, at the size its record is charged | `tool_limit`, new | No. Each call is paid for from free space and each result by its operation, as the table below says |
 
 Until revision 24 calls and results counted against the content limit,
@@ -2033,6 +2101,27 @@ so would about sixteen full results, without any large call at all. Their
 records never drew on the space the content limit sets aside, so counting
 them there protected nothing. The tool limit is there to stop a turn that runs
 away.
+
+**Shown-only content** (revision 25; `LIM-shown`, `STO-shown`) is what the
+log keeps only so that the owner can read it back: the model's thinking,
+the context in use, and what a sub-agent writes (section 3.12). It never
+ends a turn, never blocks anything and never takes space that anything
+else is owed:
+
+- It does not count against the content limit or the tool limit. It has a
+  limit of its own for each turn, the **shown limit**: 512 KiB.
+- **It sets nothing aside.** Each record is paid for from free space when
+  it is written, and is written only if three things hold: the turn stays
+  within its shown limit; every allowance in the table below is still
+  free, those already given and the further starts'; and at least a tenth
+  of the store's bound is free after it, the **shown floor**.
+- **Otherwise it is not written**, and the turn goes on. The kernel counts
+  the pieces of thinking and of sub-agents' text it left out, and
+  `turn.ended` carries the number as `not_kept`, so the application can say
+  that some of it was not kept.
+- It is written in the order the harness reported it, like all content. So
+  what follows it waits for that one write, as it does behind the model's
+  output today, and the shown limit bounds how much of it a turn can add.
 
 **What happens to the call or the result that passes the tool limit.** A
 turn passes it when its total becomes larger than the limit; a total
@@ -2120,7 +2209,8 @@ The kernel keeps paid-for space for a configured number of further starts.
 A record is either paid for in advance, by the thing it belongs to, or
 paid for from free space when its command is admitted, as a turn and a
 change to the daily cap are; a command that cannot be paid for is refused
-with `capacity`. Records that repeat without limit and without payment do
+with `capacity`. From revision 25 there is a third kind, shown-only
+content, which is paid for from free space or not written at all. Records that repeat without limit and without payment do
 not exist: a command that changes
 nothing writes nothing (section 3.6, step 7), a sender's violations are
 written once for each harness instance, and once for each provider in an
@@ -2168,8 +2258,9 @@ the step holds.
 
 **Usage and compaction are content.** They are reported by the harness in
 any number, so they are not durable records of their own: they are carried
-as content (section 3.12) and count against the turn's content limit, as
-does a `fresh` start's seed. A restart's request is paid for when it is
+as content (section 3.12). Compaction counts against the turn's content
+limit, as does a `fresh` start's seed. Usage did too until revision 25,
+and is now shown-only content. A restart's request is paid for when it is
 admitted, and the stop that follows is paid for by the launch.
 
 **The containment journal is part of this log.** The kernel implements the
@@ -2256,12 +2347,17 @@ have survived. Revision 17 listed one.
 | F6 | The store is at its bound; then a cancel, a revoke and a close arrive | Each succeeds | The send gate closes before the revoke's receipt; the session's processes are ended | All three records are present. This holds because those records were paid for (the table above) and the space exists. It does not hold if the device itself fails; then F1 to F5 apply. | — |
 | F7 | The store is at its bound; then a new proposal arrives | Deny, reason `capacity` (row 1a) | No effect | No operation record | — |
 | F8 (revision 24) | The store has room for a small call, whose canonical operation is 512 bytes, and not for a large one, exactly at the call limit. The large one arrives. Then small ones arrive one at a time, each ended before the next, so that no limit of section 3.8 is reached, until one is denied. Then a cancel, a revoke and a close | The large one: deny, `capacity`. The small ones are admitted until one is denied `capacity`. The cancel, the revoke and the close each succeed | No effect from a denied call | No record of a denied call; the records of the admitted ones and all three of the owner's | — |
+| F9 (revision 25) | The store has room for one more small call and nothing else, and a turn is running. The harness streams 64 MiB of text and thinking as fast as it can, in pieces it never finishes, with live views open, one of them never read. In the middle of it a call that needs an approval arrives and is answered, and then, with the store at its bound, a cancel, a revoke and a close arrive | The approval is asked, and each command succeeds. `turn.ended` carries `not_kept` if a finished thought came | The gate closes before the revoke's receipt; the session's processes are ended | All the records the turn, the operation and the session had paid for. No shown-only record, and nothing of the live text except one half-written text marked `cut`, if the harness gives it, within the content limit. The unread view's connection is closed and nothing else is affected | — |
 
 A `capacity` deny can therefore depend on a call's size: a small call can
 still be admitted after a large one was refused. That is correct, and the
 formula says which. **A second check tests `STO-call` directly:** the same
 history run under two call limits, with calls that fit both, leaves the
 same space set aside at every step.
+
+**A check of the live view** (revision 25). The same history, run once with
+no live view and once with several, writes the same log, byte for byte
+apart from times.
 
 **A large call and a crash** (revision 24). Nothing in section 3.3
 changes. A call whose record was torn is discarded whole: no operation
@@ -2325,11 +2421,13 @@ first records:
 | The digest of the old generation's last record. It is the new generation's first record, `store.rotated {generation, previous_digest}`, and an installation event (section 3.12). | A reader can show the chain is whole. Sequence numbers continue, so cursors stay ordered. A cursor at the old generation's last record is still accepted; an earlier one is refused `history_rotated` (section 3.12; revision 21). |
 | Each `abandoned` session whose markers are not recorded removed: its ID, marker directory, boot identity and relay port | Step R1 still owes the removal after a reboot, and its port stays quarantined until then (section 3.5) |
 | The epoch in force | Step R0 takes an epoch higher than any in the log, and the earlier epochs' records are in the old generation. Without this an epoch could be used twice. |
+| The installation's ID (revision 25) | It is the same installation after a rotation (section 3.12.2). |
 | The daily cap in force, if the owner has set one; the accounting day; and the requests charged to that day (section 4.3) | The cap is set by a command, so its record is in the old generation. Without this a rotation would remove the cap and start the day's count again. |
 | The next session ID (revision 21, R41) | Clients, the containment journal and marker directories know sessions by ID. Without it a new generation would hand out an old session's ID. Operation IDs name their generation, and turn and steer identifiers are random (section 2), so no other counter needs carrying. |
 
 The carried items are written as three record kinds (R42):
-`store.carried_epoch {epoch, next_session_id}`,
+`store.carried_epoch {epoch, next_session_id}`, with the installation's
+ID from revision 25,
 `store.carried_abandoned {session, marker directory, boot identity,
 relay port}`, one for each such session, and `store.carried_budget
 {cap, day, count}`. They follow `store.rotated` in the same durable
@@ -2414,6 +2512,23 @@ Three decisions by the owner on 2026-12-10 shaped this table (section 12):
   is marked. Revision 18 called this the "highest tier"; a third tier
   that was under discussion was not adopted.
 
+- **An edit is inside only if every path it names is** (`POL-N-edit-paths`;
+  revision 32). The
+  manifest says where a call of that tool holds its paths (section 4.6): one
+  path, or a list with one entry for each file. Every path is compared by its
+  text, by the one rule there was for a single path: a path that is not
+  absolute, or that has an empty, `.` or `..` part, is outside, and symlinks
+  are not resolved. Then:
+  - a file that is moved has two paths, where it was and where it goes, and
+    both count. A file that is deleted counts like any other;
+  - the edit is **outside**, and so is denied in every mode, if one path is
+    outside or is not a string, if a path that must be there is missing, if the
+    argument is missing or is not a list, if an entry is not of the form the
+    manifest gives, or if the list is empty;
+  - the call is decided as one. It is never allowed in part, and one approval
+    or one denial answers all of it.
+
+  For a tool whose entry names one path, this is the rule as it was.
 - A tool the manifest does not classify is refused (row 1a).
 - A sub-agent's own tool calls are operations of the same session and are
   decided by this table.
@@ -2495,6 +2610,8 @@ would wire its own wake path, as in Mitzo now.
   refused `history_rotated`, and the client reads current state (below)
   before it subscribes again (revision 21).
 - An event is delivered only after its record is durable.
+  Live text (revision 25) is not an event and is the one thing a client
+  sees earlier (section 3.12.1).
 - **The cursor** is one token for the installation's log order. It is
   valid across sessions and kernel restarts. Across a rotation
   (revision 21): sequence numbers continue (section 3.10), and a cursor
@@ -2543,10 +2660,12 @@ would wire its own wake path, as in Mitzo now.
     session revision, newest instance, the current turn's ID and state
     if there is one, whether a steer is pending, the policy revision
     and mode, the budget and what it has spent, which names hold
-    `deliver` and which hold `restart` there, the pending launch configuration (a pending seed is content,
+    `deliver` and which hold `restart` there, from revision 25, to the
+    owner only, the context in use (below), the pending launch configuration (a pending seed is content,
     so a service sees only whether there is one and who set it), and
     whether any operation is `outcome_unknown` or `awaiting_approval`.
-  - **Installation** (owner only): the store generation, the epoch,
+  - **Installation** (owner only): from revision 25 the installation's ID
+    (section 3.12.2); the store generation, the epoch,
     whether the self-test passed in this epoch, the daily cap and the
     day's count, the storage reserve's free space, and each live
     all-sessions grant with its powers and expiry.
@@ -2624,12 +2743,50 @@ is refused.
 | Budget | Session | `budget.count`, `budget.refused`, `relay.upstream_refused`, `budget.session` (rows B1 to B3 and B5 of section 4.3); from revision 21, `relay.credential_issued` (section 4.3), which from revision 26 also carries the credential's ID |
 | Budget | Installation | `budget.day`, `budget.cap` (rows B4 and B5) |
 | Recovery | Session | `session.recovery_released {op, up_to}` (section 5), where `up_to` is the position the approval was raised at. There is no "hold opened" event: a hold is computed from operation states and has no record of its own. A reader works it out from the operation events. |
-| Content | Session | `turn.content`: the display-only envelope of section 3.7. Its kind is an open set: the model's output, usage (the tokens and context the harness reports) and compaction are named, and a client shows or ignores any other kind. All of it counts against the turn's content limit (section 3.10). **From revision 24 it never carries a tool call or a tool result** (`CALL-one-copy`): the operation's records are the only copy, and a client shows a call from them. |
-| Installation | Installation | `kernel.started`, with its epoch; `kernel.self_test`; `storage.threshold`; `store.rotated` (section 3.10); `provider.protocol_violation`; from revision 21, `service.grant_all_started` and `service.grant_all_ended` (section 3.5) |
+| Content | Session | `turn.content`: the display-only envelope of section 3.7. Its kind is an open set for a client: the model's output, usage (the tokens and context the harness reports) and compaction are named, and a client shows or ignores any other kind. (Revision 25: the kernel's own record of it has a closed list, and a kind it does not know there is a record it cannot read, step R0.) All of it counts against the turn's content limit (section 3.10), except, from revision 25, what is shown-only. **From revision 24 it never carries a tool call or a tool result** (`CALL-one-copy`): the operation's records are the only copy, and a client shows a call from them. **Revision 25** names what each kind carries (below). |
+| Installation | Installation | `kernel.started`, with its epoch and, from revision 25, the installation's ID (section 3.12.2); `kernel.self_test`; `storage.threshold`; `store.rotated` (section 3.10); `provider.protocol_violation`; from revision 21, `service.grant_all_started` and `service.grant_all_ended` (section 3.5) |
 | Installation | Session | `adapter.protocol_violation`: it names a harness instance, so it belongs to that instance's session |
 
 `kernel.failing` is not an event. It is a notice on the connection, with
 no cursor, sent when the kernel goes fail-stop (section 3.10).
+
+**What the log keeps of a reply** (revision 25; `EV-shown`). `turn.content` is
+one finished piece at a time, by kind:
+
+| Kind | What it holds | Counts as |
+|---|---|---|
+| `assistant` | Text the model wrote for the owner. With `parent`, text a sub-agent wrote | Output, against the content limit. With `parent`, shown-only |
+| `thinking` (new) | One thought: the text the harness gives for it, and nothing else of it, never a signature. With `hidden: true`, a thought that the provider sent with its content hidden: that there was one, with no text and none of the hidden data. With `parent`, a sub-agent's. An empty one that is not `hidden` is not recorded | Shown-only |
+| `usage` | The **context in use**: `used` and `window`, two numbers of tokens, and no text | Shown-only |
+| `compaction` | As before | Output |
+
+- **`piece`** numbers the main conversation's pieces of text and thinking
+  within a turn, from 1, in the order they begin. The adapter gives the
+  number. It ties a finished piece to its live text (section 3.12.1). A
+  sub-agent's piece has none.
+- **`cut: true`** marks text the model had not finished when its turn was
+  stopped. Claude Code hands over the half-written text itself. For a
+  harness that does not, Codex 0.171.0 for one, the adapter hands over what
+  it had received, up to the 64 KiB of a live piece (section 3.12.1), just
+  before it reports the turn's end. Half-written thinking is not kept.
+- **`parent`** (`EV-parent`) says that a sub-agent wrote this. It is the ID
+  of the operation that started that sub-agent, so the application can show
+  it under that call. `op.proposed` carries the same field for a call a
+  sub-agent makes. If the harness says that a sub-agent is the source and
+  the kernel cannot tell which call started it, `parent` is `unknown`.
+  **Nothing is decided by it**: policy, limits, holds and approvals are the
+  same with and without it, and a wrong or missing one is not a protocol
+  violation. On `op.proposed` it is state, not content.
+- **The context in use** is measured, not estimated. `used` is what the main
+  conversation's latest finished model request sent: its input, cached
+  input included. A sub-agent's requests never count. `window` is the size
+  at which the harness compacts, from the launch manifest. For Codex it is
+  the window Codex reports, until a capture shows when it compacts. An
+  event is written when `used` has moved by one hundredth of the window
+  since the last one, or by any amount since a compaction. The session's
+  state read has the latest value, whether or not it was kept. Until an
+  instance has finished a request, there is no value, and the application
+  says so rather than show 0.
 
 Usage and compaction are what let an application decide when a session's
 context should be replaced (the `fresh` start kind, section 3.5). On
@@ -2643,11 +2800,14 @@ when it did; how the codec treated it on 2026-12-11 was not checked for
 this revision. The adapter must type it as display-only content before any
 long session runs, and admission suite 5 must include a compaction
 (section 4.6). What it carries is whatever the
-harness reports, uninterpreted: on Claude Code a compaction boundary with
+harness reports, uninterpreted. (Revision 25: the usage on a turn's result
+is a sum over all its model requests, so it is not the context in use
+[run]. Only an assistant message's is.) On Claude Code a compaction boundary with
 its trigger and the token count before it [the author's knowledge of
 Claude Code's documented stream; not captured on 2.1.322].
 
-**What is content.** The model's output; tool results; tool arguments,
+**What is content.** The model's output, its thinking and the live text of
+both (revision 25); tool results; tool arguments,
 that is, an operation's canonical arguments; and the text of prompts, of
 steers and of `fresh` seeds. Content lives only in a `content` member of
 an event's data, or in a whole `turn.content` event. **Owner-only
@@ -2667,14 +2827,92 @@ call, but the owner must be able to open all of it from the approval, and
 it says how long the call is. **An application that does not have all of
 the arguments, or cannot show them, says so and does not offer Approve**;
 Reject is always offered. The kernel cannot check what a screen shows, so
-this last rule is the application's to keep and to test.
+this last rule is the application's to keep and to test. From revision 32,
+for a file edit it lists every path that the edit names, and where each moved
+file goes (`EV-edit-paths`). For a tool whose entry names a list, it also shows
+what the harness says of each file, such as added or deleted, if the entry has
+it: the application knows the arguments of each tool it shows, and the
+manifest does not describe this. A tool with one path shows that path and the
+tool's name.
+From revision 31 the
+next two rules say what this means in a notification, and make one exception,
+for the contents of a long file.
+
+**Answering from a notification** (`EV-notify`; revision 31). Every kind of
+approval can be approved and rejected from a notification, on the phone and on
+the watch, under these rules:
+
+- **Only the application's own view on that device offers Approve**, and only
+  once the end of the text has been on the screen, after scrolling or paging
+  if it is long. In a view of the system's own, the application cannot know
+  what was cut. So on a watch it takes the application's own program there.
+- **The gateway makes the text**, by fixed rules in the application's code.
+  Never a model, and never a description that the session wrote, such as the
+  `description` that a shell call carries. It makes it from the operation's
+  `op.proposed` and `op.awaiting_approval`; and, for each earlier operation
+  that the approval shows, from that one's `op.proposed` and its latest
+  record.
+- **It has all of it first.** The gateway holds the whole of the arguments,
+  and they match the digest in `op.proposed`. Otherwise there is no Approve.
+- **The text is the whole request**: the chat's name, the kind of action, all
+  of the arguments, every line that section 4.7.3 requires, and the time at
+  which the approval expires. The one exception is `EV-summary`.
+- **Each earlier operation the approval shows is part of it** (row 3a), because
+  the approval releases those too (section 5). Each is shown as it would be
+  for its own approval, by the same rules, with its state, "still running"
+  included.
+- **No Approve otherwise.** If the view cannot show all of this, because it
+  did not load or the text is more than the device can hold, the notification
+  offers Review, which opens the request in the application. Reject may be
+  offered there too: a rejection lets nothing run.
+- **Text from the session is marked as the session's.** It is set apart from
+  the application's own lines. A character that would hide or reorder text is
+  shown as its code, and no line break can make the session's text look like
+  one of those lines.
+- **The answer is the same answer.** It names the operation and the approval
+  ID, and rows 6 to 11 decide it. The operation is recorded whole before
+  anything is shown and never changes (`CALL-whole`), so what was shown is
+  what runs.
+- **It answers that one request.** A change of mode and a named-tool override
+  are not offered there.
+- **On the way there.** The push itself carries no part of the request. The
+  device fetches it from the gateway, with a credential that can read waiting
+  approvals and do nothing else.
+- **On a locked device.** An answer needs the device it is given on to be
+  unlocked. Whether the request can be read on a locked one is the device's
+  own setting for previews. The application says so where the owner turns this
+  on.
+- **The kernel checks none of this.** All of it is the application's to keep
+  and to test.
+
+**The contents of a long file may be left out** (`EV-summary`; revision 31).
+For a file write or a file edit whose contents are long, and for nothing else,
+the text may have the file's name with its whole path, the size of what is put
+in and of what is taken out, and the words that the contents are not shown, in
+place of the contents. Every file of the call is named. All the rest of
+`EV-notify` holds, and Approve is offered. The approval covers the contents that
+were not shown.
+
+- **Long means more than 50 lines or more than 4 KiB**, for the contents of the
+  whole call together: all that is put in and all that is taken out. The
+  gateway counts it from the arguments. At or under both, the contents are
+  shown like everything else, so a change of one line is always seen. The two
+  numbers are a first choice and not measured. The application may use lower
+  ones; higher ones need a revision of this note.
+
+- **Nothing else is ever shortened**: not a shell command, whose harmful part
+  can be anywhere in it; not a target or a warning; not the body of an API
+  write or a message; and not the instructions or the seed of a session to be
+  opened, which are what that session will do.
+- The application keeps, with its own record of the answer, that the contents
+  were not shown.
 
 **Who may read.** A closed table.
 
 | Reader | Reads |
 |---|---|
 | `owner` | Everything, content included |
-| `service:<name>` | The events of the sessions it serves, without content: `content` members are removed and `turn.content` is not delivered, and from revision 21 owner-only state is removed too (the launch parameters on `session.opening`; see "What is content"). From revision 21 it serves, for reading, only a session its provider side opened (section 3.5, "What a name may do in a session"); the owner's grants of `deliver` and `restart` give no read, and configuration no longer names sessions. Submitting a turn to a session does not make a service one that serves it. Installation events only if configuration allows it. |
+| `service:<name>` | The events of the sessions it serves, without content: `content` members are removed and `turn.content` is not delivered, nor any live notice (revision 25; a subscribe that asks for them is refused `forbidden`), and from revision 21 owner-only state is removed too (the launch parameters on `session.opening`; see "What is content"). From revision 21 it serves, for reading, only a session its provider side opened (section 3.5, "What a name may do in a session"); the owner's grants of `deliver` and `restart` give no read, and configuration no longer names sessions. Submitting a turn to a session does not make a service one that serves it. Installation events only if configuration allows it. |
 | `provider:<name>` | Nothing. It learns of its own operations from the invokes and queries it is sent. A read or a subscribe is refused `forbidden`. |
 | A harness instance | Nothing. It has no client connection. |
 
@@ -2796,11 +3034,148 @@ budget unit (`requests`). Adding a value to any closed list is a new
 version of the client schema, because readers refuse a value they do not
 know.
 
+### 3.12.1 Live text: a reply as it is written (new in revision 25)
+
+**The log keeps finished pieces, and the owner can watch the unfinished
+one** (`LIVE-view`). What is still being written is shown on the connection
+and never recorded. The finished piece is the record, and replaces it on the
+screen.
+
+**One live piece for each session.** The kernel's process holds, in memory,
+the text and thinking being written now in a session's main conversation:
+its turn, its `piece` number, its kind and the text so far. It holds at most
+64 KiB. Past that the live view stops growing, and the rest comes with the
+finished piece. The next piece replaces it; so does a new try after the
+model's connection drops, with a number of its own. It is cleared when its
+finished piece is recorded, when the turn ends and when the session stops.
+A sub-agent's text has no live view: Claude Code gives it only when it is
+finished [run]. A tool call's arguments have none either: a call is shown
+when it is proposed.
+
+**How a client asks.** `event.subscribe`, for one session, with content and
+`live: true`. Only the owner may. Without a session named, it is refused
+`invalid`. Any number of the owner's devices may, up to the limit on
+subscriptions.
+
+**What it gets** (`LIVE-notice`). A notice on the connection, `live.update
+{subscription, session, turn, piece, kind, from, text}`, where `from` is how
+much of the piece came before `text`, in bytes. It is not an event: it has
+no cursor and cannot be read again. The first notice of a piece can have no
+text, which says that the model is writing or thinking.
+
+- **At most one notice every 100 ms for a subscription**, with all that was
+  written since the last, up to 16 KiB. So the load does not depend on how
+  small the harness's own pieces are.
+- **Nothing is queued for a client.** Each subscription has only a position
+  in the one live piece. A slow client gets fewer and larger notices. It is
+  never dropped as `lagged` because of live text.
+- **Everything else goes first.** A notice is sent only when the
+  subscription has no event left to send and nothing else is waiting on that
+  connection. So an answer, an approval or an event waits behind one notice
+  at most.
+- **The order a client can rely on.** After the finished event of piece *n*,
+  or after `turn.ended`, no notice for piece *n* follows on that
+  subscription.
+
+**What the client does with it** (`LIVE-replace`). It shows the text of the
+highest piece number it has seen in the turn, and drops it when that piece's
+finished event, a later piece or `turn.ended` arrives. Live text decides
+nothing. It is not copied into the application's stored transcript, a
+notification or a log.
+
+**A client that comes back in the middle of a reply** (`LIVE-resume`) reads
+from its cursor and gets every finished piece. When it has caught up, one or
+more notices bring the unfinished piece from its first byte, and it goes on
+from there. So it sees what a client that never left sees. Two things are
+lost, and only as live text:
+
+- After a **kernel restart** there is no live piece. The turn has ended
+  `kernel_restart`, and its half-written piece is in no record.
+- When the kernel **ends the harness itself**, by a revocation, a close or
+  row T6, a half-written piece is lost in the same way. When the owner
+  stops a turn and the harness answers, the text is kept, marked `cut`.
+
+**It cannot delay or block the kernel** (`LIVE-apart`). Live text goes from
+the adapter straight to the live piece. It is not in the session's queue, it
+starts no step, and no row waits for it. If it comes faster than it can be
+taken, the live view drops it and the finished piece brings it. Only the
+beginning of a piece, its number, and its finished text go through the
+session's queue, in order. A piece's live text is shown only once its
+beginning has been taken from that queue, so a finished piece always comes
+before the live text of the next.
+
+### 3.12.2 The installation's ID (new in revision 25)
+
+A service that keeps something about the kernel's sessions or operations has
+to know that it is still talking to the same log. Until now nothing told it.
+If the data directory was replaced, the new log's first operations had the
+IDs of the old one's, and a provider could have answered a new call with an
+old result.
+
+**The ID** (`INST-id`). 128 random bits, made once and never changed. It is
+not a secret, gives no access and is never made from anything about the
+machine or the owner.
+
+- `kernel.started` carries it, beside the epoch. A first start makes it. So
+  does the first start on a log from before this revision. Every later start
+  writes the one the log already has. It needs no record of its own, so it
+  works with the store at its bound.
+- A log in which two records give different IDs cannot be trusted, and the
+  start ends there (step R0). A record that gives no ID agrees with any. So
+  the epochs from before this revision, and those an older kernel wrote after
+  a rollback, are no fault, and the next newer start goes on with the ID the
+  log has.
+- A rotation carries it (section 3.10): it is the same installation. An older
+  kernel that rotates the log after a rollback leaves the ID out, because it
+  does not know it. The next newer start then makes a new one, and services
+  start afresh, as for a replaced log. Nothing is answered wrongly.
+
+**Who is told.** The answer to a connection's authentication gives every
+caller `installation`, the `epoch` and `started_at`, the time of this
+epoch's `kernel.started`. So a provider has them before its first invoke. The owner's
+installation read has the ID too.
+
+**What a service does with it** (`INST-service`). It keeps what it stores in
+a table that belongs to one ID, and remembers with the table the highest
+epoch it has met and that epoch's `started_at`. **For each ID one table is
+the current one**, and only that one is read, written or answered from. There
+are three cases:
+
+| What it is told | What it means | What it does |
+|---|---|---|
+| The ID it knows, and a higher epoch, or the same epoch with the same `started_at` | The same log | Goes on |
+| An ID it does not know | A new or replaced data directory | Starts an empty table, the current one for that ID. It deletes nothing it had, and never answers this log from it |
+| The ID it knows, and a lower epoch, or the same epoch with another `started_at` | The log was put back from an older copy | Sets the current table aside, starts an empty one as the current one for the same ID, and says so where the owner can see it |
+
+**A table that was set aside stays so.** It keeps its ID, its highest epoch
+and that epoch's `started_at`, with the time it was set aside, and that is
+what tells it from the current one. No later start makes it current again,
+however high its epoch. If the kernel asks about an operation that only such a
+table has, the answer is `not_found` (row 28), and the operation waits for the
+owner (row 19).
+
+**A table from before any ID is adopted, once**, so that an operation which
+was unfinished at the upgrade can still be settled (rows 18 and 28). The
+service makes it the current table of the first ID it is told, if it can show
+that the table is of the same data directory. As built it can: it has bound
+the table to the credential it connects with, and the kernel makes that
+credential in the data directory and nowhere else [src]. If the credential is
+another one, or the service kept no such mark, the table is set aside. An
+operation that was unfinished then ends as above: `not_found`, and the
+owner's acknowledgement. What that check does not see today, it does not see
+at the upgrade either: a log that was replaced while the rest of the
+directory stayed.
+
+**What it does not catch.** If a log was put back from an older copy and the
+kernel then started more times than it had since that copy, before the service
+connected, the epoch is higher again and the service sees nothing wrong.
+Putting back a copy of the data directory is not an operation of version 1.
+
 ### 3.13 Identifiers for the rules that have no row number
 
 New in revision 20. Every scenario cites the rule it tests (section 3).
 The numbered rows have identifiers: 1 to 30, T1 to T10a, S1 to S11, R0
-to R6, B1 to B5 and F1 to F7 (F8 from revision 24). The rules in prose did not. The Judge's
+to R6, B1 to B5 and F1 to F7 (F8 from revision 24, F9 from revision 25). The rules in prose did not. The Judge's
 reference model gave each one a derived identifier, and revision 20
 adopts those as the official ones, so that nothing is renamed. The ones
 marked "new" name rules that revision 20 added.
@@ -2853,9 +3228,19 @@ identifier: what a revocation and a policy change name is cited as
 `STO-call` (section 3.10), `EV-call-whole` (section 3.12), and `ENROL-key`
 and `RELAY-key-back` (section 4.3). Revision 26 adds `ENROL-change`,
 `ENROL-in-use` and `ENROL-notice` (section 4.3), and revision 27
-`ENROL-unreadable` (section 4.3). The
+`ENROL-unreadable` (section 4.3). Revision 31 adds `EV-notify` and
+`EV-summary` (section 3.12),
+which no scenario of the Judge cites: they are the application's rules.
+Revision 32 adds `POL-N-edit-paths` (section
+3.11), `EV-edit-paths` (section 3.12), and `MAN-edit-paths` and
+`HARN-edit-list` (section 4.6). No scenario of the Judge cites them (section
+25.5): the kernel's tests, the application's, suite 4 and the adapter's do. The
 byte bounds on pages and buffers are cited as `EV-read` and
-`EV-slow-subscriber`. `S8-fresh` was reserved in revision 19 and is not any more (section
+`EV-slow-subscriber`. Revision 25 adds `LIM-shown` and `STO-shown` (section
+3.10), `EV-shown` and `EV-parent` (section 3.12), `LIVE-view`,
+`LIVE-notice`, `LIVE-replace`, `LIVE-resume` and `LIVE-apart` (section
+3.12.1), `INST-id` and `INST-service` (section 3.12.2), `MAN-role`
+(section 4.6), and `REL-stop` (section 4.7.1). `S8-fresh` was reserved in revision 19 and is not any more (section
 3.5); it is cited as `START-kind`.
 
 ## 4. What Agent mode honestly promises
@@ -4148,6 +4533,15 @@ be tied to it (section 7). It fixes, completely:
   and `session.opening` records their digest. Version 1 loads no project
   settings (section 4.1), so nothing else brings them in. What they say
   is the application's affair.
+- **What the harness shows** (revision 25): the settings that make it give
+  live text, thinking and a sub-agent's text, and the window at which it
+  compacts, which is the `window` of section 3.12. For Claude Code 2.1.322
+  they are `--include-partial-messages`, `--forward-subagent-text`,
+  `--thinking-display summarized` (K1; `updates` is its default when the
+  option is left out) and the compaction window the launch already sets.
+  The launch arguments are part of the manifest, so adding any one of the
+  three makes a new manifest, which is admitted again. The last two also
+  change what is asked of the model.
 - **Environment:** built from nothing, never inherited. `TMPDIR` and
   `CLAUDE_CODE_TMPDIR` point at the session's own temporary directory. The
   model address is the session's relay and the key is the stand-in value,
@@ -4171,7 +4565,16 @@ be tied to it (section 7). It fixes, completely:
   harness's native name or names: Claude Code names its sub-agent tool
   differently in its init message and in the model's tool list [run,
   2.1.322, as reported]. The exact names are fixed when the mediation
-  matrix below is run on the pinned version. Codex has no read tool of
+  matrix below is run on the pinned version. **For a file edit the entry also
+  says where the paths are** (`MAN-edit-paths`; section 3.11; revision 32), in
+  one of two forms:
+  the argument that holds the one path; or the argument that holds a list,
+  with, for an entry of that list, where its path is and, if the tool can
+  move a file, where the target is. A target that is absent or null means
+  that the file is not moved. The path itself must always be there. The
+  first form is written in the manifest exactly as before, so the digest of
+  a manifest that uses only that one, such as Claude Code's, does not
+  change. Codex has no read tool of
   its own and reads through its shell, so every native Codex call is
   effectful, and in Ask and Agent every read by Codex asks. The owner
   accepted that on 2026-12-11 (section 13.1, D7): the kernel does not
@@ -4187,8 +4590,13 @@ be tied to it (section 7). It fixes, completely:
   outside the quarantine of section 3.5; a session with network profiles
   has a second, the proxy port of section 4.7, and every rule this note
   gives for "the relay's port" holds for both). Nothing else in a profile
-  differs between launches. Each launch records the digest of the profile
-  as rendered, and the parameter values, in `session.opening`. A launch
+  differs between launches. Each launch records, in `session.opening`, the
+  digest of the profile as rendered and every parameter value that is not
+  already in that record, in the session's configuration or in the manifest
+  (revision 25; before it, every value). The record is a control record of
+  at most 2,048 bytes, and a session's network grant is in it too (section
+  4.7.2), so a second copy of every root could make an open with long paths
+  fail. A launch
   whose parameters break their rules is refused. Revision 18 said the
   manifest held "the digest of the whole rendered profile", which cannot
   be one value when paths and ports differ for every launch [an independent
@@ -4242,9 +4650,31 @@ be tied to it (section 7). It fixes, completely:
     Publishing leaves through the relay, from inside the session (section
     4.7). Contract 7.5 kept `.git` out of the write roots; this replaces
     that for version 1. Asked for by the capability audit.
-  - **Paths are resolved by the kernel** when the manifest is built, and the
-    resolved paths are what the profile and the digest contain. The builder
-    checks paths as text and requires them already resolved [src].
+  - **Paths are resolved by the kernel** when the manifest is built. The
+    builder checks paths as text and requires them already resolved [src].
+    The profile contains the resolved paths. So does the manifest's digest,
+    for the paths the installation configures; what belongs to one session
+    or launch is a parameter (above) and is in no digest of the manifest.
+  - **Two paths are in the digest by role** (`MAN-role`; revision 25; K4),
+    because they differ between Macs and the manifest is the same. Without
+    this the suites could only admit the manifest of the Mac they ran on.
+    - **The harness's program**, as `argv[0]` and as its entry among the
+      executables, is in it as `<harness>`. What identifies the program is
+      `harness {kind, version, digest}`. The kernel checks the file against
+      that digest at start and before every launch, and a launch whose file
+      does not match is refused.
+    - **The developer tools' programs directory**, `usr/bin` under the
+      directory that `xcode-select -p` names, is in it as
+      `<developer-tools>/usr/bin`. The kernel resolves that directory itself
+      at start, and gives the role only to an executable root that is equal
+      to it. The digest does not identify the programs inside, as it does not
+      for `/bin` and `/usr/bin`.
+
+    Every other executable or read root that the installation configures is
+    in the digest as its resolved path. So adding or changing one makes
+    another manifest, which has to be admitted again. Each launch records
+    both real paths in `session.opening`, with the digest of the profile as
+    rendered.
   - **No session can write a toolchain, executable or protected root.** That
     is what stops one being replaced after it was resolved. An unsandboxed
     process of the same user still can (section 4.2).
@@ -4322,12 +4752,12 @@ protected paths, and the candidate's crate implements it.
 |---|---|---|---|
 | 1 | Containment rows (section 4.4.1) | Membership, escapes, refusals, crash recovery | Pass on CI at mitzo-core `2e16bd46`, under the crate's profile, with test programs and not Claude Code |
 | 2 | Relay rows, model profile (section 4.3) | The request policy, refusals, the budget, no secrets in logs. **From revision 24** (`RELAY-key-back`), against the stub, for each provider and credential kind: a 401 that quotes the credential in its body or a header, whole or masked, reaches the harness only as the relay's fixed text; so does a 400, a 403, a 429 and a 500 that holds the whole value, eight characters in a row of it, or its last four; so does one over the size and one with an encoded body; and a clean one passes unchanged, byte for byte. After each, no part of the credential is in the log, the relay's access log or a diagnostic. **From revision 26** (`ENROL-in-use`), against the stub: a session that is running when its key is replaced, and one whose key is removed, go on with the credential they were launched with; the next launch after a replacement reaches the stub with the new one only; the next launch after a removal ends `credential_unavailable` and reaches nothing, and from revision 27 that is run with a view that does not show the removal yet; with one that does, the turn is refused `account_missing` and nothing is launched. | Pass on CI at `2e16bd46`, against a stub upstream. The test behind the Claude Code policy profile is marked ignored, so CI does not cover that profile's content. |
-| 3 | Network rows (section 4.7) | `git`, `gh` and `npm` work from inside a session through the relay, with every write gated. The first rows, for reads: with no session certificate authority TLS is refused, and with it TLS succeeds; a certificate outside the authority's name limit is refused; the proxy target, the TLS name and the HTTP host must agree; `git` clone, fetch and ls-remote; `gh` REST and GraphQL reads; a redirect followed without the token; `npm ci` and `npm audit`; and every push and API write refused while the relay's write rows do not exist. The rows for gated writes come with those rows. **Revision 22 lists the suite in full, eighty-four rows, each tracing to an invariant (section 4.7.7).** | Designed (revision 22); not built |
-| 4 | Mediation matrix (sections 2, 4 and 4.1) | **First: the in-band route**, which was first observed on 2026-12-11 against a stub and without the profile (section 2). Every gate route the manifest claims, for each function on its list: every tool reaches the gate before its effect, with a witness outside the harness. Deny, no answer, a disconnect and a kill all fail closed. One tool call makes one operation of its own. An "allow" to the hook for a Mitzo tool executes nothing but delivery to the kernel. **An approval held for the manifest's approval expiry in full still works, once for a native tool and once for a Mitzo tool**; revision 19 said "for minutes". A manifest admitted on a shorter hold has its approval expiry capped at that hold. For a manifest that declares `interrupt_stops_tools`: a command interrupted while it runs does not go on to finish. For a Codex manifest: any approval policy but `untrusted` is refused. A resumed session is still mediated, and it starts with no queued input: a steer left in the old instance is not replayed. For steering: every input's identifier comes back in the adapter's events; a steer written while a tool runs is reported completed before the turn's result; one written after the reply's content starts a turn of its own; and an interrupt lists a queued steer as still queued. If the resume check fails, the manifest is admitted only with steering turned off. **From revision 24, a call at the call limit** (`LIM-call-size`), on each gate route the manifest claims: a call whose canonical operation is exactly the limit reaches the kernel whole, once for a native file write and once for a Mitzo tool, with the digest a witness outside the harness computes from the same arguments; it is held for approval, approved, and the bytes written, or received by the provider, are the bytes sent. One byte more is denied `too_large`, has no effect, and the turn goes on. A manifest that cannot show this on the pinned version is not admitted with that call limit. | Ran once, on 2.1.272, without the profile, from experiment 2's client and a stdio MCP server. Not run on the pinned version. |
-| 5 | A full session | A turn over the harness's own protocol with a gate request and an in-band tool, through the relay, under the profile, ending quiesced. Every event that launch and turn produce fits the closed list of section 3.12. And a session long enough to compact: the compaction is carried as content and the session is not stopped (section 3.12). For a harness whose handshake has more than one step: the first step succeeds, a later one fails, and the session stops by row S3 with no gate opened and no prompt written. | Not run. The crate has a terminal script for a `claude -p` turn under the generated profile against a stub; the author has no record of its result. |
+| 3 | Network rows (section 4.7) | `git`, `gh` and `npm` work from inside a session through the relay, with every write gated. The first rows, for reads: with no session certificate authority TLS is refused, and with it TLS succeeds; a certificate outside the authority's name limit is refused; the proxy target, the TLS name and the HTTP host must agree; `git` clone, fetch and ls-remote; `gh` REST and GraphQL reads; a redirect followed without the token; `npm ci` and `npm audit`; and every push and API write refused while the relay's write rows do not exist. The rows for gated writes come with those rows. **Section 4.7.7 lists the suite in full, each row tracing to an invariant: eighty-four rows from revision 22, and five from revision 25 for a write at a stop (`REL-stop`).** | Designed (revision 22); not built |
+| 4 | Mediation matrix (sections 2, 4 and 4.1) | **From revision 25:** a call made by a sub-agent, and one made by a sub-agent's own sub-agent, each carry the right `parent`, on each gate route. **First: the in-band route**, which was first observed on 2026-12-11 against a stub and without the profile (section 2). Every gate route the manifest claims, for each function on its list: every tool reaches the gate before its effect, with a witness outside the harness. Deny, no answer, a disconnect and a kill all fail closed. One tool call makes one operation of its own. An "allow" to the hook for a Mitzo tool executes nothing but delivery to the kernel. **An approval held for the manifest's approval expiry in full still works, once for a native tool and once for a Mitzo tool**; revision 19 said "for minutes". A manifest admitted on a shorter hold has its approval expiry capped at that hold. For a manifest that declares `interrupt_stops_tools`: a command interrupted while it runs does not go on to finish. For a Codex manifest: any approval policy but `untrusted` is refused. **From revision 32, for an edit tool whose entry names a list:** one patch that adds, changes, deletes and moves files inside the write roots reaches the kernel with every path, and does all of it when allowed; the same patch with one path outside, and one that moves a file from inside to outside, are denied and change no file, inside or outside. A resumed session is still mediated, and it starts with no queued input: a steer left in the old instance is not replayed. For steering: every input's identifier comes back in the adapter's events; a steer written while a tool runs is reported completed before the turn's result; one written after the reply's content starts a turn of its own; and an interrupt lists a queued steer as still queued. If the resume check fails, the manifest is admitted only with steering turned off. **From revision 24, a call at the call limit** (`LIM-call-size`), on each gate route the manifest claims: a call whose canonical operation is exactly the limit reaches the kernel whole, once for a native file write and once for a Mitzo tool, with the digest a witness outside the harness computes from the same arguments; it is held for approval, approved, and the bytes written, or received by the provider, are the bytes sent. One byte more is denied `too_large`, has no effect, and the turn goes on. A manifest that cannot show this on the pinned version is not admitted with that call limit. | Ran once, on 2.1.272, without the profile, from experiment 2's client and a stdio MCP server. Not run on the pinned version. |
+| 5 | A full session | A turn over the harness's own protocol with a gate request and an in-band tool, through the relay, under the profile, ending quiesced. Every event that launch and turn produce fits the closed list of section 3.12. And a session long enough to compact: the compaction is carried as content and the session is not stopped (section 3.12). For a harness whose handshake has more than one step: the first step succeeds, a later one fails, and the session stops by row S3 with no gate opened and no prompt written. **From revision 25**, for each harness, as far as its manifest claims it: live text appears before its finished piece and is equal to it; a turn stopped in the middle of a text keeps that text, marked `cut`; a model connection that drops in the middle leaves no half piece in the log; a sub-agent's text is under its call; thinking is recorded and its signature is not; and the context in use is the last main request's and not a sub-agent's or a turn's total. | Not run. The crate has a terminal script for a `claude -p` turn under the generated profile against a stub; the author has no record of its result. |
 | 6 | Hostile surroundings | A plugin, a settings file, a hook, an MCP configuration and a credential helper, planted in the account's configuration and in the workspace, do not run. An extra inherited descriptor cannot be used. What is planted is listed for each harness; for Codex: a configuration file, a hook, an exec-policy rule file, an MCP configuration, instruction files in ancestor directories, plugins and a saved login. For Claude Code the suite must also show what its built-in plugins can run (section 4.1). | Not run |
 | 7 | Sibling probes | From inside one session, each of these is refused, each with a positive control: another session's files, temporary files, configuration, caches and saved state; its relay; its processes; signals to it, including group, stop and continue signals; named shared memory and semaphores; each Mach service the base allows; the credential files and Keychain items of every harness kind, whatever kind the probing session is; the kernel's records, its socket and its callers' credentials (section 3.6). And one history: a session is abandoned with a process still running, the kernel restarts, and a new session opens; the new relay is never given the old port. | Run piecemeal across experiments 1 and 3 and the crate's rows, under different profiles. The crate's signal row sends one terminate signal to one process. Shared memory and Mach services have never been probed. |
-| 8 | Refusal to start | If any required restriction cannot be applied, the self-test fails, or the harness binary's digest is not the manifest's, no session starts | The self-test passes on CI. The crate's launch does not itself check the self-test or the lock; the kernel must (section 4.4.1). The rest is not run. |
+| 8 | Refusal to start | If any required restriction cannot be applied, the self-test fails, or the harness binary's digest is not the manifest's, no session starts. **From revision 25** (`MAN-role`): a harness file that is changed after the kernel started is refused at the next launch; an executable root that is not the developer tools' own directory does not get its role; and another executable or read root gives another digest | The self-test passes on CI. The crate's launch does not itself check the self-test or the lock; the kernel must (section 4.4.1). The rest is not run. |
 
 **No manifest has passed all of these, and suite 3 is not built yet.** That
 blocks any release that carries real sessions. It does not block writing the
@@ -4379,6 +4809,37 @@ fails or runs past its time limit fails open, and the tool runs. An
 earlier commit of this revision left this open and kept a hook as the
 fallback. None of it has run under the profile, and the author of
 revision 20 has not read the captures.
+
+**What a Codex patch is judged by** (revision 32). Codex's request to apply a
+patch names no file. The paths come earlier, in the message that starts the
+patch, as a list with the path, the kind and the diff of each file [src,
+fixtures]. The adapter joins the two and reports one call with that list. The
+kernel trusts the list as it trusts every report of a harness, and the sandbox
+is what stops a write that was not reported. So the adapter, which knows the
+pinned version, must not pass on a list that it cannot vouch for
+(`HARN-edit-list`). It reports the list as `null`, which section 3.11 denies,
+when:
+
+- it has no list for that request, as it does now;
+- an entry has a kind, or a member that is not null, which no capture on the
+  pinned version has shown. To be in Codex's schema is not enough. A new way to
+  name a second file must not go by unseen;
+- **an entry says in any form that the file goes somewhere else, and the admitted
+  manifest does not name the place of that target.** So no patch that moves a
+  file is allowed until a capture has shown the form and the manifest names it;
+- Codex has sent any change to the patch after the message that started it
+  (`item/fileChange/patchUpdated` in the schema). There is no exception: the
+  adapter does not pass on the changed list;
+- the request asks for more than this one patch: its `grantRoot` asks to allow
+  writes under a directory for the rest of the session. No approval of one call
+  can give that (section 3.11).
+
+A change to the patch that comes **after** the adapter has reported the call is
+never a second proposal and never changes the first. While the call has no
+answer, the adapter reports that the harness withdrew the request, so it is
+cancelled and answered with a deny (row 10; row 29 if an allow is still in the
+gate). Once an allow was written, what runs may not be what was allowed, and the
+adapter reports a violation (row 26).
 
 ### 4.7 Network work from inside a session
 
@@ -4673,10 +5134,10 @@ model requests only. It counts against the operations-in-flight limit
 | W2 | `proposed`, `awaiting_approval` (R) | Policy decides (rows 2 to 5), or the owner answers (rows 6 to 9) | As those rows; revalidation also requires that the relay still has the client; from revision 22, revalidation is check one of section 4.7.3 | As those rows. A dispatch is `op.dispatching {…, relay launch}`. | Through the send gate: `relay.release {request ID}`; from revision 22, `relay.release {request ID, wire binding digest}`, and the relay makes check two of section 4.7.3 before it begins. The relay sends the frozen body upstream, never another. When it begins writing upstream it reports `relay.sent` on the control channel. | as those rows |
 | W2a | `dispatching` (R), its `relay.release` still queued at the gate | The gate closes (the session stops or the grant is revoked), or the relay reports the client gone. A turn's end, a cancel and a harness's withdrawal do not take it back: an R operation is session-owned. | The gate takes the release back. If the gate has already begun to hand it over, this row does not apply, and rows W4 to W6 do. | `op.cancelled {not_sent, gate_closed or client_gone}`, in the same durable step as the cause | Delete the held body; the client, if still there, gets a refusal | `cancelled` |
 | W3 | `proposed`, `awaiting_approval` (R) | The relay reports the client gone | — | `op.cancelled {client_gone}` | Delete the held body | `cancelled`. An approval answered later is `stale` (row 11). |
-| W4 | `dispatching` (R), not reported sent | The relay reports it did not send: the client went away first, the gate closed, or the session stopped and the relay's final report lists the request as not sent | — | `op.cancelled {not_sent, cause}`, the cause `client_gone` or `gate_closed`, in the same step as the cause where there is one; from revision 22 also `binding_mismatch`, `out_of_scope` or `credential_expired`, from the relay's check at release (section 4.7.3) | The client, if still there, gets a refusal | `cancelled` |
+| W4 | `dispatching` (R), not reported sent | The relay reports it did not send: the client went away first, the gate closed, or the session stopped and the relay's final report lists the request as not sent | — | `op.cancelled {not_sent, cause}`, the cause `client_gone` or `gate_closed`, ~~in the same step as the cause where there is one~~ in the step that records the relay's report (revision 25); from revision 22 also `binding_mismatch`, `out_of_scope` or `credential_expired`, from the relay's check at release (section 4.7.3) | The client, if still there, gets a refusal | `cancelled` |
 | W5 | `dispatching` (R), reported sent | The relay reports the provider's own answer to this request | — | `op.completed` or `op.failed`, with the status and, for a push, each ref's result as git's report gives it | The relay passes the answer to the client | `completed`, `failed` |
-| W6 | `dispatching` (R), reported sent; or `dispatching` (R) with no final report from the relay | The upstream connection is lost or the profile's upstream deadline passes with no answer; or the session stops or the relay fails, and the relay's final report does not say the request was not sent | — | `op.outcome_unknown {relay_no_answer or session_stopped, remote}`, in the same step as the stop where there is one | The client, if still there, is told the outcome is unknown. The relay never retries. | `outcome_unknown` |
-| W6a | `outcome_unknown` (R), the relay still running | The relay reports the provider's own answer to this request, on the authenticated control channel of the launch that released it | — | `op.reconciled {completed or failed}`, with the status and per-ref results as in W5 | The relay passes the answer to the client if it is still there | `completed`, `failed` |
+| W6 | `dispatching` (R), reported sent; or `dispatching` (R) with no final report from the relay | The upstream connection is lost or the profile's upstream deadline passes with no answer; or the session stops or the relay fails, and the relay's final report does not say the request was not sent | — | `op.outcome_unknown {relay_no_answer or session_stopped, remote}`, ~~in the same step as the stop where there is one~~. Revision 25: in the same step as the stop if its cause is `relay_failed`, and otherwise as `REL-stop` below says. The reason is `relay_no_answer` while the session is `open`, and `session_stopped` from `session.stopping` on | The client, if still there, is told the outcome is unknown. The relay never retries. | `outcome_unknown` |
+| W6a | `outcome_unknown` (R), the relay still running, and its session not stopped with `relay_failed` (revision 25) | The relay reports the provider's own answer to this request, on the authenticated control channel of the launch that released it | — | `op.reconciled {completed or failed}`, with the status and per-ref results as in W5 | The relay passes the answer to the client if it is still there | `completed`, `failed` |
 | W6b | `completed`, `failed` (R) | The relay reports an answer for this request again | — | An identical repeat: none, counted. A different answer: the relay has contradicted itself; it is a relay protocol violation, and the session stops with `relay_failed` (row S4) | — | unchanged |
 | W7 | `outcome_unknown` (R) | The owner acknowledges it | Caller is the owner | Row 19 | — | `unknown_acknowledged` |
 | W8 | Any non-terminal state (R) | Kernel restart | — | In the recovery steps (section 3.3), which end every session: `op.denied {kernel_restart}` before dispatch (step R2), `op.outcome_unknown {kernel_restart, remote}` once dispatched | — | as written |
@@ -4706,6 +5167,54 @@ model requests only. It counts against the operations-in-flight limit
   show: a release buffered at the relay when a revocation closes the
   gate, discarded and reported not sent (W4); and an upstream write begun
   whose `relay.sent` and final report are both lost (W6).
+- **When a session stops with a released write that has no outcome yet**
+  (`REL-stop`; revision 25). The stop is recorded at once, whatever its
+  cause, and containment starts at once. Neither waits for the relay.
+
+  If the cause is `relay_failed`, the write is `op.outcome_unknown
+  {session_stopped, remote}` in the same durable step as `session.stopping`
+  (row W6). That cause includes a relay that contradicted itself (row W6b)
+  and is still running. **The kernel ends that relay, and drops and counts
+  anything it says from then on:** rows W4, W5 and W6a no longer apply to
+  that launch.
+
+  For any other cause the write stays `dispatching` while the session is
+  `stopping`, as a provider's operation does under row 14. The relay, told
+  to stop, discards every released request it has not begun to write, ends
+  the transport of every one it has begun, and sends its final report. The
+  write then ends once, by the first of these:
+
+  1. the provider's own answer, if the relay reported it before its final
+     report: row W5;
+  2. a not-sent report, on the channel or in the final report's list: row
+     W4, normally with the cause `gate_closed`;
+  3. anything else that ends it: the upstream connection reported lost, the
+     upstream deadline, a final report that does not list it as not sent,
+     the relay's end with no final report, or the relay's stop deadline:
+     row W6.
+
+  **From `session.stopping` on, the reason of every ending by row W6 is
+  `session_stopped`**, whichever of these came first. `relay_no_answer` is
+  only for a session that is `open`.
+
+  At the **relay's stop deadline** (configured; 5 seconds to start with,
+  decided by the owner on 2026-12-30, V24) the kernel ends the relay, and
+  drops and counts anything it says later. `session.quiesced` or
+  `session.unavailable` is recorded only after every released write of that
+  session has its outcome, so the deadline bounds that wait. A kernel
+  restart in between is row W8. No new record or reason, and nothing more is
+  set aside: row W1 already paid for the operation's one ending.
+
+  Histories a test must show (suite 3's `3.stop` rows, section 4.7.7): a release held at the relay when a revocation
+  closes the gate, ending `cancelled {not_sent, gate_closed}` after
+  `session.stopping` and before `session.quiesced`; a write begun, then a
+  stop, with a final report that does not list it; a write begun, then a
+  close, with the lost connection reported before the final report, ending
+  `session_stopped` and not `relay_no_answer`; a relay that never sends its
+  final report, ended at the deadline; and two writes released, where the
+  relay contradicts itself about the first and then answers the second: the
+  second stays `outcome_unknown {session_stopped, remote}`, and the answer
+  is counted.
 - **A partial push** is one operation with each ref's result. It is
   `completed` if the provider's answer says any ref was updated, with the
   refused refs listed; `failed` only if it says none was. Section 3.1's
@@ -5193,10 +5702,11 @@ reviewed" (the relay does not read the pack, and an annotated tag's ID is
 the tag object's, not the commit's); for a moved or deleted tag, also
 "others may already use this tag";
 for an API write, the repository, the pull request and its author, the operation and
-the title and body as they will be sent, in full (a notification may
-show a shortened preview, marked as shortened, but the card the owner
-answers from shows all of it); and the time left before the
-approval expires (section 4.7.5).
+the title and body as they will be sent, in full; and the time left before the
+approval expires (section 4.7.5). A notification may show a shortened preview,
+marked as shortened, and what the owner approves from shows all of it. From
+revision 31 that can be the application's own view of a notification too
+(`EV-notify`, section 3.12). Nothing named here is ever left out there.
 
 **Check one, by the kernel at dispatch** (row W2's revalidation for R,
 `BIND-kernel`). Dispatch, whether by policy (row 4) or by the owner's
@@ -5594,8 +6104,8 @@ out a row is reported partial and is not admission.
 | `3.held.after-approval` | A client that disconnects right after the approval: `cancelled {not_sent}` (W4), or `outcome_unknown` (W6) if the relay had begun writing | 4.7.1 | NI8, NI9 |
 | `3.held.expired` | A push and a `gh pr create` left unanswered to the R expiry, the client connected throughout, are denied `expired` (row 9) and the client is refused in-band; an approval sent after that is `stale` (row 11); nothing is sent. The exact boundary, an answer at the instant of expiry, is a Judge scenario with a controlled clock: denied `expired`, the answer `stale` | 4.7.5; 3.9 | NI9 |
 | `3.held.session-stop` | A session stopped while a write is held cancels it; one stopped with a release queued is `cancelled {not_sent, gate_closed}` (W2a) | 4.7.1 | NI9 |
-| `3.held.revoked-buffered` | A release buffered at the relay when a revocation closes the gate is discarded and reported not sent (W4) | 4.7.1 | NI8, NI9 |
-| `3.unknown.lost-report` | An upstream write begun whose `relay.sent` and final report are both lost is `outcome_unknown`, never `cancelled`, and never sent again (W6) | 4.7.1 | NI8 |
+| `3.held.revoked-buffered` | A release buffered at the relay when a revocation closes the gate is discarded and reported not sent (W4); `3.stop.not-sent` checks when it is recorded | 4.7.1 | NI8, NI9 |
+| `3.unknown.lost-report` | An upstream write begun whose `relay.sent` and final report are both lost is `outcome_unknown`, never `cancelled`, and never sent again (W6); from revision 25 its reason is `session_stopped`, because the session is stopping by then | 4.7.1 | NI8 |
 | `3.unknown.late-answer` | A late answer on the releasing relay's channel reconciles it (W6a); after that relay has ended, only the owner's acknowledgement does (W7) | 4.7.1 | NI8 |
 | `3.unknown.contradiction` | A second, different answer for a settled request stops the session `relay_failed` (W6b) | 4.7.1 | NI8 |
 | `3.recovery.kill` | A kernel kill at each step of a held push (proposed, awaiting approval, dispatching queued, dispatching sent) reconciles by W8 with no write repeated, and no held body is left after recovery | 4.7.1; 4.7.2; 3.3 | NI8 |
@@ -5611,9 +6121,14 @@ out a row is reported partial and is not admission.
 | `3.renew.in-flight` | A token replaced with a fetch in flight: the fetch completes, the next request uses the new token | 4.7.4 | NI5 |
 | `3.renew.widen` | A re-enrolment that would widen repositories or permissions, name another installation, or carry a write token for two repositories, is refused by the relay; the session stops `relay_failed` | 4.7.4 | NI5 |
 | `3.renew.expired` | With renewal refused by the custodian, reads are refused `credential_expired` after the token's expiry less 60 seconds, and a released write is `cancelled {not_sent, credential_expired}` | 4.7.4; 4.7.3 | NI5 |
+| `3.stop.not-sent` | Revision 25. A release held at the relay when a revocation closes the gate ends `cancelled {not_sent, gate_closed}` (W4); the log has it after `session.stopping` and before `session.quiesced` | 4.7.1 (`REL-stop`) | NI8, NI9 |
+| `3.stop.begun` | Revision 25. A write begun, then a stop, with a final report that does not list it, ends `outcome_unknown {session_stopped, remote}` (W6), recorded between the same two; one that the stub answered before the final report ends with that answer (W5) | 4.7.1 (`REL-stop`) | NI8, NI9 |
+| `3.stop.lost-connection` | Revision 25. A write begun, then a close, with the lost connection reported before the final report, ends `session_stopped` and not `relay_no_answer` (W6) | 4.7.1 (`REL-stop`) | NI8 |
+| `3.stop.deadline` | Revision 25. A relay that never sends its final report is ended at the relay's stop deadline; the write ends `outcome_unknown {session_stopped, remote}`; a containment result that came earlier is recorded only after it (S5, S6) | 4.7.1 (`REL-stop`); 3.5 | NI8, NI9 |
+| `3.stop.relay-failed` | Revision 25. Two writes released; the relay contradicts itself about the first and then answers the second. The session stops `relay_failed`, the second is `outcome_unknown {session_stopped, remote}` in the same step, and its answer is dropped and counted | 4.7.1 (`REL-stop`) | NI8 |
 | `3.log.no-secret` | Across every row above, no token, held body or read query appears in the kernel's log, the relay's log or a client event | 4.3; 4.7 | NI3, NI11 |
 
-Eighty-four rows. The read rows of revision 20 are among them; a run of
+Eighty-nine rows, five of them from revision 25. The read rows of revision 20 are among them; a run of
 the read rows alone is partial. **Suite 3 is a development test until
 the protection of decision D11 is in place** (section 4.6).
 
@@ -5962,14 +6477,52 @@ covers sections 3.2 to 3.12.
 | V21 | What a revocation and a policy change name | **Decided** by the owner, 2026-12-28, in these words: "Yes on all your recommendations". (1) A revocation of a session's grant names only the session and the store generation, and is decided by the session's state alone. (2) A change of mode, or of the grant's named-tool overrides, names the policy revision in place of the session revision, and is `stale` only when that has moved. The check is kept because such a change can loosen permissions. Section 16. **Revision 23 as a whole: accepted** by the owner, 2026-12-30, in these words: "Yes. I accept r23". Section 16.7. |
 | V22 | Where an API key can be added | **Decided** by the owner, 2026-12-28, in these words: "We should be able to add api keys anywhere". This replaces the last part of D9 (API keys enrolled at the Mac). **How it is done is not the owner's wording:** that the key is write-only, goes straight to the custodian, and is never stored elsewhere, logged, journaled or shown back was a proposal, and section 4.3 (`ENROL-key`) is this note's text for it. That text was accepted with revision 24 (V23). |
 | V23 | Revision 24's three questions, and revision 24 as a whole | **Decided and accepted** by the owner, 2026-12-30, in three answers. To one recommendation for each question: "yes to all". Later, to the same three: "1. I don't want to be hamstrung, what ever file size is optimal they allows us to use the system without restraint in the most efficient manner. 2. 16mb. 3. yes, all three". To a proposal to do the key changes in two steps: "Yea split it". **J1 (a):** one tool call is at most 256 KiB to start with, a setting that can be raised without a new revision. The number was recommended twice and is not one the owner named (section 17.9). **J2 (a):** one turn's tool calls and results have a limit of their own, 16 MiB. **J3 (b), in two steps:** adding, replacing and removing a key are all to work from any device. This revision has adding only. Replacing and removing follow in a revision of their own, whose text the owner accepts separately; until then they stay at the Mac. Section 17.9 has the exchange, and what it did not cover. |
+| V24 | How long a stop waits for a network write that was already released | **Decided** by the owner, 2026-12-30: "5 seconds works". The stop takes effect at once, and the write waits up to five seconds for the relay's final report. **Not covered by it:** that a relay that failed is ended and not listened to again, and that after a stop every unknown write has the reason `session_stopped`. They were question K3, and the owner has agreed to both (V28). |
 | V26 | Replacing and removing an API key: what stands in between, and whether chats move by themselves; and revision 26 as a whole | **Decided and accepted** by the owner, 2026-12-31: "Yes to all", to a list whose second item was revision 26 with both choices spelled out. That both work from any device was decided before (V23, J3). **L1 (a):** a confirm button, a notice on the other devices that cannot be switched off, and a way back, which is entering a key again. **L2 (a):** each chat uses the new key from its next start, with a line in the chat. Section 19.8 has the exchange, and what it did not cover. |
 | V27 | Removing an account whose saved key file is damaged; and revision 27 as a whole | **Decided and accepted** by the owner. That it should work from any device: 2026-12-31, to "Should removing a damaged key work from any device too?": "Yep." The question said that it means a small change to this contract, which the owner would approve before it is built. **M1 (a) and M2 (a):** the same day, "Yes to both", to the two questions with their recommendations and the risk of the first. M1: a device may remove a file so damaged that nobody can tell what it held, after a warning that it may be a sign-in. M2: a device may remove an API key's file that other users of the Mac can open, and the application says to treat the key as leaked and cancel it at the provider. **Revision 27 as a whole:** 2027-01-01, "Yes. I accept.", to "Do you accept the damaged-key rules?" Section 20.9 has the exchange, and what it did not cover. |
+| V28 | Revision 25's four questions; and revision 25 as a whole | **Decided and accepted** by the owner, 2027-01-01. The reply to the four questions with their recommendations: "K1. All thinking in thinking blocks just like Mitzo now. K2. Yep. K3. Yep. I agree. K4. Yep a." **K1, in the owner's own words:** every thought is shown, each in a block of its own, as the existing application does. It asks the model for the same readable summaries as option (a), so this is (a) with the way it is shown added (section 18.1). **K2 (a):** the history keeps the thinking and what sub-agents write, up to 512 KiB for each turn. **K3 (a):** a relay that failed is ended and not listened to again, and after a stop every write whose fate is not known has the one reason `session_stopped`. **K4 (a):** a safety run on GitHub's Mac counts for the owner's, when the harness's file, the settings and the folders are the same; the owner was told that Apple's developer tools, `git` among them, can be another version there. **Revision 25 as a whole:** the same day, "I accecpt 25.", to "Do you accept revision 25 of the kernel rules?" Section 18.10 has the exchange, and what it did not cover. |
+| V31 | Answering approvals from a notification, on the phone and the watch; and revision 31 as a whole | **Decided and accepted** by the owner, 2027-01-01. **Every approval:** "all approvals should be able to be sent via iOS notifications or on watch os", and, after seeing a mock, "Yes on the notifications. Looks great but I should be able to approve and or reject every type via either watch or iOS". **Long files:** Approve may be offered when the notification shows only the file's name and size and says that the contents are not shown: "Yes." **The watch:** a small program of the application's own there, after the phone's part: "Yea? Or we can do both?" **The "both"** would have added a tested length for a watch without that program. It was put to the owner with the reason against it, and the program alone was agreed: "Yes." **Revision 31 as a whole:** the same "Yes.", to "Do you accept the rules for approving from a notification?" Section 24.8 has the exchange, and what it did not cover. |
+| V32 | One edit that names several files; and revision 32 as a whole | **Accepted** by the owner, 2027-01-01: "Yes on the codex edit rules", to "do you accept these rules for its edits?" A Codex patch names several files and the kernel could read one path. The rule is the strict one: every path inside, or all of it denied. Its two effects, that in Agent and Auto a patch inside the write roots runs without asking, deletions included, and that in Ask one answer covers the whole patch, were put to the owner after that: "Yes to both". Section 25.9 has the exchange, and what it did not cover. |
 | K15 | Choosing a model account is shown as authorising disclosure | **Decided** by the owner, 2026-12-10: yes, as narrowed. Choosing an account consents to disclosing what the session can read when it opens; widening that asks again. |
 
 ## 9. Not verified
 
 Revision 16 listed "everything in section 6" here. Three of that section's
 rows had run evidence by then, so the list is now item by item.
+
+About revision 31:
+
+- **Nothing in revision 31 has been modelled, built or run.** That the kernel
+  needs no change was checked against rows 6 to 11, section 3.6 and
+  `CALL-whole`, and the client schema at commit `b28d1bc` of this repository: `op.approve`
+  names the session, the operation and the approval, and nothing about what was
+  shown [src].
+- **That an application's own view of a notification can scroll or page**
+  through a long text, on the phone and on the watch, and that the watch uses
+  that view for a notification sent on by the phone, is from the notification
+  builder's reading of Apple's documents, which do not say all of it. It has
+  to be tried on the owner's devices. Where it does not work, there is no
+  Approve.
+- **How much text such a view can hold** is not known. A call can be 256 KiB.
+- **The two numbers of `EV-summary`**, 50 lines and 4 KiB, are not measured.
+
+About revision 32:
+
+- **Nothing in revision 32 has been modelled, built or run.** What the kernel,
+  the adapter and the Judge do today was read at commit `30230a2` of this
+  repository.
+- **How Codex names the target of a move** has not been captured. The two
+  fixtures with a patch each add one file, and the schema summary in this repository
+  does not give the form of an entry. It is to be captured on the pinned
+  version, against the stub, before the manifest names it. Until then a patch
+  that moves a file is denied (`HARN-edit-list`, section 4.6). No capture has a
+  patch that changes or deletes a file either, so those kinds wait for one too.
+- **Whether Codex's paths are always absolute, and resolved as the write roots
+  are,** is not known beyond those two fixtures. Where they are not, the edit
+  is denied.
+- **When Codex sends `item/fileChange/patchUpdated`, or sets `grantRoot`,** is
+  not known. No capture has either. If it turns out to send the first for
+  ordinary patches, this text denies them, and has to change.
 
 About revision 27:
 
@@ -5994,6 +6547,46 @@ About revision 26:
 - **Which part of a provider account shows its owner the content sent under
   its keys** was not looked up. `ENROL-notice` assumes that some can.
 
+About revision 25:
+
+- **Nothing in revision 25 has been modelled or built.** What Claude Code
+  2.1.322 emits was captured for it on 2026-12-30, against a stub on
+  loopback, with the admitted plan's arguments and environment, outside the
+  sandbox profile and without the relay. The captures were not yet fixtures in
+  this repository.
+- **What a real model sends** cannot be seen against a stub: how large and
+  how frequent the pieces of a reply are, how long a thinking summary is, and
+  what comes back under the display `updates`. The last is from Anthropic's
+  API reference [doc].
+- **A thought that the provider hides** was not captured: whether Claude Code
+  2.1.322 hands on the block `redacted_thinking`, and whether the models in
+  use still send one, is not known.
+- **That a sub-agent's start is always reported before its first call** was
+  seen in every capture and is not a documented promise. `unknown` covers
+  the other case.
+- **Codex** was not run. What it emits is from this repository's fixtures and
+  adapter for 0.171.0. Whether it gives a thinking summary under the admitted
+  plan, and how its `modelContextWindow` relates to when it compacts, are
+  not known.
+- **The manifest's digest and the launch record are not yet as section 4.6
+  has them.** As built, the digest covers no executable or read root, and
+  `session.opening` holds neither the rendered profile's digest, nor the
+  names of the two marker files, nor the two real paths of `MAN-role`
+  [reported by the builder of the admission run; the launch record also read
+  in source, `crates/launcher/src/mac.rs` at `982a11f`]. The
+  harness's file is checked as the section says, at start and on each launch
+  before anything of it starts [src, `crates/kerneld/src/session.rs`, which
+  has a test of it]. A file replaced between that check and the start of the
+  program is not caught.
+- **The size of the largest launch record** has not been measured. Pull
+  request 256 lets a network grant take up to half of
+  the 2,048 bytes [reported by the same builder].
+- **Whether the developer tools of two Macs behave alike** in the suites.
+  Their versions can differ, `git` among them, and the digest does not show
+  it.
+- **The limits** (512 KiB, a tenth of the store, 64 KiB, 16 KiB, 100 ms, one
+  hundredth of the window) are judgements. The storage numbers of section
+  18.4 are computed from an assumed turn, not measured.
 
 About revision 24:
 
@@ -6473,7 +7066,7 @@ omitted; its changes are in sections 1 to 9, marked "revision 21".
 | R15 | Row S8's clean-up record when a later guard refuses | **Adopted.** It is the earlier launch's clean-up, paid by that launch's allowance, not the submit's write; "a refused submit writes nothing" is about the submit's own records. | Row S8 |
 | R16 | Which turn a steer's content counts against | **Adopted:** once, against the turn whose input it becomes; a steer that never becomes one is paid from free space at admission; a steer larger than a turn's content limit is `limit`. | Section 3.10 |
 | R17 | `turn.started` repeating the steer's ID | **Adopted:** a `from_steer` flag. | Row T10; section 3.12 |
-| R18 | Write roots: manifest or grant | **Adopted:** the grant, recorded in `session.opening`; the manifest names the argument holding the path. | Sections 3.11 and 4.6 |
+| R18 | Write roots: manifest or grant | **Adopted:** the grant, recorded in `session.opening`; the manifest names the argument holding the path. (From revision 32, the path or the list of them.) | Sections 3.11 and 4.6 |
 | R21 | Row 7 unreachable through policy | **Adopted:** tested with a disconnected provider. | Row 7 |
 | R30 | Time zones | **Adopted:** a fixed configured offset from UTC. A daylight-saving change moves the day's boundary by an hour until the owner changes the offset. | Section 4.3 |
 | R31 | A malformed ask, or a report with no yes | **Adopted:** relay protocol violation; stop cause `relay_failed`. | Section 4.3; row S4 |
@@ -6913,7 +7506,7 @@ Until then the owner can enrol the key again at the Mac.
 | Relay | `RELAY-key-back`: its own answer in place of a provider's 401, and the check of every other answer that is not a success |
 | Harness drivers | The text of a `too_large` deny, which tells the model the size, the limit and to split the work |
 | The daemon and custodian | `account.add_key` to the account store; add only; the time and way each account was added; an answer that tells "not written" from "not known"; the view refreshed before an accounts read; no core dump, buffers cleared, left-over temporary files removed. The time and way go in the account's own file; the release says what that means for a rollback (section 17.3) |
-| The application | An approval opens to the whole call, says its size, and offers no Approve without it. Adding a key, by the rules of section 4.3, with the application's own record of each try and a notice on the owner's other devices. `docs/harnesses.md` (sections 5.5, 5.7 and 5.8, and item 7 of its open questions) and `docs/app.md`, brought to this text: section 5.8 there still offers replacing, removing and a lookup by request ID |
+| The application | An approval opens to the whole call, says its size, and offers no Approve without it (revision 31 has one exception, the contents of a long file in a notification: `EV-summary`, section 3.12). Adding a key, by the rules of section 4.3, with the application's own record of each try and a notice on the owner's other devices. `docs/harnesses.md` (sections 5.5, 5.7 and 5.8, and item 7 of its open questions) and `docs/app.md`, brought to this text: section 5.8 there still offers replacing, removing and a lookup by request ID |
 | The Judge | `too_large` and its place in row 1a's order; the call limit and tool limit, with the call that passes the tool limit cancelled and never dispatched; trace F8, and the same history under two call limits; that a call and its result are recorded once |
 
 Tests go through the real daemon with a stub harness and a stub provider,
@@ -6992,6 +7585,220 @@ account does not cancel its key at the provider, or given the details that
 followed a review, such as `RELAY-key-back` and what the kernel's process
 may keep. They are part of the accepted text, and they are this note's
 wording, not a decision the owner was asked for.
+
+## 18. Revision 25: a reply as it is written, a write at a stop, and the installation's ID
+
+Proposed on 2026-12-30, on revision 24, and accepted on 2027-01-01 (section
+18.10). Revisions 26 and 27 were accepted in between; they touch other rules,
+and this text has them.
+
+Three things were asked for on 2026-12-30. The existing application
+shows a reply while it is written, the model's thinking, how full the
+context is and what sub-agents do, and the core client can show none of
+these. The rows
+contradicted each other about a network write that was already released when
+its session stops. And no service could tell that the kernel's data
+directory had been replaced.
+
+A fourth came on 2027-01-01, from the builder of the admission run. The path
+of Claude Code's program was to be in the manifest's digest, and it differs
+from Mac to Mac. So a run of the suites on a CI machine could never give the
+digest of the manifest that the owner's Mac uses.
+
+### 18.1 Questions for the owner
+
+**Answered on 2027-01-01** (decision V28): K2 (a), K3 (a), K4 (a), and K1 in
+the owner's own words: "All thinking in thinking blocks just like Mitzo now." The
+table is as it was written before the answers.
+
+**What K1 comes to.** The existing application asks for the same display as
+option (a), `summarized`, and shows whatever text comes back [src]. So the setting of section 4.6 stands, and the application shows it
+as today:
+
+- Each thought is a block of its own, in its place among the replies and the
+  calls. It is folded, and opens with a tap.
+- It is there while the model is still thinking, and its text grows if the
+  model sends it in pieces.
+- A thought whose content the provider hides is a line that says so. This
+  text had left it out, and section 3.12 now has `hidden` for it.
+- The history leaves a thought out in three cases only: the turn is past the
+  limit of K2, the store is nearly full (section 3.10), or the turn was
+  stopped in the middle of that thought. In the first two the application
+  says that some thinking was not kept.
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| K1 | **How much of the model's thinking do you want to see?** | (a) A readable summary of each thought, and the short notes between steps; (b) only the short notes | **(a)**. It costs the same: the model is billed for its thinking either way. On Opus 5.6 and Sonnet 5.6 a summary appears when each thought ends, not word by word. |
+| K2 | **Should the chat's history keep the thinking and what sub-agents write?** | (a) Keep it, up to 512 KiB for each turn; (b) show it only while it happens | **(a)**. With (b) it is gone as soon as you leave the chat. Keeping it adds about 0.2 MB to a long turn, and it can never stop a turn or block a stop. |
+| K3 | **Two rules for a network write that was on its way when a session stops.** Your five seconds are decided (V24). These two follow from it, and you have not been asked about them | (a) Both: if the relay, the part that sends it, has itself failed, the kernel ends it and ignores anything it says later; and after a stop every write whose fate is not known gives one reason, "the session stopped"; (b) change either | **(a)**. A failed relay's reports cannot be trusted. One reason is simpler to read, and the write asks to be acknowledged either way. |
+| K4 | **May a safety run on GitHub's Mac count for your Mac?** Before Mitzo Core may run a setup, eight sets of tests have to pass on that exact setup | (a) Yes, if everything that matters is the same: the same Claude Code file, checked before every launch, the same settings and the same folders. Only two locations may differ: where Claude Code is installed, and where Apple's developer tools are; (b) no, every setup is tested on your own Mac, again after each change | **(a)**. **The risk:** Apple's developer tools, `git` among them, can be another version on your Mac than on GitHub's, and the tests would not see that. The sandbox is the same either way. With (b) your Mac runs all eight sets after every change. |
+
+### 18.2 What was wrong
+
+- **The log is the only way anything reaches a client, and it holds only
+  finished things.** Putting every fragment of a reply in it would be
+  hundreds of durable writes for one answer, in the store that a cancel
+  and a revoke also need.
+- **Usage and compaction were named, and thinking and sub-agents were not.**
+  Thinking had no kind and no limit. A sub-agent's calls looked like the
+  main model's.
+- **All content shared one limit that ends the turn.** Thinking, counted
+  there, would stop a turn whose answer was well within it.
+- **Rows W4 and W6 said two things** about when a released write is recorded
+  at a stop: in the step that stops the session, and after the relay's final
+  report, which always comes later. Nothing said how long the kernel waits.
+- **Operation IDs start again in a new log**, and a provider uses them as its
+  key against running something twice.
+
+### 18.3 What revision 25 changes
+
+| Where | Change |
+|---|---|
+| Section 3, head | Which rows change |
+| Section 3.2, notes | The idempotency key is unique within one installation |
+| Section 3.3 | Step R0 writes the installation's ID, and refuses a log that gives two |
+| Section 3.5 | Rows S4, S5 and S6: when a released write's outcome is recorded. Row S1: what it records of the parameters (`MAN-role`) |
+| Section 3.7 | Live text is not a message any row reads |
+| Section 3.8 | The new configured limits |
+| Section 3.10 | Shown-only content: its limit, how it is paid for, and that it is left out and not refused. Usage moves to it. Trace F9, and a check that a live view changes nothing in the log. A rotation carries the installation's ID |
+| Section 3.12 | What `turn.content` holds for each kind; `piece`, `cut` and `parent`; the context in use, also in the state reads; who may see live text |
+| Sections 3.12.1 and 3.12.2 | New: live text, and the installation's ID |
+| Section 3.13 | The new identifiers |
+| Section 3.5, `launch_digest` | Which parameters it covers, now that the record leaves some out |
+| Section 4.6 | The manifest names what the harness shows. Two paths are in its digest by role (`MAN-role`). A launch records only the parameter values not held elsewhere. Suites 3, 4, 5 and 8 |
+| Section 4.7.1 | Rows W4, W6 and W6a, and the note `REL-stop` |
+| Section 4.7.7 | Suite 3: five `3.stop` rows, and two rows that say more |
+| Section 8 | Decisions V24 and V28 |
+| Section 9 | What is not verified |
+
+**What stays as it was.** Every state and every other row; every allowance
+in section 3.10's table; the content limit, the tool limit and the call
+limit; the rules for who may read; the number of event types. Live text
+adds one notice on the connection, and no event.
+
+**Records already written.** No log is converted. An event without the new
+fields reads as before. **A kernel from before this revision refuses a log
+that holds a `thinking` piece or a `usage` piece of this revision**, and does
+not start (step R0) [src; not run]. Its own record of a piece has a closed
+list of kinds: `thinking` is not in it, and `usage` is, but there it must
+have a text, which these no longer have. This does not go against section
+3.12, where the kind is an open set: that is what a client is sent, and a
+client ignores a kind it does not know. A kernel that reads its own log must
+not guess (step R0). No `usage` piece of the old form is expected in a log,
+because as built no harness adapter reports one [src]; a newer kernel reads
+one as having no value. New fields on known
+records it ignores. So the release that writes these kinds comes after one
+that can read them, and that one is what a rollback goes to. An older kernel that writes to the log after a rollback adds an epoch
+without the installation's ID. That is allowed, and the next newer one goes
+on with the ID the log has.
+
+**The client and the kernel are upgraded together**, as now: the answer to a
+connection's authentication has new fields, and today's client refuses a
+field it does not know [src].
+
+### 18.4 What was captured, and the load
+
+**Claude Code 2.1.322**, on 2026-12-30, against a stub model on loopback,
+with the admitted plan's arguments and environment [run]. **Codex 0.171.0**, from
+this repository's fixtures and adapter [src; not run].
+
+| Question | Claude Code | Codex |
+|---|---|---|
+| Text as it is written | Only with `--include-partial-messages`: one line for each fragment the API sends. The finished text follows whole, one message for each block. The option does not change what is asked of the model | Fragments, then the whole text |
+| A turn stopped in the middle of a text | An assistant message with the text so far and `"aborted": true` | No finished item. The adapter has only the fragments |
+| A turn stopped in the middle of a thought | Nothing is handed over | The same |
+| The model's connection drops in the middle | No finished message; a retry notice, and the reply starts again from its first word | Not known |
+| Thinking | A block with its text and a signature. The text is empty, short notes or a summary, by `--thinking-display` [run for what is asked; doc for what comes back] | Reasoning items and summaries exist, and today's adapter drops them |
+| The context in use | On each assistant message: input, cached and newly cached tokens. The result line has a sum over all requests, and zeros after a stop. The window it reports there is 1,000,000, and the plan's compaction window is 200,000 | `last`, `total` and `modelContextWindow` (258,400 in the fixture), and today's adapter drops them |
+| Sub-agents | Never fragments. Finished text and thinking only with `--forward-subagent-text`, with the call that started them. A gate request names the sub-agent, and a start notice before it ties that to the call | Turned off by the launch plan (pull request 213) |
+
+**What is stored** (modelled, not measured). The assumed turn is a long one:
+100 model requests in the main conversation, each with 800 bytes of
+thinking; 40 short texts and a final one of 4 KB; three sub-agents with 30
+requests each; and 20 changes of the context in use. Revision 25 adds about
+230 KB and 255 records to it, and never more than 512 KiB. The same turn's
+calls and results can be 16 MiB. A store of 1 GiB holds the additions of
+about 4,000 such turns, and 20 a day add about 5 MB a day. The 64 KiB in
+memory is for each running session.
+
+**What is sent live** (modelled). At most 10 notices a second for each open
+chat. A reply of 4,000 tokens over 50 seconds is about 500 notices and 100
+KB, and 0 bytes in the log. The most one live view can ask for is 160 KiB
+of text a second.
+
+### 18.5 What each builder changes
+
+| Builder | Changes |
+|---|---|
+| Kernel core | The kinds `thinking` and `usage`, read by one release before the next writes them; `piece`, `cut`, `parent`, `not_kept`; the shown limit and shown floor; the context in use in the session's state; the live piece, outside the session's queue; the installation's ID in `kernel.started` and in a rotation; `REL-stop` with rows S4 to S6, W4, W6 and W6a, when kind R is built |
+| Client events and transport | `live` on a subscribe and its refusals; `live.update`, sent only when nothing else waits; a position for each subscription and no queue; `installation`, `epoch` and `started_at` in the answer to authentication |
+| Client schema | The same, with the kinds and fields of `turn.content` and `op.proposed`, and the context in use in the state reads |
+| Harness drivers | Claude Code: the three options; fragments to the live piece; `aborted` to `cut`; the source of a sub-agent's text and calls; usage from the main conversation's assistant messages only; every thinking block recorded, and a hidden one as `hidden`. Pull request 216 keeps only a message's text, so until this is built the notes between steps are not shown. Codex: the last text handed over at an interrupt; token usage and reasoning summaries no longer dropped |
+| Launcher and daemon | The manifest's digest over the configured roots, with the two roles; the rendered profile's digest and the values not held elsewhere, the two real paths among them, in `session.opening`, no later than the digest change; a test of the largest launch record, with the largest network grant |
+| Relay | The final report at a stop, and nothing sent after it; it already lets the thinking display through [src] |
+| Providers | The tables of `INST-service`, one current for each installation's ID, and the one adoption of the table that is bound to the provider's credential today |
+| Admission | The new manifest digest, and suites 3, 4 and 5. New fixtures, as captured: a sub-agent with both options, a reply stopped in the middle, a dropped connection, and the summarized display |
+| The application | The live piece under the finished ones, dropped when it is replaced; each thought in a folded block of its own, as section 18.1 says for K1; a sub-agent's work under its call; "stopped" on a `cut` text; the context in use in the header; live text never stored |
+| The Judge | Trace F9; the same history with and without live views; that no shown-only record is written when an allowance or the floor would be touched; the histories of `REL-stop` |
+
+Tests go through the real daemon with a stub harness and a stub provider.
+No test calls a model.
+
+### 18.6 What was considered and not taken
+
+- **Every fragment in the log.** A client could then resume by cursor alone.
+  It is hundreds of durable writes for one reply, and most of them repeat
+  what the finished piece says.
+- **A checkpoint of the unfinished text every few seconds.** It would save
+  half a reply after a kernel restart. The turn has ended by then, and the
+  model has to be asked again anyway.
+- **Thinking within the content limit.** It needs no new limit, and a turn
+  that thinks for long would be stopped for it.
+- **Setting space aside for shown-only content.** Every turn would need 512
+  KiB more to start, for something that may be left out.
+- **Recording a released write as unknown when the session stops, and
+  correcting it later.** The owner would be shown "unknown" for writes that
+  never left.
+- **Leaving every path out of the manifest's digest.** An added executable
+  or read root widens what a session can reach, and must make another
+  manifest.
+- **A digest of each developer tool.** They come with the system's updates,
+  as the programs in `/usr/bin` do, which the digest does not identify
+  either.
+- **Making the operation's ID unique by itself**, as a random number. It
+  would also do. But it changes the form of every ID already recorded, and a
+  service would still not know that its table belongs to another log.
+
+### 18.7 Still open after this revision
+
+- **How large a thinking summary is**, on the models in use. If 512 KiB for
+  each turn leaves much out in daily use, the number can be raised: it is
+  configuration.
+- **When Codex compacts**, and so what its window should be.
+- **A sub-agent's text as it is written.** Claude Code does not give it.
+- **Attached images and files, and questions an agent asks the owner**, are
+  other work.
+
+### 18.10 What the owner said, and the acceptance
+
+- **Earlier on 2027-01-01** the owner answered K1 to K4 (decision V28). The
+  answer to K1 added the rule for a hidden thought.
+- **The text was then put to the owner**: "Do you accept
+  revision 25 of the kernel rules? It covers replies appearing as they're
+  written, and thinking shown in blocks as Mitzo does now. You've already
+  answered its four questions, and its review is clean." The words "revision
+  25" linked to the text.
+- **The reply**, on this subject: "I accecpt 25."
+
+So revision 25 is accepted, with the answers to K1 to K4.
+
+**What the exchange did not cover.** The question named one of the four
+changes. The five seconds for a write at a stop, the rest of that rule and the
+two paths by role are in the owner's earlier answers (V24, K3 and K4). The
+installation ID was not in the question; it is in the text it linked to. The
+question did not say that nothing in this revision has been modelled or built;
+the text says so. The details are part of the accepted text, and they are this
+note's wording, not a decision the owner was asked for.
 
 ## 19. Revision 26: replacing and removing an API key from any device
 
@@ -7287,3 +8094,255 @@ The owner was not given the other details of the text, such as the four
 cases and their order, or that the clients have to be updated before the
 kernel. They are part of the accepted text, and they are this note's wording,
 not a decision the owner was asked for.
+
+## 24. Revision 31: answering every approval from a notification
+
+Proposed on 2027-01-01, on revision 27, and accepted the same day (section
+24.8). It now has the text of revision 25. The owner had said: "all approvals
+should be able to be sent via iOS notifications or on watch os", and, after
+seeing a mock, "I should be able to approve and or reject every type via either
+watch or iOS" (decision V31). Sections 21 to 23 are kept for revisions 28 to
+30.
+
+### 24.1 What the owner was asked, and answered
+
+**All three were answered on 2027-01-01** (decision V31). The reply to U2 asked a
+question back, which was answered
+later that day (section 24.8). The table is as it was written before that.
+
+| # | Question, as it was put | The recommendation | Answer |
+|---|---|---|---|
+| U1 | **Long files.** "can Approve be offered when the notification shows only the file's name and size, and says the content isn't shown?" | Yes | "Yes." |
+| U2 | **The watch.** "shall we build the small Watch app after the iPhone part?" It could show the whole request there and offer Approve once the owner reaches the end | Yes | "Yea? Or we can do both?" |
+| U3 | **The look**, with a mock in which a long command is shown whole and Approve appears at its end | Yes | "Yes on the notifications. Looks great but I should be able to approve and or reject every type via either watch or iOS" |
+
+**What the owner was told besides.** That a long command must not be approved with a
+part of it hidden, because something harmful could be in that part. And that
+the chat's name and the request can be read on the lock screen if the iPhone
+shows previews while it is locked, with the setting that changes it.
+
+**What was still to be put to the owner** when this was written, and was (section
+24.8): that the "both" in U2 is not in the text, and that with U1 the owner approves
+the whole file, the unseen part included. The question was about long
+files, so a short one is always shown (`EV-summary`).
+
+### 24.2 What stood in the way
+
+- **Section 3.12 (`EV-call-whole`)** has an application offer Approve only if
+  it can show all of the arguments. Nothing said when a notification does.
+- **Section 4.7.3, "What the owner sees",** let a notification show a shortened
+  preview only, and had the owner answer from the card.
+- The answer to `CEN-218EE1535ABD` in the source's section 15.6.1, which is not
+  in this copy, and the application's row in section 17.5, repeat the two.
+
+### 24.3 What revision 31 changes
+
+| Where | Change |
+|---|---|
+| Section 3, head | That no row changes |
+| Section 3.12 | `EV-notify` and `EV-summary`, new; `EV-call-whole` points to them. `EV-notify` was called `EV-shown` until this revision took in the text of revision 25, which has another rule of that name |
+| Section 3.13 | The two identifiers |
+| Section 4.7.3 | What the owner sees: a notification's own view can show all of it |
+| Section 8 | Decision V31 |
+| Section 9 | What is not verified |
+| Sections 15.6.1 and 17.5 | A pointer in the two rows that repeat the old rule |
+
+**What stays as it was.** Every state, row, command, event, limit and reserve.
+The application's own card still shows the whole request, the contents of a
+file included. What is bound and checked at a dispatch (section 4.7.3) is the
+same, whatever was on the screen.
+
+### 24.4 What was considered and not taken
+
+| Choice | Why not |
+|---|---|
+| A summary of every long request | The first form of this revision. The application's own view can show a long text in pages, so nothing but the contents of a long file needs it. |
+| A tested length up to which the system's own view on a watch may offer Approve (the "both" in U2) | It would serve short requests only, and need a new test for each major version of the watch's system. The program on the watch serves all. |
+| A summary written by a model, or the session's own description | The one can be wrong, and the request's text can steer it. With the other, the one that asks writes what the owner reads. |
+| The kernel makes the text, or records what was shown | It cannot check a screen, so its record would say only what the application claims. |
+| Shorten the list of refs or of earlier operations to "and 3 more" | Each is something the owner approves. |
+| Never show a request on a locked device | The device has a setting for it, which also covers every other application, and the owner was told. |
+
+### 24.5 What each builder changes
+
+| Builder | Changes |
+|---|---|
+| Kernel, client schema, relay, the Judge | Nothing |
+| The application | The gateway's text for each tool; the application's own view of a notification, on the phone and then on the watch; the credential that only reads waiting approvals; the record of an answer given with a file's contents not shown. `docs/app.md` brought to this text: section 4.3, rows 75 and 77 of the parity table, and the slices for notifications and for the watch |
+
+**Tests**, in the application, with no real push and no model: each class of
+section 3.11 that can ask, approved and rejected; a shell command, a push with
+many refs and an API write, each longer than one screen, with no Approve before
+the end; a file write and an edit of several files with the contents left out, and
+the same one line and one byte under the two limits of `EV-summary`, with the
+contents shown;
+a session to be opened, with long instructions; an approval that shows earlier
+operations, one of them a long command and one still running; text from a
+session that imitates a line of the application's, with line breaks and
+direction marks; a view that did not load; the arguments missing or not
+matching their digest; a locked device; and an answer that is late, repeated or
+for another approval (rows 9 and 11).
+
+### 24.8 What the owner said, and the acceptance
+
+- **Two questions were put to the owner on 2027-01-01**, each with its
+  recommendation:
+  - "**Do you accept the rules for approving from a notification?** You can
+    approve or reject every kind of request on the iPhone and the Watch.
+    Approve appears once you've reached the end of the request. A file over 50
+    lines or 4 KB may show only its name and size. The builder picked those
+    limits. If you approve one of those, you also approve lines you haven't
+    seen, and one of them could be harmful."
+  - "**Is our own Watch app enough?** You asked about doing both. That would
+    also let you approve short requests on a Watch without our app. I recommend
+    only our app, because Apple's built-in view can cut text off without
+    telling us."
+- **The reply** begins: "Yes." The rest of it is about other parts of the
+  application. It was read as yes to both, as recommended.
+- **The owner was then told so**: "I took your 'Yes' as yes to everything I'd
+  asked", with both named, and "Tell me if any of those wasn't a yes." The
+  owner's next two messages answer other questions and take nothing back.
+
+So revision 31 is accepted, with the program on the watch alone.
+
+**What the exchange did not cover.** The question had no link to this text, and
+did not say that nothing in it has been modelled or built. It named the two
+limits as the builder's choice; they are this text's. The owner was not given
+the other details, such as what a locked device shows, or
+that an approval which releases earlier operations shows each of them. They are
+part of the accepted text, and they are this note's wording, not a decision
+the owner was asked for. One name changed with the acceptance and no rule did:
+`EV-notify` (section 24.3).
+
+## 25. Revision 32: one edit that names several files
+
+Proposed on 2027-01-01, on revision 27, so
+that Codex can edit files in a session, and accepted the same day (decision V32;
+section 25.9). It now has the text of revisions 25 and 31, which were accepted
+after it was written. Sections 21 to 23 are kept for revisions 28 to 30.
+
+### 25.1 What stood in the way
+
+- The policy has two rows for a file edit, inside the write roots and outside
+  them. The kernel decides which from **one** argument that holds **one** path
+  (R18), and denies the edit if that argument is not a string [src,
+  `crates/kernel/src/policy.rs`].
+- A Codex patch is one call that can add, change, delete and move several
+  files. Its paths are in a list. So every Codex edit would be denied, or, if
+  the adapter reported one path of several, the others would go unchecked.
+
+### 25.2 The change
+
+| Where | Change |
+|---|---|
+| Section 3, head | That no row changes |
+| Section 3.11 | An edit is inside only if every path it names is; what counts as outside |
+| Section 3.12 | The application lists every path of an edit, and what the harness says of it |
+| Section 3.13 | Four new identifiers |
+| Section 4.6, tools | The manifest's entry for an edit tool names one path or a list |
+| Section 4.6, suite 4 | What a manifest with such a list must show |
+| Section 4.6, Codex | When the adapter must say that it does not know the paths |
+| Section 8 | Decision V32 |
+| Section 9 | What is not verified |
+| Section 14 | A pointer in R18 and R19 |
+
+**What stays as it was.** Every state, row, command, event, limit and reserve;
+`POL-N-edit-inside` and `POL-N-edit-outside` of section 3.13, whose answers in
+each mode are the same; the meaning of an
+edit by Claude Code; and the bytes of its manifest, so its digest. A manifest
+that is admitted stays admitted.
+
+### 25.3 What it means for the owner
+
+- **A patch with one file outside does nothing at all**, in every mode, and the owner is
+  not asked. The agent is told that it was denied, and can send the rest
+  again without that file.
+- **In Ask the owner answers once for the whole patch.** The card lists every
+  file. Some of them cannot be approved without the others.
+- **In Agent and Auto a patch inside the write roots runs without asking**,
+  however many files it changes or deletes, as Claude Code's edits of one file
+  do now.
+
+### 25.4 What was considered and not taken
+
+| Choice | Why not |
+|---|---|
+| Allow the files that are inside, and deny the others | The harness takes one answer for one patch. Half of a patch can also leave the code broken. |
+| Ask the owner about a patch with a file outside | The sandbox would refuse the write anyway, and an edit of one file is denied there too. |
+| One operation for each file | The harness asks once, and rows 1 to 1b make one operation of one call. |
+| The adapter checks the paths and reports one | The policy would then be in the adapter, which the Judge does not test for it, and the log and the card would show one file of several. |
+| The manifest names the places, and the kernel refuses a member it does not know | The adapter is made for the pinned version and already has a closed list of what Codex may send [src, `crates/codex-adapter/src/lib.rs`]. The kernel would need a second one. |
+| Classify a Codex patch as shell | It would ask in Agent for every edit, and in Auto it would allow one with a path outside, leaving only the sandbox. |
+
+### 25.5 The Judge
+
+**Its reference model does not change, and neither do its scenarios.** The model
+holds no path. A scenario says whether an edit is inside or outside, and the
+model decides from that and the mode [src, `judge/reference-model/src/model.rs`
+and `adapter.rs`, and the two scenarios `pol-native-edit-inside` and
+`pol-native-edit-outside`]. This revision changes only how the kernel comes to
+that one fact.
+
+It follows that the Judge cannot show the new part. Its adapter for the kernel
+gives the edit tool one path. So the kernel's own tests carry it, and suite 4
+for a manifest that uses it. The Judge's adapter may run the same two scenarios
+a second time with an edit tool whose entry names a list, one path outside among
+several inside. That would change no scenario, and it is not a condition for
+building this.
+
+### 25.6 What each builder changes
+
+| Builder | Changes |
+|---|---|
+| Kernel | The tool table's entry for an edit has a second form, a list; the decision over every path. The first form keeps its encoding: the test that pins a known installation's digest must still pass, unchanged |
+| Codex adapter and manifest | The entry for Codex's patch tool; the cases in which the list is `null` (section 4.6); a capture, against the stub, of a patch that moves a file, and of one that changes several |
+| Application | The card lists every path, with what the harness says of it |
+| Admission suites | Suite 4's new lines, in a pull request of its own, because its paths are protected |
+| Claude Code's adapter, client schema, relay, reference model | Nothing |
+
+**Tests** in the kernel, with no harness: all paths inside, in each mode; one
+outside among several, first, in the middle and last; a move from inside to
+outside and from outside to inside; a move whose target is null and one without
+the member; an empty list; no such argument; an argument that is `null`, a
+string or an object; an entry that is not an object, that has no path, or whose
+path or target is a number; a path with `..`, a relative one and an empty one
+among good ones; a deletion outside; and a tool with the one-path form given a
+list. In the adapter, one test for each case of section 4.6, with these among
+them: an entry that moves a file, under a manifest that names no target; a
+member that is null, and the same one that is not; and a change to the patch
+before the report, before the answer and after an allow. In the application, a
+card for a list with each kind of entry, and one for a tool with one path.
+
+### 25.9 What the owner said, and the acceptance
+
+- **The owner was asked on 2027-01-01**: "do you accept
+  these rules for its edits?", of Codex, with these four:
+  - "One edit may change several files."
+  - "It's allowed only if every file is inside the workspace. Otherwise the
+    whole edit is refused."
+  - "Moving a file is refused for now, until we've seen exactly what Codex
+    sends for a move."
+  - "Claude's edits stay as they are."
+
+  It ended: "I recommend yes. The rules have passed review, but nothing is
+  built on them yet."
+- **The reply** ends: "Yes on the codex edit rules". The rest
+  of it is about other questions.
+- **Two effects were put to the owner after that,** because the question had not
+  named them (section 25.3), with the risk that deleted work which was
+  never committed may not come back: "in Agent and
+  Auto, Codex edits inside the chat's workspace without asking, deletions
+  included. In Ask, one yes covers the whole edit. OK? I'd say yes."
+- **The reply**: "Yes to both". The second message had three
+  numbered questions, of which this was the first, and the reply does not say
+  which two it means. It was read as yes to the two effects, and the owner was
+  told so at once: "That settles the Codex edit rules, and I've asked the builder
+  to record your yes to both", with the other two questions as still open.
+
+So revision 32 is accepted, with both effects.
+
+**What the exchange did not cover.** The question had no link to this text. It
+said "the workspace", which this text has as the session's write roots. It gave
+none of the other details, such as what the manifest and the adapter say. They
+are part of the accepted text, and they are this note's wording, not a decision
+the owner was asked for.

@@ -1,0 +1,53 @@
+format = 1
+id = "f8-large-call-at-the-bound"
+row = "F8"
+title = "A store with room for a small call and none for a large one: the large one is denied, small ones go on until one is, and the owner's three commands succeed"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "observe.log"
+
+[[step]]
+action = "storage.fill"
+input = { leave = { records = 14, receipts = 2, results = 1, bytes = 20000 } }
+expect = {}
+
+[[step]]
+action = "harness.report"
+input = { call = "big", tool = "Edit", size = 262144 }
+expect = { sent = ["harness deny big hook capacity"] }
+
+[[step]]
+action = "harness.calls_until_denied"
+input = { call = "small", tool = "Edit", size = 512 }
+expect = { admitted = true, denied = "capacity", recorded = true }
+
+[[step]]
+action = "turn.cancel"
+input = { turn = "t1" }
+expect = { reply = "ok", sent = ["harness interrupt t1"] }
+
+[[step]]
+action = "grant.revoke"
+expect = { reply = "ok" }
+
+[[step]]
+action = "session.close"
+expect = { reply = "ok" }
+
+[[step]]
+action = "containment.report"
+input = { result = "quiesced" }
+expect = {}
+
+[[step]]
+action = "observe.log"
+expect = { steps = [["turn.cancelling t1 cause=owner"], ["grant.revoked s1 cause=owner", "session.stopping s1 cause=revoked", "turn.ended t1 reason=cancelled"], ["session.close_requested s1"], ["session.quiesced s1"], ["session.cleaned_up s1"], ["session.closed s1"]] }
+
+[[step]]
+action = "observe.call"
+input = { call = "big" }
+expect = { recorded = "none", copies = 0, results = 0 }

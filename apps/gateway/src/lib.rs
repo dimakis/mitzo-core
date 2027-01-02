@@ -19,19 +19,32 @@
 //!   at a time ([`deliver`], [`outbox`]). A stop records its hold before its
 //!   commands are forwarded, in the store or, while the database is down, in
 //!   a local file. These are the two delays the application's rule 5 allows;
-//!   choosing turn or steer is the only command the gateway makes, and only
-//!   from a message a signed-in device sent.
+//!   the gateway chooses only between turn and steer, and only for a
+//!   message a signed-in device sent.
 //! - **Services are told what only the gateway knows.** Over one local
 //!   channel ([`services`]): the owner's holds, his changes to what services
 //!   own, and every session's state without content. A stop waits a short
 //!   time for services to confirm its hold, and never depends on them.
 //! - **An API key passes through, once.** The owner adds one from a signed-in
 //!   device; the gateway hands it to the kernel, keeps none of it, and
-//!   records the try ([`add_key`], [`key_tries`]).
+//!   records the try ([`secret_form`], [`add_key`], [`key_tries`]).
+//! - **An approval is answered from the phone's notification.** With two
+//!   secrets that are not its login, the phone fetches a waiting approval
+//!   whole and approves it once or rejects it ([`phone_answers`]).
+//! - **The owner's reactions stay here.** What he thinks of an agent's
+//!   message is kept in the gateway's store for him to read back, and is
+//!   never sent to the kernel, to services or to an agent ([`reactions`]).
+//! - **What a chat is told is put together before an open.** One text, from
+//!   the owner's published knowledge and the working-copy line, kept under its
+//!   digest and written where the kernel's daemon finds it
+//!   ([`instructions`]). The device names the digest in the open it makes.
 //! - **Working copies are made before an open.** For a chat on one of the
 //!   repositories the owner configured, a new clone the session will own
 //!   ([`working_copies`]). The device names it in the open it makes; the
 //!   gateway never runs Git in it afterwards.
+//! - **The owner's agent profiles are kept here.** What an agent is told, and
+//!   what a new chat with it starts with, in revisions that never change
+//!   ([`profiles`]).
 //!
 //! # A login is not a grant
 //!
@@ -39,7 +52,8 @@
 //! device disconnects or a login expires or is signed out (kernel design
 //! note, sections 3.6 and 3.12). An expired login only ends that device's
 //! own requests and its own event stream. The gateway composes no command
-//! but the turn or steer that carries an owner's message.
+//! but the turn or steer that carries an owner's message, and the approve or
+//! reject that carries his answer on a notification.
 
 pub mod add_key;
 pub mod apns;
@@ -48,6 +62,7 @@ pub mod client_files;
 pub mod config;
 pub mod deliver;
 pub mod http;
+pub mod instructions;
 pub mod kernel;
 pub mod key_tries;
 pub mod logins;
@@ -55,7 +70,11 @@ pub mod needs_you;
 pub mod outbox;
 pub mod passphrase;
 pub mod pg;
+pub mod phone_answers;
+pub mod profiles;
 pub mod push;
+pub mod reactions;
+pub mod secret_form;
 pub mod service_feed;
 pub mod services;
 pub mod work_items;

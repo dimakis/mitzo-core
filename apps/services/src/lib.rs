@@ -18,6 +18,16 @@
 //! - **It runs Mitzo's own tools** ([`provider`]): the calls the kernel sends
 //!   it as `provider:mitzo`, each once ([`operations`]). [`tools`] is the
 //!   table of them: what an agent is told of each, and the rules each follows.
+//!   Those for work items ([`work`]) ask the work-item service through its
+//!   interface ([`work_service`]); this process never opens that service's
+//!   store.
+//! - **It reads the owner's published knowledge** ([`knowledge`]) for one of
+//!   those tools: the latest publication, if it can be verified.
+//! - **It reads the public web for agents** ([`web`]), as a provider of its own,
+//!   `provider:web`, because a page can be slow.
+//! - **It runs commands on the owner's Google Workspace for agents** ([`gws`]),
+//!   to read and to write, as `provider:gws`. The sign-in is the `gws`
+//!   program's. The kernel asks the owner first.
 //! - **It hosts named services** ([`service`]): the tool provider, the
 //!   pull-request watch and the flow runner (decision F1). All but the tool
 //!   provider follow the gateway's channel: each reads the content-free
@@ -28,6 +38,9 @@
 //! - **It keeps the session inbox** ([`inbox`]): the queue of input for
 //!   existing sessions that did not come from the owner. Nothing hands a row
 //!   over or delivers one yet.
+//! - **It can read pull requests from GitHub** ([`pull_requests`]), with a
+//!   credential of its own that can only read. Nothing calls this yet: the
+//!   pull-request watch will.
 //! - **It takes from the gateway what only the gateway knows** ([`channel`]):
 //!   the owner's holds, his changes to what services own, and every session's
 //!   state without content. No other caller is accepted there.
@@ -45,20 +58,31 @@
 
 pub mod boundary;
 pub mod channel;
+pub mod check;
 pub mod config;
 pub mod feed;
+pub mod gws;
 pub mod http;
 pub mod inbox;
+pub mod knowledge;
 pub mod operations;
+mod parallel;
 pub mod provider;
+pub mod pull_requests;
 pub mod service;
 pub mod store;
+mod tls;
 pub mod tools;
+pub mod web;
+pub mod work;
+pub mod work_service;
 
 #[cfg(test)]
 mod tests;
 
 use std::sync::Arc;
+
+use mitzo_crypto_provider::digest::sha256;
 
 /// An unexpected failure, reported for the operator. Carries no credential
 /// and no event content.
@@ -70,6 +94,11 @@ pub struct Diagnostic {
     pub code: &'static str,
     /// What went wrong.
     pub detail: String,
+}
+
+/// The SHA-256 of `bytes`, in lower-case hex digits.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    sha256(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Where diagnostics go.

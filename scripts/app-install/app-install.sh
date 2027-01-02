@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The application's installation on the owner's Mac, for daily use beside
-# today's app: PostgreSQL, mitzo-kerneld and mitzo-gateway (serving the built
-# client) as launchd agents, the gateway reached from the phone over the
-# owner's Tailscale network. See docs/install.md, which is the runbook.
+# today's app: PostgreSQL, mitzo-kerneld, mitzo-gateway (serving the built
+# client) and mitzo-services as launchd agents, the gateway reached from the
+# phone over the owner's Tailscale network. See docs/install.md, which is the
+# runbook.
 #
 #   app-install.sh install                 build from this checkout and copy into the root
 #   app-install.sh postgres                a PostgreSQL cluster of the application's own
@@ -11,6 +12,14 @@
 #   app-install.sh tls [--renew|--new-ca]  a local CA for the tailnet name, and the gateway's certificate
 #   app-install.sh gateway [--repo NAME=PATH]...
 #                                          the passphrase and gateway.json
+#   app-install.sh services [--knowledge DIR --tree NAME | --no-knowledge]
+#                           [--web | --no-web]
+#                           [--work-items URL --work-items-credential FILE | --no-work-items]
+#                                          what agents can use beside their files: services.json, the
+#                                          tool table, and both ends of each connection. What is not
+#                                          named stays as it was. Run it again after every install:
+#                                          it takes up that build's tools
+#   app-install.sh services --off          take all of that back
 #   app-install.sh push KEY_FILE --team-id ID --key-id ID...
 #                                          [--topic TOPIC] [--environment development|production]
 #                                          the APNs push section of gateway.json; the key file
@@ -18,16 +27,16 @@
 #   app-install.sh enrol LABEL [--kind K]  enrol a model account, or give one that is there a new
 #                                          value (the value is typed, never echoed)
 #   app-install.sh plists                  write and lint the launchd agents, and install them
-#   app-install.sh start | stop            load or unload the three agents, in order
-#   app-install.sh restart [JOB]           restart one agent, or all three
-#   app-install.sh status                  each agent, the database, the kernel and the gateway
+#   app-install.sh start | stop            load or unload the agents, in order
+#   app-install.sh restart [JOB]           restart one agent, or all of them
+#   app-install.sh status                  each agent, and whether what it runs answers
 #   app-install.sh uninstall               move the root and the agents to the Trash
 #
-# Everything this writes is in its root, ~/.mitzo-app, except the three agent
-# definitions ~/Library/LaunchAgents/dev.mitzo.app.{postgres,kerneld,gateway}.plist.
+# Everything this writes is in its root, ~/.mitzo-app, except the agent
+# definitions ~/Library/LaunchAgents/dev.mitzo.app.{postgres,kerneld,gateway,services}.plist.
 # Both are fixed by this script and never taken from the environment. Today's
 # app, its agents, its data and its ports are never read or written. Nothing
-# here deletes a file tree: uninstall moves the root and those three files to
+# here deletes a file tree: uninstall moves the root and those files to
 # ~/.Trash. It calls no model and reads no model credential except the one the
 # owner types into `enrol`, which goes to the kernel on standard input.
 set -euo pipefail
@@ -49,6 +58,8 @@ LAUNCHER="$ROOT/launcher"
 HARNESS="$ROOT/harness"
 SECRETS="$ROOT/secrets"
 GW="$ROOT/gateway"
+SV="$ROOT/services"
+INSTRUCTIONS="$ROOT/instructions"
 TLS="$ROOT/tls"
 CLIENT="$ROOT/client"
 COPIES="$ROOT/copies"
@@ -56,13 +67,14 @@ LAUNCHD="$ROOT/launchd"
 LOG="$ROOT/setup.log"
 AGENTS="$HOME/Library/LaunchAgents"
 PREFIX_LABEL="dev.mitzo.app"
-JOBS=(postgres kerneld gateway)
+ALL_JOBS=(postgres kerneld gateway services)
 GATEWAY_PORT=8643
+SERVICES_PORT=8644
 DEFAULT_MODEL="claude-opus-5-5"
 CLAUDE_VERSION="2.1.322"
 PG_FORMULA="postgresql@17"
-PACKAGES=(mitzo-kerneld mitzo-gateway mitzo-containment)
-BINARIES=(mitzo-kerneld mitzo-gateway mitzo-containment-gate)
+PACKAGES=(mitzo-kerneld mitzo-gateway mitzo-services mitzo-containment)
+BINARIES=(mitzo-kerneld mitzo-gateway mitzo-services mitzo-containment-gate)
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'app-install: %s\n' "$*" >&2; exit 1; }
@@ -145,6 +157,33 @@ need() { [ -x "$BIN/$1" ] || die "$BIN/$1 is not installed; run: $0 install"; }
 
 label() { printf '%s.%s\n' "$PREFIX_LABEL" "$1"; }
 
+# An installation from before the services process, or one without it, is
+# whole: it has three agents.
+with_services() { [ -e "$SV/services.json" ]; }
+
+# The agents this installation has, in the order they start.
+installed_jobs() {
+  local j
+  for j in "${ALL_JOBS[@]}"; do
+    if [ "$j" != services ] || with_services; then printf '%s\n' "$j"; fi
+  done
+}
+
+# Makes a credential for CALLER at the kernel, in the secrets' FILE. It is
+# printed once by the daemon's own command and kept only in that file, which
+# the owner alone can read (the secret is the second line). One already kept
+# is not made again, so STEP can be run again after it stopped part-way.
+caller_credential() {
+  local caller="$1" file="$2" step="$3"
+  if [ -s "$SECRETS/$file" ]; then
+    ok "credential $file already kept"
+    return 0
+  fi
+  "$BIN/mitzo-kerneld" credential add "$caller" --data-dir "$KD" 2>>"$LOG" |
+    sed -n 2p | secret_file "$SECRETS/$file" ||
+    die "credential add $caller failed: $(tail -3 "$LOG"). Run $step again to retry."
+}
+
 # Copies FILE to DEST through a temporary name and a rename, so a running
 # process keeps the file it started with.
 replace_file() {
@@ -206,6 +245,11 @@ cmd_install() {
   printf '%s\n' "$rev" >"$ROOT/REVISION"
   ok "installed ${BINARIES[*]} to $BIN and the client to $dest, at $short"
   say "running agents keep the old files until restarted: $0 restart"
+  if with_services; then
+    say "before that, take up this build's tools: $0 services"
+  else
+    say "agents have no tools of Mitzo's yet; to give them some: $0 services (docs/install.md, step 7)"
+  fi
 }
 
 # --- postgres ----------------------------------------------------------------
@@ -282,6 +326,23 @@ SQL
   ok "database $DATABASE: role mitzo_gateway, schema gateway"
 }
 
+# The services' role and schema, and the right to connect as that role; each
+# step only if missing. The process applies its migrations itself.
+provision_services() {
+  local map="app $(id -un) mitzo_services"
+  if ! grep -qxF "$map" "$PGDATA_DIR/pg_ident.conf"; then
+    printf '# The services process.\n%s\n' "$map" >>"$PGDATA_DIR/pg_ident.conf"
+  fi
+  # Always: a run that stopped after the line was added has not told the server.
+  psql_app -d postgres -v ON_ERROR_STOP=1 -tAc "SELECT pg_reload_conf()" >/dev/null ||
+    die "the database did not read its configuration again"
+  if ! psql_app -d postgres -tAc "SELECT 1 FROM pg_roles WHERE rolname = 'mitzo_services'" | grep -qx 1; then
+    psql_app -v ON_ERROR_STOP=1 -q -1 -d "$DATABASE" -f "$REPO/apps/services/migrations/provision.sql" ||
+      die "provisioning the services' role failed"
+  fi
+  ok "database $DATABASE: role mitzo_services, schema services"
+}
+
 # --- kerneld -----------------------------------------------------------------
 
 # The pinned Claude Code: its native binary, copied into the root so that
@@ -348,30 +409,18 @@ cmd_kerneld() {
   private_dir "$KD"
   private_dir "$SECRETS"
   private_dir "$LAUNCHER"
+  private_dir "$INSTRUCTIONS"
   harness="$(pinned_claude)" || exit 1
   digest="sha256:$(shasum -a 256 "$harness" | cut -d' ' -f1)" || die "kerneld: cannot hash $harness"
   [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die "kerneld: no digest for $harness"
-  # Caller credentials first: printed once by the daemon's own command, kept
-  # only in files the owner alone can read (the secret is the second line).
-  # One already kept is not made again, so a run that stopped part-way can be
-  # run again. kerneld.json is written last: while it is missing, this step
-  # is not done.
-  local pair caller file
-  for pair in "owner:gateway-owner" "owner:cli-owner"; do
-    caller="${pair%%:*}"
-    file="${pair#*:}"
-    if [ -s "$SECRETS/$file" ]; then
-      ok "credential $file already kept"
-      continue
-    fi
-    "$BIN/mitzo-kerneld" credential add "$caller" --data-dir "$KD" 2>>"$LOG" |
-      sed -n 2p | secret_file "$SECRETS/$file" ||
-      die "credential add $caller failed: $(tail -3 "$LOG"). Run kerneld again to retry."
-  done
+  # Caller credentials first. kerneld.json is written last: while it is
+  # missing, this step is not done.
+  caller_credential owner gateway-owner kerneld
+  caller_credential owner cli-owner kerneld
   python3 - "$LAUNCHER" "$BIN/mitzo-containment-gate" "$harness" "$digest" "$model" \
-    "${exec_roots[@]}" <<'PY' | new_private_file "$KD/kerneld.json"
+    "$INSTRUCTIONS" "${exec_roots[@]}" <<'PY' | new_private_file "$KD/kerneld.json"
 import json, sys
-root, gate, harness, digest, model, *exec_roots = sys.argv[1:]
+root, gate, harness, digest, model, instructions, *exec_roots = sys.argv[1:]
 config = {
     "owner": "owner",
     "capacity": 1073741824,
@@ -387,6 +436,9 @@ config = {
             # A chat reads, writes and edits files and runs commands in its
             # own working copy, contained.
             "tools": ["read", "write", "edit", "shell"],
+            # The texts that chats are started with. A chat cannot be resumed
+            # without its own, so nothing in it is ever deleted.
+            "instructions_dir": instructions,
         },
         "relay": {"base_url": "https://api.anthropic.com"},
     },
@@ -400,6 +452,11 @@ PY
 # --- enrol -------------------------------------------------------------------
 
 at_terminal() { [ -t 0 ]; }
+
+# An account's name: the kernel's own rule, `account_label` in
+# schemas/client/v1/account-methods.schema.json. An account can be added from
+# a device under any of these, and is signed in again here.
+ACCOUNT_LABEL='^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$'
 
 # Enrols a new account, or gives one that is there a new value. The kernel
 # never puts a value over another by itself: it is told which credential to
@@ -415,15 +472,19 @@ cmd_enrol() {
     esac
     case "$kind" in anthropic-oauth | anthropic-api-key | openai-api-key) ;; *) die "--kind is anthropic-oauth, anthropic-api-key or openai-api-key" ;; esac
   done
-  [[ "$account" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || die "enrol needs a LABEL matching [a-z][a-z0-9-]{0,31}"
+  [[ "$account" =~ $ACCOUNT_LABEL ]] ||
+    die "enrol needs a LABEL: 1 to 64 letters, digits, dots, dashes and underscores, not starting with a dot"
   need mitzo-kerneld
   check_root 1
   [ -e "$KD/kerneld.json" ] || die "the kernel is not configured; run: $0 kerneld"
   at_terminal || die "enrol reads the value from the terminal; run it in a Terminal window"
   accounts="$("$BIN/mitzo-kerneld" account list --data-dir "$KD")" || die "enrol: cannot list the accounts"
   # LABEL, kind, state and credential ID, or LABEL and why it is unreadable.
-  line="$(printf '%s\n' "$accounts" | awk -F '\t' -v label="$account" '$1 == label')"
+  # Compared as text: awk would take the names 1 and 1.0 for one number.
+  line="$(printf '%s\n' "$accounts" | awk -F '\t' -v label="$account" '($1 "") == (label "")')"
   if [ -z "$line" ]; then
+    # A device can have added such a name; a new one here is a missing LABEL.
+    case "$account" in --*) die "enrol needs a LABEL first, and a new one does not start with --" ;; esac
     kind="${kind:-anthropic-oauth}"
     printf 'Paste the %s value for %s (not shown), then Return: ' "$kind" "$account" >&2
   else
@@ -581,6 +642,9 @@ cmd_gateway() {
   private_dir "$GW"
   # Where a stop's hold the database cannot take is kept across a restart.
   private_dir "$GW/state"
+  # What each chat is told when it opens. kerneld.json names the same
+  # directory, unless it was written before there was one.
+  private_dir "$INSTRUCTIONS"
   if [ ${#repos[@]} -gt 0 ]; then private_dir "$COPIES"; fi
   say "Choose the passphrase you will type on the phone to sign in."
   hash="$("$BIN/mitzo-gateway" passphrase)" || die "gateway: passphrase failed"
@@ -590,9 +654,9 @@ cmd_gateway() {
   MITZO_PASSPHRASE_HASH="$hash" python3 - "$ip:$GATEWAY_PORT" "$TLS/gateway.crt" \
     "$TLS/gateway.key" "$KD/kernel.sock" "$SECRETS/gateway-owner" \
     "host=$PGRUN port=$PGPORT dbname=$DATABASE user=mitzo_gateway" \
-    "$CLIENT/current" "$GW/state" "$COPIES" ${repos[@]+"${repos[@]}"} <<'PY' | new_private_file "$GW/gateway.json"
+    "$CLIENT/current" "$GW/state" "$INSTRUCTIONS" "$COPIES" ${repos[@]+"${repos[@]}"} <<'PY' | new_private_file "$GW/gateway.json"
 import json, os, sys
-listen, cert, key, ksock, kcred, database, client, state, copies, *repos = sys.argv[1:]
+listen, cert, key, ksock, kcred, database, client, state, instructions, copies, *repos = sys.argv[1:]
 phash = os.environ["MITZO_PASSPHRASE_HASH"]
 config = {
     "listen": listen,
@@ -604,6 +668,7 @@ config = {
     "login_hours": 24,
     "client_dir": client,
     "state_dir": state,
+    "instructions_dir": instructions,
 }
 if repos:
     config["working_copies"] = {
@@ -613,6 +678,270 @@ if repos:
 print(json.dumps(config, indent=2))
 PY
   ok "gateway.json: listen $ip:$GATEWAY_PORT (tailnet only), TLS, database $DATABASE"
+}
+
+# --- services ----------------------------------------------------------------
+
+# What agents can use beside their files is served by mitzo-services. This
+# writes its configuration, and its counterpart in the kernel's (the tool
+# table and the providers) and in the gateway's (their channel). Each group of
+# tools can be left out on its own, and one that is not named stays as it was.
+# So running it again with no argument takes up the tools of a new build, and
+# changes nothing if they are the same. The steps that make the running agents
+# use it are the owner's, printed, not run.
+cmd_services() {
+  local off="" knowledge="" tree="" web="" work="" work_credential=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --knowledge) knowledge="${2:-}"; [[ "$knowledge" = /* ]] || die "services: --knowledge needs the absolute path of the directory of publications"; shift 2 ;;
+      --tree) tree="${2:-}"; [ -n "$tree" ] || die "services: --tree needs the name of the directory in a publication that holds its files"; shift 2 ;;
+      --no-knowledge) knowledge=off; shift ;;
+      --web) web=on; shift ;;
+      --no-web) web=off; shift ;;
+      --work-items) work="${2:-}"; [[ "$work" = http://* ]] || die "services: --work-items needs the service's http:// address on this Mac"; shift 2 ;;
+      --work-items-credential) work_credential="${2:-}"; [[ "$work_credential" = /* ]] || die "services: --work-items-credential needs the absolute path of a file"; shift 2 ;;
+      --no-work-items) work=off; shift ;;
+      --off) off=1; shift ;;
+      *) die "services: unknown argument $1" ;;
+    esac
+  done
+  case "$knowledge" in
+    "" | off) [ -z "$tree" ] || die "services: --tree goes with --knowledge DIR" ;;
+    *) [ -n "$tree" ] || die "services: --knowledge DIR needs --tree NAME" ;;
+  esac
+  case "$work" in
+    "" | off) [ -z "$work_credential" ] || die "services: --work-items-credential goes with --work-items URL" ;;
+    *) [ -n "$work_credential" ] || die "services: --work-items URL needs --work-items-credential FILE" ;;
+  esac
+  if [ -n "$off" ] && [ -n "$knowledge$web$work" ]; then die "services: --off goes with no other argument"; fi
+  check_root 1
+  [ -e "$KD/kerneld.json" ] || die "the kernel is not configured; run: $0 kerneld"
+  [ -e "$GW/gateway.json" ] || die "the gateway is not configured; run: $0 gateway"
+  if [ -n "$off" ]; then
+    services_off
+    return 0
+  fi
+  need mitzo-kerneld
+  need mitzo-services
+  services_start_here
+  private_dir "$SV"
+  private_dir "$SECRETS"
+  private_dir "$INSTRUCTIONS"
+  caller_credential provider:mitzo provider-mitzo services
+  if [ -z "$web" ]; then web="$(web_choice)" || die "services: cannot read the configuration in $SV"; fi
+  if [ "$web" = on ]; then
+    caller_credential provider:web provider-web services
+    # How free it is, for the owner to change. Read at every call.
+    [ -e "$SV/web.json" ] || printf '{"pages": "any"}\n' | new_private_file "$SV/web.json"
+  fi
+  # The gateway shows this on the channel, and the services process expects it.
+  [ -s "$SECRETS/services-channel" ] ||
+    python3 -c 'import secrets; print(secrets.token_urlsafe(32))' | secret_file "$SECRETS/services-channel" ||
+    die "services: no credential for the gateway's channel"
+  local rc=0
+  services_config on "knowledge=$knowledge" "tree=$tree" "web=$web" \
+    "work=$work" "work_credential=$work_credential" || rc=$?
+  case "$rc" in
+    0) ok "the services' configuration is written; each file it changed is kept as it was, as .backup-1, .backup-2 and so on" ;;
+    3) ok "the services are already set up so; nothing changed" ;;
+    *) die "services: failed (see above). Run services again once that is put right" ;;
+  esac
+  services_left_out
+  if [ "$rc" = 0 ] || ! loaded services; then
+    say "to run it: $0 plists && $0 stop && $0 start"
+    say "a chat's running turn is cut off by the stop. Each chat goes on with the new tools from its next message"
+  fi
+}
+
+# `serve` runs itself again with a short list of variables and refuses to go on
+# with any other, and the system may add one of its own. So before anything is
+# written, a start with an empty environment must get as far as looking for its
+# configuration, which is not there.
+services_start_here() {
+  local none="$SV/no-such-file.json" said
+  if said="$(env -i "$BIN/mitzo-services" serve --config "$none" 2>&1)"; then
+    die "services: mitzo-services started without a configuration; nothing was changed"
+  fi
+  case "$said" in
+    *"$none"*) ;;
+    *) die "services: mitzo-services does not start on this Mac; nothing was changed. It says: $said" ;;
+  esac
+}
+
+# Whether agents may read the web if the command does not say: as before, and
+# at first yes.
+web_choice() {
+  local before="$SV/services.json"
+  with_services || before="$before.off"
+  [ -e "$before" ] || { echo on; return 0; }
+  python3 -c 'import json,sys
+print("on" if "web" in json.load(open(sys.argv[1]))["provider"] else "off")' "$before"
+}
+
+# Takes the services out of the kernel's and the gateway's configuration, and
+# their agent out of launchd. Their own configuration, credentials and tables
+# stay, for the next `services`. So does instructions_dir: a chat cannot be
+# resumed without its text.
+services_off() {
+  local rc=0 f
+  if ! with_services; then
+    ok "the services are not set up; nothing changed"
+    return 0
+  fi
+  services_config off || rc=$?
+  case "$rc" in 0 | 3) ;; *) die "services: failed (see above). Run services --off again" ;; esac
+  stop_job services
+  f="$AGENTS/$(label services).plist"
+  if [ -e "$f" ] && ours "$f"; then
+    private_dir "$LAUNCHD"
+    mv -f "$f" "$LAUNCHD/" || die "services: cannot move $f"
+  fi
+  mv -f "$SV/services.json" "$SV/services.json.off"
+  ok "the services are off. Their configuration is kept as $SV/services.json.off"
+  say "the kernel and the gateway keep it until restarted: $0 stop && $0 start"
+}
+
+# Writes the three files that the services are in: MODE is on or off, and the
+# rest NAME=VALUE. Exits with 3 if they said so already. Nothing is replaced
+# before mitzo-services has checked what it would run with.
+services_config() {
+  local mode="$1"
+  shift
+  python3 - "$mode" "services=$SV/services.json" "kerneld=$KD/kerneld.json" "gateway=$GW/gateway.json" \
+    "program=$BIN/mitzo-services" "listen=127.0.0.1:$SERVICES_PORT" \
+    "database=host=$PGRUN port=$PGPORT dbname=$DATABASE user=mitzo_services" \
+    "feed=$GW/feed.sock" "kernel_socket=$KD/kernel.sock" "channel=$SV/channel.sock" \
+    "channel_credential=$SECRETS/services-channel" "mitzo_credential=$SECRETS/provider-mitzo" \
+    "web_credential=$SECRETS/provider-web" "web_setting=$SV/web.json" \
+    "instructions=$INSTRUCTIONS" "$@" <<'PY'
+import json, os, shutil, subprocess, sys
+
+mode = sys.argv[1]
+o = dict(a.split("=", 1) for a in sys.argv[2:])
+
+
+def read(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+def write(path, config):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(config, f, indent=2)
+        f.write("\n")
+
+
+changed = []
+
+
+def replace(path, config):
+    """PATH says CONFIG, whole or not at all. Every earlier file is kept beside
+    it, numbered, so the first is the one from before the services."""
+    if os.path.exists(path):
+        if read(path) == config:
+            return
+        number = 1
+        while os.path.exists(f"{path}.backup-{number}"):
+            number += 1
+        shutil.copy2(path, f"{path}.backup-{number}")
+    write(path + ".new", config)
+    os.replace(path + ".new", path)
+    changed.append(os.path.basename(path))
+
+
+def group(config, name, wanted, **values):
+    """A section that can be left out: kept as it was unless WANTED says."""
+    if wanted == "off":
+        config.pop(name, None)
+    elif wanted:
+        config[name] = {**config.get(name, {}), **values}
+
+
+kerneld = read(o["kerneld"])
+# The kernel reads two forms (crates/kerneld/src/session.rs): one `harness`, which
+# cmd_kerneld writes, or the list `harnesses`, each entry with its kind.
+launcher = kerneld["launcher"]
+if "harnesses" in launcher:
+    harness = next((h for h in launcher["harnesses"] if h["kind"] == "claude-code"), None)
+else:
+    harness = launcher.get("harness")
+if harness is None:
+    sys.exit("services: kerneld.json has no claude-code harness; nothing was changed")
+gateway = read(o["gateway"])
+
+if mode == "off":
+    harness.pop("mitzo_tools", None)
+    kerneld.pop("providers", None)
+    gateway.pop("services", None)
+else:
+    # What was chosen before holds, also if the services were taken out since.
+    before = [p for p in (o["services"], o["services"] + ".off") if os.path.exists(p)]
+    services = read(before[0]) if before else {}
+    provider = {
+        **services.get("provider", {}),
+        "kernel_socket": o["kernel_socket"],
+        "credential_file": o["mitzo_credential"],
+    }
+    # Another provider is one more `group` here, with its credential made in
+    # cmd_services. Its tools and its name in `providers` follow from that.
+    group(provider, "web", o["web"], credential_file=o["web_credential"], setting_file=o["web_setting"])
+    group(provider, "work_items", o["work"], url=o["work"], credential_file=o["work_credential"])
+    channel = {"socket": o["channel"], "credential_file": o["channel_credential"]}
+    services = {
+        "services": [],
+        **services,
+        "listen": o["listen"],
+        "database": o["database"],
+        "feed_socket": o["feed"],
+        "provider": provider,
+        "gateway": channel,
+    }
+    group(services, "knowledge", o["knowledge"], publications=o["knowledge"], tree=o["tree"])
+    # The gateway writes what a chat is told where the kernel looks for it. An
+    # installation from before that has the directory in neither file.
+    texts = harness.get("instructions_dir") or gateway.get("instructions_dir") or o["instructions"]
+    harness.setdefault("instructions_dir", texts)
+    if gateway.setdefault("instructions_dir", texts) != harness["instructions_dir"]:
+        sys.exit("services: kerneld.json and gateway.json name different directories as instructions_dir; nothing was changed")
+
+    candidate = o["services"] + ".candidate"
+    write(candidate, services)
+    program, config = o["program"], ["--config", candidate]
+    if subprocess.run([program, "check", *config]).returncode != 0:
+        sys.exit("services: mitzo-services does not take this configuration; nothing was changed")
+    table = subprocess.run([program, "tools", *config], stdout=subprocess.PIPE)
+    if table.returncode != 0:
+        sys.exit("services: mitzo-services gave no tool table; nothing was changed")
+    harness["mitzo_tools"] = json.loads(table.stdout)
+    kerneld["providers"] = sorted({tool["provider"] for tool in harness["mitzo_tools"]})
+    gateway["services"] = {**gateway.get("services", {}), **channel}
+    replace(o["services"], services)
+
+replace(o["kerneld"], kerneld)
+replace(o["gateway"], gateway)
+if not changed:
+    sys.exit(3)
+print("     changed: " + ", ".join(changed))
+PY
+}
+
+# Says which groups of tools this installation has no configuration for.
+services_left_out() {
+  python3 - "$SV/services.json" "$0" <<'PY'
+import json, sys
+path, me = sys.argv[1:]
+with open(path) as f:
+    config = json.load(f)
+provider = config["provider"]
+for there, what, how in [
+    ("knowledge" in config, "knowledge", f"to add it: {me} services --knowledge DIR --tree NAME"),
+    ("web" in provider, "web pages", f"to add them: {me} services --web"),
+    ("work_items" in provider, "work items", "today's app does not serve them yet; docs/install.md, step 7"),
+]:
+    if not there:
+        print(f"left out: {what} ({how})")
+PY
 }
 
 # --- push ---------------------------------------------------------------------
@@ -750,7 +1079,7 @@ cmd_plists() {
   [ -e "$PGDATA_DIR/PG_VERSION" ] || die "no PostgreSQL cluster; run: $0 postgres"
   [ -e "$KD/kerneld.json" ] || die "the kernel is not configured; run: $0 kerneld"
   [ -e "$GW/gateway.json" ] || die "the gateway is not configured; run: $0 gateway"
-  local pgbin j src dest
+  local pgbin j src dest names=""
   pgbin="$(pg_bin)" || exit 1
   private_dir "$LAUNCHD"
   # postgres is the keg's stable path, so a Homebrew update of 17.x is picked
@@ -761,19 +1090,25 @@ cmd_plists() {
     "$BIN/mitzo-kerneld" serve --data-dir "$KD"
   plist "$LAUNCHD/$(label gateway).plist" "$(label gateway)" "$GW/gateway.log" \
     "$BIN/mitzo-gateway" serve --config "$GW/gateway.json"
-  for j in "${JOBS[@]}"; do
+  if with_services; then
+    need mitzo-services
+    plist "$LAUNCHD/$(label services).plist" "$(label services)" "$SV/services.log" \
+      "$BIN/mitzo-services" serve --config "$SV/services.json"
+  fi
+  for j in $(installed_jobs); do
     plutil -lint "$LAUNCHD/$(label "$j").plist" >/dev/null || die "plists: $(label "$j").plist does not lint"
   done
   mkdir -p "$AGENTS"
-  for j in "${JOBS[@]}"; do
+  for j in $(installed_jobs); do
     src="$LAUNCHD/$(label "$j").plist"
     dest="$AGENTS/$(label "$j").plist"
     if [ -e "$dest" ] && ! ours "$dest"; then
       die "$dest exists and does not run from $ROOT; it is not this installation's, so it is left alone"
     fi
     replace_file "$src" "$dest" 0644
+    names="$names${names:+, }$(label "$j")"
   done
-  ok "launchd agents $(label postgres), $(label kerneld), $(label gateway) in $AGENTS (not loaded yet)"
+  ok "launchd agents $names in $AGENTS"
 }
 
 domain() { printf 'gui/%s\n' "$(id -u)"; }
@@ -808,6 +1143,26 @@ gateway_answers() {
   [ "$code" = 401 ]
 }
 
+# What keeps the services process from doing its work, if anything: it does
+# not answer, or its store, the gateway's channel or a provider has failed.
+services_trouble() {
+  local said
+  said="$(curl -sS --noproxy '*' --max-time 5 "http://127.0.0.1:$SERVICES_PORT/health" 2>&1)" ||
+    { printf '%s\n' "$said"; return 0; }
+  printf '%s' "$said" | python3 -c 'import json,sys
+h = json.load(sys.stdin)
+bad = [] if h["ok"] else ["its store does not answer"]
+g = h["gateway"]
+if not (g["connected"] and g["exchanged"]):
+    bad.append("the gateway is not connected: " + (g["last_error"] or "not yet"))
+bad += [s["name"] + ": " + (s["last_error"] or "not running")
+        for s in h["services"] if s["last_error"] or not s["running"]]
+if bad:
+    print("; ".join(bad))' 2>&1 || true
+}
+
+services_work() { [ -z "$(services_trouble)" ]; }
+
 bootstrap() {
   local j="$1"
   [ -e "$AGENTS/$(label "$j").plist" ] || die "no agent file for $(label "$j"); run: $0 plists"
@@ -817,6 +1172,23 @@ bootstrap() {
     launchctl bootstrap "$(domain)" "$AGENTS/$(label "$j").plist" || die "launchctl bootstrap $(label "$j") failed"
     ok "$(label "$j") loaded"
   fi
+}
+
+# Unloads a job and waits until it is gone: launchd answers before the process
+# has ended, and a start in between would take it for a loaded one.
+stop_job() {
+  local j="$1" i
+  if ! loaded "$j"; then return 0; fi
+  launchctl bootout "$(domain)/$(label "$j")" ||
+    say "launchctl bootout $(label "$j") exited $?; waiting for it to end"
+  for i in $(seq 1 120); do
+    if ! loaded "$j"; then
+      ok "$(label "$j") stopped"
+      return 0
+    fi
+    sleep 0.5
+  done
+  die "$(label "$j") is still loaded after 60s"
 }
 
 cmd_start() {
@@ -833,16 +1205,22 @@ cmd_start() {
   bootstrap gateway
   wait_for "mitzo-gateway" "$GW/gateway.log" gateway_answers
   ok "mitzo-gateway answers at $(phone_url)"
+  # Last: while it is down, chats work without its tools.
+  if with_services; then
+    provision_services
+    bootstrap services
+    wait_for "mitzo-services" "$SV/services.log" services_work
+    ok "mitzo-services works, connected to the database, the kernel and the gateway"
+  fi
 }
 
 cmd_stop() {
   check_root 1
   local j
-  for j in gateway kerneld postgres; do
+  for j in services gateway kerneld postgres; do
     if loaded "$j"; then
-      launchctl bootout "$(domain)/$(label "$j")" || die "launchctl bootout $(label "$j") failed"
-      ok "$(label "$j") stopped"
-    else
+      stop_job "$j"
+    elif [ "$j" != services ] || with_services; then
       ok "$(label "$j") was not loaded"
     fi
   done
@@ -851,11 +1229,12 @@ cmd_stop() {
 
 cmd_restart() {
   check_root 1
-  local which=("${JOBS[@]}") j
+  local which j
+  which="$(installed_jobs)"
   if [ -n "${1:-}" ]; then
-    case "$1" in postgres | kerneld | gateway) which=("$1") ;; *) die "restart: JOB is postgres, kerneld or gateway" ;; esac
+    case "$1" in postgres | kerneld | gateway | services) which="$1" ;; *) die "restart: JOB is postgres, kerneld, gateway or services" ;; esac
   fi
-  for j in "${which[@]}"; do
+  for j in $which; do
     loaded "$j" || die "$(label "$j") is not loaded; run: $0 start"
     launchctl kickstart -k "$(domain)/$(label "$j")" || die "kickstart $(label "$j") failed"
     ok "$(label "$j") restarted"
@@ -869,14 +1248,22 @@ phone_url() {
 cmd_status() {
   check_root 1
   PGBIN="$(pg_bin)" || exit 1
-  local j rc=0
+  local j rc=0 trouble
   say "revision $(cat "$ROOT/REVISION" 2>/dev/null || echo '?')"
-  for j in "${JOBS[@]}"; do
+  for j in $(installed_jobs); do
     if loaded "$j"; then ok "$(label "$j") loaded"; else say "DOWN $(label "$j") is not loaded"; rc=1; fi
   done
   if pg_ready; then ok "PostgreSQL accepts connections"; else say "DOWN PostgreSQL (log: $PG/postgres.log)"; rc=1; fi
   if kernel_listening; then ok "mitzo-kerneld listens"; else say "DOWN mitzo-kerneld (log: $KD/kerneld.log)"; rc=1; fi
   if gateway_answers; then ok "mitzo-gateway answers at $(phone_url)"; else say "DOWN mitzo-gateway (log: $GW/gateway.log)"; rc=1; fi
+  if with_services; then
+    trouble="$(services_trouble)"
+    if [ -z "$trouble" ]; then ok "mitzo-services works"; else say "DOWN mitzo-services: $trouble (log: $SV/services.log)"; rc=1; fi
+    "$BIN/mitzo-services" check --config "$SV/services.json" || rc=1
+    services_left_out
+  else
+    say "agents have no tools of Mitzo's; to give them some: $0 services"
+  fi
   if [ -e "$TLS/gateway.crt" ]; then
     say "gateway certificate $(openssl x509 -in "$TLS/gateway.crt" -noout -enddate)"
   fi
@@ -885,12 +1272,12 @@ cmd_status() {
 
 # --- uninstall ---------------------------------------------------------------
 
-# Moves the root and this installation's three agent files to the Trash,
+# Moves the root and this installation's agent files to the Trash,
 # recoverable. Nothing is deleted.
 cmd_uninstall() {
   check_root 1
   local j f trash
-  for j in "${JOBS[@]}"; do
+  for j in "${ALL_JOBS[@]}"; do
     if loaded "$j"; then
       die "$(label "$j") is loaded; first run: $0 stop"
     fi
@@ -899,7 +1286,7 @@ cmd_uninstall() {
   trash="$HOME/.Trash/mitzo-app-$(date +%Y%m%d-%H%M%S)"
   [ ! -e "$trash" ] || die "$trash exists; try again in a second"
   mkdir "$trash"
-  for j in "${JOBS[@]}"; do
+  for j in "${ALL_JOBS[@]}"; do
     f="$AGENTS/$(label "$j").plist"
     if [ -e "$f" ]; then
       if ours "$f"; then
@@ -926,6 +1313,7 @@ main() {
     kerneld) cmd_kerneld "$@" ;;
     tls) cmd_tls "$@" ;;
     gateway) cmd_gateway "$@" ;;
+    services) cmd_services "$@" ;;
     push) cmd_push "$@" ;;
     enrol) cmd_enrol "$@" ;;
     plists) cmd_plists ;;

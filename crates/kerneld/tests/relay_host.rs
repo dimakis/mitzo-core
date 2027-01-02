@@ -30,6 +30,7 @@ use mitzo_client_transport::wire::{
 };
 use mitzo_client_transport::{Client, ServerConfig};
 use mitzo_crypto_provider::digest::sha256;
+use mitzo_harness::HarnessKind;
 use mitzo_journal::FailStop;
 use mitzo_kernel::Config;
 use mitzo_kernel::fake::{FakeBackend, FakeRandom, FakeTransport};
@@ -42,6 +43,7 @@ use mitzo_kernel::ports::{
 use mitzo_kernel::record::{Digest as KDigest, LaunchParams};
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kerneld::credentials::Store;
+use mitzo_kerneld::custodian::ACCOUNT_LABEL;
 use mitzo_kerneld::daemon::{Daemon, Diagnostic, DiagnosticSink, Effects, Options, system_clock};
 use mitzo_kerneld::relay_host::{KernelRelayHost, kernel_hosted};
 use mitzo_kerneld::session::{HarnessSection, RelaySection, relay_setup};
@@ -91,7 +93,7 @@ impl Custodian for OneAccount {
             profile: request.profile,
             kind: KIND.into(),
             expiry: None,
-            metadata: BTreeMap::new(),
+            metadata: BTreeMap::from([(ACCOUNT_LABEL.to_owned(), request.label.clone())]),
             value: Secret::new(self.0.clone()),
         })
     }
@@ -143,6 +145,9 @@ impl Backend for RelayBackend {
             .expect("the relay runs");
         *self.launched.lock().unwrap() = Some((relay, stand_in));
         self.inner.launch(s, i, p, credentials, roots, instructions)
+    }
+    fn reenrol(&mut self, s: SessionId, i: InstanceNo, b: &CredentialBlock) {
+        self.inner.reenrol(s, i, b)
     }
     fn stop(&mut self, s: SessionId, i: InstanceNo) {
         self.inner.stop(s, i)
@@ -245,12 +250,8 @@ fn rig(budget: u64) -> Rig {
         .map(|b| format!("{b:02x}"))
         .collect();
     let build = relay_setup(
-        &RelaySection {
-            base_url: format!("https://localhost:{}", stub.addr().port()),
-            ca_pem: Some(ca),
-            budget: None,
-        },
         &HarnessSection {
+            kind: HarnessKind::ClaudeCode,
             program,
             digest: format!("sha256:{hex}"),
             model: MODEL.into(),
@@ -259,7 +260,14 @@ fn rig(budget: u64) -> Rig {
             tools: Vec::new(),
             mitzo_tools: Vec::new(),
             instructions: None,
+            instructions_dir: None,
+            relay: RelaySection {
+                base_url: format!("https://localhost:{}", stub.addr().port()),
+                ca_pem: Some(ca),
+                budget: None,
+            },
         },
+        &BTreeMap::new(),
     )
     .unwrap();
 

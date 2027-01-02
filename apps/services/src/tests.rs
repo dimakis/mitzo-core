@@ -33,12 +33,19 @@ use mitzo_client_transport::{Authenticated, CredentialKey, Server, ServerConfig,
 
 use crate::channel::Channel;
 use crate::config::{self, Config};
+use crate::feed::News;
 use crate::service::{Registry, Timing};
 use crate::store::Store;
 
+mod attempts;
 mod channel;
+mod check;
+mod gws;
 mod inbox;
+mod knowledge;
 mod provider;
+mod pull_requests;
+mod web;
 
 /// A connection that no test here needs.
 fn nowhere() -> crate::feed::Connect {
@@ -67,8 +74,37 @@ fn test_config(socket: &Path, services: &[(&str, &str)]) -> Config {
             .map(|(n, c)| (Name::new(*n).expect("name"), (*c).to_owned()))
             .collect(),
         provider: None,
+        knowledge: None,
         gateway: None,
     }
+}
+
+/// A configuration file that sets up every tool, over files in `dir`. Its
+/// knowledge is at `knowledge`.
+fn whole_config(dir: &Path, knowledge: &crate::knowledge::Source) -> serde_json::Value {
+    let secret = secret_file(dir, "credential", "secret\n");
+    let setting = dir.join("web.json");
+    std::fs::write(&setting, r#"{"pages": "any"}"#).expect("write");
+    let gws = secret_file(dir, "gws", "");
+    std::fs::set_permissions(&gws, std::fs::Permissions::from_mode(0o700)).expect("mode");
+    serde_json::json!({
+        "listen": "127.0.0.1:8444",
+        "database": "host=/run/postgresql dbname=mitzo user=mitzo_services",
+        "feed_socket": dir.join("feed.sock"),
+        "services": [],
+        "provider": {
+            "kernel_socket": dir.join("kernel.sock"),
+            "credential_file": secret,
+            "work_items": {"url": "http://127.0.0.1:1/work-items", "credential_file": secret},
+            "web": {
+                "credential_file": secret,
+                "setting_file": setting,
+                "search": {"brave_key_file": secret, "tavily_key_file": secret},
+            },
+            "gws": {"credential_file": secret, "program": gws},
+        },
+        "knowledge": {"publications": knowledge.publications, "tree": knowledge.tree},
+    })
 }
 
 /// Writes `text` to a file only its owner may read.
@@ -213,7 +249,139 @@ fn a_provider_is_configured_with_the_kernels_socket_and_its_credential() {
     let err = load("kernel.sock", &[]).expect_err("a relative path");
     assert!(err.contains("absolute"), "{err}");
     let err = load("/tmp/kernel.sock", &[("mitzo", secret.clone())]).expect_err("its name");
-    assert!(err.contains("the tool provider's name"), "{err}");
+    assert!(err.contains("a tool provider's name"), "{err}");
+}
+
+/// The work-item service is named by a loopback URL with a credential of its
+/// own. There is no way to name its store.
+#[test]
+fn the_work_item_service_is_configured_by_its_address_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secret = secret_file(dir.path(), "provider", "provider-secret");
+    let own = secret_file(dir.path(), "work", "work-secret");
+    let load = |work_items: serde_json::Value| {
+        let mut file: serde_json::Value =
+            serde_json::from_str(&config_json(Path::new("/tmp/feed.sock"), &[])).expect("JSON");
+        file["provider"] = serde_json::json!({
+            "kernel_socket": "/tmp/kernel.sock", "credential_file": secret,
+            "work_items": work_items,
+        });
+        load_config(dir.path(), &file.to_string())
+    };
+    let url = "http://127.0.0.1:3103/work-items";
+    let cfg = load(serde_json::json!({"url": url, "credential_file": own})).expect("loads");
+    let shown = format!("{cfg:?}");
+    assert!(shown.contains("127.0.0.1:3103"), "{shown}");
+    assert!(!shown.contains("work-secret"), "{shown}");
+
+    for (work_items, why) in [
+        (serde_json::json!({"url": url}), "credential_file"),
+        (
+            serde_json::json!({"url": "/tmp/work.db", "credential_file": own}),
+            "http://",
+        ),
+        (
+            serde_json::json!({"url": url, "credential_file": own, "store": "/tmp/work.db"}),
+            "unknown field `store`",
+        ),
+    ] {
+        let err = load(work_items).expect_err("refused");
+        assert!(err.contains(why), "{err}");
+    }
+}
+
+/// The web provider has a credential of its own and the name of its own
+/// service, and the owner's setting is named by an absolute path.
+#[test]
+fn the_web_is_configured_with_its_own_credential_and_setting() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secret = secret_file(dir.path(), "provider", "provider-secret");
+    let own = secret_file(dir.path(), "web", "web-secret");
+    let load = |web: serde_json::Value, services: &[(&str, PathBuf)]| {
+        let mut file: serde_json::Value =
+            serde_json::from_str(&config_json(Path::new("/tmp/feed.sock"), services))
+                .expect("JSON");
+        file["provider"] = serde_json::json!({
+            "kernel_socket": "/tmp/kernel.sock", "credential_file": secret, "web": web,
+        });
+        load_config(dir.path(), &file.to_string())
+    };
+    let web = |setting: &str| serde_json::json!({"credential_file": own, "setting_file": setting});
+    let cfg = load(web("/tmp/web.json"), &[]).expect("loads");
+    let shown = format!("{cfg:?}");
+    assert!(shown.contains("/tmp/web.json"), "{shown}");
+    assert!(!shown.contains("web-secret"), "{shown}");
+    load(serde_json::json!({"credential_file": own}), &[]).expect("no setting is needed");
+
+    // A key for searches need not be there yet. Only its place is shown.
+    let searching = |search: serde_json::Value| {
+        load(
+            serde_json::json!({"credential_file": own, "search": search}),
+            &[],
+        )
+    };
+    let key = secret_file(dir.path(), "brave", "brave-secret");
+    let cfg = searching(serde_json::json!({
+        "brave_key_file": key, "tavily_key_file": "/nonexistent/tavily",
+    }));
+    let shown = format!("{:?}", cfg.expect("loads"));
+    assert!(shown.contains("/nonexistent/tavily"), "{shown}");
+    assert!(!shown.contains("brave-secret"), "{shown}");
+    for (bad, why) in [
+        (
+            serde_json::json!({"tavily_key_file": "tavily"}),
+            "an absolute path",
+        ),
+        (
+            serde_json::json!({"google_key_file": "/a"}),
+            "unknown field",
+        ),
+        (serde_json::json!({"brave_key": "x"}), "unknown field"),
+    ] {
+        let err = searching(bad).expect_err("refused");
+        assert!(err.contains(why), "{err}");
+    }
+
+    let err = load(web("web.json"), &[]).expect_err("a relative path");
+    assert!(
+        err.contains("setting_file must be an absolute path"),
+        "{err}"
+    );
+    let err = load(web("/tmp/web.json"), &[("web", own.clone())]).expect_err("its name");
+    assert!(err.contains("a tool provider's name"), "{err}");
+}
+
+/// The Google provider has a credential of its own and the name of its own
+/// service. The program is named by an absolute path, and there is no field for
+/// a Google credential.
+#[test]
+fn gws_is_configured_with_its_own_credential_and_program() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secret = secret_file(dir.path(), "provider", "provider-secret");
+    let own = secret_file(dir.path(), "gws", "gws-secret");
+    let load = |gws: serde_json::Value, services: &[(&str, PathBuf)]| {
+        let mut file: serde_json::Value =
+            serde_json::from_str(&config_json(Path::new("/tmp/feed.sock"), services))
+                .expect("JSON");
+        file["provider"] = serde_json::json!({
+            "kernel_socket": "/tmp/kernel.sock", "credential_file": secret, "gws": gws,
+        });
+        load_config(dir.path(), &file.to_string())
+    };
+    let gws = |program: &str| serde_json::json!({"credential_file": own, "program": program});
+    let cfg = load(gws("/opt/gws"), &[]).expect("loads");
+    let shown = format!("{cfg:?}");
+    assert!(shown.contains("/opt/gws"), "{shown}");
+    assert!(!shown.contains("gws-secret"), "{shown}");
+
+    let err = load(gws("gws"), &[]).expect_err("a relative path");
+    assert!(err.contains("program must be an absolute path"), "{err}");
+    let err = load(gws("/opt/gws"), &[("gws", own.clone())]).expect_err("its name");
+    assert!(err.contains("a tool provider's name"), "{err}");
+    let mut more = gws("/opt/gws");
+    more["token"] = "x".into();
+    let err = load(more, &[]).expect_err("no such field");
+    assert!(err.contains("unknown field `token`"), "{err}");
 }
 
 /// A credential file readable by others is refused.
@@ -343,6 +511,10 @@ fn every_migration_marks_its_tables_with_a_kind() {
 /// listening on a real socket, so [`crate::feed`]'s `connect` is exercised.
 mod rig {
     use super::*;
+    use mitzo_client_transport::state::{
+        PendingView, SessionStateName, SessionView, StateAnswer, StateRequest, StateResult,
+    };
+    use mitzo_client_transport::wire::Mode;
 
     pub const ALPHA_SECRET: &str = "alpha-secret";
     pub const BETA_SECRET: &str = "beta-secret";
@@ -351,7 +523,11 @@ mod rig {
     /// against the credential the test gave it, and refuses every command.
     struct Kernel {
         credentials: BTreeMap<Name, String>,
+        states: Arc<Mutex<Option<States>>>,
     }
+
+    /// The sessions' current states, and the cursor they are as of.
+    type States = (Cursor, Vec<SessionView>);
 
     impl Service for Kernel {
         fn authenticate(&self, caller: &CallerName, credential: &str) -> Option<Authenticated> {
@@ -380,9 +556,14 @@ mod rig {
         fn state(
             &self,
             _caller: &CallerName,
-            _request: mitzo_client_transport::state::StateRequest,
-        ) -> Result<mitzo_client_transport::state::StateResult, ReadRefusal> {
-            Err(ReadRefusal::bare(ReadRefusalCode::Forbidden))
+            request: StateRequest,
+        ) -> Result<StateResult, ReadRefusal> {
+            assert_eq!(request, StateRequest::Sessions { live_only: false });
+            let states = self.states.lock().expect("lock").clone();
+            let (cursor, sessions) =
+                states.ok_or_else(|| ReadRefusal::bare(ReadRefusalCode::ReadFailed))?;
+            let answer = StateAnswer::Sessions(sessions);
+            Ok(StateResult { cursor, answer })
         }
     }
 
@@ -393,6 +574,7 @@ mod rig {
     pub struct Rig {
         source: Arc<FakeSource>,
         hub: Hub,
+        states: Arc<Mutex<Option<States>>>,
         _server: Server,
     }
 
@@ -429,12 +611,14 @@ mod rig {
                 ]),
             };
             let hub = Hub::new(source.clone(), rules, HubConfig::default());
+            let states = Arc::default();
             let server = Server::new(
                 Arc::new(Kernel {
                     credentials: BTreeMap::from([
                         (Name::new("alpha").expect("name"), ALPHA_SECRET.into()),
                         (Name::new("beta").expect("name"), BETA_SECRET.into()),
                     ]),
+                    states: Arc::clone(&states),
                 }),
                 hub.clone(),
                 ServerConfig::default(),
@@ -443,6 +627,7 @@ mod rig {
             Rig {
                 source,
                 hub,
+                states,
                 _server: server,
             }
         }
@@ -462,6 +647,13 @@ mod rig {
                 .expect("commit");
         }
 
+        /// The feed tells the current state of `alpha`'s session, as of the
+        /// log's head, or cannot read it.
+        pub fn tells_states(&self, can: bool) {
+            let states = can.then(|| (self.source.head(), vec![quiet("7")]));
+            *self.states.lock().expect("lock") = states;
+        }
+
         /// The feed's source.
         pub fn source(&self) -> &FakeSource {
             &self.source
@@ -470,6 +662,27 @@ mod rig {
         /// A clone of the transport server, for making connections to it.
         pub fn server(&self) -> Server {
             self._server.clone()
+        }
+    }
+
+    /// An open session in which nothing runs.
+    fn quiet(session: &str) -> SessionView {
+        SessionView {
+            session: session.parse().expect("id"),
+            state: SessionStateName::Open,
+            unavailable_reason: None,
+            session_revision: 4,
+            instance: 1,
+            turn: None,
+            steer_pending: false,
+            policy_revision: 1,
+            mode: Mode::Agent,
+            budget: 100,
+            spent: 0,
+            powers: vec![],
+            pending: PendingView::default(),
+            outcome_unknown: false,
+            awaiting_approval: false,
         }
     }
 
@@ -920,67 +1133,77 @@ fn an_unreadable_stored_cursor_is_reported_and_kept() {
 }
 
 /// A log rotated past a service's cursor took changes with it that no
-/// later event repeats. The service says so, keeps its cursor, and does so
-/// again after a restart; it never reads on as if nothing was missing.
+/// later event repeats. The service is handed its sessions' current states
+/// and goes on from the cursor they are as of. The same for one that never
+/// read the beginning, whether it has no cursor or stopped while the log was
+/// still empty: the feed answers both from the first event it has left.
+/// While the states cannot be read, it says so and keeps its cursor.
 #[test]
-fn a_rotated_history_is_reported_and_the_cursor_kept() {
-    let rig = rig::Rig::new();
-    let rt = tokio::runtime::Runtime::new().expect("runtime");
-    let rows = Arc::new(crate::store::MemoryStore::default());
-    let stored = || rows.rows.lock().expect("lock").get("alpha").cloned();
-    let over = |rows: &Arc<crate::store::MemoryStore>| {
-        alpha_over(
-            Timing::test(),
-            Store::Memory(Arc::clone(rows)),
-            rt.handle(),
-            rig::connector(&rig, Arc::new(AtomicUsize::new(0))),
-        )
-    };
-    let rotated = |registry: &Registry, name: &Name| {
-        let status = registry.status(name).expect("status");
-        status
-            .last_error
-            .is_some_and(|e| e.starts_with("feed_history_rotated"))
-    };
-    let (alpha, registry) = over(&rows);
-    registry.start(&alpha).expect("starts");
-    wait_until("alpha is caught up", || stored().is_some());
-    registry.stop(&alpha).expect("stops");
-    let before = stored();
-
-    // Alpha's session changes only in the part that is rotated away.
-    rig.append_more();
-    let digest = Digest::new(format!("sha256:{}", "a".repeat(64))).expect("digest");
-    rig.source().rotate(digest);
-    for _ in 0..2 {
-        // A new registry each time, as after a crash.
-        let (alpha, registry) = over(&rows);
-        registry.start(&alpha).expect("starts");
-        wait_until("the rotation is reported", || rotated(&registry, &alpha));
-        std::thread::sleep(Timing::test().retry_delay * 5);
-        assert!(rotated(&registry, &alpha), "it stands");
-        registry.stop(&alpha).expect("stops");
-        assert_eq!(stored(), before, "the cursor has not moved");
-    }
-
-    // A service that never read the beginning is in the same place, whether
-    // it has no cursor or stopped while the log was still empty. The feed
-    // answers both from the first event it has left.
-    for row in [None, Some("start".to_owned())] {
-        {
+fn after_a_rotation_a_service_goes_on_from_the_current_states() {
+    for stored in [Some("c1.1.0"), None, Some("start")] {
+        let rig = rig::Rig::new();
+        let rt = tokio::runtime::Runtime::new().expect("runtime");
+        let rows = Arc::new(crate::store::MemoryStore::default());
+        let row = || rows.rows.lock().expect("lock").get("alpha").cloned();
+        let before = stored.map(str::to_owned);
+        if let Some(cursor) = &before {
             let mut rows = rows.rows.lock().expect("lock");
-            rows.clear();
-            rows.extend(row.clone().map(|c| ("alpha".to_owned(), c)));
+            rows.insert("alpha".to_owned(), cursor.clone());
         }
-        let (alpha, registry) = over(&rows);
-        registry.start(&alpha).expect("starts");
-        wait_until("the lost beginning is reported", || {
-            rotated(&registry, &alpha)
+        // Alpha's session changes only in the part that is rotated away.
+        rig.append_more();
+        let digest = Digest::new(format!("sha256:{}", "a".repeat(64))).expect("digest");
+        rig.source().rotate(digest);
+
+        let follower = crate::feed::Follower::connected(
+            Name::new("alpha").expect("name"),
+            rig::ALPHA_SECRET.into(),
+            Timing::test(),
+            rig::connector(&rig, Arc::new(AtomicUsize::new(0))),
+        );
+        let store = Store::Memory(Arc::clone(&rows));
+        let status = Mutex::new(crate::feed::Status::stopped());
+        let stop = AtomicBool::new(false);
+        // What it is handed: each session of the states, and each event.
+        let news = Mutex::new(Vec::new());
+        let on_news = |n: News<'_>| {
+            let mut news = news.lock().expect("lock");
+            match n {
+                News::States(s) => news.extend(s.iter().map(|s| format!("is {}", s.session))),
+                News::Events(e) => news.extend(e.iter().map(|e| e.event.type_name().to_owned())),
+            }
+        };
+        let run =
+            || crate::feed::run_session(&follower, &store, rt.handle(), &stop, &status, &on_news);
+
+        rig.tells_states(false);
+        let failed = run().expect_err("the states cannot be read");
+        assert_eq!(failed.code(), "feed_unavailable", "{failed}");
+        assert_eq!(row(), before, "the cursor has not moved");
+        assert!(news.lock().expect("lock").is_empty());
+
+        rig.tells_states(true);
+        std::thread::scope(|scope| {
+            // A failed wait must not leave the session running.
+            struct Release<'a>(&'a AtomicBool);
+            impl Drop for Release<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::SeqCst);
+                }
+            }
+            let _release = Release(&stop);
+            let session = scope.spawn(run);
+            let head = rig.source().head();
+            wait_until("alpha goes on from the states", || {
+                status.lock().expect("lock").cursor == Some(head)
+            });
+            rig.alpha_event(5);
+            let head = rig.source().head();
+            wait_until("the next event arrives", || row() == Some(head.to_string()));
+            stop.store(true, Ordering::SeqCst);
+            assert_eq!(session.join().expect("no panic"), Ok(head));
         });
-        std::thread::sleep(Timing::test().retry_delay * 5);
-        assert!(rotated(&registry, &alpha), "it stands");
-        registry.stop(&alpha).expect("stops");
-        assert_eq!(stored(), row, "the cursor has not moved");
+        assert_eq!(*news.lock().expect("lock"), ["is 7", "turn.ended"]);
     }
 }
 
@@ -1032,7 +1255,10 @@ fn a_service_that_falls_behind_is_cut_off_and_catches_up() {
     let stop = AtomicBool::new(false);
     let (stall, stalled) = (AtomicBool::new(false), AtomicBool::new(false));
     let seen = Mutex::new(BTreeSet::new());
-    let on_event = |events: &[LoggedEvent]| {
+    let on_news = |news: News<'_>| {
+        let News::Events(events) = news else {
+            panic!("the log was not rotated");
+        };
         let mut seen = seen.lock().expect("lock");
         seen.extend(events.iter().map(|e| e.position));
         drop(seen);
@@ -1041,8 +1267,7 @@ fn a_service_that_falls_behind_is_cut_off_and_catches_up() {
             std::thread::sleep(Duration::from_millis(1));
         }
     };
-    let run =
-        || crate::feed::run_session(&follower, &store, rt.handle(), &stop, &status, &on_event);
+    let run = || crate::feed::run_session(&follower, &store, rt.handle(), &stop, &status, &on_news);
     let cursor = || status.lock().expect("lock").cursor;
 
     // A failed wait must not leave the session running: the scope joins it.
@@ -1315,10 +1540,26 @@ mod pg_tests {
 
     #[tokio::test]
     #[ignore = "needs MITZO_SERVICES_TEST_DATABASE"]
+    async fn a_call_outside_is_recorded_before_it_is_made() {
+        let _one = serial().lock().await;
+        let (store, _) = fresh().await;
+        provider::work::a_call_outside_is_recorded_before_it_is_made(store).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs MITZO_SERVICES_TEST_DATABASE"]
     async fn a_long_handover_is_read_in_parts() {
         let _one = serial().lock().await;
         let (store, _) = fresh().await;
         provider::a_long_handover_is_read_in_parts(store).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs MITZO_SERVICES_TEST_DATABASE"]
+    async fn a_read_of_knowledge_is_recorded() {
+        let _one = serial().lock().await;
+        let (store, _) = fresh().await;
+        provider::a_read_of_knowledge_is_recorded(store).await;
     }
 
     #[tokio::test]
@@ -1362,6 +1603,7 @@ mod pg_tests {
             }
             drop(dying);
             let answer = asked.await.expect("ran").expect("the store answers");
+            let answer = provider::answered(answer);
             assert_eq!(answer.ok, commits, "{answer:?}");
             let kept = watch
                 .query(
@@ -1399,11 +1641,36 @@ mod pg_tests {
     }
 
     rules! {
+        attempts:
+        an_attempt_has_three_moments
+        a_refusal_ends_one_attempt
+        a_lost_answer_repeats_the_same_command
+        another_callers_command_settles_nothing
+        a_stored_attempt_can_be_taken_back
+        a_hand_over_looks_again
+        a_row_waits_until_it_can_go
+        a_withdrawn_turn_settles_when_the_session_moves
+        a_withdrawn_steer_settles_when_its_turn_ends
+        a_steer_that_was_not_taken_goes_as_a_turn
+        a_rule_is_asked_before_every_attempt
+        a_rotation_loses_nothing_and_repeats_nothing
+        a_closed_session_refuses_what_waits
+    }
+
+    rules! {
         channel:
         a_session_follows_its_events
         every_state_replaces_what_was_known
         a_change_is_applied_once
         a_hand_over_needs_a_session_that_can_take_it
+    }
+
+    #[tokio::test]
+    #[ignore = "needs MITZO_SERVICES_TEST_DATABASE"]
+    async fn a_rule_that_fails_leaves_nothing_of_what_it_wrote() {
+        let _one = serial().lock().await;
+        let (store, _) = fresh().await;
+        attempts::a_rule_that_fails_leaves_nothing_of_what_it_wrote(store).await;
     }
 
     /// A hand-over whose transaction is still open when its key is cancelled.
@@ -1451,6 +1718,56 @@ mod pg_tests {
             assert_eq!(state, commits.then_some(State::Cancelled));
             let answer = again.inbox_cancel(&rooms, &id(key)).await;
             assert_eq!(answer, Ok(Withdrawn::Prevented));
+        }
+    }
+
+    /// The gateway's role reads what a new chat is told of the owner's
+    /// knowledge: one row, either a text or why there is none, and when that
+    /// was last looked at.
+    #[tokio::test]
+    #[ignore = "needs MITZO_SERVICES_TEST_DATABASE"]
+    async fn the_gateway_reads_what_a_new_chat_is_told() {
+        use crate::knowledge::part::Part;
+        let _one = serial().lock().await;
+        let (store, ours) = fresh().await;
+        let theirs = connect(&as_role("mitzo_gateway")).await;
+        let part = |text: &str| {
+            Ok(Part {
+                revision: "r".into(),
+                text: text.into(),
+            })
+        };
+        for found in [
+            Err("publication_broken"),
+            part("one"),
+            part("two"),
+            Err("knowledge_not_configured"),
+        ] {
+            // The second time it is the same, and only looked at again.
+            for _ in 0..2 {
+                ours.batch_execute(
+                    "UPDATE services.knowledge_part SET checked_at = now() - interval '1 hour'",
+                )
+                .await
+                .expect("ages it");
+                store.keep_part(&found).await.expect("kept");
+                let row = theirs
+                    .query_one(
+                        "SELECT revision, text, failure, \
+                         checked_at > now() - interval '1 minute' FROM services.knowledge_part",
+                        &[],
+                    )
+                    .await
+                    .expect("one row");
+                let (text, code) = match &found {
+                    Ok(p) => (Some((&*p.revision, &*p.text)), None),
+                    Err(code) => (None, Some(*code)),
+                };
+                assert_eq!(row.get::<_, Option<&str>>(0), text.map(|t| t.0));
+                assert_eq!(row.get::<_, Option<&str>>(1), text.map(|t| t.1));
+                assert_eq!(row.get::<_, Option<&str>>(2), code);
+                assert!(row.get::<_, bool>(3), "looked at just now");
+            }
         }
     }
 

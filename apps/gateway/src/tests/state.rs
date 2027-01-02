@@ -120,7 +120,12 @@ fn view(n: u64, state: SessionStateName) -> SessionView {
         budget: 100,
         spent: 0,
         powers: vec![],
-        pending: PendingView::default(),
+        // A seed is content, which only the owner's read has.
+        pending: PendingView {
+            seed: Some("a private seed".into()),
+            seed_set_by: Some(CallerName::Owner),
+            ..PendingView::default()
+        },
         outcome_unknown: false,
         awaiting_approval: false,
     }
@@ -476,7 +481,11 @@ async fn a_filter_on_an_unknown_session_is_refused<R: TestRig>() {
 // ----- Each chat's name and the owner's last input -----
 
 /// Keeps a Needs-you index, with its chats, from the rig's kernel.
-fn follow_index<R: TestRig>(rig: &R, index: Arc<NeedsYou>, store: Arc<IndexStore>) -> AbortOnDrop {
+pub(super) fn follow_index<R: TestRig>(
+    rig: &R,
+    index: Arc<NeedsYou>,
+    store: Arc<IndexStore>,
+) -> AbortOnDrop {
     AbortOnDrop(tokio::spawn(crate::needs_you::follow(
         index,
         rig.app().kernel.clone(),
@@ -486,7 +495,7 @@ fn follow_index<R: TestRig>(rig: &R, index: Arc<NeedsYou>, store: Arc<IndexStore
     )))
 }
 
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+pub(super) struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {

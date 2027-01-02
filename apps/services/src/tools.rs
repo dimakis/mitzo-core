@@ -4,7 +4,8 @@
 //! [`TABLE`] is the one place a tool is defined. `kerneld.json` names the
 //! same tools, because the kernel decides on each call before the provider
 //! hears of it; [`configured`] writes that list from the table, so nobody
-//! copies it by hand.
+//! copies it by hand, and [`set_up`] writes the part of it that one
+//! installation offers.
 //!
 //! **Adding a tool.** Say in the pull request which task it is for and why no
 //! tool here covers it. Its name is `<area>_<action>`, each on its list below;
@@ -12,11 +13,13 @@
 //! the kernel enforces. The tests at the end of this file check the rules that
 //! need no judgement, over the whole table.
 //!
-//! **Why these two.** An agent loses its context when it is compacted or
-//! started afresh. `handover_write` keeps what it needs to go on, and
-//! `handover_read` gives it back (application spec, section 4.6). They need
-//! nothing from a later slice, and between them have both classes and a
-//! ranged read.
+//! **Why these.** An agent loses its context when it is compacted or started
+//! afresh. `handover_write` keeps what it needs to go on, and `handover_read`
+//! gives it back (application spec, section 4.6). `knowledge_read` is the one
+//! way a session reads what the owner has published, beyond what its
+//! instructions say ([`crate::knowledge`]; section 3.7). The tools for work
+//! items are in [`crate::work`], those for the web in [`crate::web`], and those
+//! for the owner's Google Workspace in [`crate::gws`].
 //!
 //! **Loading on demand is not on.** Every tool is loaded up front until the
 //! launch plan offers a search (section 3.11). Each entry already says which
@@ -27,7 +30,14 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-/// The provider that runs every tool in [`TABLE`], as `kerneld.json` names it.
+use crate::config::Config;
+use crate::gws;
+use crate::knowledge;
+use crate::web;
+use crate::work;
+
+/// The provider that runs every tool in [`TABLE`] but the web's and Google's,
+/// as `kerneld.json` names it.
 pub const PROVIDER: &str = "mitzo";
 
 /// [`PROVIDER`], as a name on the kernel's wire.
@@ -36,10 +46,10 @@ pub fn provider_name() -> Name {
 }
 
 /// The areas a tool's name may start with.
-pub const AREAS: &[&str] = &["handover"];
+pub const AREAS: &[&str] = &["document", "gws", "handover", "knowledge", "web", "work"];
 
 /// The actions a tool's name may end with.
-pub const ACTIONS: &[&str] = &["read", "write"];
+pub const ACTIONS: &[&str] = &["read", "run", "search", "update", "write"];
 
 /// The most characters a description may have.
 pub const DESCRIPTION_MAX: usize = 300;
@@ -83,15 +93,55 @@ pub enum Load {
     OnDemand,
 }
 
+/// What a tool cannot do its work without, beside a `provider` in
+/// `services.json`. An installation that does not set it up does not offer
+/// the tool ([`set_up`]). A tool that needs something new, such as another
+/// provider or an outside service, gets a line here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Needs {
+    /// Nothing else.
+    Nothing,
+    /// `knowledge`: the owner's publications.
+    Knowledge,
+    /// `provider.web`: the web provider.
+    Web,
+    /// `provider.web.search`: the web provider, with a file for the key of at
+    /// least one search source.
+    WebSearch,
+    /// `provider.gws`: the Google provider.
+    Gws,
+    /// `provider.work_items`: the work-item service.
+    WorkItems,
+}
+
+impl Needs {
+    /// Whether `config` sets it up.
+    fn met(self, config: &Config) -> bool {
+        let Some(provider) = &config.provider else {
+            return false;
+        };
+        match self {
+            Needs::Nothing => true,
+            Needs::Knowledge => config.knowledge.is_some(),
+            Needs::Web => provider.web.is_some(),
+            Needs::WebSearch => provider.web.as_ref().is_some_and(|w| w.search.any()),
+            Needs::Gws => provider.gws.is_some(),
+            Needs::WorkItems => provider.work_items.is_some(),
+        }
+    }
+}
+
 /// One tool.
 ///
 /// An entry that does not say when it is loaded, or has no result limit, does
 /// not compile. This one is whole:
 ///
 /// ```
-/// use mitzo_services::tools::{Action, Class, Load, Tool};
+/// use mitzo_services::tools::{Action, Class, Load, Needs, Tool};
 /// let _ = Tool {
 ///     name: "handover_read",
+///     provider: "mitzo",
+///     needs: Needs::Nothing,
 ///     class: Class::ReadOnly,
 ///     load: Load::OnDemand,
 ///     description: "Reads it.",
@@ -105,9 +155,11 @@ pub enum Load {
 /// Without `load`:
 ///
 /// ```compile_fail,E0063
-/// use mitzo_services::tools::{Action, Class, Load, Tool};
+/// use mitzo_services::tools::{Action, Class, Load, Needs, Tool};
 /// let _ = Tool {
 ///     name: "handover_read",
+///     provider: "mitzo",
+///     needs: Needs::Nothing,
 ///     class: Class::ReadOnly,
 ///     description: "Reads it.",
 ///     input_schema: || serde_json::json!({"type": "object"}),
@@ -120,9 +172,11 @@ pub enum Load {
 /// Without `result_limit`:
 ///
 /// ```compile_fail,E0063
-/// use mitzo_services::tools::{Action, Class, Load, Tool};
+/// use mitzo_services::tools::{Action, Class, Load, Needs, Tool};
 /// let _ = Tool {
 ///     name: "handover_read",
+///     provider: "mitzo",
+///     needs: Needs::Nothing,
 ///     class: Class::ReadOnly,
 ///     load: Load::OnDemand,
 ///     description: "Reads it.",
@@ -135,6 +189,11 @@ pub enum Load {
 pub struct Tool {
     /// `<area>_<action>`, from [`AREAS`] and [`ACTIONS`].
     pub name: &'static str,
+    /// The provider that runs it: [`PROVIDER`], [`web::PROVIDER`] or
+    /// [`gws::PROVIDER`].
+    pub provider: &'static str,
+    /// What it cannot do its work without.
+    pub needs: Needs,
     /// What it may do.
     pub class: Class,
     /// When it is loaded.
@@ -166,21 +225,70 @@ pub enum Action {
         /// The byte to start at.
         from: usize,
     },
+    /// Read the owner's published knowledge.
+    ReadKnowledge(knowledge::Ask),
+    /// Read a page of the public web.
+    ReadWeb(web::Ask),
+    /// Search the public web.
+    SearchWeb(web::search::Ask),
+    /// Run a command on the owner's Google Workspace.
+    RunGws(gws::Command),
+    /// Read on in what such a command gave.
+    ReadGws(gws::More),
+    /// Ask the work-item service, which is outside the services' own store.
+    Work(work::Ask),
 }
 
 /// What a tool has to say, before it is cut to the tool's limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
+    /// A line shown before the text, in every part of it: which revision it
+    /// is of, say. Empty for none. It is short, and no byte of `from` counts
+    /// it.
+    pub head: String,
     /// All of it, however long.
     pub text: String,
     /// Where `text` starts in what it was read from, in bytes.
     pub from: usize,
 }
 
+impl Reply {
+    /// One that is `text` from its start, with no line before it.
+    pub fn whole(text: String) -> Self {
+        Reply {
+            head: String::new(),
+            text,
+            from: 0,
+        }
+    }
+
+    /// `whole` from byte `from` on, under the line `head`. `what` names it
+    /// when it ends before `from`.
+    pub fn part(head: String, what: &str, whole: &str, from: usize) -> Self {
+        if from > 0 && from >= whole.len() {
+            let text = format!("The {what} ends at byte {}.", whole.len());
+            return Reply {
+                head,
+                text,
+                from: 0,
+            };
+        }
+        // A start inside a character moves back to where it begins.
+        let from = whole.floor_char_boundary(from);
+        Reply {
+            head,
+            text: whole[from..].to_owned(),
+            from,
+        }
+    }
+}
+
 /// Every tool.
 pub const TABLE: &[Tool] = &[
     Tool {
         name: "handover_read",
+        provider: PROVIDER,
+        needs: Needs::Nothing,
         class: Class::ReadOnly,
         load: Load::OnDemand,
         description: "Reads the handover this session last saved. Use it when you start with \
@@ -207,6 +315,8 @@ pub const TABLE: &[Tool] = &[
     },
     Tool {
         name: "handover_write",
+        provider: PROVIDER,
+        needs: Needs::Nothing,
         class: Class::Effectful(Asks::ByMode),
         load: Load::OnDemand,
         description: "Saves this session's handover: the goal, what is done, what is next and \
@@ -242,6 +352,15 @@ pub const TABLE: &[Tool] = &[
             Ok(Action::WriteHandover { text })
         },
     },
+    gws::READ,
+    gws::RUN,
+    knowledge::READ,
+    web::READ,
+    web::search::SEARCH,
+    work::SEARCH,
+    work::READ,
+    work::UPDATE,
+    work::DOCUMENT,
 ];
 
 #[derive(Deserialize)]
@@ -262,7 +381,7 @@ struct WriteArgs {
 const WHY_MAX: usize = 200;
 
 /// A call's arguments as `T`, or what is wrong with them.
-fn arguments<T: DeserializeOwned>(args: &Value) -> Result<T, String> {
+pub(crate) fn arguments<T: DeserializeOwned>(args: &Value) -> Result<T, String> {
     T::deserialize(args).map_err(|e| {
         let why: String = e.to_string().chars().take(WHY_MAX).collect();
         format!("The arguments do not fit: {why}.")
@@ -276,22 +395,30 @@ pub fn find(name: &str) -> Option<&'static Tool> {
 
 impl Tool {
     /// The text the agent gets: `reply` whole if it is within the limit, or
-    /// its start and the line that says how to read the rest.
+    /// its start and the line that says how to read the rest. Its head comes
+    /// first either way.
     pub fn result(&self, reply: Reply) -> String {
-        let Reply { text, from } = reply;
-        if text.len() <= self.result_limit {
-            return text;
+        let Reply {
+            mut head,
+            text,
+            from,
+        } = reply;
+        if !head.is_empty() {
+            head.push('\n');
+        }
+        if head.len() + text.len() <= self.result_limit {
+            return head + &text;
         }
         // The line is longest for the last byte, which has the most digits.
         let line = (self.more)(from + text.len()).len();
-        let mut shown = self.result_limit.saturating_sub(line + 1);
+        let mut shown = self.result_limit.saturating_sub(head.len() + line + 1);
         while !text.is_char_boundary(shown) {
             shown -= 1;
         }
-        format!("{}\n{}", &text[..shown], (self.more)(from + shown))
+        format!("{head}{}\n{}", &text[..shown], (self.more)(from + shown))
     }
 
-    /// Its entry of `launcher.harness.mitzo_tools` in `kerneld.json`.
+    /// Its entry of `mitzo_tools` in `kerneld.json`.
     fn configured(&self) -> Value {
         let (class, always_asks, opens_session) = match self.class {
             Class::ReadOnly => ("read_only", false, false),
@@ -301,7 +428,7 @@ impl Tool {
         };
         json!({
             "name": self.name,
-            "provider": PROVIDER,
+            "provider": self.provider,
             "class": class,
             "always_asks": always_asks,
             "opens_session": opens_session,
@@ -311,9 +438,22 @@ impl Tool {
     }
 }
 
-/// The table as `kerneld.json` takes it, in `launcher.harness.mitzo_tools`.
+/// The table as `kerneld.json` takes it, in `mitzo_tools` of a
+/// `launcher.harnesses` entry.
 pub fn configured() -> Value {
     TABLE.iter().map(Tool::configured).collect()
+}
+
+/// The tools that `config` sets up, in the table's order.
+pub(crate) fn offered(config: &Config) -> impl Iterator<Item = &'static Tool> {
+    TABLE.iter().filter(|t| t.needs.met(config))
+}
+
+/// [`configured`], with only the tools that `config` sets up. So an agent is
+/// not told of a tool that could only answer that it is not set up, and the
+/// kernel is not given one whose provider never connects.
+pub fn set_up(config: &Config) -> Value {
+    offered(config).map(Tool::configured).collect()
 }
 
 #[cfg(test)]
@@ -330,7 +470,10 @@ mod tests {
     /// The table's size in bytes, as the agent is told of it: what is loaded
     /// up front, and all of it. Pinned, so that a change to it shows in the
     /// diff.
-    const SIZE: (usize, usize) = (0, 761);
+    const SIZE: (usize, usize) = (0, 5909);
+
+    /// The bytes of the line before the text that the rules are checked with.
+    const HEAD: usize = 100;
 
     /// Whether `name` is an area and an action, each on its list.
     fn well_named(name: &str) -> bool {
@@ -362,14 +505,17 @@ mod tests {
                 fault("result limit");
             }
             // More than it may return, of characters that a cut could split.
+            let head = "h".repeat(HEAD);
             let result = t.result(Reply {
+                head: head.clone(),
                 text: "\u{20ac}".repeat(RESULT_LIMIT_MAX),
                 from: 1_000,
             });
             if result.len() > t.result_limit {
                 fault("result over its limit");
             }
-            let (shown, line) = result.rsplit_once('\n').unwrap_or((&result, ""));
+            let text = result.strip_prefix(&format!("{head}\n")).unwrap_or("");
+            let (shown, line) = text.rsplit_once('\n').unwrap_or((text, ""));
             if line.trim().is_empty() || line != (t.more)(1_000 + shown.len()) {
                 fault("no line for the rest");
             }
@@ -485,11 +631,14 @@ mod tests {
     #[test]
     fn the_daemon_takes_the_table() {
         let tools: Vec<MitzoTool> = serde_json::from_value(configured()).expect("its form");
-        check_mitzo_tools(&tools, &BTreeSet::from([ProviderName::new(PROVIDER)])).expect("taken");
+        let providers = [PROVIDER, web::PROVIDER, gws::PROVIDER].map(ProviderName::new);
+        check_mitzo_tools(&tools, &BTreeSet::from(providers)).expect("taken");
         let names: Vec<_> = tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["handover_read", "handover_write"]);
+        let table: Vec<_> = TABLE.iter().map(|t| t.name).collect();
+        assert_eq!(names, table);
         assert_eq!(tools[0].class, ToolClass::ReadOnly);
         assert_eq!(tools[1].class, ToolClass::Effectful);
+        assert_eq!(tools[2].class, ToolClass::ReadOnly);
 
         // The marks no tool has yet.
         let marks = |asks| {
@@ -536,6 +685,29 @@ mod tests {
         assert!(find("handover_burn").is_none());
     }
 
+    /// The line before the text is in every part, and moves no byte.
+    #[test]
+    fn a_line_before_the_text_counts_to_the_limit_and_not_to_the_bytes() {
+        let tool = Tool {
+            result_limit: 80,
+            more: |at| format!("[Cut at {at}.]"),
+            ..TABLE[0]
+        };
+        let reply = |text: String| Reply {
+            head: "Revision 7".into(),
+            text,
+            from: 5,
+        };
+        let fits = tool.result(reply("x".repeat(69)));
+        assert_eq!(fits, format!("Revision 7\n{}", "x".repeat(69)));
+        let cut = tool.result(reply("x".repeat(70)));
+        let shown = 80 - "Revision 7\n".len() - "\n[Cut at 75.]".len();
+        assert_eq!(
+            cut,
+            format!("Revision 7\n{}\n[Cut at {}.]", "x".repeat(shown), 5 + shown)
+        );
+    }
+
     /// Reading on from where each cut result says gives the whole text.
     #[test]
     fn a_cut_result_is_read_on_to_its_end() {
@@ -544,6 +716,7 @@ mod tests {
         let (mut read, mut from) = (String::new(), 0);
         loop {
             let result = tool.result(Reply {
+                head: String::new(),
                 text: whole[from..].to_owned(),
                 from,
             });

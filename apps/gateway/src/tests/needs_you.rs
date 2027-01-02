@@ -27,7 +27,7 @@ fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
 }
 
 /// The Needs-you index and its routes, on either kernel.
-trait NeedsYouRig: TestRig {
+pub(super) trait NeedsYouRig: TestRig {
     /// Starts an index over `store`, publishing to `index`.
     fn follow(&self, index: Arc<NeedsYou>, store: Arc<IndexStore>) -> tokio::task::JoinHandle<()> {
         self.follow_with(index, store, Arc::new(NoPush))
@@ -88,7 +88,7 @@ fn view(body: &Value) -> View {
     serde_json::from_value(body["needs_you"].clone()).unwrap()
 }
 
-async fn caught_up(index: &NeedsYou, at: Position) -> Arc<View> {
+pub(super) async fn caught_up(index: &NeedsYou, at: Position) -> Arc<View> {
     let v = index.view_after(Cursor::At(at), WAIT).await;
     assert_eq!(v.kernel_cursor(), Cursor::At(at), "caught up: {v:?}");
     v

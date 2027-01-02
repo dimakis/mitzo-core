@@ -112,6 +112,10 @@ pub struct AccessRecord {
     pub request_bytes: u64,
     pub response_bytes: u64,
     pub outcome: Outcome,
+    /// The client sent an `authorization` header to a host the relay has no
+    /// credential for, and the relay dropped it (kernel note §4.7.6, rule 3).
+    /// The JSON form has it only when it is true.
+    pub authorization_dropped: bool,
 }
 
 impl AccessRecord {
@@ -128,12 +132,13 @@ impl AccessRecord {
             request_bytes: 0,
             response_bytes: 0,
             outcome: Outcome::ClientError,
+            authorization_dropped: false,
         }
     }
 
     /// The JSON form, with the relay's name.
     pub fn to_json(&self, relay: &str) -> serde_json::Value {
-        serde_json::json!({
+        let mut json = serde_json::json!({
             "ts_ms": self.ts_ms,
             "relay": relay,
             "method": self.method,
@@ -143,7 +148,11 @@ impl AccessRecord {
             "request_bytes": self.request_bytes,
             "response_bytes": self.response_bytes,
             "outcome": self.outcome.code(),
-        })
+        });
+        if self.authorization_dropped {
+            json["authorization_dropped"] = true.into();
+        }
+        json
     }
 }
 

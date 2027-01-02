@@ -1,0 +1,47 @@
+format = 1
+id = "lim-call-size-lowered-later"
+row = "LIM-call-size"
+title = "A lower call limit refuses nothing that is already recorded; it applies to new calls"
+
+[[step]]
+action = "start"
+input = { mode = "agent" }
+
+[[step]]
+action = "harness.report"
+input = { call = "c1", tool = "Edit", size = 200000 }
+expect = { sent = ["harness allow c1 hook"] }
+
+[[step]]
+action = "harness.result"
+input = { call = "c1", size = 50 }
+expect = {}
+
+[[step]]
+action = "kernel.restart"
+input = { call_limit = 100000 }
+expect = { reply = "ok" }
+
+[[step]]
+action = "observe.call"
+input = { call = "c1" }
+expect = { recorded = "whole", copies = 1, results = 1 }
+
+[[step]]
+action = "turn.submit"
+input = { turn = "t2" }
+expect = { reply = "ok" }
+
+[[step]]
+action = "launch.ready"
+expect = { sent = ["harness prompt t2"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c2", tool = "Edit", size = 200000 }
+expect = { sent = ["harness deny c2 hook too_large size=200000 limit=100000"] }
+
+[[step]]
+action = "harness.report"
+input = { call = "c3", tool = "Edit", size = 100000 }
+expect = { sent = ["harness allow c3 hook"] }

@@ -34,6 +34,22 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0006_service_changes",
         include_str!("../migrations/0006_service_changes.sql"),
     ),
+    (
+        "0007_phone_answers",
+        include_str!("../migrations/0007_phone_answers.sql"),
+    ),
+    (
+        "0008_instructions",
+        include_str!("../migrations/0008_instructions.sql"),
+    ),
+    (
+        "0011_message_reactions",
+        include_str!("../migrations/0011_message_reactions.sql"),
+    ),
+    (
+        "0012_agent_profiles",
+        include_str!("../migrations/0012_agent_profiles.sql"),
+    ),
 ];
 
 /// The longest a connection attempt may take.

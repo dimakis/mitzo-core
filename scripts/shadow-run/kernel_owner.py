@@ -21,6 +21,7 @@ and the kernel's code. No credential is ever printed.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import socket
@@ -29,8 +30,9 @@ import sys
 import time
 import uuid
 
-# The session instructions' digest: none.
-NO_INSTRUCTIONS = "sha256:" + "0" * 64
+# The session instructions' digest: of no text. A launch refuses a digest it
+# has no text for.
+NO_INSTRUCTIONS = "sha256:" + hashlib.sha256(b"").hexdigest()
 
 
 class Failure(Exception):

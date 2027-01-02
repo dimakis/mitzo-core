@@ -246,7 +246,7 @@ impl<S: Storage> Kernel<S> {
     ) -> Answer {
         // Rule `CLOCK-first`: due deadlines and expiries apply first. A
         // kernel that is failing answers nothing but no.
-        if self.live().is_err() || self.clock(now).is_err() {
+        if self.live().is_err() || self.clock_for_relay(now).is_err() {
             return Answer::No(NoReason::GateClosed);
         }
         if !self.current_launch(session, instance, "ask") || !self.launch_live(session, "ask") {
@@ -351,7 +351,7 @@ impl<S: Storage> Kernel<S> {
         report: &Report,
         now: u64,
     ) {
-        if self.live().is_err() || self.clock(now).is_err() {
+        if self.live().is_err() || self.clock_for_relay(now).is_err() {
             return;
         }
         if !self.current_launch(session, instance, "report") || !self.launch_live(session, "report")
@@ -400,7 +400,7 @@ impl<S: Storage> Kernel<S> {
         refusal: &LocalRefusal,
         now: u64,
     ) {
-        if self.live().is_err() || self.clock(now).is_err() {
+        if self.live().is_err() || self.clock_for_relay(now).is_err() {
             return;
         }
         if !self.current_launch(session, instance, "refused_locally")

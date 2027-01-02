@@ -51,7 +51,7 @@
 
 use std::collections::BTreeMap;
 
-use mitzo_client_events::event::Event;
+use mitzo_client_events::event::{CredentialProfile, Event};
 use mitzo_client_events::{
     Cursor, LoggedEvent, Name, Origin, Position, Principal, SessionId, TurnId,
 };
@@ -77,6 +77,15 @@ pub struct TurnStart {
     /// The turn, so that its `turn.started` after a `turn.waiting` adds
     /// nothing.
     pub turn: TurnId,
+}
+
+/// The model account a chat writes with, from one place in the log on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountFrom {
+    /// Where its credential was issued to a launch.
+    pub at: Position,
+    /// The account's label.
+    pub account: String,
 }
 
 /// Where a chat's name comes from, in the order the naming function tries
@@ -117,6 +126,9 @@ pub struct Chat {
     /// end, in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_at: Option<u64>,
+    /// Its model accounts, oldest first: one entry for each change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<AccountFrom>,
 }
 
 /// Whether a `session.open` with this command ID was made in the
@@ -138,6 +150,23 @@ impl Chat {
     /// Something happened in it at `at`: its last activity only grows.
     fn active_at(&mut self, at: u64) {
         self.last_activity_at = self.last_activity_at.max(Some(at));
+    }
+
+    /// Adds the account of a launch at `at`, if it is not the one in force.
+    /// One at or before the last known (the log applied again) adds nothing.
+    /// `true` if it added one.
+    fn add_account(&mut self, at: Position, account: &str) -> bool {
+        let new = self
+            .accounts
+            .last()
+            .is_none_or(|last| at > last.at && account != last.account);
+        if new {
+            self.accounts.push(AccountFrom {
+                at,
+                account: account.to_owned(),
+            });
+        }
+        new
     }
 
     /// Adds a turn start after the last one known; one at or before it (the
@@ -189,10 +218,12 @@ impl Chats {
     /// - the first launch says whether the application opened the session,
     ///   and the first input who wrote it (what [`Chats::run`] is made of);
     /// - any input and a turn's end move the last activity to the event's
-    ///   time.
+    ///   time;
+    /// - a model credential issued to a launch says which account writes from
+    ///   there on ([`Chats::account_at`]).
     ///
     /// `true` when it learned something the log gives once (a name, how the
-    /// session was opened, who wrote first): a change worth writing at once,
+    /// session was opened, who wrote first, a change of account): a change worth writing at once,
     /// since the event may later be rotated out of the log.
     pub fn apply(&mut self, e: &LoggedEvent, after: Cursor) -> bool {
         let Some(session) = &e.session else {
@@ -212,6 +243,14 @@ impl Chats {
                 }
                 let chat = self.sessions.entry(session.clone()).or_default();
                 return !std::mem::replace(&mut chat.opened_outside_app, true);
+            }
+            Event::RelayCredentialIssued(c) => {
+                return c.profile == CredentialProfile::Model
+                    && self
+                        .sessions
+                        .entry(session.clone())
+                        .or_default()
+                        .add_account(e.position, &c.label);
             }
             Event::TurnEnded(_) => {
                 self.sessions
@@ -260,13 +299,14 @@ impl Chats {
     }
 
     /// Whether [`Chats::apply`] can change anything for `e`: a launch of a
-    /// session, an input to it or a turn's end. The rest (most events, and
+    /// session or its credential, an input to it or a turn's end. The rest (most events, and
     /// all streamed content) are passed over without touching the chats.
     pub fn concerns(e: &LoggedEvent) -> bool {
         e.session.is_some()
             && matches!(
                 e.event,
                 Event::SessionOpening(_)
+                    | Event::RelayCredentialIssued(_)
                     | Event::TurnWaiting(_)
                     | Event::TurnStarted(_)
                     | Event::TurnSteer(_)
@@ -306,6 +346,12 @@ impl Chats {
                 }
                 chat.turns = turns;
             }
+            // In order, each change once, whichever copy knew it.
+            let mut accounts = old.accounts;
+            accounts.append(&mut chat.accounts);
+            accounts.sort_by_key(|a| a.at);
+            accounts.dedup_by(|later, first| later.account == first.account);
+            chat.accounts = accounts;
         }
     }
 
@@ -325,6 +371,14 @@ impl Chats {
     /// end, if the index knows.
     pub fn last_activity_at(&self, session: &SessionId) -> Option<u64> {
         self.get(session).and_then(|c| c.last_activity_at)
+    }
+
+    /// The model account that wrote what the session wrote at `at`, if the
+    /// index knows.
+    pub fn account_at(&self, session: &SessionId, at: Position) -> Option<&str> {
+        let accounts = &self.get(session)?.accounts;
+        let from = accounts.iter().rev().find(|a| a.at <= at)?;
+        Some(&from.account)
     }
 
     /// The chat's part, if the index knows anything of it.
@@ -370,8 +424,8 @@ fn first_line(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use mitzo_client_events::event::{
-        InputContent, Mode, SessionOpening, StartKind, SteerContent, TurnEndReason, TurnEnded,
-        TurnStarted, TurnSteer, TurnWaiting,
+        InputContent, Mode, RelayCredentialIssued, SessionOpening, StartKind, SteerContent,
+        TurnEndReason, TurnEnded, TurnStarted, TurnSteer, TurnWaiting,
     };
     use mitzo_client_events::{CommandId, Digest, Name, Position, SteerId, TurnId};
 
@@ -838,6 +892,66 @@ mod tests {
         c.apply1(&logged(2, 20, "7", waiting(maintenance(), "First")));
         assert_eq!(c.last_activity_at(&sid("7")), Some(35));
         assert_eq!(c.last_input_at(&sid("7")), None, "not the owner's");
+    }
+
+    /// A credential issued to session 7 at `n`, for the model or not.
+    fn credential(n: u64, label: &str, profile: CredentialProfile) -> LoggedEvent {
+        logged(
+            n,
+            n * 10,
+            "7",
+            Event::RelayCredentialIssued(RelayCredentialIssued {
+                label: label.into(),
+                kind: "a-kind".into(),
+                profile,
+                expiry: None,
+                reenrolment: false,
+                credential: None,
+            }),
+        )
+    }
+
+    #[test]
+    fn each_message_has_the_account_in_force_when_it_was_written() {
+        let model = |n, label| credential(n, label, CredentialProfile::Model);
+        let events = [
+            model(3, "work"),
+            credential(4, "an app", CredentialProfile::Github),
+            model(8, "work"),
+            model(12, "home"),
+            model(20, "work"),
+        ];
+        assert!(events.iter().all(Chats::concerns));
+        let mut c = Chats::default();
+        let learned: Vec<bool> = events.iter().map(|e| c.apply1(e)).collect();
+        assert_eq!(learned, [true, false, false, true, true]);
+        let at = |c: &Chats, n| {
+            c.account_at(&sid("7"), Position::new(n, 0))
+                .map(str::to_owned)
+        };
+        for (n, account) in [
+            (2, None),
+            (3, Some("work")),
+            (11, Some("work")),
+            (12, Some("home")),
+            (19, Some("home")),
+            (30, Some("work")),
+        ] {
+            assert_eq!(at(&c, n).as_deref(), account, "at {n}");
+        }
+        assert_eq!(c.account_at(&sid("8"), Position::new(9, 0)), None);
+
+        // The log applied again changes nothing.
+        let once = c.clone();
+        for e in &events {
+            assert!(!c.apply1(e));
+        }
+        assert_eq!(c, once);
+        // Read after a rotation, the older copy's are kept.
+        let mut now = after_all(&events[4..]);
+        assert_eq!(at(&now, 12), None);
+        now.absorb(once.clone());
+        assert_eq!(now, once);
     }
 
     #[test]

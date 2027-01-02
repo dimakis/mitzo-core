@@ -10,7 +10,28 @@
 //!   ],
 //!   "provider": {
 //!     "kernel_socket": "/path/to/kerneld/kernel.sock",
-//!     "credential_file": "/path/provider-credential"
+//!     "credential_file": "/path/provider-credential",
+//!     "work_items": {
+//!       "url": "http://127.0.0.1:3103/work-items",
+//!       "credential_file": "/path/work-items-credential"
+//!     },
+//!     "web": {
+//!       "credential_file": "/path/web-provider-credential",
+//!       "setting_file": "/path/web.json",
+//!       "search": {
+//!         "brave_key_file": "/path/brave-key",
+//!         "tavily_key_file": "/path/tavily-key"
+//!       }
+//!     },
+//!     "gws": {
+//!       "credential_file": "/path/gws-provider-credential",
+//!       "program": "/path/to/gws"
+//!     }
+//!   },
+//!   "knowledge": {
+//!     "publications": "/path/to/publications",
+//!     "tree": "library",
+//!     "start_with": ["guides/first.md", "guides/second.md"]
 //!   },
 //!   "gateway": {
 //!     "socket": "/path/to/services/channel.sock",
@@ -40,6 +61,42 @@
 //!   provider:mitzo` made; `kerneld.json` must name `mitzo` in `providers`.
 //!   It is the named service `mitzo`, so no entry of `services` may have that
 //!   name.
+//! - `provider.work_items`, which may be left out, is the work-item service
+//!   that the tools for work items ask (`src/work_service.rs`). It is on this
+//!   machine, so `url` is plain HTTP on a loopback address. The credential is
+//!   this process's own there, not the gateway's. Without it those tools say
+//!   that the service cannot be used. There is no field for the service's
+//!   store: nothing here opens it.
+//! - `provider.web`, which may be left out, lets agents read public web pages
+//!   (`src/web.rs`). It is a provider of its own, `provider:web`, with its
+//!   own credential, and `kerneld.json` must name `web` in `providers` too. It
+//!   is the named service `web`. `setting_file` names the owner's setting of
+//!   how free that is (`src/web/setting.rs`), which is read at every call.
+//!   Without it, every public page may be read.
+//! - `provider.web.search`, which may be left out, as may each name in it, says
+//!   where the key for each search source is (`src/web/search.rs`). Which source
+//!   is asked is the owner's setting. A key's file follows the rules for a
+//!   `credential_file`, but it is read at each search and not at the start, so a
+//!   key can be added, renewed or taken away while the process runs. Until the
+//!   chosen source has one, `web_search` says that it is not set up. An
+//!   installation that names no file here does not offer `web_search`.
+//! - `provider.gws`, which may be left out, lets agents use the owner's Google
+//!   Workspace, to read and to write (`src/gws.rs`). It is a provider of its
+//!   own, `provider:gws`, with its own credential, and `kerneld.json` must name
+//!   `gws` in `providers` too. It is the named service `gws`. `program` is the
+//!   `gws` program, which holds the owner's sign-in: there is no field for a
+//!   Google credential. If it is not there, the tool says so at each call.
+//! - `knowledge`, which may be left out, names the owner's published knowledge
+//!   (`src/knowledge.rs`): the directory that holds the publications, and the
+//!   name of the directory in each that holds its files. Every session may
+//!   read all of it. The directory need not exist yet: until it holds a
+//!   publication that passes its checks, `knowledge_read` says there is none.
+//! - `knowledge.start_with`, which may be left out, names the documents a new
+//!   chat is told without asking, in this order (`src/knowledge/part.rs`).
+//!   Each is named by its path in that directory, as `knowledge_read` lists
+//!   it. Together they may have a little under 100,000 bytes. If one is not in
+//!   the latest publication, none of them is told. Without it a new chat is
+//!   told nothing of the knowledge, and no problem is reported.
 //! - `gateway`, which may be left out, is the gateway's channel
 //!   (`src/channel.rs`). This process listens on `socket`, whose directory
 //!   must be its owner's alone, and accepts the one caller that shows the
@@ -64,13 +121,18 @@ use std::io::Read;
 use std::net::SocketAddr;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use mitzo_client_events::Name;
 use serde::Deserialize;
 
+use crate::gws;
+use crate::knowledge::{self, Source};
 use crate::service::Timing;
 use crate::store;
 use crate::tools;
+use crate::web::{self, fetch, search};
+use crate::work_service::WorkService;
 
 /// The checked configuration. Its `Debug` form leaves out every credential.
 pub struct Config {
@@ -84,6 +146,8 @@ pub struct Config {
     pub services: BTreeMap<Name, String>,
     /// The tool provider, if this process runs it.
     pub provider: Option<Provider>,
+    /// The owner's published knowledge, if he has any.
+    pub knowledge: Option<Source>,
     /// The gateway's channel, if this process serves it.
     pub gateway: Option<Gateway>,
 }
@@ -110,12 +174,60 @@ pub struct Provider {
     pub kernel_socket: PathBuf,
     /// The provider's credential there.
     pub credential: String,
+    /// The work-item service its tools ask, if there is one.
+    pub work_items: Option<WorkService>,
+    /// The web provider, if agents may read the web.
+    pub web: Option<Web>,
+    /// The Google provider, if agents may use the owner's Google Workspace.
+    pub gws: Option<Gws>,
+}
+
+/// How agents use the owner's Google Workspace.
+pub struct Gws {
+    /// The Google provider's credential at the kernel.
+    pub credential: String,
+    /// The `gws` program.
+    pub program: PathBuf,
+    /// How its sign-in is renewed.
+    pub(crate) renews: Arc<dyn gws::Renews>,
+}
+
+impl std::fmt::Debug for Gws {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Gws")
+            .field("program", &self.program)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How agents read the web.
+pub struct Web {
+    /// The web provider's credential at the kernel.
+    pub credential: String,
+    /// The file with the owner's setting, if there is one.
+    pub setting: Option<PathBuf>,
+    /// Where the key for each search source is.
+    pub search: search::Keys,
+    /// The way to the internet.
+    pub(crate) way: Arc<dyn fetch::Way>,
+}
+
+impl std::fmt::Debug for Web {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Web")
+            .field("setting", &self.setting)
+            .field("search", &self.search)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for Provider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Provider")
             .field("kernel_socket", &self.kernel_socket)
+            .field("work_items", &self.work_items)
+            .field("web", &self.web)
+            .field("gws", &self.gws)
             .finish_non_exhaustive()
     }
 }
@@ -130,7 +242,18 @@ struct FileConfig {
     #[serde(default)]
     provider: Option<FileProvider>,
     #[serde(default)]
+    knowledge: Option<FileKnowledge>,
+    #[serde(default)]
     gateway: Option<FileGateway>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileKnowledge {
+    publications: PathBuf,
+    tree: String,
+    #[serde(default)]
+    start_with: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -144,6 +267,36 @@ struct FileGateway {
 #[serde(deny_unknown_fields)]
 struct FileProvider {
     kernel_socket: PathBuf,
+    credential_file: PathBuf,
+    #[serde(default)]
+    work_items: Option<FileWorkItems>,
+    #[serde(default)]
+    web: Option<FileWeb>,
+    #[serde(default)]
+    gws: Option<FileGws>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileGws {
+    credential_file: PathBuf,
+    program: PathBuf,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileWeb {
+    credential_file: PathBuf,
+    #[serde(default)]
+    setting_file: Option<PathBuf>,
+    #[serde(default)]
+    search: search::Keys,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileWorkItems {
+    url: String,
     credential_file: PathBuf,
 }
 
@@ -162,6 +315,7 @@ impl std::fmt::Debug for Config {
             .field("feed_socket", &self.feed_socket)
             .field("services", &self.services.keys().collect::<Vec<_>>())
             .field("provider", &self.provider)
+            .field("knowledge", &self.knowledge)
             .field("gateway", &self.gateway)
             .finish()
     }
@@ -173,6 +327,32 @@ pub fn load(path: &Path) -> Result<Config, String> {
     let f: FileConfig =
         serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     check(&f)
+}
+
+fn web_of(w: &FileWeb) -> Result<Web, String> {
+    if w.setting_file.as_ref().is_some_and(|p| !p.is_absolute()) {
+        return Err("provider.web: setting_file must be an absolute path".into());
+    }
+    if !w.search.are_absolute() {
+        return Err("provider.web.search: each key file must be an absolute path".into());
+    }
+    Ok(Web {
+        credential: read_secret(&w.credential_file)?,
+        setting: w.setting_file.clone(),
+        search: w.search.clone(),
+        way: Arc::new(fetch::Internet::new()?),
+    })
+}
+
+fn gws_of(g: &FileGws) -> Result<Gws, String> {
+    if !g.program.is_absolute() {
+        return Err("provider.gws: program must be an absolute path".into());
+    }
+    Ok(Gws {
+        credential: read_secret(&g.credential_file)?,
+        program: g.program.clone(),
+        renews: Arc::new(gws::Https::new()?),
+    })
 }
 
 /// The checks, on the parsed file, so a test can run them on a value.
@@ -200,15 +380,53 @@ fn check(f: &FileConfig) -> Result<Config, String> {
             if !p.kernel_socket.is_absolute() {
                 return Err("provider: kernel_socket must be an absolute path".into());
             }
-            if services.contains_key(&tools::provider_name()) {
-                return Err(format!(
-                    "service {:?} has the tool provider's name",
-                    tools::PROVIDER
-                ));
+            for (name, taken) in [
+                (tools::provider_name(), true),
+                (web::provider_name(), p.web.is_some()),
+                (gws::provider_name(), p.gws.is_some()),
+            ] {
+                if taken && services.contains_key(&name) {
+                    return Err(format!("service {name} has a tool provider's name"));
+                }
             }
             Some(Provider {
                 kernel_socket: p.kernel_socket.clone(),
                 credential: read_secret(&p.credential_file)?,
+                work_items: p
+                    .work_items
+                    .as_ref()
+                    .map(|w| WorkService::new(&w.url, &read_secret(&w.credential_file)?))
+                    .transpose()?,
+                web: p.web.as_ref().map(web_of).transpose()?,
+                gws: p.gws.as_ref().map(gws_of).transpose()?,
+            })
+        }
+    };
+    let knowledge = match &f.knowledge {
+        None => None,
+        Some(k) => {
+            if !k.publications.is_absolute() {
+                return Err("knowledge: publications must be an absolute path".into());
+            }
+            if ["", ".", ".."].contains(&k.tree.as_str()) || k.tree.contains('/') {
+                return Err("knowledge: tree must be the name of one directory".into());
+            }
+            for (n, path) in k.start_with.iter().enumerate() {
+                if !knowledge::is_document(path) {
+                    return Err(format!(
+                        "knowledge: start_with names {path:?}, which cannot be a document: name \
+                         a .md file by its path from the tree, such as guides/first.md, in no \
+                         hidden directory"
+                    ));
+                }
+                if k.start_with[..n].contains(path) {
+                    return Err(format!("knowledge: start_with names {path:?} twice"));
+                }
+            }
+            Some(Source {
+                publications: k.publications.clone(),
+                tree: k.tree.clone(),
+                start_with: k.start_with.clone(),
             })
         }
     };
@@ -228,6 +446,7 @@ fn check(f: &FileConfig) -> Result<Config, String> {
         feed_socket: f.feed_socket.clone(),
         services,
         provider,
+        knowledge,
         gateway,
     })
 }
@@ -239,7 +458,7 @@ const SECRET_LIMIT: u64 = 4096;
 /// checked on the open file, and not on the path a second time. A file whose
 /// mode gives no one else a right, and that this process could open, is its
 /// own user's.
-fn read_secret(path: &Path) -> Result<String, String> {
+pub(crate) fn read_secret(path: &Path) -> Result<String, String> {
     if !path.is_absolute() {
         return Err(format!(
             "credential_file {} must be an absolute path",

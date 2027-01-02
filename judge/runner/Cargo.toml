@@ -2,11 +2,12 @@
 # change to it goes in its own pull request like the rest of the judge (see
 # judge/README.md). It is its own workspace: the kernel workspace (the candidate) never
 # builds or links it, and the judge never builds candidate code into itself.
-# The reference model in ../reference-model is a member and a default member,
-# so CI's judge runner step (fmt --all, clippy, test) covers it too.
+# The reference model in ../reference-model and the kernel's adapter in
+# ../kernel-adapter are members and default members, so CI's judge runner step
+# (fmt --all, clippy, test) covers them too.
 [workspace]
-members = [".", "../reference-model"]
-default-members = [".", "../reference-model"]
+members = [".", "../reference-model", "../kernel-adapter"]
+default-members = [".", "../reference-model", "../kernel-adapter"]
 
 [package]
 name = "mitzo-judge-runner"

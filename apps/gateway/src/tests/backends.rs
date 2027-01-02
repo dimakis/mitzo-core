@@ -48,7 +48,8 @@
 //!
 //! - A rotation of the log: `the_live_relay_resumes_after_a_rotation`
 //!   (`tests.rs`), `a_name_outlives_a_rotation_but_not_another_log`
-//!   (`state.rs`).
+//!   (`state.rs`), `a_reaction_outlasts_a_rotation_of_the_log`
+//!   (`reactions.rs`).
 //! - A service that holds a command unanswered (`service.hold`):
 //!   `a_kernel_that_does_not_answer_is_cut_off_at_the_deadline`.
 //! - The fake's own credential key, revoked to close the gateway's
@@ -68,7 +69,10 @@
 //! `a_services_run_is_told_from_a_chat` (`state.rs`) runs on the real kernel
 //! only: what it checks is how that kernel records who opened a session and
 //! who wrote in it. So does `services_know_a_session_as_the_kernel_does`
-//! (`services.rs`), which compares the two processes' views of a session.
+//! (`services.rs`), which compares the two processes' views of a session, and
+//! `a_reaction_is_kept_with_the_account_and_the_model` and
+//! `a_reaction_waits_for_the_index_to_know_the_account` (`reactions.rs`),
+//! which need its record of a launch's account.
 //!
 //! Outside slices 5 to 11, these stay on the fake as well: the device tests
 //! of slice 2 (`tests.rs`, listed above), slice 3's `work.rs`, slice 13's
@@ -81,8 +85,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mitzo_client_events::event::{
-    ArgumentsContent, DenyReason, DispatchTarget, EffectClass, InputContent, OpAwaitingApproval,
-    OpDenied, OpDispatching, OpKind, OpProposed, SessionModeChanged, TurnStarted,
+    ArgumentsContent, ContentKind as EvContentKind, DenyReason, DispatchTarget, DisplayContent,
+    EffectClass, InputContent, OpAwaitingApproval, OpDenied, OpDispatching, OpFailed, OpKind,
+    OpProposed, ResultMeta, SessionModeChanged, TurnContent, TurnEndReason, TurnEnded, TurnStarted,
 };
 use mitzo_client_events::{
     After, ApprovalId as EvApprovalId, Cursor, LoggedEvent, Name, OperationId, Origin, Position,
@@ -98,8 +103,9 @@ use mitzo_journal::FailStop;
 use mitzo_kernel::Config;
 use mitzo_kernel::fake::{FakeBackend, FakeHandle, FakeRandom, FakeTransport};
 use mitzo_kernel::ids::{InstanceNo, OwnerId, ProviderName, SessionId as KSession, ToolName};
-use mitzo_kernel::policy::ToolSpec;
-use mitzo_kernel::ports::{Account, Capabilities, Custodian, HarnessEvent, Manifest};
+use mitzo_kernel::op::ConnectionId;
+use mitzo_kernel::policy::{Mark, ToolSpec};
+use mitzo_kernel::ports::{Account, Capabilities, Custodian, HarnessEvent, Manifest, ProviderMsg};
 use mitzo_kernel::record::{ContentKind, Digest as KDigest};
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kerneld::credentials::Store;
@@ -237,23 +243,24 @@ pub(super) struct Setup {
     pub(super) short_index_wait: bool,
 }
 
-/// An approval waiting on the owner: operation `g1.1` of `session`, as
-/// both kernels number it, and the log's head once it waits.
+/// An approval waiting on the owner: operation `op` of `session` (`g1.1` for
+/// a rig's first, on both kernels), and the log's head once it waits.
 #[derive(Debug, Clone)]
 pub(super) struct Waiting {
     pub(super) session: String,
+    pub(super) op: String,
     pub(super) at: Position,
 }
 
 impl Waiting {
     /// Its Needs-you item while it waits.
     pub(super) fn waiting_item(&self) -> String {
-        format!("approval_waiting:{}:g1.1", self.session)
+        format!("approval_waiting:{}:{}", self.session, self.op)
     }
 
     /// Its Needs-you item once it has expired.
     pub(super) fn expired_item(&self) -> String {
-        format!("approval_expired:{}:g1.1", self.session)
+        format!("approval_expired:{}:{}", self.session, self.op)
     }
 }
 
@@ -275,9 +282,30 @@ pub(super) trait TestRig: Front + Sized {
     /// running in `session` ends first.
     async fn turn(&self, session: &str, prompt: &str) -> LoggedEvent;
 
+    /// The agent's message `text` in `turn`, running in `session`.
+    async fn says(&self, session: &str, turn: &TurnId, text: &str) -> LoggedEvent;
+
     /// A new session whose turn's shell call ([`SECRET_ARGS`]) waits for the
     /// owner's approval.
-    async fn approval_waiting(&self) -> Waiting;
+    async fn approval_waiting(&self) -> Waiting {
+        self.call_waiting(
+            Mode::Agent,
+            OpKind::Native,
+            "Bash",
+            json!({ "command": SECRET_ARGS }),
+        )
+        .await
+    }
+
+    /// A new session in `mode` whose turn's call of `tool` waits for the
+    /// owner's approval. The tools are [`kernel_config`]'s; on the real
+    /// kernel the provider of the Mitzo tools is connected.
+    async fn call_waiting(&self, mode: Mode, kind: OpKind, tool: &str, args: Value) -> Waiting;
+
+    /// A new session in Auto mode with a recovery hold: its first turn failed
+    /// after its shell call `first` did, and its second turn's shell call
+    /// `second` waits for the owner's approval, which releases both.
+    async fn held_waiting(&self, first: &str, second: &str) -> Waiting;
 
     /// The owner approves it: the log's head after.
     async fn answer(&self, w: &Waiting) -> Position;
@@ -310,7 +338,7 @@ fn session_no(session: &str) -> u64 {
     session.parse().expect("a session number")
 }
 
-fn turn_of(e: &LoggedEvent) -> TurnId {
+pub(super) fn turn_of(e: &LoggedEvent) -> TurnId {
     match &e.event {
         Event::TurnStarted(t) => t.turn.clone(),
         other => panic!("not a turn.started: {other:?}"),
@@ -330,13 +358,44 @@ fn next(c: &AtomicU64) -> u64 {
     c.fetch_add(1, Ordering::SeqCst) + 1
 }
 
-fn op() -> OperationId {
-    OperationId::new("g1.1").unwrap()
+impl Waiting {
+    fn op(&self) -> OperationId {
+        OperationId::new(self.op.clone()).unwrap()
+    }
+}
+
+/// On the fake, the `n`-th proposal of a session, in `turn`.
+pub(super) fn proposed(n: u32, turn: TurnId, kind: OpKind, tool: &str, args: Value) -> Event {
+    Event::OpProposed(OpProposed {
+        op: OperationId::new(format!("g1.{n}")).unwrap(),
+        turn,
+        instance: 1,
+        tool_call_id: format!("call-{n}"),
+        tool: tool.into(),
+        kind,
+        class: EffectClass::Effectful,
+        policy_revision: 1,
+        arguments_digest: digest(4),
+        content: Some(ArgumentsContent { arguments: args }),
+    })
+}
+
+/// On the fake, approval 3 of operation `op` starts waiting.
+pub(super) fn awaiting(op: &str, shown: &[&str]) -> Event {
+    Event::OpAwaitingApproval(OpAwaitingApproval {
+        op: OperationId::new(op).unwrap(),
+        approval: EvApprovalId::new("3").unwrap(),
+        expires_at: 9_999_999_999_999,
+        shown: shown
+            .iter()
+            .map(|o| OperationId::new(*o).unwrap())
+            .collect(),
+    })
 }
 
 impl Rig {
     /// One step of `events` in `session`: its last event's cursor.
-    fn commit(&self, session: &str, events: Vec<Event>) -> Position {
+    pub(super) fn commit(&self, session: &str, events: Vec<Event>) -> Position {
         let sid = EvSessionId::new(session).unwrap();
         let out = self
             .source
@@ -392,43 +451,97 @@ impl TestRig for Rig {
         self.source.all().last().unwrap().clone()
     }
 
-    async fn approval_waiting(&self) -> Waiting {
+    async fn says(&self, session: &str, turn: &TurnId, text: &str) -> LoggedEvent {
+        self.commit(
+            session,
+            vec![Event::TurnContent(TurnContent {
+                turn: turn.clone(),
+                kind: EvContentKind::Assistant,
+                op: None,
+                content: Some(DisplayContent { body: json!(text) }),
+            })],
+        );
+        self.source.all().last().unwrap().clone()
+    }
+
+    async fn call_waiting(&self, mode: Mode, kind: OpKind, tool: &str, args: Value) -> Waiting {
         let session = TestRig::open_session(self).await;
+        if mode != Mode::Agent {
+            self.set_mode(&session, mode).await;
+        }
+        let turn = turn_of(&self.turn(&session, SECRET_PROMPT).await);
+        self.commit(&session, vec![proposed(1, turn, kind, tool, args)]);
+        let at = self.commit(&session, vec![awaiting("g1.1", &[])]);
+        Waiting {
+            session,
+            op: "g1.1".into(),
+            at,
+        }
+    }
+
+    async fn held_waiting(&self, first: &str, second: &str) -> Waiting {
+        let session = TestRig::open_session(self).await;
+        self.set_mode(&session, Mode::Auto).await;
+        let bash = |n, turn, command: &str| {
+            proposed(
+                n,
+                turn,
+                OpKind::Native,
+                "Bash",
+                json!({ "command": command }),
+            )
+        };
         let turn = turn_of(&self.turn(&session, SECRET_PROMPT).await);
         self.commit(
             &session,
-            vec![Event::OpProposed(OpProposed {
-                op: op(),
-                turn,
-                instance: 1,
-                tool_call_id: "call-1".into(),
-                tool: "Bash".into(),
-                kind: OpKind::Native,
-                class: EffectClass::Effectful,
-                policy_revision: 1,
-                arguments_digest: digest(4),
-                content: Some(ArgumentsContent {
-                    arguments: json!({ "command": SECRET_ARGS }),
+            vec![
+                bash(1, turn.clone(), first),
+                Event::OpDispatching(OpDispatching {
+                    op: OperationId::new("g1.1").unwrap(),
+                    policy_revision: 1,
+                    target: DispatchTarget::Instance(1),
+                    approval: None,
+                    deadline: None,
                 }),
+            ],
+        );
+        self.commit(
+            &session,
+            vec![Event::OpFailed(OpFailed {
+                op: OperationId::new("g1.1").unwrap(),
+                not_applied: false,
+                result: ResultMeta {
+                    digest: digest(5),
+                    length: 1,
+                    truncated: false,
+                },
+                content: None,
             })],
         );
+        self.commit(
+            &session,
+            vec![Event::TurnEnded(TurnEnded {
+                turn,
+                reason: TurnEndReason::Failed,
+            })],
+        );
+        let turn = turn_of(&self.turn(&session, SECRET_PROMPT).await);
         let at = self.commit(
             &session,
-            vec![Event::OpAwaitingApproval(OpAwaitingApproval {
-                op: op(),
-                approval: EvApprovalId::new("3").unwrap(),
-                expires_at: 9_999_999_999_999,
-                shown: vec![],
-            })],
+            vec![bash(2, turn, second), awaiting("g1.2", &["g1.1"])],
         );
-        Waiting { session, at }
+        Waiting {
+            session,
+            op: "g1.2".into(),
+            at,
+        }
     }
 
     async fn answer(&self, w: &Waiting) -> Position {
         self.commit(
             &w.session,
             vec![Event::OpDispatching(OpDispatching {
-                op: op(),
+                op: w.op(),
                 policy_revision: 1,
                 target: DispatchTarget::Instance(1),
                 approval: Some(EvApprovalId::new("3").unwrap()),
@@ -441,7 +554,7 @@ impl TestRig for Rig {
         self.commit(
             &w.session,
             vec![Event::OpDenied(OpDenied {
-                op: op(),
+                op: w.op(),
                 reason: DenyReason::Expired,
                 rule: None,
             })],
@@ -498,12 +611,34 @@ pub(super) const MODEL: &str = "model-a";
 /// nothing else.
 const APPROVAL_EXPIRY_MS: u64 = 300_000;
 
-/// The daemon tests' kernel configuration, with a shell tool: in Agent mode
-/// its call waits for the owner's approval.
+/// [`SERVICE`]'s tools, one of each mark the kernel's policy has: one that
+/// asks in Ask and Agent mode, and two that ask in every mode.
+pub(super) const MITZO_TOOL: &str = "work_update";
+pub(super) const ALWAYS_ASKS: &str = "always_asks";
+pub(super) const OPENS_SESSION: &str = "opens_session";
+
+fn mitzo_tool(mark: Mark) -> ToolSpec {
+    ToolSpec::MitzoEffectful {
+        provider: ProviderName::new(SERVICE),
+        mark,
+    }
+}
+
+/// The daemon tests' kernel configuration, with a tool of every kind that
+/// can ask the owner: in Agent mode a shell call waits for his approval.
 pub(super) fn kernel_config() -> Config {
     let tools = BTreeMap::from([
         (ToolName::new("Read"), ToolSpec::NativeRead),
         (ToolName::new("Bash"), ToolSpec::NativeShell),
+        (
+            ToolName::new("Write"),
+            ToolSpec::NativeEdit {
+                path: "file_path".into(),
+            },
+        ),
+        (ToolName::new(MITZO_TOOL), mitzo_tool(Mark::None)),
+        (ToolName::new(ALWAYS_ASKS), mitzo_tool(Mark::AlwaysAsks)),
+        (ToolName::new(OPENS_SESSION), mitzo_tool(Mark::OpensSession)),
     ]);
     Config {
         owner: OwnerId::new(OWNER),
@@ -929,6 +1064,31 @@ impl RealRig {
         session.to_string()
     }
 
+    /// A session a device opens through the gateway, which it asks twice, as
+    /// after a lost answer: open and idle in Agent mode.
+    pub(super) async fn open_from_device(&self, cookie: &str) -> String {
+        let open = CommandParams {
+            id: "a-device-opens".parse().unwrap(),
+            owner: OWNER.parse().unwrap(),
+            generation: self.kerneld.generation(),
+            command: Command::SessionOpen {
+                config: session_config(),
+                opened_for: None,
+                serves: Vec::new(),
+            },
+        };
+        let mut session = Value::Null;
+        for answer in ["admitted", "duplicate"] {
+            let (s, b) = self.command(Some(cookie), &open).await;
+            assert_eq!(s, StatusCode::OK, "{b}");
+            assert_eq!(b["result"]["answer"], answer);
+            session = b["result"]["receipt"]["admitted"]["session"].clone();
+        }
+        let session = session.as_str().expect("a session was opened").to_owned();
+        self.harness(&session, HarnessEvent::Ready);
+        session
+    }
+
     /// [`SERVICE`]'s input to `session`, as a turn that starts at once.
     pub(super) fn service_turn(&self, session: &str, prompt: &str) -> LoggedEvent {
         let s = session_no(session);
@@ -972,6 +1132,37 @@ impl RealRig {
     /// Its current policy revision, which a change of mode names.
     fn policy_revision(&self, session: u64) -> u64 {
         self.state(session).session.policy_revision
+    }
+
+    /// The approval that waits now in `session`.
+    fn now_waiting(&self, session: String) -> Waiting {
+        let waiting = self.last_in(&session, |e| matches!(e, Event::OpAwaitingApproval(_)));
+        let Event::OpAwaitingApproval(a) = &waiting.event else {
+            unreachable!()
+        };
+        Waiting {
+            session,
+            op: a.op.as_str().to_owned(),
+            at: self.head(),
+        }
+    }
+
+    /// The owner cancels the turn running in `session`.
+    pub(super) fn cancel_turn(&self, session: &str) {
+        let s = session_no(session);
+        let turn = self.running.lock().unwrap().remove(&s).expect("a turn");
+        self.admit(Command::CancelTurn {
+            session: SessionId(s),
+            turn: mitzo_client_transport::ids::TurnId(turn),
+        });
+    }
+
+    /// A message from [`SERVICE`], as the provider of its tools.
+    pub(super) fn provider(&self, msg: ProviderMsg) {
+        self.kerneld.drive(move |k, now| {
+            k.provider(&ProviderName::new(SERVICE), ConnectionId(1), msg, now)
+                .expect("the provider's message is taken");
+        });
     }
 
     /// A report from the harness of `session`.
@@ -1118,26 +1309,74 @@ impl TestRig for RealRig {
         started
     }
 
-    async fn approval_waiting(&self) -> Waiting {
-        let session = self.open_session().await;
-        self.turn(&session, SECRET_PROMPT).await;
-        self.kerneld.harness(
-            session_no(&session),
-            HarnessEvent::Hook {
-                tool_call: "call-1".into(),
-                tool: ToolName::new("Bash"),
-                args: json!({ "command": SECRET_ARGS }),
-            },
-        );
-        let waiting = self.last_in(&session, |e| matches!(e, Event::OpAwaitingApproval(_)));
-        let Event::OpAwaitingApproval(a) = &waiting.event else {
+    async fn says(&self, session: &str, turn: &TurnId, text: &str) -> LoggedEvent {
+        self.harness(session, output(text));
+        let said = self.last_in(session, |e| matches!(e, Event::TurnContent(_)));
+        let Event::TurnContent(c) = &said.event else {
             unreachable!()
         };
-        assert_eq!(a.op, op(), "numbered as on the fake");
-        Waiting {
-            session,
-            at: self.head(),
+        assert_eq!((&c.turn, &c.kind), (turn, &EvContentKind::Assistant));
+        said
+    }
+
+    async fn call_waiting(&self, mode: Mode, kind: OpKind, tool: &str, args: Value) -> Waiting {
+        let session = self.open_session().await;
+        if mode != Mode::Agent {
+            self.set_mode(&session, mode).await;
         }
+        self.turn(&session, SECRET_PROMPT).await;
+        let (call, tool) = ("call-1".to_owned(), ToolName::new(tool));
+        self.harness(
+            &session,
+            match kind {
+                OpKind::Native => HarnessEvent::Hook {
+                    tool_call: call,
+                    tool,
+                    args,
+                },
+                OpKind::Kernel => {
+                    self.provider(ProviderMsg::Connected);
+                    HarnessEvent::InBand { call, tool, args }
+                }
+            },
+        );
+        self.now_waiting(session)
+    }
+
+    async fn held_waiting(&self, first: &str, second: &str) -> Waiting {
+        let session = self.open_session().await;
+        self.set_mode(&session, Mode::Auto).await;
+        let bash = |call: &str, command: &str| HarnessEvent::Hook {
+            tool_call: call.into(),
+            tool: ToolName::new("Bash"),
+            args: json!({ "command": command }),
+        };
+        self.turn(&session, SECRET_PROMPT).await;
+        self.harness(&session, bash("call-1", first));
+        self.harness(
+            &session,
+            HarnessEvent::ToolResult {
+                tool_call: "call-1".into(),
+                is_error: true,
+                content: "it failed".into(),
+            },
+        );
+        let turn = self
+            .running
+            .lock()
+            .unwrap()
+            .remove(&session_no(&session))
+            .expect("a turn");
+        self.harness(
+            &session,
+            HarnessEvent::TurnResult {
+                input: mitzo_kernel::ids::TurnId(turn),
+                is_error: true,
+            },
+        );
+        self.turn(&session, SECRET_PROMPT).await;
+        self.harness(&session, bash("call-2", second));
+        self.now_waiting(session)
     }
 
     async fn answer(&self, w: &Waiting) -> Position {
@@ -1165,7 +1404,7 @@ impl TestRig for RealRig {
         let session = w.session.clone();
         self.written("op.denied", |e| {
             e.session.as_ref().map(EvSessionId::as_str) == Some(session.as_str())
-                && matches!(&e.event, Event::OpDenied(d) if d.op == op())
+                && matches!(&e.event, Event::OpDenied(d) if d.op == w.op())
         })
         .await;
         self.head()

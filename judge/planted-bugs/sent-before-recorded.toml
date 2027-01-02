@@ -1,0 +1,14 @@
+format = 1
+id = "sent-before-recorded"
+title = "The allow leaves before the record of it is durable (row 4)"
+file = "crates/kernel/src/kernel/flow.rs"
+find = """
+                    self.commit(vec![r], now)?;
+                    self.dispatch_actions(op);
+"""
+replace = """
+                    self.dispatch_actions(op);
+                    self.pump(sid, None);
+                    self.commit(vec![r], now)?;
+"""
+caught_by = ["op-native-result-completes"]

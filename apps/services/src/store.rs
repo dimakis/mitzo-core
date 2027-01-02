@@ -33,6 +33,7 @@ use tokio_postgres::NoTls;
 use tokio_postgres::config::Host;
 
 use crate::inbox::MemoryInbox;
+use crate::knowledge::part::Part;
 use crate::operations::MemoryTables;
 use crate::{Diagnostic, DiagnosticSink};
 
@@ -50,6 +51,18 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0004_gateway_channel",
         include_str!("../migrations/0004_gateway_channel.sql"),
+    ),
+    (
+        "0005_tool_calls_outside",
+        include_str!("../migrations/0005_tool_calls_outside.sql"),
+    ),
+    (
+        "0006_inbox_attempts",
+        include_str!("../migrations/0006_inbox_attempts.sql"),
+    ),
+    (
+        "0008_knowledge_part",
+        include_str!("../migrations/0008_knowledge_part.sql"),
     ),
 ];
 
@@ -318,6 +331,8 @@ pub struct MemoryStore {
     pub rows: Mutex<BTreeMap<String, String>>,
     /// What the tool provider keeps.
     tools: Mutex<MemoryTables>,
+    /// What the last look at the owner's publication came to.
+    pub part: Mutex<Option<Result<Part, &'static str>>>,
     /// The session inbox.
     inbox: Arc<tokio::sync::Mutex<MemoryInbox>>,
 }

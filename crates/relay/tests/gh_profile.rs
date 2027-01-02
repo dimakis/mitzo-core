@@ -95,7 +95,12 @@ impl Relay {
         let stub = Stub::upstream(&names, answer);
         let stand_in = StandIn::generate().unwrap();
         let log = Arc::new(MemoryLog::default());
-        let mut config = NetworkConfig::new("gh-test", stand_in.clone(), profile(&stub, &listed));
+        let mut config = NetworkConfig::new(
+            "gh-test",
+            stand_in.clone(),
+            Some(profile(&stub, &listed)),
+            None,
+        );
         config.clock = Arc::new(FixedClock(now));
         config.limits = limits;
         let handle = NetworkRelay::bind(config, log.clone() as Arc<dyn AccessLog>)
@@ -1049,7 +1054,12 @@ fn a_redirect_host_must_prove_its_name() {
     // The stub's certificate does not name the listed host it stands for.
     let stub = Stub::upstream(&[API, "github.com"], github);
     let stand_in = StandIn::generate().unwrap();
-    let config = NetworkConfig::new("gh-test", stand_in.clone(), profile(&stub, &[RUN_LOG_HOST]));
+    let config = NetworkConfig::new(
+        "gh-test",
+        stand_in.clone(),
+        Some(profile(&stub, &[RUN_LOG_HOST])),
+        None,
+    );
     let handle = NetworkRelay::bind(config, Arc::new(MemoryLog::default()))
         .unwrap()
         .spawn()
@@ -1076,7 +1086,8 @@ fn an_expired_credential_is_never_sent() {
     );
     let stub = Stub::upstream(&[API, "github.com"], github);
     let stand_in = StandIn::generate().unwrap();
-    let mut config = NetworkConfig::new("gh-test", stand_in.clone(), profile(&stub, &[]));
+    let mut config =
+        NetworkConfig::new("gh-test", stand_in.clone(), Some(profile(&stub, &[])), None);
     let clock = Arc::new(LaterClock(std::sync::Mutex::new(SystemTime::now())));
     config.clock = clock.clone();
     let handle = NetworkRelay::bind(config, Arc::new(MemoryLog::default()))
@@ -1151,7 +1162,7 @@ fn the_access_log_holds_no_query_body_or_signed_address() {
 fn a_relay_takes_only_github_as_its_upstreams() {
     let stub = Stub::upstream(&[API], github);
     let bind = |p: GithubProfile| {
-        let config = NetworkConfig::new("gh-test", StandIn::generate().unwrap(), p);
+        let config = NetworkConfig::new("gh-test", StandIn::generate().unwrap(), Some(p), None);
         NetworkRelay::bind(config, Arc::new(MemoryLog::default()))
             .map(drop)
             .map_err(|e| e.to_string())

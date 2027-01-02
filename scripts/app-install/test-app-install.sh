@@ -1,156 +1,14 @@
 #!/usr/bin/env bash
 # Tests for app-install.sh's control flow and guards, with no kernel,
 # gateway, PostgreSQL server, Tailscale or launchd: binaries are stubs, and
-# the functions that reach them are replaced after sourcing. The certificate
-# step runs the real openssl. Each case runs in a new bash process with HOME
-# set to a fresh directory under WORK, so nothing outside WORK is touched.
+# the functions that reach them are replaced after sourcing (testing.sh). The
+# certificate step runs the real openssl. The services process has tests of its
+# own, test-services.sh, which can run at the same time.
 #
-#   test-app-install.sh WORK
+#   test-app-install.sh EMPTY_WORK_DIR
 #
-# WORK is an empty directory the caller owns and removes afterwards
-# (apps/gateway/tests/app_install_script.rs makes and removes it). This
-# script deletes nothing.
-set -uo pipefail
-
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SCRIPT="$HERE/app-install.sh"
-WORK="${1:-}"
-[ -n "$WORK" ] && [ -d "$WORK" ] || { echo "usage: $0 EMPTY_WORK_DIR" >&2; exit 64; }
-WORK="$(cd "$WORK" && pwd -P)"
-FAILURES=0
-
-fail() { printf 'FAIL %s\n' "$*"; FAILURES=$((FAILURES + 1)); }
-pass() { printf 'ok   %s\n' "$*"; }
-
-# A fresh HOME with a Trash, a LaunchAgents directory, and a root as
-# `install` leaves it: the marker, stub binaries and a client.
-new_home() {
-  local h b
-  h="$(mktemp -d "$WORK/home.XXXXXX")" || exit 1
-  mkdir -p "$h/.Trash" "$h/Library/LaunchAgents"
-  printf '%s\n' "$h"
-}
-
-installed_home() {
-  local h b
-  h="$(new_home)"
-  mkdir -m 700 "$h/.mitzo-app"
-  printf 'mitzo-app-root v1\n' >"$h/.mitzo-app/.mitzo-app-root"
-  b="$h/.mitzo-app/bin"
-  mkdir -p "$b" "$h/.mitzo-app/client/abc-1"
-  printf '<!doctype html>\n' >"$h/.mitzo-app/client/abc-1/index.html"
-  ln -s abc-1 "$h/.mitzo-app/client/current"
-  cat >"$b/mitzo-kerneld" <<'EOF'
-#!/usr/bin/env bash
-case "$1 ${2:-}" in
-  "credential add")
-    # With fail-second-credential present, the second add fails.
-    n=$(( $(cat "$HOME/credential-adds" 2>/dev/null || echo 0) + 1 ))
-    echo "$n" >"$HOME/credential-adds"
-    if [ -e "$HOME/fail-second-credential" ] && [ "$n" = 2 ]; then echo "store locked" >&2; exit 1; fi
-    printf 'credential %s for %s\nstub-secret-%s\n' "$n" "$3" "$RANDOM"; echo "Shown once." >&2 ;;
-  "credential list") printf '1\towner\n2\towner\n' ;;
-  "account list") [ ! -e "$HOME/accounts-fail" ] || exit 1; cat "$HOME/accounts" 2>/dev/null || true ;;
-  "account enrol" | "account replace")
-    printf '%s\n' "$*" >"$HOME/account-call"; cat >"$HOME/enrolled-value"; echo "$2 $3 done" ;;
-  *) exit 64 ;;
-esac
-EOF
-  cat >"$b/mitzo-gateway" <<'EOF'
-#!/usr/bin/env bash
-case "$1" in
-  passphrase) echo 'pbkdf2-sha256$1$stub$stub' ;;
-  *) exit 64 ;;
-esac
-EOF
-  printf '#!/bin/sh\nexit 0\n' >"$b/mitzo-containment-gate"
-  chmod +x "$b"/*
-  # A stand-in for the pinned Claude Code, not a script.
-  printf '\177ELF-stub\n' >"$h/claude-native"
-  printf '%s\n' "$h"
-}
-
-# The stubs, sourced after the script in each run.
-STUBS="$WORK/stubs.sh"
-cat >"$STUBS" <<'EOF'
-    PGBIN="$HOME/pgbin"
-    pg_bin() { mkdir -p "$PGBIN"; printf '%s\n' "$PGBIN"; }
-    pinned_claude() {
-      mkdir -p "$HARNESS"; cp "$HOME/claude-native" "$HARNESS/claude-2.1.322"
-      printf '%s\n' "$HARNESS/claude-2.1.322"
-    }
-    check_socket_path() { :; }
-    at_terminal() { [ -n "${TYPED:-}" ] || [ -t 0 ]; }
-    developer_bin() { :; }
-    tailnet_name() { echo "${TAILNET_NAME:-mac.example-tailnet.ts.net}"; }
-    tailnet_ip() { echo "${TAILNET_IP:-100.101.102.103}"; }
-    # Builds that make the files a real build would.
-    build_binaries() {
-      mkdir -p "$HOME/target/release"
-      for b in mitzo-kerneld mitzo-gateway mitzo-containment-gate; do
-        printf '#!/bin/sh\necho %s %s\n' "$b" "${BUILD_MARK:-1}" >"$HOME/target/release/$b"
-      done
-      printf '%s\n' "$HOME/target"
-    }
-    build_client() {
-      mkdir -p "$HOME/dist"
-      printf '<!doctype html><p>%s</p>\n' "${BUILD_MARK:-1}" >"$HOME/dist/index.html"
-      printf '%s\n' "$HOME/dist"
-    }
-    # A clock that moves one second on each call.
-    date() {
-      local n
-      n=$(( $(cat "$HOME/clock" 2>/dev/null || echo 0) + 1 ))
-      echo "$n" >"$HOME/clock"
-      printf '20261218-%06d\n' "$n"
-    }
-    pg_ready() { [ "${FAIL:-}" != postgres ]; }
-    kernel_listening() { [ "${FAIL:-}" != kernel ]; }
-    gateway_answers() { [ "${FAIL:-}" != gateway ]; }
-    provision_database() { echo "provision" >>"$HOME/calls"; }
-    sleep() { :; }
-    seq() { printf '1\n2\n'; }
-    plutil() { [ "${FAIL:-}" != plutil ]; }
-    launchctl() {
-      echo "launchctl $*" >>"$HOME/calls"
-      case "$1" in
-        print) case " ${LOADED:-} " in *" ${2##*.} "*) return 0 ;; *) return 1 ;; esac ;;
-        *) return 0 ;;
-      esac
-    }
-EOF
-
-# Runs main with the stubs as HOME=$1, in a new bash process so that the
-# script's own `set -e` applies as when it runs as a command.
-run() {
-  local home="$1"
-  shift
-  local env=(env -u MITZO_APP_ROOT -u MITZO_DATABASE -u MITZO_PREFIX -u MITZO_GATEWAY_PORT
-    HOME="$home" FAIL="${FAIL:-}" LOADED="${LOADED:-}")
-  [ -n "${SET_ENV:-}" ] && env+=("$SET_ENV")
-  "${env[@]}" bash -c '. "$1"; . "$2"; shift 2; main "$@"' run "$SCRIPT" "$STUBS" "$@"
-}
-
-expect_ok() {
-  local name="$1" out
-  shift
-  if out="$("$@" 2>&1)"; then pass "$name"; else fail "$name: exit $?: $out"; fi
-  LAST="$out"
-}
-
-expect_refused() {
-  local name="$1" want="$2" out
-  shift 2
-  if out="$("$@" 2>&1)"; then
-    fail "$name: succeeded: $out"
-  elif [[ "$out" != *"$want"* ]]; then
-    fail "$name: refused without '$want': $out"
-  else
-    pass "$name"
-  fi
-}
-
-json_field() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); exec("print(" + sys.argv[2] + ")")' "$1" "$2"; }
+# This script deletes nothing outside that directory.
+. "$(dirname "${BASH_SOURCE[0]}")/testing.sh"
 
 # --- the script's text -------------------------------------------------------
 
@@ -223,8 +81,10 @@ kj="$h/.mitzo-app/kerneld/kerneld.json"
 if [ "$(json_field "$kj" 'd["launcher"]["harness"]["model"]')" = claude-opus-5-5 ] &&
   [ "$(json_field "$kj" '",".join(d["launcher"]["harness"]["tools"])')" = "read,write,edit,shell" ] &&
   [ "$(json_field "$kj" 'd["launcher"]["harness"]["program"]')" = "$h/.mitzo-app/harness/claude-2.1.322" ] &&
-  [ "$(json_field "$kj" 'd["launcher"]["root"]')" = "$h/.mitzo-app/launcher" ]; then
-  pass "kerneld.json: the pinned harness copy, its model and the chat tools"
+  [ "$(json_field "$kj" 'd["launcher"]["root"]')" = "$h/.mitzo-app/launcher" ] &&
+  [ "$(json_field "$kj" 'd["launcher"]["harness"]["instructions_dir"]')" = "$h/.mitzo-app/instructions" ] &&
+  [ "$(mode_of "$h/.mitzo-app/instructions")" = 700 ]; then
+  pass "kerneld.json: the pinned harness copy, its model, the chat tools and a private instructions_dir"
 else
   fail "kerneld.json: $(cat "$kj")"
 fi
@@ -327,6 +187,14 @@ if [ "$(json_field "$gj" 'd["listen"]')" = "100.101.102.103:8643" ] &&
   pass "gateway.json: the tailnet address with TLS, the root's database socket, the client, a repository, a private state_dir"
 else
   fail "gateway.json: $(cat "$gj")"
+fi
+# The gateway writes what a chat is told where the daemon looks for it.
+if [ "$(json_field "$gj" 'd["instructions_dir"]')" = "$h/.mitzo-app/instructions" ] &&
+  [ "$(json_field "$gj" 'd["instructions_dir"]')" = "$(json_field "$kj" 'd["launcher"]["harness"]["instructions_dir"]')" ] &&
+  [ "$(mode_of "$h/.mitzo-app/instructions")" = 700 ]; then
+  pass "gateway.json and kerneld.json name one private instructions_dir"
+else
+  fail "instructions_dir: $(cat "$gj" "$kj")"
 fi
 expect_refused "gateway refuses an existing configuration" "already configured" run "$h" gateway
 h3="$(installed_home)"
@@ -440,6 +308,27 @@ called "a longer label is not taken for a shorter one" "account replace personal
 expect_ok "enrol an account saved before credentials had IDs" run_typed "$MARKED" "$h" enrol old
 called "it is named by none" "account replace old --credential none"
 
+# A device can add an account under any name the kernel takes, so each is
+# signed in again here, and none is taken for another.
+rule="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["$defs"]["account_label"]["pattern"])' \
+  "$HERE/../../schemas/client/v1/account-methods.schema.json")"
+[ "$(sed -n "s/^ACCOUNT_LABEL='\(.*\)'$/\1/p" "$HERE/app-install.sh")" = "$rule" ] &&
+  pass "the rule for a name is the schema's" || fail "the rule for a name is the schema's: $rule"
+long="$(printf 'L%.0s' {1..64})"
+names=(Work.Key_2 _x -x --x --data-dir --credential 9 1.0 1 1e0 "$long")
+for n in "${names[@]}"; do printf '%s\tanthropic-api-key\tExpired\tid-of-%s\n' "$n" "$n"; done >"$h/accounts"
+for n in "${names[@]}"; do
+  expect_ok "enrol again under the name $n" run_typed "$MARKED" "$h" enrol "$n" --kind anthropic-api-key
+  called "the account $n and no other" "account replace $n --credential id-of-$n"
+done
+expect_ok "a new name of that form" run_typed "$MARKED" "$h" enrol New.Key
+called "it is enrolled" "account enrol New.Key --kind anthropic-oauth"
+for n in .hidden 'a b' 'a/b' "${long}L" ''; do
+  expect_refused "enrol refuses the name '$n'" "needs a LABEL" run_typed "$MARKED" "$h" enrol "$n"
+done
+expect_refused "a missing name is not taken for one" "needs a LABEL" run_typed "$MARKED" "$h" enrol --kind
+printf 'personal\tanthropic-oauth\tExpired\tid-one\nbroken\tunreadable: no such kind\nearlier\tanthropic-oauth\tUsable\n' >"$h/accounts"
+
 expect_refused "an account keeps its kind" "an account keeps its kind" run_typed "$MARKED" "$h" enrol personal --kind anthropic-api-key
 expect_refused "enrol does not write over an account it cannot read" "unreadable: no such kind" run_typed "$MARKED" "$h" enrol broken
 expect_refused "and says where to read what to do" "An account file that cannot be used" run_typed "$MARKED" "$h" enrol broken
@@ -480,8 +369,11 @@ grep -q provision "$h/calls" && pass "start provisions the database" || fail "st
 FAIL=kernel expect_refused "start stops when the kernel does not come up" "mitzo-kerneld did not come up" run "$h" start
 : >"$h/calls"
 LOADED="postgres kerneld gateway" expect_ok "stop unloads gateway, kerneld, postgres" run "$h" stop
+[[ "$LAST" != *services* ]] && pass "stop says nothing of an agent that was never installed" || fail "stop: $LAST"
 order="$(grep -o 'bootout gui/[0-9]*/[^ ]*' "$h/calls" | sed 's/.*dev\.mitzo\.app\.//' | tr '\n' ' ')"
 [ "$order" = "gateway kerneld postgres " ] && pass "stop order: $order" || fail "stop order: $order"
+FAIL=bootout LOADED="gateway" expect_refused "stop waits until an agent is gone" "still loaded" run "$h" stop
+FAIL=slow LOADED="gateway" expect_ok "an agent that ends after launchctl gave up is stopped" run "$h" stop
 expect_refused "restart refuses an unknown job" "JOB is" run "$h" restart everything
 : >"$h/calls"
 LOADED="gateway" expect_ok "restart gateway restarts a loaded gateway" run "$h" restart gateway
@@ -504,6 +396,7 @@ BUILD_MARK=one expect_ok "install copies the binaries and the client" run "$hi" 
 first_link="$(readlink "$hi/.mitzo-app/client/current")"
 if [ -x "$hi/.mitzo-app/bin/mitzo-gateway" ] && grep -q "one" "$hi/.mitzo-app/bin/mitzo-gateway" &&
   grep -q "one" "$hi/.mitzo-app/client/current/index.html" &&
+  [ -x "$hi/.mitzo-app/bin/mitzo-services" ] && [[ "$LAST" == *"to give them some:"* ]] &&
   [ "$(cat "$hi/.mitzo-app/REVISION")" = "$(git -C "$HERE/../.." rev-parse HEAD)" ] &&
   grep -qx 'mitzo-app-root v1' "$hi/.mitzo-app/.mitzo-app-root"; then
   pass "install: binaries, the client, the revision and the root's marker"
@@ -535,9 +428,4 @@ fi
 cmp -s "$agents/com.mitzo.server.plist" "$WORK/todays.plist" &&
   pass "today's app's agent file is untouched" || fail "today's agent file changed"
 
-if [ "$FAILURES" = 0 ]; then
-  echo "all passed"
-else
-  echo "$FAILURES failed"
-  exit 1
-fi
+finish

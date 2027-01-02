@@ -21,19 +21,35 @@ use mitzo_kerneld::daemon::{Daemon, Effects, Options, system_clock};
 use mitzo_kerneld::session::{self, HarnessSection};
 use serde_json::{Value, json};
 
+use super::knowledge::{DOCUMENTS, PATIENCE, Publisher, no_knowledge, revision};
 use super::*;
-use crate::operations::Answer;
+use crate::knowledge::{Library, Source};
+use crate::operations::{Answer, Outcome};
 use crate::tools;
+use crate::work_service::WorkService;
+
+mod gws;
+mod search;
+mod web;
+pub(super) mod work;
 
 const OWNER: &str = "owner";
 const ACCOUNT: &str = "acct-a";
 const MODEL: &str = "model-a";
 const DEADLINE_MS: u64 = 600_000;
 
+/// What the agent was told of a call: whether it succeeded and its text, or
+/// why the kernel did not run it.
+type Told = Result<(bool, String), DenyCode>;
+
 /// The daemon, on a tool table and with one session whose turn is running.
 struct Kerneld {
     owner: String,
     credential: String,
+    /// The web provider's.
+    web: String,
+    /// The Google provider's.
+    gws: String,
     harness: TransportHandle,
     daemon: Daemon,
     _dir: tempfile::TempDir,
@@ -45,15 +61,24 @@ impl Kerneld {
     }
 
     fn with(mitzo_tools: Value) -> Self {
+        Self::with_deadline(mitzo_tools, DEADLINE_MS)
+    }
+
+    /// The same, where a provider has `provider_deadline_ms` for a call.
+    fn with_deadline(mitzo_tools: Value, provider_deadline_ms: u64) -> Self {
         let section: HarnessSection = serde_json::from_value(json!({
+            "kind": "claude-code",
             "program": "/opt/claude",
             "digest": format!("sha256:{}", "0".repeat(64)),
             "model": MODEL,
             "tools": ["read"],
             "mitzo_tools": mitzo_tools,
+            "relay": {"base_url": "https://provider.example"},
         }))
         .expect("the harness section");
-        let providers = BTreeSet::from([ProviderName::new(tools::PROVIDER)]);
+        let providers = [tools::PROVIDER, crate::web::PROVIDER, crate::gws::PROVIDER];
+        let providers = providers.map(ProviderName::new);
+        let providers = BTreeSet::from(providers);
         session::check_mitzo_tools(&section.mitzo_tools, &providers).expect("taken");
         let plan = session::plan(&section, DEADLINE_MS).expect("a plan");
         let manifest = session::manifest(&plan, &section).expect("a manifest");
@@ -70,7 +95,7 @@ impl Kerneld {
             max_grant_all_ms: 3_600_000,
             launch_deadline_ms: DEADLINE_MS,
             providers,
-            provider_deadline_ms: DEADLINE_MS,
+            provider_deadline_ms,
             native_deadline_ms: DEADLINE_MS,
             cancel_deadline_ms: DEADLINE_MS,
             approval_expiry_ms: DEADLINE_MS,
@@ -89,6 +114,7 @@ impl Kerneld {
         let callers = credentials::Store::new(dir.path());
         let secret = |caller: &str| callers.add(caller).expect("added").1;
         let (owner, credential) = (secret("owner"), secret("provider:mitzo"));
+        let (web, gws) = (secret("provider:web"), secret("provider:gws"));
         let (backend, fake) = FakeBackend::new();
         fake.script(|s| {
             let usable = Account::usable(session::ANTHROPIC_KINDS[0]);
@@ -123,6 +149,8 @@ impl Kerneld {
         Kerneld {
             owner: owner.to_string(),
             credential: credential.to_string(),
+            web: web.to_string(),
+            gws: gws.to_string(),
             harness,
             daemon,
             _dir: dir,
@@ -153,6 +181,27 @@ impl Kerneld {
     }
 
     fn services_as(&self, store: Store, credential: &str) -> Services {
+        self.services_with(store, credential, None)
+    }
+
+    fn services_with(
+        &self,
+        store: Store,
+        credential: &str,
+        work_items: Option<WorkService>,
+    ) -> Services {
+        self.services_of(store, credential, work_items, None, None, None)
+    }
+
+    fn services_of(
+        &self,
+        store: Store,
+        credential: &str,
+        work_items: Option<WorkService>,
+        knowledge: Option<Source>,
+        web: Option<config::Web>,
+        gws: Option<config::Gws>,
+    ) -> Services {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -162,7 +211,11 @@ impl Kerneld {
         config.provider = Some(config::Provider {
             kernel_socket: PathBuf::new(),
             credential: credential.to_owned(),
+            work_items,
+            web,
+            gws,
         });
+        config.knowledge = knowledge;
         let (connect, opened) = self.connector();
         let registry = Registry::over_connectors(
             &config,
@@ -230,13 +283,18 @@ impl Kerneld {
 
     /// An open session in Auto mode with a running turn.
     fn session(&self, id: &str) -> SessionId {
+        self.session_in(id, Mode::Auto)
+    }
+
+    /// The same, in `mode`.
+    fn session_in(&self, id: &str, mode: Mode) -> SessionId {
         let open = Command::SessionOpen {
             config: SessionConfig {
                 harness: session::HARNESS.into(),
                 account: ACCOUNT.into(),
                 model: MODEL.into(),
                 instructions: WireDigest([7; 32]),
-                mode: Mode::Auto,
+                mode,
                 overrides: None,
                 budget: 100,
                 grant_expiry: None,
@@ -282,30 +340,26 @@ impl Kerneld {
         self.harness(session, event);
     }
 
-    /// What the agent was told of `call`, once it was: whether it succeeded
-    /// and its text, or why the kernel did not run it.
-    fn told(&self, call: &str) -> Result<(bool, String), DenyCode> {
-        let find = || {
-            self.harness
-                .sent()
-                .into_iter()
-                .find_map(|s| match s.action {
-                    Outbound::Harness(HarnessAction::InBandResult {
-                        call: c,
-                        ok,
-                        content,
-                        ..
-                    }) if &*c == call => Some(Ok((ok, content.to_string()))),
-                    Outbound::Harness(HarnessAction::InBandNotRun { call: c, reason })
-                        if &*c == call =>
-                    {
-                        Some(Err(reason))
-                    }
-                    _ => None,
-                })
-        };
+    /// What the agent was told of `call`, once it was.
+    fn told(&self, call: &str) -> Told {
+        let find = || self.answers().into_iter().find(|(c, _)| c == call);
         wait_until(call, || find().is_some());
-        find().expect("just seen")
+        find().expect("just seen").1
+    }
+
+    /// Each call the agent was given an answer to so far, and that answer.
+    fn answers(&self) -> Vec<(String, Told)> {
+        let answer = |action| match action {
+            Outbound::Harness(HarnessAction::InBandResult {
+                call, ok, content, ..
+            }) => Some((call, Ok((ok, content)))),
+            Outbound::Harness(HarnessAction::InBandNotRun { call, reason }) => {
+                Some((call, Err(reason)))
+            }
+            _ => None,
+        };
+        let sent = self.harness.sent().into_iter();
+        sent.filter_map(|s| answer(s.action)).collect()
     }
 
     /// The agent's call and its successful result.
@@ -319,6 +373,16 @@ impl Kerneld {
 
     /// The type and data of each event of `op`.
     fn events_of(&self, op: OpId) -> Vec<(String, Value)> {
+        let mut events = self.events();
+        events.retain(|e| e.1["op"] == json!(op));
+        events
+    }
+
+    /// The type and data of every event, up to what the agent was last told.
+    fn events(&self) -> Vec<(String, Value)> {
+        // The agent is told before the event of it can be read. A drive
+        // returns once every step before it can be.
+        self.drive(|_, _| ());
         let c = self.client();
         c.authenticate(CallerName::Owner, self.owner.as_str())
             .expect("the owner");
@@ -333,7 +397,6 @@ impl Kerneld {
         page.events
             .iter()
             .map(|e| serde_json::to_value(e).expect("encodes"))
-            .filter(|e| e["data"]["op"] == json!(op))
             .map(|e| {
                 let kind = e["type"].as_str().expect("a type").to_owned();
                 (kind, e["data"].clone())
@@ -402,6 +465,14 @@ fn directly<T>(operation: impl Future<Output = Result<T, String>>) -> T {
         .expect("the store answers")
 }
 
+/// The answer of an operation that has ended.
+pub(super) fn answered(outcome: Outcome) -> Answer {
+    match outcome {
+        Outcome::Answer(answer) => answer,
+        begun => panic!("{begun:?}"),
+    }
+}
+
 /// Waits until the kernel takes a call of `mitzo`'s, as it does once the
 /// provider has connected, and gives the call's result.
 fn once_connected(k: &Kerneld, session: SessionId, tool: &str, args: Value) -> String {
@@ -464,9 +535,10 @@ fn a_handler_killed_after_its_effect_and_called_again_has_one_effect() {
     let invoke = k.taken_by_one_that_dies(
         || k.call(a, "w1", "handover_write", json!({"text": "one"})),
         |i| {
-            let first = directly(store.run(i, 0));
+            let first = answered(directly(store.run(i, 0, &no_knowledge())));
             assert!(first.ok, "{first:?}");
-            assert_eq!(directly(store.run(i, 0)), first, "called again");
+            let again = answered(directly(store.run(i, 0, &no_knowledge())));
+            assert_eq!(again, first, "called again");
         },
     );
 
@@ -500,7 +572,7 @@ fn a_call_that_never_ran_is_reported_so_and_cannot_run_later() {
     assert_eq!(kind, "op.failed");
     assert_eq!(data["not_applied"], json!(true), "{data}");
 
-    let late = directly(store.run(&invoke, 0));
+    let late = answered(directly(store.run(&invoke, 0, &no_knowledge())));
     assert_eq!((late.ok, late.content), (false, text));
     assert_eq!(k.runs(a, "r1", "handover_read", json!({})), NONE_SAVED);
 }
@@ -589,7 +661,7 @@ fn a_tool_missing_from_the_table_cannot_be_called() {
     let (ok, why) = k.told("c1").expect("reached the provider");
     assert!(!ok);
     assert_eq!(why, "There is no tool named \"handover_burn\".");
-    k.call(a, "c2", "work_update", json!({}));
+    k.call(a, "c2", "work_burn", json!({}));
     assert_eq!(k.told("c2"), Err(DenyCode::UnknownTool));
     assert_eq!(k.runs(a, "r1", "handover_read", json!({})), NONE_SAVED);
     assert!(k.turn_runs(a));
@@ -637,8 +709,11 @@ fn write(n: u64, deadline: u64, text: &str) -> Invoke {
 
 /// The rules of `operations`, on either store.
 pub(super) async fn each_operation_has_one_effect(store: Store) {
-    let run = async |i: &Invoke| store.run(i, 1_000).await.expect("the store answers");
-    let settle = async |i: &Invoke| store.settle(i.op).await.expect("the store answers");
+    let run = async |i: &Invoke| {
+        let outcome = store.run(i, 1_000, &no_knowledge()).await;
+        answered(outcome.expect("the store answers"))
+    };
+    let settle = async |i: &Invoke| answered(store.settle(i.op).await.expect("the store answers"));
     let saved = async || {
         let read = invoke(99, 2_000, "handover_read", json!({}));
         let text = run(&read).await.content;
@@ -670,7 +745,8 @@ pub(super) async fn each_operation_has_one_effect(store: Store) {
     // At its deadline it is too late, and it stays so.
     let late = write(3, 1_000, "late");
     assert!(refused(&run(&late).await, "time ran out"));
-    let earlier = store.run(&late, 0).await.expect("the store answers");
+    let earlier = store.run(&late, 0, &no_knowledge()).await;
+    let earlier = answered(earlier.expect("the store answers"));
     assert!(refused(&earlier, "time ran out"));
 
     // A refusal is recorded whatever the agent sent.
@@ -706,7 +782,10 @@ async fn each_operation_has_one_effect_in_memory() {
 /// A handover longer than one result, saved and read on to its end.
 pub(super) async fn a_long_handover_is_read_in_parts(store: Store) {
     let whole = "\u{20ac}uro ".repeat(4_000);
-    let run = async |i: Invoke| store.run(&i, 0).await.expect("the store answers");
+    let run = async |i: Invoke| {
+        let outcome = store.run(&i, 0, &no_knowledge()).await;
+        answered(outcome.expect("the store answers"))
+    };
     assert!(run(write(1, 2_000, &whole)).await.ok);
     let limit = tools::find("handover_read").expect("there").result_limit;
     let (mut read, mut n) = (String::new(), 1);
@@ -738,4 +817,64 @@ pub(super) async fn a_long_handover_is_read_in_parts(store: Store) {
 #[tokio::test]
 async fn a_long_handover_is_read_in_parts_in_memory() {
     a_long_handover_is_read_in_parts(Store::memory()).await;
+}
+
+/// Slice 17: the read tool answers from the latest publication and names its
+/// revision, also in the turn in which a new one is published. Without one it
+/// says so, and the turn goes on.
+#[test]
+fn an_agent_reads_the_owners_knowledge_from_the_latest_publication() {
+    let k = Kerneld::new();
+    let publisher = Publisher::new();
+    let knowledge = Some(publisher.source());
+    let services = k.services_of(Store::memory(), &k.credential, None, knowledge, None, None);
+    services.start();
+    let a = k.session("a");
+    once_connected(&k, a, "handover_read", json!({}));
+
+    k.call(a, "k1", "knowledge_read", json!({}));
+    let (ok, why) = k.told("k1").expect("run");
+    assert!(!ok && why.contains("no verified publication"), "{why}");
+    assert!(k.turn_runs(a));
+
+    let lamp = json!({"path": "guides/lamp.md"});
+    publisher.publish('a', DOCUMENTS);
+    let read = k.runs(a, "k2", "knowledge_read", lamp.clone());
+    assert!(read.starts_with(&format!("Revision {} of", revision('a'))));
+    assert!(read.contains("Light it at dusk."), "{read}");
+
+    publisher.publish(
+        'b',
+        &[("guides/lamp.md", "# The lamp\n\nIt is electric now.\n")],
+    );
+    let read = k.runs(a, "k3", "knowledge_read", lamp);
+    assert!(read.starts_with(&format!("Revision {} of", revision('b'))));
+    assert!(read.contains("It is electric now."), "{read}");
+}
+
+/// An answer is recorded as any other: called again, it is the first one,
+/// whatever was published since. A refusal is kept too.
+pub(super) async fn a_read_of_knowledge_is_recorded(store: Store) {
+    let publisher = Publisher::new();
+    let library = Library::new(Some(publisher.source()), Arc::new(|_| {}), PATIENCE);
+    let library = Arc::new(library);
+    let run = async |n| {
+        let call = invoke(n, 2_000, "knowledge_read", json!({"find": "dusk"}));
+        let outcome = store.run(&call, 0, &library).await;
+        answered(outcome.expect("the store answers"))
+    };
+    let none = run(1).await;
+    assert!(!none.ok && none.content.contains("no verified publication"));
+    publisher.publish('a', DOCUMENTS);
+    assert_eq!(run(1).await, none);
+    let found = run(2).await;
+    assert!(found.ok && found.content.contains("Light it at dusk."));
+    publisher.publish('b', DOCUMENTS);
+    assert_eq!(run(2).await, found);
+    assert!(run(3).await.content.contains(&revision('b')));
+}
+
+#[tokio::test]
+async fn a_read_of_knowledge_is_recorded_in_memory() {
+    a_read_of_knowledge_is_recorded(Store::memory()).await;
 }

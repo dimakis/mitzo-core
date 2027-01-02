@@ -1,8 +1,50 @@
 //! Real sessions (step I4): the launcher, the Claude Code driver and the
 //! file custodian, wired into the daemon.
 //!
-//! `kerneld.json` may carry a `launcher` section ([`LauncherSection`]). With
-//! it, on macOS, the daemon's backend is [`mitzo_launcher::Launcher`] on
+//! `kerneld.json` may carry a `launcher` section ([`LauncherSection`]), which
+//! lists the harnesses sessions run:
+//!
+//! ```json
+//! "launcher": {
+//!   "root": "/…/launcher",
+//!   "gate": "/…/mitzo-containment-gate",
+//!   "harnesses": [{
+//!     "kind": "claude-code",
+//!     "program": "/…/claude", "digest": "sha256:…", "model": "…",
+//!     "exec_roots": ["/bin", "/usr/bin"],
+//!     "tools": ["read", "write", "edit", "shell"],
+//!     "relay": {"base_url": "https://api.anthropic.com"}
+//!   }]
+//! }
+//! ```
+//!
+//! A file with one `harness` and one `relay` in place of `harnesses`, as
+//! earlier builds wrote it, is read as a list with one `claude-code` entry:
+//! the same plan, and a manifest with the same digest. Claude Code is the
+//! only kind this build runs.
+//!
+//! ## An address for an account
+//!
+//! An account's requests go to its harness's `relay`, unless the section
+//! gives the account an address of its own, by its label. So two accounts of
+//! one kind can be at two providers, such as an account at Anthropic and a
+//! key for a company's gateway:
+//!
+//! ```json
+//! "launcher": {
+//!   "accounts": {
+//!     "work": {"base_url": "https://gateway.example/anthropic", "ca_pem": "/…/ca.pem"}
+//!   }
+//! }
+//! ```
+//!
+//! The custodian issues each credential with its account's label, and the
+//! label alone picks the address ([`relay_setup`]). An address that is not
+//! valid stops the start. A credential that does not say whose it is fails
+//! the launch. An account's own address has its own `ca_pem`, and never the
+//! harness's; without one, it is verified against the public roots.
+//!
+//! With the section, on macOS, the daemon's backend is [`mitzo_launcher::Launcher`] on
 //! containment, its transport is the [`mitzo_claude_driver::Driver`], and
 //! its custodian is the [`FileCustodian`]. Without it the daemon keeps the
 //! [`nolauncher`](crate::nolauncher) effects: its self-test does not pass
@@ -55,8 +97,8 @@ use mitzo_admission::Timing;
 use mitzo_admission::claude::{ClaudeCode, DESCRIPTOR};
 use mitzo_crypto_provider::digest::sha256;
 use mitzo_harness::{
-    HarnessLauncher, InBandTool, LaunchInputs, LaunchPlan, LoginMode, RelayEndpoint, SessionDirs,
-    ToolFunction,
+    HarnessKind, HarnessLauncher, InBandTool, LaunchInputs, LaunchPlan, LoginMode, RelayEndpoint,
+    SessionDirs, ToolFunction,
 };
 use mitzo_kernel::ids::{ProviderName, ToolName};
 use mitzo_kernel::policy::{Mark, ToolSpec, ToolTable};
@@ -69,6 +111,9 @@ use mitzo_relay::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::custodian::{ACCOUNT_LABEL, check_label};
+use crate::installation::{self, Installed};
+use crate::instructions::Texts;
 use crate::relay_host::RelayBuild;
 
 /// The harness kind an open names for Claude Code (section 4.6).
@@ -83,23 +128,84 @@ const PLACEHOLDER: &str = "/mitzo-kerneld-placeholder";
 
 /// `kerneld.json`'s `launcher` section.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "LauncherFile")]
 pub struct LauncherSection {
     /// The launcher's state directory. Must be outside the data directory,
     /// which every session profile protects.
     pub root: PathBuf,
     /// The containment gate binary (`mitzo-containment-gate`).
     pub gate: PathBuf,
-    /// The harness each session runs.
-    pub harness: HarnessSection,
-    /// Each session's relay.
-    pub relay: RelaySection,
+    /// The harnesses sessions run: at least one, and one of a kind at most.
+    pub harnesses: Vec<HarnessSection>,
+    /// The accounts that have an address of their own, by label. Any other
+    /// account's requests go to its harness's.
+    pub accounts: BTreeMap<String, AccountAddress>,
     /// How long the gate may take to report ready, and to exec.
-    #[serde(default = "default_ready_timeout_ms")]
     pub ready_timeout_ms: u64,
     /// Bytes of each launch's standard error kept in its log.
-    #[serde(default = "default_stderr_limit")]
     pub stderr_limit: u64,
+}
+
+/// The section as `kerneld.json` has it: with `harnesses`, or with the one
+/// `harness` and `relay` of earlier builds.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LauncherFile {
+    root: PathBuf,
+    gate: PathBuf,
+    harnesses: Option<Vec<HarnessSection>>,
+    harness: Option<OneHarness>,
+    relay: Option<RelaySection>,
+    #[serde(default)]
+    accounts: BTreeMap<String, AccountAddress>,
+    #[serde(default = "default_ready_timeout_ms")]
+    ready_timeout_ms: u64,
+    #[serde(default = "default_stderr_limit")]
+    stderr_limit: u64,
+}
+
+impl TryFrom<LauncherFile> for LauncherSection {
+    type Error = String;
+
+    fn try_from(f: LauncherFile) -> Result<Self, String> {
+        let harnesses = match (f.harnesses, f.harness, f.relay) {
+            (Some(all), None, None) => all,
+            (None, Some(one), Some(relay)) => vec![one.with(relay)],
+            (None, Some(_), None) => return Err("launcher.relay is missing".into()),
+            (None, None, _) => return Err("launcher.harnesses is missing".into()),
+            (Some(_), _, _) => {
+                return Err(
+                    "launcher has both forms: harnesses, and the earlier harness or relay".into(),
+                );
+            }
+        };
+        check_kinds(&harnesses)?;
+        Ok(LauncherSection {
+            root: f.root,
+            gate: f.gate,
+            harnesses,
+            accounts: f.accounts,
+            ready_timeout_ms: f.ready_timeout_ms,
+            stderr_limit: f.stderr_limit,
+        })
+    }
+}
+
+/// An account's kind decides which harness a session runs, so no kind can
+/// be listed twice.
+fn check_kinds(harnesses: &[HarnessSection]) -> Result<(), String> {
+    if harnesses.is_empty() {
+        return Err("launcher.harnesses is empty".into());
+    }
+    let mut kinds = BTreeSet::new();
+    for h in harnesses {
+        h.runs_here()
+            .map_err(|e| format!("launcher.harnesses: {e}"))?;
+        if !kinds.insert(h.kind) {
+            return Err(format!("launcher.harnesses: {} is listed twice", h.kind));
+        }
+    }
+    Ok(())
 }
 
 fn default_ready_timeout_ms() -> u64 {
@@ -110,10 +216,12 @@ fn default_stderr_limit() -> u64 {
     1 << 20
 }
 
-/// The harness: Claude Code at one build.
+/// One harness, at one build, and the relay of its sessions.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HarnessSection {
+    /// Which harness it is.
+    pub kind: HarnessKind,
     /// The binary, absolute.
     pub program: PathBuf,
     /// Its digest, `sha256:<hex>`, checked at start.
@@ -135,9 +243,75 @@ pub struct HarnessSection {
     #[serde(default)]
     pub mitzo_tools: Vec<MitzoTool>,
     /// Standing instructions, appended to the system prompt of every
-    /// session. A session's own ([`session_instructions`]) come after them.
+    /// session. A session's own ([`crate::instructions`]) come after them.
     #[serde(default)]
     pub instructions: Option<String>,
+    /// The directory of the texts a session can be opened with, by digest
+    /// ([`crate::instructions`]). It need not exist yet. Not in the manifest:
+    /// neither where a text was read nor the text is part of the plan.
+    #[serde(default)]
+    pub instructions_dir: Option<PathBuf>,
+    /// Each of its sessions' relay.
+    pub relay: RelaySection,
+}
+
+impl HarnessSection {
+    /// `why`, for the operator, with the harness it is about.
+    pub(crate) fn fault(&self, why: &str) -> String {
+        format!("launcher harness {}: {why}", self.kind)
+    }
+
+    /// Refuses a kind that this build does not run. The file is checked as it
+    /// is read; what makes a launch of a section checks too, because a
+    /// section can be made without a file, and everything here is Claude
+    /// Code's.
+    fn runs_here(&self) -> Result<(), String> {
+        match self.kind {
+            HarnessKind::ClaudeCode => Ok(()),
+            other => Err(format!("this build does not run {other}")),
+        }
+    }
+}
+
+/// `launcher.harness` of earlier builds: Claude Code, with its relay beside
+/// it. What a harness can be configured with since is not added here.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OneHarness {
+    program: PathBuf,
+    digest: String,
+    model: String,
+    #[serde(default)]
+    exec_roots: Vec<PathBuf>,
+    #[serde(default)]
+    read_roots: Vec<PathBuf>,
+    #[serde(default)]
+    tools: Vec<ToolFunction>,
+    #[serde(default)]
+    mitzo_tools: Vec<MitzoTool>,
+    #[serde(default)]
+    instructions: Option<String>,
+    #[serde(default)]
+    instructions_dir: Option<PathBuf>,
+}
+
+impl OneHarness {
+    /// The same harness as an entry of `harnesses`.
+    fn with(self, relay: RelaySection) -> HarnessSection {
+        HarnessSection {
+            kind: HarnessKind::ClaudeCode,
+            program: self.program,
+            digest: self.digest,
+            model: self.model,
+            exec_roots: self.exec_roots,
+            read_roots: self.read_roots,
+            tools: self.tools,
+            mitzo_tools: self.mitzo_tools,
+            instructions: self.instructions,
+            instructions_dir: self.instructions_dir,
+            relay,
+        }
+    }
 }
 
 /// The one line a chat with a working copy has in its instructions (MVP 1
@@ -151,17 +325,6 @@ pub struct HarnessSection {
 /// with this file.
 pub const WORKING_COPY_INSTRUCTIONS: &str =
     include_str!("working-copy-instructions.txt").trim_ascii_end();
-
-/// The texts a session can be opened with, by the digest its `session.open`
-/// names: the kernel's log has the digest, and the launcher gives the
-/// harness the text (`docs/kernel.md`, section 4.6, "Session
-/// instructions"). An open with any other digest gets none of them.
-pub fn session_instructions() -> BTreeMap<Digest, &'static str> {
-    BTreeMap::from([(
-        Digest::of(WORKING_COPY_INSTRUCTIONS.as_bytes()),
-        WORKING_COPY_INSTRUCTIONS,
-    )])
-}
 
 /// One of Mitzo's own tools: a row of the manifest's tool table, and what
 /// the harness tells the model of it. `docs/app.md`, section 3.11, has the
@@ -288,13 +451,13 @@ pub fn check_mitzo_tools(
             (!known).then(|| format!("provider {:?} is not one of `providers`", t.provider))
         });
         if let Some(why) = fault {
-            return Err(format!("launcher.harness.mitzo_tools: {:?}: {why}", t.name));
+            return Err(format!("mitzo_tools: {:?}: {why}", t.name));
         }
     }
     Ok(())
 }
 
-/// Each session's relay.
+/// The relay of each session of one harness.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RelaySection {
@@ -311,6 +474,18 @@ pub struct RelaySection {
     /// and the daily cap (section 4.3).
     #[serde(default)]
     pub budget: Option<u64>,
+}
+
+/// One account's own address.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountAddress {
+    /// As [`RelaySection::base_url`].
+    pub base_url: String,
+    /// As [`RelaySection::ca_pem`]. Absent: the public roots, whatever the
+    /// harness's relay has.
+    #[serde(default)]
+    pub ca_pem: Option<PathBuf>,
 }
 
 /// Everything built from the section at start.
@@ -368,6 +543,7 @@ fn plan_with(
     provider_deadline_ms: u64,
     session: Option<&str>,
 ) -> Result<LaunchPlan, String> {
+    h.runs_here()?;
     let cc = ClaudeCode::new(h.digest.clone())?;
     let at = |d: &str| PathBuf::from(format!("{PLACEHOLDER}/{d}"));
     let inputs = LaunchInputs {
@@ -396,38 +572,41 @@ fn plan_with(
     cc.plan(&inputs).map_err(|e| format!("launch plan: {e:?}"))
 }
 
+/// Refuses a per-launch placeholder in what the program would get.
+fn without_placeholder<'a>(mut given: impl Iterator<Item = &'a String>) -> Result<(), String> {
+    if given.any(|s| s.contains(PLACEHOLDER)) {
+        return Err("a per-launch placeholder would reach the program".into());
+    }
+    Ok(())
+}
+
 /// What the launcher runs: the plan's argv, the argv of the same plan with
-/// each of [`session_instructions`], and its environment without what the
-/// launcher sets per launch.
+/// the instructions an open names, found at each launch, and its environment
+/// without what the launcher sets per launch.
 pub fn program(
     plan: &LaunchPlan,
     h: &HarnessSection,
     provider_deadline_ms: u64,
 ) -> Result<Program, String> {
-    let argv_for = session_instructions()
-        .into_iter()
-        .map(|(digest, text)| {
-            plan_with(h, provider_deadline_ms, Some(text)).map(|p| (digest, p.argv))
-        })
-        .collect::<Result<BTreeMap<_, _>, _>>()?;
+    let texts = Texts::new(h.instructions_dir.as_deref())?;
+    let section = h.clone();
+    let told = move |named: &Digest| -> Result<Vec<String>, String> {
+        let text = texts.find(named)?;
+        let argv = plan_with(&section, provider_deadline_ms, Some(&text))?.argv;
+        without_placeholder(argv.iter())?;
+        Ok(argv)
+    };
     let env: Vec<(String, String)> = plan
         .env
         .iter()
         .filter(|(k, _)| !RESERVED_ENV.contains(&k.as_str()) && k != "CLAUDE_CONFIG_DIR")
         .cloned()
         .collect();
-    let leaked = plan
-        .argv
-        .iter()
-        .chain(argv_for.values().flatten())
-        .chain(env.iter().flat_map(|(k, v)| [k, v]))
-        .any(|s| s.contains(PLACEHOLDER));
-    if leaked {
-        return Err("a per-launch placeholder would reach the program".into());
-    }
+    let env_text = env.iter().flat_map(|(k, v)| [k, v]);
+    without_placeholder(plan.argv.iter().chain(env_text))?;
     Ok(Program {
         argv: plan.argv.clone(),
-        argv_for,
+        told: Arc::new(told),
         env,
         exec_roots: h.exec_roots.clone(),
         read_roots: h.read_roots.clone(),
@@ -540,6 +719,15 @@ pub fn in_band_timeout(provider_deadline_ms: u64) -> Duration {
 /// more than one, an unknown kind or a value the relay refuses fails the
 /// launch, and nothing reaches the relay. The error never shows the value.
 pub fn model_credential(blocks: &[CredentialBlock], now: SystemTime) -> Result<Credential, String> {
+    let block = model_block(blocks)?;
+    model_value(&block.kind, block.value.expose(), block.expiry, now).map_err(|e| match e {
+        EnrolError::UnknownKind => format!("credential kind {:?}: {}", block.kind, e.code()),
+        e => format!("credential refused by the relay: {}", e.code()),
+    })
+}
+
+/// The one block for the model profile.
+fn model_block(blocks: &[CredentialBlock]) -> Result<&CredentialBlock, String> {
     let mut model = blocks
         .iter()
         .filter(|b| b.profile == CredentialProfile::Model);
@@ -549,10 +737,7 @@ pub fn model_credential(blocks: &[CredentialBlock], now: SystemTime) -> Result<C
     if model.next().is_some() {
         return Err("more than one credential was issued for the model profile".into());
     }
-    model_value(&block.kind, block.value.expose(), block.expiry, now).map_err(|e| match e {
-        EnrolError::UnknownKind => format!("credential kind {:?}: {}", block.kind, e.code()),
-        e => format!("credential refused by the relay: {}", e.code()),
-    })
+    Ok(block)
 }
 
 /// A model credential as the relay takes it: `kind` in the relay's
@@ -570,10 +755,10 @@ pub fn model_value(
     Credential::enrol(kind, value.as_bytes(), expiry, now)
 }
 
-/// The upstream the relays forward to.
-pub fn upstream(r: &RelaySection) -> Result<Upstream, String> {
-    let base = BaseUrl::parse(&r.base_url).map_err(|e| format!("relay base_url: {}", e.code()))?;
-    match &r.ca_pem {
+/// An upstream that relays forward to.
+fn upstream(base_url: &str, ca_pem: Option<&Path>) -> Result<Upstream, String> {
+    let base = BaseUrl::parse(base_url).map_err(|e| format!("relay base_url: {}", e.code()))?;
+    match ca_pem {
         None => Upstream::public(&base).map_err(|e| format!("relay upstream: {e}")),
         Some(path) => {
             use rustls::pki_types::CertificateDer;
@@ -595,8 +780,60 @@ pub fn upstream(r: &RelaySection) -> Result<Upstream, String> {
     }
 }
 
-/// The relay setup: the issued model credential, the upstream and Claude
-/// Code's request policy for the installation's model. The caller names the
+/// The upstream of each account that has an address of its own, by label.
+/// Two labels that differ only in case are refused: they may be one stored
+/// account (see `upstream_of`), which would then have two addresses.
+pub fn account_upstreams(
+    accounts: &BTreeMap<String, AccountAddress>,
+) -> Result<BTreeMap<String, Upstream>, String> {
+    let mut own = BTreeMap::new();
+    for (label, at) in accounts {
+        let made = check_label(label)
+            .map_err(|e| e.to_string())
+            .and_then(|()| match same_but_for_case(&own, label) {
+                None => Ok(()),
+                Some(other) => Err(format!("{other:?} differs from it only in case")),
+            })
+            .and_then(|()| upstream(&at.base_url, at.ca_pem.as_deref()))
+            .map_err(|e| format!("launcher.accounts {label:?}: {e}"))?;
+        own.insert(label.clone(), made);
+    }
+    Ok(own)
+}
+
+/// The label in `own` that is `label` in any case.
+fn same_but_for_case<'a>(own: &'a BTreeMap<String, Upstream>, label: &str) -> Option<&'a String> {
+    own.keys().find(|l| l.eq_ignore_ascii_case(label))
+}
+
+/// Where the credential in `block` goes: its account's own address in `own`,
+/// or `default`. A credential that does not name its account goes nowhere.
+/// Nor does one whose label differs from a label in `own` only in case: the
+/// account store is in files, whose names may not tell the two apart, so it
+/// may be that account's.
+fn upstream_of<'a>(
+    block: &CredentialBlock,
+    own: &'a BTreeMap<String, Upstream>,
+    default: &'a Upstream,
+) -> Result<&'a Upstream, String> {
+    let label = block
+        .metadata
+        .get(ACCOUNT_LABEL)
+        .ok_or("the credential does not say which account it is")?;
+    if let Some(at) = own.get(label) {
+        return Ok(at);
+    }
+    match same_but_for_case(own, label) {
+        None => Ok(default),
+        Some(other) => Err(format!(
+            "account {label:?} has no address, and launcher.accounts has one for {other:?}"
+        )),
+    }
+}
+
+/// The relay setup of one harness: the issued model credential, the upstream
+/// of its account (one of `accounts`, or the harness's) and Claude Code's
+/// request policy for the harness's model. The caller names the
 /// host the relay asks: in the daemon, the kernel
 /// ([`relay_host`](crate::relay_host)).
 ///
@@ -606,14 +843,20 @@ pub fn upstream(r: &RelaySection) -> Result<Upstream, String> {
 /// reinstall) fails the launch instead of running under a manifest that
 /// names another build. A replacement between this check and the exec is
 /// not caught; that window is the launcher's to close.
-pub fn relay_setup(r: &RelaySection, h: &HarnessSection) -> Result<RelayBuild, String> {
-    let upstream = upstream(r)?;
+pub fn relay_setup(
+    h: &HarnessSection,
+    accounts: &BTreeMap<String, Upstream>,
+) -> Result<RelayBuild, String> {
+    h.runs_here()?;
+    let default = upstream(&h.relay.base_url, h.relay.ca_pem.as_deref())?;
+    let own = accounts.clone();
     let policy =
         RequestPolicy::new(&[h.model.as_str()]).apply(&mitzo_relay::policy::CLAUDE_CODE_2_1_322);
     let (program, digest) = (h.program.clone(), h.digest.clone());
     Ok(Arc::new(move |name, stand_in, blocks, host| {
         check_digest(&program, &digest)?;
         let credential = model_credential(blocks, SystemTime::now())?;
+        let upstream = upstream_of(model_block(blocks)?, &own, &default)?;
         Ok(RelayConfig::with_host(
             name,
             stand_in,
@@ -654,18 +897,24 @@ fn resolve_existing(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
-/// Builds everything the section names, checking the harness's digest and
-/// the Mitzo tools against the configured `providers`.
+/// Builds everything the section names: what the harness runs
+/// ([`installation::installed`], with its checks), and each launch's relay.
 pub fn prepare(
     s: &LauncherSection,
     data_dir: &Path,
     providers: &BTreeSet<ProviderName>,
     provider_deadline_ms: u64,
 ) -> Result<Prepared, String> {
-    check_mitzo_tools(&s.harness.mitzo_tools, providers)?;
-    if !s.harness.program.is_absolute() {
-        return Err("launcher.harness.program must be absolute".into());
-    }
+    // The launcher runs one program for now, and `check_kinds` takes one
+    // kind, so the list has one entry.
+    let [h] = s.harnesses.as_slice() else {
+        return Err("launcher.harnesses: this build runs one harness".into());
+    };
+    let Installed {
+        plan,
+        program,
+        manifest,
+    } = installation::installed(h, providers, provider_deadline_ms)?;
     let data = std::fs::canonicalize(data_dir)
         .map_err(|e| format!("data directory {}: {e}", data_dir.display()))?;
     let root = resolve_existing(&s.root)?;
@@ -686,13 +935,11 @@ pub fn prepare(
             root.display()
         ));
     }
-    check_digest(&s.harness.program, &s.harness.digest)?;
-    let plan = plan(&s.harness, provider_deadline_ms)?;
     Ok(Prepared {
-        program: program(&plan, &s.harness, provider_deadline_ms)?,
-        manifest: manifest(&plan, &s.harness)?,
-        relay: relay_setup(&s.relay, &s.harness)?,
         plan,
+        program,
+        manifest,
+        relay: relay_setup(h, &account_upstreams(&s.accounts)?).map_err(|e| h.fault(&e))?,
     })
 }
 
@@ -832,11 +1079,10 @@ mod mac {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::installation::PROVIDER_DEADLINE_MS;
     use mitzo_kernel::ports::Secret;
     use mitzo_relay::HostLink;
     use mitzo_relay::control::LocalBudget;
-
-    const PROVIDER_DEADLINE_MS: u64 = 60_000;
 
     /// A `kerneld.json` written for an earlier build named a budget for the
     /// relay. It still loads, and `serve` says the number is not used.
@@ -856,6 +1102,7 @@ mod tests {
 
     fn harness(program: &Path, digest: &str) -> HarnessSection {
         HarnessSection {
+            kind: HarnessKind::ClaudeCode,
             program: program.to_owned(),
             digest: digest.to_owned(),
             model: "claude-haiku-5-5".into(),
@@ -864,7 +1111,30 @@ mod tests {
             tools: vec![ToolFunction::Read, ToolFunction::Edit, ToolFunction::Shell],
             mitzo_tools: Vec::new(),
             instructions: None,
+            instructions_dir: None,
+            relay: RelaySection {
+                base_url: "https://api.anthropic.com".into(),
+                ca_pem: None,
+                budget: None,
+            },
         }
+    }
+
+    /// A section made in code is not checked as a file is, and would
+    /// otherwise run Claude Code under another kind's name.
+    #[test]
+    fn a_section_of_another_kind_makes_no_launch() {
+        let (_dir, p, d) = fake_program();
+        let mut h = harness(&p, &d);
+        let installed = |h: &HarnessSection| {
+            installation::installed(h, &BTreeSet::new(), PROVIDER_DEADLINE_MS).map(|_| ())
+        };
+        let relay = |h: &HarnessSection| relay_setup(h, &BTreeMap::new()).map(|_| ());
+        assert_eq!((installed(&h), relay(&h)), (Ok(()), Ok(())));
+        h.kind = HarnessKind::Codex;
+        let why = "this build does not run codex";
+        assert_eq!(installed(&h), Err(format!("launcher harness codex: {why}")));
+        assert_eq!(relay(&h), Err(why.to_owned()));
     }
 
     fn fake_program() -> (tempfile::TempDir, PathBuf, String) {
@@ -925,15 +1195,45 @@ mod tests {
             h.instructions = standing.map(str::to_owned);
             let plan = plan(&h, PROVIDER_DEADLINE_MS).unwrap();
             let prog = program(&plan, &h, PROVIDER_DEADLINE_MS).unwrap();
-            let (plain, known) = prog.argv_with(&Digest::of(b""));
-            assert!(known);
-            let (text, rest) = told(plain);
+            let (text, rest) = told(&prog.argv_with(&Digest::of(b"")).unwrap());
             assert_eq!(text.as_deref(), standing);
-            let (argv, known) = prog.argv_with(&with_copy);
-            assert!(known);
-            assert_eq!(told(argv), (Some(both), rest));
+            let argv = prog.argv_with(&with_copy).unwrap();
+            assert_eq!(told(&argv), (Some(both), rest));
             mitzo_launcher::check_program(&prog).unwrap();
         }
+    }
+
+    /// Slice 17: a text the application wrote after the daemon started is
+    /// what the harness is told, and it changes neither the manifest nor
+    /// anything else of the launch. A digest with no text gives no program
+    /// to run.
+    #[test]
+    fn a_session_is_told_the_text_its_open_names_or_does_not_start() {
+        let (dir, p, d) = fake_program();
+        let mut h = harness(&p, &d);
+        let bare = plan(&h, PROVIDER_DEADLINE_MS).unwrap();
+        let admitted = manifest(&bare, &h).unwrap().digest();
+        h.instructions_dir = Some(dir.path().to_owned());
+        h.instructions = Some("Be brief.".into());
+        let plan = plan(&h, PROVIDER_DEADLINE_MS).unwrap();
+        let prog = program(&plan, &h, PROVIDER_DEADLINE_MS).unwrap();
+
+        let text = "Keep the lamp lit.\nTrim the wick.";
+        let named = Digest::of(text.as_bytes());
+        let why = prog.argv_with(&named).unwrap_err();
+        assert!(why.starts_with("instructions: "), "{why}");
+
+        let file = dir.path().join(crate::instructions::file_name(&named));
+        std::fs::write(file, text).unwrap();
+        let (given, rest) = told(&prog.argv_with(&named).unwrap());
+        assert_eq!(given, Some(format!("Be brief.\n\n{text}")));
+        assert_eq!(rest, told(&prog.argv).1);
+
+        h.instructions = None;
+        assert_eq!(manifest(&bare, &h).unwrap().digest(), admitted);
+        h.instructions_dir = Some("texts".into());
+        let why = program(&plan, &h, PROVIDER_DEADLINE_MS).unwrap_err();
+        assert!(why.contains("instructions_dir must be absolute"), "{why}");
     }
 
     #[test]
@@ -1241,12 +1541,7 @@ mod tests {
     #[test]
     fn a_binary_replaced_after_the_start_fails_each_later_launch() {
         let (_dir, p, d) = fake_program();
-        let relay = RelaySection {
-            base_url: "https://api.anthropic.com".into(),
-            ca_pem: None,
-            budget: None,
-        };
-        let setup = relay_setup(&relay, &harness(&p, &d)).unwrap();
+        let setup = relay_setup(&harness(&p, &d), &BTreeMap::new()).unwrap();
         let blocks = [block(CredentialProfile::Model, "anthropic-api-key", VALUE)];
         let stand_in = || mitzo_relay::StandIn::generate().unwrap();
         let host = || HostLink::embedded(Arc::new(LocalBudget::new(0)));
@@ -1276,9 +1571,112 @@ mod tests {
             profile,
             kind: kind.into(),
             expiry: None,
-            metadata: BTreeMap::new(),
+            metadata: BTreeMap::from([(ACCOUNT_LABEL.to_owned(), "personal".to_owned())]),
             value: Secret::new(value),
         }
+    }
+
+    fn address(base_url: &str) -> AccountAddress {
+        AccountAddress {
+            base_url: base_url.into(),
+            ca_pem: None,
+        }
+    }
+
+    /// The label in the credential picks the address, and a credential that
+    /// may be another account's goes to neither.
+    #[test]
+    fn a_credential_goes_to_its_own_accounts_address_or_nowhere() {
+        let accounts = BTreeMap::from([
+            ("work".to_owned(), address("https://gateway.example/a")),
+            ("other".to_owned(), address("https://other.example")),
+        ]);
+        let own = account_upstreams(&accounts).unwrap();
+        let default = upstream("https://api.anthropic.com", None).unwrap();
+        let sent = |label: Option<&str>| {
+            let mut b = block(CredentialProfile::Model, "anthropic-api-key", VALUE);
+            b.metadata = label
+                .map(|l| (ACCOUNT_LABEL.to_owned(), l.to_owned()))
+                .into_iter()
+                .collect();
+            upstream_of(&b, &own, &default).map(|u| format!("{}{}", u.host(), u.prefix()))
+        };
+        assert_eq!(sent(Some("work")).unwrap(), "gateway.example/a");
+        assert_eq!(sent(Some("other")).unwrap(), "other.example");
+        assert_eq!(sent(Some("personal")).unwrap(), "api.anthropic.com");
+        let why = sent(None).unwrap_err();
+        assert!(why.contains("does not say which account"), "{why}");
+        let why = sent(Some("Work")).unwrap_err();
+        assert!(why.contains("has one for \"work\""), "{why}");
+    }
+
+    /// The whole setup of a launch fails for a credential with no address
+    /// to go to, and its error does not show the value.
+    #[test]
+    fn a_launch_whose_credential_names_no_account_fails() {
+        let (_dir, p, d) = fake_program();
+        let setup = relay_setup(&harness(&p, &d), &BTreeMap::new()).unwrap();
+        let mut unnamed = block(CredentialProfile::Model, "anthropic-api-key", VALUE);
+        unnamed.metadata.clear();
+        let refused = setup(
+            "s1-i1",
+            mitzo_relay::StandIn::generate().unwrap(),
+            &[unnamed],
+            HostLink::embedded(Arc::new(LocalBudget::new(0))),
+        )
+        .err()
+        .unwrap_or_default();
+        assert!(refused.contains("which account"), "{refused}");
+        assert!(!refused.contains(VALUE), "{refused}");
+    }
+
+    /// An address that is not one stops the start, and the error says whose
+    /// it is. A start that went on would send the account to the default.
+    #[test]
+    fn an_accounts_address_that_is_not_one_is_refused() {
+        let no_file = AccountAddress {
+            ca_pem: Some(PathBuf::from("/nonexistent/ca.pem")),
+            ..address("https://gateway.example")
+        };
+        for (label, at, why) in [
+            ("work", address(""), "base_url_scheme"),
+            ("work", address("http://gateway.example"), "base_url_scheme"),
+            ("work", address("https://"), "base_url_host"),
+            ("work", no_file, "ca_pem"),
+            ("../work", address("https://gateway.example"), "is not 1 to"),
+        ] {
+            let accounts = BTreeMap::from([(label.to_owned(), at)]);
+            let got = account_upstreams(&accounts).err().unwrap_or_default();
+            let named = format!("launcher.accounts {label:?}: ");
+            assert!(got.starts_with(&named) && got.contains(why), "{got}");
+
+            let (_dir, p, d) = fake_program();
+            let data = tempfile::tempdir().unwrap();
+            let section = LauncherSection {
+                root: PathBuf::from("/mitzo-test-launcher"),
+                gate: PathBuf::from("/nonexistent/gate"),
+                harnesses: vec![harness(&p, &d)],
+                accounts,
+                ready_timeout_ms: 1,
+                stderr_limit: 1,
+            };
+            let none = BTreeSet::new();
+            let start = prepare(&section, data.path(), &none, PROVIDER_DEADLINE_MS);
+            assert_eq!(start.unwrap_err(), got);
+        }
+    }
+
+    /// Two spellings of one label may be one stored credential, which has to
+    /// have one address.
+    #[test]
+    fn two_labels_that_differ_only_in_case_are_refused() {
+        let accounts = BTreeMap::from([
+            ("Work".to_owned(), address("https://gateway.example")),
+            ("work".to_owned(), address("https://other.example")),
+        ]);
+        let why = account_upstreams(&accounts).err().unwrap_or_default();
+        let expected = "launcher.accounts \"work\": \"Work\" differs from it only in case";
+        assert_eq!(why, expected);
     }
 
     const VALUE: &str = "sk-ant-api03-kerneld-session-test-value";
@@ -1317,12 +1715,8 @@ mod tests {
         let section = LauncherSection {
             root: data.path().join("launcher"),
             gate: PathBuf::from("/nonexistent/gate"),
-            harness: harness(&p, &d),
-            relay: RelaySection {
-                base_url: "https://api.anthropic.com".into(),
-                ca_pem: None,
-                budget: None,
-            },
+            harnesses: vec![harness(&p, &d)],
+            accounts: BTreeMap::new(),
             ready_timeout_ms: 1,
             stderr_limit: 1,
         };
@@ -1339,7 +1733,7 @@ mod tests {
 
         // A Mitzo tool whose provider is not configured stops the start.
         let mut unprovided = section.clone();
-        unprovided.harness.mitzo_tools = vec![mitzo_tool()];
+        unprovided.harnesses[0].mitzo_tools = vec![mitzo_tool()];
         let refused = prepare(
             &unprovided,
             data.path(),

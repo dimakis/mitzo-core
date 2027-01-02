@@ -15,12 +15,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use mitzo_judge_runner::{Adapter, AdapterError, Observation, Scenario, Step};
 use toml::{Table, Value};
 
-use crate::config::Config;
+use crate::config::{Changed, Config};
 use crate::fault::Fault;
 use crate::model::{
-    After, Answer, ApiWrite, Caller, Data, Effect, Envelope, GROUPS, Grant, Mode, Model, NotSent,
-    Page, Permission, Query, RefCommand, Request, Sender, Standing, StartChoice, StartKind, Via,
-    Write, WriteFault,
+    After, Answer, ApiWrite, Caller, Data, Effect, Envelope, Extent, GROUPS, Grant, Mode, Model,
+    NotSent, Page, Permission, Query, RefCommand, Request, Sender, Standing, StartChoice,
+    StartKind, Via, Write, WriteFault,
 };
 use crate::reserve::{Sizes, Space};
 
@@ -219,7 +219,7 @@ fn count(step: &Step, key: &str, default: u64) -> Result<u64, AdapterError> {
 }
 
 /// An amount of the store's space: a table of `records`, `receipts`,
-/// `results` and `contents`.
+/// `results`, `contents` and `bytes`.
 fn space(step: &Step, key: &str) -> Result<Space, AdapterError> {
     let mut space = Space::default();
     let table = match step.input.get(key) {
@@ -237,10 +237,11 @@ fn space(step: &Step, key: &str) -> Result<Space, AdapterError> {
             "receipts" => space.receipts = amount,
             "results" => space.results = amount,
             "contents" => space.contents = amount,
+            "bytes" => space.bytes = amount,
             _ => {
                 return Err(bad(
                     step,
-                    &format!("'{name}' is not records, receipts, results or contents"),
+                    &format!("'{name}' is not records, receipts, results, contents or bytes"),
                 ));
             }
         }
@@ -259,6 +260,58 @@ fn args(step: &Step) -> Result<String, AdapterError> {
             .join(" ")),
         Some(_) => Err(bad(step, "input 'args' must be a table")),
     }
+}
+
+/// How large the reported call is: `size`, `ends` and `long_id`.
+fn extent(step: &Step) -> Result<Extent, AdapterError> {
+    let size = match step.input.get("size") {
+        None => None,
+        Some(_) => Some(call_size(step)?),
+    };
+    let ends = opt_text(step, "ends")?;
+    if ends.is_some() && size.is_none() {
+        return Err(bad(step, "'ends' goes with a size"));
+    }
+    Ok(Extent {
+        size,
+        ends: ends.unwrap_or_default().to_owned(),
+        long_id: flag(step, "long_id", false)?,
+    })
+}
+
+/// The bytes of a call's canonical operation. An adapter makes a call of
+/// exactly that size, so there has to be room for its tool and arguments.
+fn call_size(step: &Step) -> Result<u64, AdapterError> {
+    let size = number(step, "size")?;
+    if size < SMALLEST_CALL {
+        return Err(bad(
+            step,
+            &format!("a call's size is at least {SMALLEST_CALL} bytes"),
+        ));
+    }
+    Ok(size)
+}
+
+/// The smallest size a scenario may give a call.
+const SMALLEST_CALL: u64 = 256;
+
+/// The most calls `harness.calls_until_denied` makes.
+const MOST_CALLS: u32 = 200;
+
+/// The limits a restart finds changed in the configuration.
+fn changed(step: &Step) -> Result<Changed, AdapterError> {
+    let limit = |key: &str| {
+        step.input
+            .contains_key(key)
+            .then(|| number(step, key))
+            .transpose()
+    };
+    Ok(Changed {
+        call_limit: limit("call_limit")?,
+        page_bytes: limit("page_bytes")?,
+        delivery_bytes: limit("delivery_bytes")?,
+        buffer_bytes: limit("buffer_bytes")?,
+    })
 }
 
 fn caller(step: &Step) -> Result<Caller, AdapterError> {
@@ -462,6 +515,7 @@ fn ref_results(
 const NOT_ABOUT_WRITES: &[&str] = &[
     "harness.report",
     "harness.result",
+    "harness.echo",
     "harness.withdraw",
     "provider.result",
     "provider.violation",
@@ -558,7 +612,7 @@ const TAKES_CONNECTION: &[&str] = &[
 const OF_A_READ: &[&str] = &["connection", "malformed"];
 
 /// The members of an event a scenario may ask to see beside its record.
-const MEMBERS: &[&str] = &["epoch", "at", "command", "content", "launch"];
+const MEMBERS: &[&str] = &["epoch", "at", "command", "content", "arguments", "launch"];
 
 /// Inputs only a command takes.
 const OF_A_MESSAGE: &[&str] = &[
@@ -638,6 +692,62 @@ fn one(key: &str, value: Value) -> Observation {
 }
 
 impl ModelAdapter {
+    /// One native call after another, `call.1`, `call.2` and so on, each
+    /// ended by its result before the next, until one is denied. `denied` is
+    /// the reason, and `recorded` whether the log has the three records of
+    /// each admitted call, in order, and no others.
+    fn calls_until_denied(&mut self, step: &Step, s: &str) -> Result<Observation, AdapterError> {
+        let prefix = text(step, "call", None)?;
+        let tool = text(step, "tool", None)?;
+        let extent = Extent {
+            size: Some(call_size(step)?),
+            ..Extent::default()
+        };
+        if step.input.contains_key("args") {
+            return Err(bad(step, "these calls have no 'args' of their own"));
+        }
+        let model = self.model();
+        if !model.unread_log().is_empty() {
+            return Err(bad(step, "read the log first: this reads on from there"));
+        }
+        // A label in use would make its report a repeat, or a contradiction.
+        for n in 1..=MOST_CALLS {
+            let call = format!("{prefix}.{n}");
+            if model.used_call(&call) {
+                return Err(bad(
+                    step,
+                    &format!("the call label '{call}' is already in use"),
+                ));
+            }
+        }
+        let mut expected: Vec<Vec<String>> = Vec::new();
+        let mut denied = "none".to_owned();
+        for n in 1..=MOST_CALLS {
+            let call = format!("{prefix}.{n}");
+            let sent = model
+                .report(s, None, &call, tool, "", &extent, false, Via::Hook)
+                .sent;
+            if sent != [format!("harness allow {call} hook")] {
+                let deny = format!("harness deny {call} hook ");
+                if let Some(reason) = sent.iter().find_map(|item| item.strip_prefix(&deny)) {
+                    reason.clone_into(&mut denied);
+                }
+                break;
+            }
+            model.result(s, None, &call, false, "d", 0);
+            expected.extend([
+                vec![format!("op.proposed {call} tool={tool}")],
+                vec![format!("op.dispatching {call}")],
+                vec![format!("op.completed {call}")],
+            ]);
+        }
+        let mut table = Table::new();
+        table.insert("admitted".to_owned(), (!expected.is_empty()).into());
+        table.insert("denied".to_owned(), denied.into());
+        table.insert("recorded".to_owned(), (model.take_log() == expected).into());
+        Ok(Value::Table(table))
+    }
+
     /// The message a command arrives in: its ID and scope, its canonical
     /// payload, and what it names. The same command sent again under the
     /// same ID names what it named the first time, and its labels are those
@@ -945,10 +1055,10 @@ impl ModelAdapter {
             cursor: page.cursor,
             ..Kept::default()
         };
-        for (session, revision) in page.events.iter().filter_map(|e| e.revision()) {
+        for (session, revision) in page.events().filter_map(|e| e.revision()) {
             kept.revisions.insert(session.to_owned(), revision);
         }
-        for (session, policy) in page.events.iter().filter_map(|e| e.policy()) {
+        for (session, policy) in page.events().filter_map(|e| e.policy()) {
             match policy {
                 Some(revision) => kept.policies.insert(session.to_owned(), revision),
                 None => kept.policies.remove(session),
@@ -970,6 +1080,10 @@ impl ModelAdapter {
         } else {
             String::new()
         };
+        let in_pages = flag(step, "pages", false)?;
+        if subscribes && step.input.contains_key("pages") {
+            return Err(bad(step, "only a read's answer comes in 'pages'"));
+        }
         if subscribes && self.model().knows_subscription(&label) {
             return Err(bad(step, "the subscription label is already in use"));
         }
@@ -998,12 +1112,18 @@ impl ModelAdapter {
             return Ok(one("reply", Value::String(code.to_owned())));
         }
         let model = self.model();
-        let events = page
-            .events
-            .iter()
-            .map(|event| model.render_event(event, who, &members))
-            .collect();
-        Ok(one("events", strings(events)))
+        let mut pages: Vec<Vec<String>> = Vec::new();
+        for events in &page.pages {
+            let shown = events
+                .iter()
+                .map(|event| model.render_event(event, who, &members));
+            pages.push(shown.collect());
+        }
+        if in_pages {
+            let pages = pages.into_iter().map(strings).collect();
+            return Ok(one("pages", Value::Array(pages)));
+        }
+        Ok(one("events", strings(pages.concat())))
     }
 
     /// The write of the relay's that a step names in `call`.
@@ -1046,6 +1166,14 @@ impl ModelAdapter {
             events.extend(self.model().read_on(&label, &members));
         }
         Ok(one("events", strings(events)))
+    }
+
+    /// How much one delivery to a subscription's client brought, at most.
+    fn deliveries(&mut self, step: &Step) -> Result<Observation, AdapterError> {
+        let label = self.subscription(step)?;
+        let most = self.model().most_calls_delivered(&label);
+        let most = i64::try_from(most).expect("a scenario's calls are few");
+        Ok(one("most_calls", Value::Integer(most)))
     }
 
     /// How a subscription stands, as its client was told.
@@ -1501,8 +1629,9 @@ impl Adapter for ModelAdapter {
                 let unavailable = list(step, "unavailable")?;
                 let self_test = flag(step, "self_test", true)?;
                 let corrupt = flag(step, "corrupt", false)?;
+                let changed = changed(step)?;
                 self.model()
-                    .kernel_restart(&unavailable, self_test, corrupt, raise)
+                    .kernel_restart(&unavailable, self_test, corrupt, raise, &changed)
             }
             "clock.advance" => {
                 let ms = number(step, "ms")?;
@@ -1526,6 +1655,7 @@ impl Adapter for ModelAdapter {
                     ));
                 }
                 let args = args(step)?;
+                let extent = extent(step)?;
                 // A file edit is outside the write roots when its arguments
                 // say so with the boolean `outside = true`.
                 let outside = step
@@ -1535,7 +1665,17 @@ impl Adapter for ModelAdapter {
                     .and_then(|a| a.get("outside"))
                     == Some(&Value::Boolean(true));
                 self.model()
-                    .report(&s, instance, &call, &tool, &args, outside, via)
+                    .report(&s, instance, &call, &tool, &args, &extent, outside, via)
+            }
+            "harness.calls_until_denied" => return self.calls_until_denied(step, &s),
+            "harness.echo" => {
+                let call = text(step, "call", None)?.to_owned();
+                let size = number(step, "size")?;
+                let result = flag(step, "result", false)?;
+                if !self.model().has_turn(&s) {
+                    return Err(bad(step, "output belongs to a turn, and there is none"));
+                }
+                self.model().echo(&s, &call, size, result)
             }
             "harness.result" => {
                 let call = text(step, "call", None)?.to_owned();
@@ -1643,6 +1783,18 @@ impl Adapter for ModelAdapter {
                 let state = self.model().op_state(call).map_or("none", |s| s.name());
                 return Ok(one("state", Value::String(state.to_owned())));
             }
+            "observe.call" => {
+                let seen = self.model().call_seen(text(step, "call", None)?);
+                let count = |n: u64| Value::Integer(i64::try_from(n).unwrap_or(i64::MAX));
+                let mut table = Table::new();
+                table.insert("recorded".to_owned(), seen.recorded.into());
+                table.insert("copies".to_owned(), count(seen.copies));
+                table.insert("results".to_owned(), count(seen.results));
+                if let Some(invoked) = seen.invoked {
+                    table.insert("invoked".to_owned(), invoked.into());
+                }
+                return Ok(Value::Table(table));
+            }
             "observe.session" => {
                 let state = self.model().session_state(&s).map_or("none", |x| x.name());
                 return Ok(one("state", Value::String(state.to_owned())));
@@ -1680,6 +1832,7 @@ impl Adapter for ModelAdapter {
                 return Ok(one("state", Value::String(state.to_owned())));
             }
             "observe.delivered" => return self.delivered(step),
+            "observe.deliveries" => return self.deliveries(step),
             "observe.relay" => return self.relay_value(step, &s),
             "observe.subscription" => return self.standing(step),
             "observe.needs_owner" => {

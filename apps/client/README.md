@@ -7,8 +7,8 @@ origin (`client_dir` in its configuration).
 
 It has the app shell with today's navigation, the sign-in screen, and the chat
 screens: the chat list, a chat (its transcript, writing and steering, Stop, and
-approvals), and opening a chat (the sheet, the account and model picker, and
-a working copy of its own). And Today (the first of what needs the owner, and
+approvals), and a new chat, which is the chat screen with an empty
+conversation (below). And Today (the first of what needs the owner, and
 the latest chats), the Inbox (all that needs the owner), the Work tab (slice 3,
 below), and More, which has the pages without a tab of their own: Pipelines
 (docs/mvp.md line 6.1a, below), Accounts and usage, Settings and Devices, and
@@ -21,15 +21,18 @@ signing out.
 | `src/data/` | The data layer. No components. `gateway.ts` (plain requests), `events.ts` (the kernel's events by cursor), `follower.ts` (following a stream: duplicates, reopening, the login's end), `refusals.ts` (display text), `store.ts` (sign-in state) |
 | `src/data/chat/` | The chat controller. `model.ts` folds the kernel's events into each session's view and transcript, `store.ts` follows the event stream and sends the owner's messages and stops, `outbox.ts` holds the gateway's outbox and its changes, `lists.ts` groups the sessions into the chat list and the runs, `describe.ts` gives the words for states and reasons |
 | `src/data/open/` | Opening a chat. `picker.ts` turns the kernel's admitted manifests and enrolled accounts into the picker's choices, each unusable account with its reason; `store.ts` reads them, asks the gateway for a working copy, makes the `session.open`, and says which capabilities a chat's harness lacks |
-| `src/data/accounts/` | Accounts and usage. `store.ts` reads them; `add-key.ts` sends an API key the owner adds, once and outside the command path, and keeps it nowhere; `tries.ts` reads the gateway's record of keys added from a device; `signal.ts` says that there may be a new account |
+| `src/data/accounts/` | Accounts and usage. `store.ts` reads them; `add-key.ts` hands an API key the owner adds to `src/data/secrets/`, and reads the kernel's answer; `tries.ts` reads the gateway's record of keys added from a device; `signal.ts` says that there may be a new account |
+| `src/data/secrets/` | `send.ts` sends a form with a secret in it (a key, a token or a password): once, with a one-use token, outside the command path, and kept nowhere. Every such form uses it |
 | `src/data/work/` | The Work tab's data layer: `types.ts` (the work-item service's interface), `service.ts` (its requests through the gateway), `store.ts` (the one Work controller), `stub.ts` (the service's stub, for tests and by-hand runs) |
 | `src/data/rooms/` | The rooms' data layer (below): `entries.ts` (a room's log entries, checked), `room.ts` (the fold: members, objects, verdicts, holds and the budget), `store.ts` (follows an open room and sends the owner's acts), `describe.ts` (the words) |
 | `src/components/`, `src/pages/` | Screens. They read the stores and call their actions; they never call the gateway or open a stream themselves |
-| `src/components/chat/` | The parts of an open chat, ported from today's chat screen: its header and settings, the messages with their markdown and code blocks, the tool activity (`activity.ts` gathers neighbouring calls, `toolText.ts` words them), the approval card and the composer |
+| `src/components/chat/` | The parts of an open chat, ported from today's chat screen: its header and settings, a new chat's settings (`newChatChoices.ts` holds what the owner picked and the defaults for the rest) and first message, the messages with their markdown and code blocks, the tool activity (`activity.ts` gathers neighbouring calls, `toolText.ts` words them), the approval card and the composer |
 | `src/components/accounts/` | The form that adds an API key, and the notice, over every screen, of a key added on another device |
+| `src/components/secrets/` | `SecretField.tsx`, the field a secret is typed in: never in React's state, and cleared when it is sent and when the app is left |
 | `src/components/Page.tsx`, `src/components/MainNav.tsx` | What the screens share: the frame of every page but a chat (a phone's masthead and the heading), and the one navigation, a phone's tab bar and a wide window's rail |
 | `src/appearance.ts`, `src/pages/Settings.tsx` | Today's Appearance settings: theme, accent and font, kept on this device and set before the first render |
 | `src/components/AppShell.tsx`, `src/components/desktop/` | The frame round the signed-in screens: on a phone the tab bar, and from 768 px today's navigation rail, and the chat list beside a chat. The screen itself is the phone's, over the same controller, with its wide spacing in its own sheet; it stays mounted when the window crosses that width. The panels' code and styles load only in a wide window |
+| `preview/` | The clickable preview (below): its made-up gateway and data, and its build. Never part of the app |
 | `src/styles/` | `tokens.css` (the design system, unchanged), `base.css` (the shell and sign-in), and one sheet per chat screen plus `chat-shared.css`, each loaded with its screen, and `work.css` with the Work screens |
 
 ## How the chats are read
@@ -76,6 +79,22 @@ next event or when the list's stream opens again.
 Commands carry the owner and generation from `/api/me` and the identifiers
 from the events. A command whose answer was lost is sent again unchanged,
 with the same ID, only when the owner asks ("Send again").
+
+## A new chat
+
+`/new` is the chat screen, empty and ready to type. The account, model,
+repository, mode and budget have defaults, and are changed in the header's
+settings. The harness follows from the account; it is asked for only where two
+can run the account. An account that cannot be used is in the list, disabled,
+with its reason. A repository that was picked is always shown, and no chat is
+opened on one the Mac no longer has.
+
+The first message opens the session and is then sent to it. `/new` and
+`/chats/ID` are one route element with one message field
+(`src/components/chat/ChatComposer.tsx`): it stays as the chat opens, so a
+phone keeps its keyboard. If the chat does not open, the reason is shown and the
+message is back in the composer. If the answer was lost, "Try again" sends the
+same command, and nothing else can be sent until it is settled.
 
 ## The owner's messages and stops
 
@@ -162,9 +181,44 @@ npm run dev        # Vite, proxying /api to a gateway on loopback (MITZO_GATEWAY
 npm test           # vitest
 npm run typecheck
 npm run build      # dist/, for the gateway's client_dir
+npm run preview:page   # preview.html, the clickable preview (below)
 ```
 
 `NOTICE` records the ported code's origin and licence.
+
+## The clickable preview
+
+`npm run preview:page [-- OUT.html]` writes the whole client as one HTML file
+that loads nothing, for judging a change by clicking through it. It is the
+client's own `main.tsx` and styles over a made-up gateway, in `preview/`. The
+bar above it names the commit, opens the page in another example state, and
+starts it again. Commands change the made-up state until then: an approved
+request runs and leaves the Inbox, and a new chat answers its first message.
+No agent runs, and no key is kept.
+
+It opens in Mitzo's preview, which gives a page no network, no storage and no
+address of its own, and at most 5 MB. On a phone that preview is about 358 by
+565 points and already inside the safe areas, so the page is built without any
+and its shell never scrolls. Anything the made-up gateway has no
+answer for, any failure and any link out of the client is said under the bar.
+
+To show a new screen or case:
+
+1. Add its data in `preview/data/`: `chats.ts`, `work.ts`, or `states.ts` for
+   the rest and for a new example state. The data has the client's own types,
+   so a change of those that breaks the preview fails `npm run typecheck`.
+   Times are offsets from now, and names are made up.
+2. If the screen asks for something new, answer it in `preview/gateway.ts`: a
+   request in `routes`, a command in `commands`. What needs the owner is read
+   off the chats where it can be (`needsYou`).
+3. Add its path to the list in `preview/app.test.tsx`, which opens every page
+   and fails on a request without an answer.
+
+`preview/page.test.ts` builds the file and checks its size and that it loads
+nothing. Where there is a browser (CI has Chrome; elsewhere name one in
+`PREVIEW_BROWSER`) it also opens every tab. `npm run build` fails if the app
+would hold any of the preview, a test's fixtures or the work stub
+(`preview/guard.ts`).
 
 ## The phone app (iOS, Capacitor)
 
