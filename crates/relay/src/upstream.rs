@@ -3,7 +3,6 @@
 use crate::credential::{Credential, CredentialKind};
 use crate::http::{self, RequestHead};
 use crate::log::Outcome;
-use crate::policy::Route;
 use crate::provider::{BaseUrl, Provider};
 use crate::server::Limits;
 use std::io::{self, Read, Write};
@@ -141,57 +140,6 @@ impl Upstream {
     pub fn prefix(&self) -> &str {
         &self.prefix
     }
-}
-
-/// How long [`check_sign_in`] waits for the provider, in all.
-const CHECK_DEADLINE: Duration = Duration::from_secs(30);
-
-/// Asks Anthropic whether it takes `cred`, and returns the status it answered
-/// with. 401 means that it refused the credential, and 403 that it knows it
-/// and does not allow this.
-///
-/// It is one request to count the tokens of a one-word message for `model`:
-/// no model runs. The credential is sent by the code that sends it for an
-/// agent's request, so a check that passes speaks for that too. The body of
-/// the answer, which can quote the credential, is not read. An error is a
-/// stable code.
-pub fn check_sign_in(
-    upstream: &Upstream,
-    cred: &Credential,
-    model: &str,
-) -> Result<u16, &'static str> {
-    if !Provider::AnthropicMessages
-        .credential_kinds()
-        .contains(&cred.kind())
-    {
-        return Err("credential_kind_not_checked");
-    }
-    let body = serde_json::json!({
-        "model": model,
-        "messages": [{"role": "user", "content": "check"}],
-    })
-    .to_string();
-    let headers = [
-        ("accept", "application/json"),
-        ("anthropic-version", "2023-06-01"),
-        ("content-type", "application/json"),
-        ("user-agent", "mitzo-kerneld"),
-    ];
-    let head = RequestHead {
-        method: "POST".into(),
-        target: Route::CountTokens.label().into(),
-        headers: headers.map(|(n, v)| (n.into(), v.into())).into(),
-        bytes: 0,
-    };
-    let request = build_head(&head, &head.target, upstream, cred, body.len());
-    let limits = Limits {
-        upstream_idle_timeout: CHECK_DEADLINE,
-        ..Limits::default()
-    };
-    let deadline = Instant::now() + CHECK_DEADLINE;
-    open_response(request, body.as_bytes(), upstream, &limits, deadline)
-        .map(|opened| opened.status)
-        .map_err(|failed| failed.outcome.code())
 }
 
 /// Result of one forward, for the access log.

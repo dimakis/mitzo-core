@@ -520,6 +520,7 @@ cmd_enrol() {
   value="$(read_pasted)"
   printf '\n' >&2
   [ -n "$value" ] || die "enrol: no value"
+  say "read ${#value} characters"
   if [ -z "$line" ]; then
     printf '%s\n' "$value" | "$BIN/mitzo-kerneld" account enrol "$account" --kind "$kind" --data-dir "$KD"
   else

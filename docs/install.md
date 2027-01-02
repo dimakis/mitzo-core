@@ -146,6 +146,7 @@ line. A value that your window cut into lines is joined again.
 
 ```
 Paste the anthropic-oauth value for personal (not shown), then press Return twice:
+read <N> characters
 enrolled personal (anthropic-oauth)
 ```
 

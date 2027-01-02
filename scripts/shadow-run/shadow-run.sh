@@ -5,9 +5,8 @@
 #
 #   shadow-run.sh install                    build from this checkout, install to ~/.mitzo-core/bin
 #   shadow-run.sh kerneld [--fake]           data dir, kerneld.json, caller credentials
-#   shadow-run.sh enrol LABEL [--kind KIND]  the model account: asks for its value, checks it
-#   shadow-run.sh open --account LABEL       check the sign-in, open the maintenance session
-#                                            (kerneld running)
+#   shadow-run.sh enrol LABEL [--kind KIND]  the model account: asks you for its value
+#   shadow-run.sh open --account LABEL       open the maintenance session (kerneld running)
 #   shadow-run.sh gateway                    database, gateway.json with the service feed
 #   shadow-run.sh maintenance                the maintenance client's configuration
 #   shadow-run.sh check                      check every credential and configuration
@@ -22,9 +21,8 @@
 # database, mitzo_shadow_NAME. Both are fixed by the name, never taken from
 # the environment. Nothing here deletes a file tree: uninstall moves the root
 # to ~/.Trash and prints the commands for the database and the Git branch. It
-# loads no launchd job and runs no model. `enrol` passes the value you type to
-# the kernel, which keeps it; nothing here shows or writes it. `enrol` and
-# `open` have the kernel ask the provider whether it takes it.
+# loads no launchd job and calls no model. `enrol` passes the value you paste
+# to the kernel, which keeps it; nothing here shows or writes it.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -269,12 +267,6 @@ read_pasted() (
   printf '%s' "$all"
 )
 
-# Whether the provider takes LABEL's sign-in: one request, which runs no model.
-check_sign_in() {
-  "$BIN/mitzo-kerneld" account check "$1" --data-dir "$KD" ||
-    die "the sign-in of $1 is not confirmed (above: why), so stop here. To give it a new value: $0 enrol $1"
-}
-
 at_terminal() { [ -t 0 ]; }
 
 # Enrols the model account, or gives the one that is there a new value.
@@ -298,6 +290,7 @@ cmd_enrol() {
   value="$(read_pasted)"
   printf '\n' >&2
   [ -n "$value" ] || die "enrol: no value"
+  say "read ${#value} characters"
   if [ -n "$id" ]; then
     printf '%s\n' "$value" | "$BIN/mitzo-kerneld" account replace "$account" --credential "$id" --data-dir "$KD"
   else
@@ -305,7 +298,6 @@ cmd_enrol() {
       --models "$MODEL" --data-dir "$KD"
   fi
   value=""
-  check_sign_in "$account"
 }
 
 cmd_open() {
@@ -319,8 +311,6 @@ cmd_open() {
   [ -n "$account" ] || die "open needs --account LABEL (the enrolled model account)"
   check_root "$ROOT" 1
   [ -e "$MAINT/session" ] && die "a session is already recorded in $MAINT/session"
-  # The dry run's account is a placeholder, and has no provider to ask.
-  [ -n "$DRY_KPID" ] || check_sign_in "$account"
   private_dir "$MAINT"
   private_dir "$EXCHANGE"
   owner self-test >/dev/null || die "the kernel's self-test did not pass (see $KD/kerneld.log)"

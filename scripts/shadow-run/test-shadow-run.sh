@@ -33,9 +33,6 @@ case "$1 ${2:-}" in
     printf '%s\tanthropic-oauth\tUsable\tid-one\n' "$3" >"$HOME/accounts"
     echo "enrolled $3 (stub)" ;;
   "account list") cat "$HOME/accounts" 2>/dev/null || true ;;
-  "account check")
-    echo "$*" >>"$HOME/account-calls"
-    [ ! -e "$HOME/refuses" ] || { echo "the provider refused the sign-in of $3 (stub)" >&2; exit 1; } ;;
   "serve --data-dir") exec sleep 300 ;;
   *) exit 64 ;;
 esac
@@ -139,8 +136,6 @@ expect_ok "a dry run passes and moves its root to the Trash" run "$h" dry-run
 [ ! -e "$h/.mitzo-shadow/dry" ] || fail "the dry root was left behind"
 ls -d "$h/.Trash/mitzo-shadow-dry-"* >/dev/null 2>&1 || fail "the dry root is not in the Trash"
 [[ "$LAST" == *"dropdb mitzo_shadow_dry"* ]] || fail "the drop command was not printed: $LAST"
-grep -q "account check" "$h/account-calls" && fail "a dry run asked a provider about its placeholder" ||
-  pass "a dry run asks no provider"
 
 for step in feed kernel plutil open; do
   h="$(new_home)"
@@ -166,7 +161,7 @@ else
   pass "a dry run whose move to the Trash fails exits $rc, claims no move and keeps its root"
 fi
 
-# --- The sign-in.
+# --- The model account.
 
 # As if TEXT were typed at a terminal.
 run_typed() {
@@ -185,18 +180,13 @@ expect_refused "enrol refuses an empty value" "no value" run_typed "" "$h" enrol
 expect_ok "enrol a value that was pasted in two lines" run_typed "marked-value-for-"$'\n'"the-enrol-tests"$'\n' "$h" enrol personal
 [ "$(cat "$h/value")" = "$MARKED" ] && pass "its lines are joined" || fail "the value's lines: $(cat "$h/value")"
 [[ "$LAST" != *"$MARKED"* ]] && pass "the value is not shown" || fail "the value was shown: $LAST"
-[[ "$(cat "$h/account-calls")" == "account enrol personal --kind anthropic-oauth --models claude-haiku-5-5 "*$'\n'"account check personal "* ]] &&
-  pass "it is enrolled, then checked" || fail "enrol called $(cat "$h/account-calls")"
+[[ "$LAST" == *"read ${#MARKED} characters"* ]] && pass "its length is" || fail "the value's length: $LAST"
+grep -qF "account enrol personal --kind anthropic-oauth --models claude-haiku-5-5 --data-dir" "$h/account-calls" &&
+  pass "it is enrolled as a subscription, for the run's model" || fail "enrol called $(cat "$h/account-calls")"
 
-touch "$h/refuses"
-expect_refused "enrol says that the provider refused the sign-in" "refused the sign-in" run_typed "$MARKED" "$h" enrol personal
+expect_ok "enrol an account that is there" run_typed "$MARKED" "$h" enrol personal
 grep -q "account replace personal --credential id-one" "$h/account-calls" &&
-  pass "an account that is there gets the new value" || fail "enrol again called $(cat "$h/account-calls")"
-expect_refused "open stops on a refused sign-in" "enrol personal" run "$h" open --account personal
-[ ! -e "$h/.mitzo-shadow/live/maintenance" ] && pass "and opens nothing" || fail "a session was opened with a refused sign-in"
-mv "$h/refuses" "$h/refused-before"
-expect_ok "open goes on once the sign-in is good" run "$h" open --account personal
-[ -s "$h/.mitzo-shadow/live/maintenance/session" ] && pass "and records its session" || fail "no session was recorded"
+  pass "it gets the new value" || fail "enrol again called $(cat "$h/account-calls")"
 
 # At a real terminal: nothing of the value is shown, and echo is back after
 # it. Some sandboxes give no terminal; CI does.
