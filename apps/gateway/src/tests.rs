@@ -1111,6 +1111,9 @@ mod profiles;
 
 mod needs_you;
 
+// ----- The owner's reactions (slice 39) -----
+
+mod reactions;
 // ----- Answering from the phone's notification -----
 
 mod phone_answers;

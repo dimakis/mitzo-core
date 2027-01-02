@@ -48,7 +48,8 @@
 //!
 //! - A rotation of the log: `the_live_relay_resumes_after_a_rotation`
 //!   (`tests.rs`), `a_name_outlives_a_rotation_but_not_another_log`
-//!   (`state.rs`).
+//!   (`state.rs`), `a_reaction_outlasts_a_rotation_of_the_log`
+//!   (`reactions.rs`).
 //! - A service that holds a command unanswered (`service.hold`):
 //!   `a_kernel_that_does_not_answer_is_cut_off_at_the_deadline`.
 //! - The fake's own credential key, revoked to close the gateway's
@@ -68,7 +69,10 @@
 //! `a_services_run_is_told_from_a_chat` (`state.rs`) runs on the real kernel
 //! only: what it checks is how that kernel records who opened a session and
 //! who wrote in it. So does `services_know_a_session_as_the_kernel_does`
-//! (`services.rs`), which compares the two processes' views of a session.
+//! (`services.rs`), which compares the two processes' views of a session, and
+//! `a_reaction_is_kept_with_the_account_and_the_model` and
+//! `a_reaction_waits_for_the_index_to_know_the_account` (`reactions.rs`),
+//! which need its record of a launch's account.
 //!
 //! Outside slices 5 to 11, these stay on the fake as well: the device tests
 //! of slice 2 (`tests.rs`, listed above), slice 3's `work.rs`, slice 13's
@@ -81,9 +85,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mitzo_client_events::event::{
-    ArgumentsContent, DenyReason, DispatchTarget, EffectClass, InputContent, OpAwaitingApproval,
-    OpDenied, OpDispatching, OpFailed, OpKind, OpProposed, ResultMeta, SessionModeChanged,
-    TurnEndReason, TurnEnded, TurnStarted,
+    ArgumentsContent, ContentKind as EvContentKind, DenyReason, DispatchTarget, DisplayContent,
+    EffectClass, InputContent, OpAwaitingApproval, OpDenied, OpDispatching, OpFailed, OpKind,
+    OpProposed, ResultMeta, SessionModeChanged, TurnContent, TurnEndReason, TurnEnded, TurnStarted,
 };
 use mitzo_client_events::{
     After, ApprovalId as EvApprovalId, Cursor, LoggedEvent, Name, OperationId, Origin, Position,
@@ -278,6 +282,9 @@ pub(super) trait TestRig: Front + Sized {
     /// running in `session` ends first.
     async fn turn(&self, session: &str, prompt: &str) -> LoggedEvent;
 
+    /// The agent's message `text` in `turn`, running in `session`.
+    async fn says(&self, session: &str, turn: &TurnId, text: &str) -> LoggedEvent;
+
     /// A new session whose turn's shell call ([`SECRET_ARGS`]) waits for the
     /// owner's approval.
     async fn approval_waiting(&self) -> Waiting {
@@ -331,7 +338,7 @@ fn session_no(session: &str) -> u64 {
     session.parse().expect("a session number")
 }
 
-fn turn_of(e: &LoggedEvent) -> TurnId {
+pub(super) fn turn_of(e: &LoggedEvent) -> TurnId {
     match &e.event {
         Event::TurnStarted(t) => t.turn.clone(),
         other => panic!("not a turn.started: {other:?}"),
@@ -439,6 +446,19 @@ impl TestRig for Rig {
                     prompt: prompt.into(),
                     seed: None,
                 }),
+            })],
+        );
+        self.source.all().last().unwrap().clone()
+    }
+
+    async fn says(&self, session: &str, turn: &TurnId, text: &str) -> LoggedEvent {
+        self.commit(
+            session,
+            vec![Event::TurnContent(TurnContent {
+                turn: turn.clone(),
+                kind: EvContentKind::Assistant,
+                op: None,
+                content: Some(DisplayContent { body: json!(text) }),
             })],
         );
         self.source.all().last().unwrap().clone()
@@ -1044,6 +1064,31 @@ impl RealRig {
         session.to_string()
     }
 
+    /// A session a device opens through the gateway, which it asks twice, as
+    /// after a lost answer: open and idle in Agent mode.
+    pub(super) async fn open_from_device(&self, cookie: &str) -> String {
+        let open = CommandParams {
+            id: "a-device-opens".parse().unwrap(),
+            owner: OWNER.parse().unwrap(),
+            generation: self.kerneld.generation(),
+            command: Command::SessionOpen {
+                config: session_config(),
+                opened_for: None,
+                serves: Vec::new(),
+            },
+        };
+        let mut session = Value::Null;
+        for answer in ["admitted", "duplicate"] {
+            let (s, b) = self.command(Some(cookie), &open).await;
+            assert_eq!(s, StatusCode::OK, "{b}");
+            assert_eq!(b["result"]["answer"], answer);
+            session = b["result"]["receipt"]["admitted"]["session"].clone();
+        }
+        let session = session.as_str().expect("a session was opened").to_owned();
+        self.harness(&session, HarnessEvent::Ready);
+        session
+    }
+
     /// [`SERVICE`]'s input to `session`, as a turn that starts at once.
     pub(super) fn service_turn(&self, session: &str, prompt: &str) -> LoggedEvent {
         let s = session_no(session);
@@ -1262,6 +1307,16 @@ impl TestRig for RealRig {
         assert_eq!(turn_of(&started), TurnId::from_bits(turn), "the queued ID");
         self.running.lock().unwrap().insert(s, turn);
         started
+    }
+
+    async fn says(&self, session: &str, turn: &TurnId, text: &str) -> LoggedEvent {
+        self.harness(session, output(text));
+        let said = self.last_in(session, |e| matches!(e, Event::TurnContent(_)));
+        let Event::TurnContent(c) = &said.event else {
+            unreachable!()
+        };
+        assert_eq!((&c.turn, &c.kind), (turn, &EvContentKind::Assistant));
+        said
     }
 
     async fn call_waiting(&self, mode: Mode, kind: OpKind, tool: &str, args: Value) -> Waiting {

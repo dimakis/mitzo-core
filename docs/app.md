@@ -250,7 +250,7 @@ stores as well:
 
 | | Gateway's store | Services' store |
 |---|---|---|
-| Holds | Devices and their logins; the owner's messages waiting to be sent, which include his answers to questions; which items he has dismissed; the holds he has placed on sessions' inboxes; chat names, pins and archive marks; his agent profiles; his notes on pull requests; the kernel-derived indexes | Seats; questions agents asked; the session inbox; the last reading of each pull request; the rooms tables |
+| Holds | Devices and their logins; the owner's messages waiting to be sent, which include his answers to questions; which items he has dismissed; the holds he has placed on sessions' inboxes; chat names, pins and archive marks; his reactions to agents' messages; his agent profiles; his notes on pull requests; the kernel-derived indexes | Seats; questions agents asked; the session inbox; the last reading of each pull request; the rooms tables |
 | Written by | The gateway only | Services only |
 | Read by | The gateway only. The services' database role has no right to it (section 3.5). | Services; and the gateway, read-only, to show it |
 
@@ -349,6 +349,7 @@ process definition and one channel.
 | Pipelines, runs, stages | The orchestrator's ledger | Nothing |
 | Pull-request state | GitHub | Cache: the last reading of each pull request, and when |
 | A chat's name, pin and archive mark | The application | Owned, gateway's store |
+| The owner's reactions to agents' messages, which no agent is told of | The application | Owned, gateway's store |
 | The owner's agent profiles, with every revision | The application | Owned, gateway's store |
 | The owner's messages waiting to be sent, and his answers | The application | Owned, gateway's store |
 | Which finished items the owner has dismissed | The application | Owned, gateway's store |

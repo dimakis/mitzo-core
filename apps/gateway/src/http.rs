@@ -21,6 +21,7 @@
 //! | `GET /api/messages?session=ID` | The messages not finished, and the holds |
 //! | `POST /api/messages/ID/take-back` | Takes back a message certainly not handed over (not one kept as `unsettled`) |
 //! | `POST /api/messages/ID/send` | Sends a message kept back by a stop, or refused |
+//! | `GET /api/reactions?session=ID`, `POST /api/reactions` `{id, session, turn, at, level, tags?, why?}` | The owner's reactions to agents' messages ([`crate::reactions`]) |
 //! | `POST /api/stop` `{id, session, commands}` | One recorded stop: the hold, then its cancel or restart, forwarded as made |
 //! | `POST /api/holds/ID/lift` | Lifts session `ID`'s hold |
 //! | `GET /api/repositories` | `{repositories: [{name}]}`: the repositories a chat can have a working copy of |
@@ -97,7 +98,9 @@ use mitzo_client_transport::state::{
     AccountsListResult, InstallationStateResult, ManifestsListResult, NoParams, SessionStateParams,
     SessionStateResult, SessionsListParams, SessionsListResult, method,
 };
-use mitzo_client_transport::wire::{CommandParams, ReadParams, ReadRefusal, ReadRefusalCode};
+use mitzo_client_transport::wire::{
+    Admitted, Command, CommandParams, CommandResult, ReadParams, ReadRefusal, ReadRefusalCode,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -115,6 +118,7 @@ use crate::outbox::decimal;
 use crate::passphrase::PassphraseHash;
 use crate::phone_answers;
 use crate::profiles::{self, Profiles};
+use crate::reactions::{self, Reactions};
 use crate::work_items::{self, WorkItems};
 use crate::working_copies::{CopyError, WorkingCopies};
 use crate::{Diagnostic, DiagnosticSink};
@@ -167,6 +171,8 @@ pub struct App {
     pub dismissals: Arc<DismissStore>,
     /// Adding an API key: its record and its notices.
     pub add_keys: AddKeys,
+    /// The owner's reactions to agents' messages. They go nowhere else.
+    pub reactions: Reactions,
     throttle: Mutex<HashMap<Option<IpAddr>, Throttle>>,
     sign_in: Semaphore,
 }
@@ -213,6 +219,7 @@ impl App {
             needs_you: Arc::new(NeedsYou::new()),
             dismissals: Arc::new(DismissStore::memory()),
             add_keys: AddKeys::default(),
+            reactions: Reactions::memory(),
             throttle: Mutex::new(HashMap::new()),
             sign_in: Semaphore::new(1),
         }
@@ -251,6 +258,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/messages", get(messages_list).post(message_post))
         .route("/api/messages/{id}/take-back", post(message_take_back))
         .route("/api/messages/{id}/send", post(message_send))
+        .route(
+            "/api/reactions",
+            get(reactions::list).post(reactions::react),
+        )
         .route("/api/stop", post(stop))
         .route("/api/holds/{session}/lift", post(hold_lift))
         .route("/api/repositories", get(repositories))
@@ -814,6 +825,10 @@ async fn command(
     if reserved_command_id(&params.id) {
         return refusal(GatewayCode::BadRequest);
     }
+    let model = match &params.command {
+        Command::SessionOpen { config, .. } => Some(config.model.clone()),
+        _ => None,
+    };
     let kernel = app.kernel.clone();
     let answer = match tokio::task::spawn_blocking(move || kernel.command(&params)).await {
         Ok(a) => a,
@@ -822,12 +837,36 @@ async fn command(
             return refusal(GatewayCode::OutcomeUnknown);
         }
     };
+    if let (Some(model), Ok(result)) = (model, &answer) {
+        note_model(&app, result, &model).await;
+    }
     match answer {
         Ok(result) => json_response(StatusCode::OK, json!({ "result": result })),
         Err(CommandError::Refused(r)) => {
             json_response(StatusCode::CONFLICT, json!({ "refused": r }))
         }
         Err(CommandError::Gateway(code)) => refusal(code),
+    }
+}
+
+/// Notes the model of the chat that `result` says was opened, which the
+/// kernel's events do not: a reaction to one of its messages is kept with it.
+/// The chat is open either way, so a store that cannot be used is reported
+/// and no more.
+async fn note_model(app: &App, result: &CommandResult, model: &str) {
+    let (CommandResult::Admitted { receipt } | CommandResult::Duplicate { receipt }) = result
+    else {
+        return;
+    };
+    let Admitted::Opened { session } = receipt.admitted else {
+        return;
+    };
+    let noted = match EventSessionId::new(session.to_string()) {
+        Ok(s) => app.reactions.opened(&s, model).await,
+        Err(e) => Err(reactions::ReactionsError(e.to_string())),
+    };
+    if let Err(e) = noted {
+        app.report("chat_model", "store_unavailable", e.to_string());
     }
 }
 
@@ -1602,7 +1641,7 @@ async fn with_chats(app: &App, cursor: Cursor, result: impl Serialize) -> Respon
     json_response(StatusCode::OK, json!({ "result": value }))
 }
 
-fn refused_read(r: &ReadRefusal) -> Response {
+pub(crate) fn refused_read(r: &ReadRefusal) -> Response {
     json_response(read_refusal_status(r.code), json!({ "refused": r }))
 }
 
