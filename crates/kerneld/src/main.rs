@@ -179,6 +179,39 @@ fn no_effects() -> EffectsFactory {
     Box::new(|_kernel| nolauncher::effects())
 }
 
+/// What the owner should look at in the launcher section, though it does not
+/// stop the start. `enrolled` has the label of every account there is.
+fn remarks(section: &LauncherSection, enrolled: &BTreeSet<String>) -> Vec<Diagnostic> {
+    let remark = |code, detail| Diagnostic {
+        stage: "config",
+        code,
+        session: None,
+        step: None,
+        detail,
+    };
+    let budgets = section.harnesses.iter().filter_map(|h| h.relay.budget);
+    let budgets = budgets.map(|n| {
+        remark(
+            "relay_budget_ignored",
+            format!(
+                "kerneld.json has a relay budget ({n}), which is no longer used: the session's budget and the daily cap apply; remove it"
+            ),
+        )
+    });
+    // A label spelled wrong leaves the account it was meant for at the
+    // harness's address.
+    let strays = section.accounts.keys().filter(|l| !enrolled.contains(*l));
+    let strays = strays.map(|l| {
+        remark(
+            "account_address_unused",
+            format!(
+                "kerneld.json launcher.accounts has an address for {l:?}, and no account has that label; an account without an address here goes to its harness's"
+            ),
+        )
+    });
+    budgets.chain(strays).collect()
+}
+
 /// The effects for `serve`: with a launcher section, the `claude-code`
 /// manifest is admitted and sessions run contained.
 fn serve_effects(
@@ -190,16 +223,8 @@ fn serve_effects(
     let Some(section) = launcher else {
         return Ok(no_effects());
     };
-    for n in section.harnesses.iter().filter_map(|h| h.relay.budget) {
-        diag(Diagnostic {
-            stage: "config",
-            code: "relay_budget_ignored",
-            session: None,
-            step: None,
-            detail: format!(
-                "kerneld.json has a relay budget ({n}), which is no longer used: the session's budget and the daily cap apply; remove it"
-            ),
-        });
+    for d in remarks(&section, &kernel.accounts) {
+        diag(d);
     }
     let prepared = session::prepare(
         &section,
@@ -566,6 +591,28 @@ mod tests {
         assert!(names(&["maintenance", "maintenance"]).is_err());
         assert!(names(&[""]).is_err());
         assert!(names(&["service:maintenance"]).is_err());
+    }
+
+    /// An address for an account that does not exist is remarked on, since a
+    /// label spelled wrong would send the account elsewhere.
+    #[test]
+    fn a_launcher_sections_leftovers_are_remarked_on() {
+        let section: LauncherSection = serde_json::from_value(serde_json::json!({
+            "root": "/mitzo-test-launcher",
+            "gate": "/nonexistent/gate",
+            "harness": {"program": "/opt/claude", "digest": "sha256:0", "model": "m"},
+            "relay": {"base_url": "https://api.anthropic.com", "budget": 7},
+            "accounts": {
+                "work": {"base_url": "https://gateway.example"},
+                "wrok": {"base_url": "https://gateway.example"},
+            },
+        }))
+        .unwrap();
+        let enrolled = BTreeSet::from(["personal".to_owned(), "work".to_owned()]);
+        let got = remarks(&section, &enrolled);
+        let codes: Vec<_> = got.iter().map(|d| d.code).collect();
+        assert_eq!(codes, ["relay_budget_ignored", "account_address_unused"]);
+        assert!(got[1].detail.contains("\"wrok\""), "{}", got[1].detail);
     }
 
     /// Nothing in this file may turn the network on (section 4.7).

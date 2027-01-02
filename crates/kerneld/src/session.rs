@@ -23,6 +23,27 @@
 //! the same plan, and a manifest with the same digest. Claude Code is the
 //! only kind this build runs.
 //!
+//! ## An address for an account
+//!
+//! An account's requests go to its harness's `relay`, unless the section
+//! gives the account an address of its own, by its label. So two accounts of
+//! one kind can be at two providers, such as an account at Anthropic and a
+//! key for a company's gateway:
+//!
+//! ```json
+//! "launcher": {
+//!   "accounts": {
+//!     "work": {"base_url": "https://gateway.example/anthropic", "ca_pem": "/…/ca.pem"}
+//!   }
+//! }
+//! ```
+//!
+//! The custodian issues each credential with its account's label, and the
+//! label alone picks the address ([`relay_setup`]). An address that is not
+//! valid stops the start. A credential that does not say whose it is fails
+//! the launch. An account's own address has its own `ca_pem`, and never the
+//! harness's; without one, it is verified against the public roots.
+//!
 //! With the section, on macOS, the daemon's backend is [`mitzo_launcher::Launcher`] on
 //! containment, its transport is the [`mitzo_claude_driver::Driver`], and
 //! its custodian is the [`FileCustodian`]. Without it the daemon keeps the
@@ -90,6 +111,7 @@ use mitzo_relay::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::custodian::{ACCOUNT_LABEL, check_label};
 use crate::installation::{self, Installed};
 use crate::instructions::Texts;
 use crate::relay_host::RelayBuild;
@@ -115,6 +137,9 @@ pub struct LauncherSection {
     pub gate: PathBuf,
     /// The harnesses sessions run: at least one, and one of a kind at most.
     pub harnesses: Vec<HarnessSection>,
+    /// The accounts that have an address of their own, by label. Any other
+    /// account's requests go to its harness's.
+    pub accounts: BTreeMap<String, AccountAddress>,
     /// How long the gate may take to report ready, and to exec.
     pub ready_timeout_ms: u64,
     /// Bytes of each launch's standard error kept in its log.
@@ -131,6 +156,8 @@ struct LauncherFile {
     harnesses: Option<Vec<HarnessSection>>,
     harness: Option<OneHarness>,
     relay: Option<RelaySection>,
+    #[serde(default)]
+    accounts: BTreeMap<String, AccountAddress>,
     #[serde(default = "default_ready_timeout_ms")]
     ready_timeout_ms: u64,
     #[serde(default = "default_stderr_limit")]
@@ -157,6 +184,7 @@ impl TryFrom<LauncherFile> for LauncherSection {
             root: f.root,
             gate: f.gate,
             harnesses,
+            accounts: f.accounts,
             ready_timeout_ms: f.ready_timeout_ms,
             stderr_limit: f.stderr_limit,
         })
@@ -448,6 +476,18 @@ pub struct RelaySection {
     pub budget: Option<u64>,
 }
 
+/// One account's own address.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountAddress {
+    /// As [`RelaySection::base_url`].
+    pub base_url: String,
+    /// As [`RelaySection::ca_pem`]. Absent: the public roots, whatever the
+    /// harness's relay has.
+    #[serde(default)]
+    pub ca_pem: Option<PathBuf>,
+}
+
 /// Everything built from the section at start.
 #[derive(Clone)]
 pub struct Prepared {
@@ -679,6 +719,15 @@ pub fn in_band_timeout(provider_deadline_ms: u64) -> Duration {
 /// more than one, an unknown kind or a value the relay refuses fails the
 /// launch, and nothing reaches the relay. The error never shows the value.
 pub fn model_credential(blocks: &[CredentialBlock], now: SystemTime) -> Result<Credential, String> {
+    let block = model_block(blocks)?;
+    model_value(&block.kind, block.value.expose(), block.expiry, now).map_err(|e| match e {
+        EnrolError::UnknownKind => format!("credential kind {:?}: {}", block.kind, e.code()),
+        e => format!("credential refused by the relay: {}", e.code()),
+    })
+}
+
+/// The one block for the model profile.
+fn model_block(blocks: &[CredentialBlock]) -> Result<&CredentialBlock, String> {
     let mut model = blocks
         .iter()
         .filter(|b| b.profile == CredentialProfile::Model);
@@ -688,10 +737,7 @@ pub fn model_credential(blocks: &[CredentialBlock], now: SystemTime) -> Result<C
     if model.next().is_some() {
         return Err("more than one credential was issued for the model profile".into());
     }
-    model_value(&block.kind, block.value.expose(), block.expiry, now).map_err(|e| match e {
-        EnrolError::UnknownKind => format!("credential kind {:?}: {}", block.kind, e.code()),
-        e => format!("credential refused by the relay: {}", e.code()),
-    })
+    Ok(block)
 }
 
 /// A model credential as the relay takes it: `kind` in the relay's
@@ -709,10 +755,10 @@ pub fn model_value(
     Credential::enrol(kind, value.as_bytes(), expiry, now)
 }
 
-/// The upstream the relays forward to.
-pub fn upstream(r: &RelaySection) -> Result<Upstream, String> {
-    let base = BaseUrl::parse(&r.base_url).map_err(|e| format!("relay base_url: {}", e.code()))?;
-    match &r.ca_pem {
+/// An upstream that relays forward to.
+fn upstream(base_url: &str, ca_pem: Option<&Path>) -> Result<Upstream, String> {
+    let base = BaseUrl::parse(base_url).map_err(|e| format!("relay base_url: {}", e.code()))?;
+    match ca_pem {
         None => Upstream::public(&base).map_err(|e| format!("relay upstream: {e}")),
         Some(path) => {
             use rustls::pki_types::CertificateDer;
@@ -734,8 +780,60 @@ pub fn upstream(r: &RelaySection) -> Result<Upstream, String> {
     }
 }
 
-/// The relay setup of one harness: the issued model credential, its upstream
-/// and Claude Code's request policy for its model. The caller names the
+/// The upstream of each account that has an address of its own, by label.
+/// Two labels that differ only in case are refused: they may be one stored
+/// account (see `upstream_of`), which would then have two addresses.
+pub fn account_upstreams(
+    accounts: &BTreeMap<String, AccountAddress>,
+) -> Result<BTreeMap<String, Upstream>, String> {
+    let mut own = BTreeMap::new();
+    for (label, at) in accounts {
+        let made = check_label(label)
+            .map_err(|e| e.to_string())
+            .and_then(|()| match same_but_for_case(&own, label) {
+                None => Ok(()),
+                Some(other) => Err(format!("{other:?} differs from it only in case")),
+            })
+            .and_then(|()| upstream(&at.base_url, at.ca_pem.as_deref()))
+            .map_err(|e| format!("launcher.accounts {label:?}: {e}"))?;
+        own.insert(label.clone(), made);
+    }
+    Ok(own)
+}
+
+/// The label in `own` that is `label` in any case.
+fn same_but_for_case<'a>(own: &'a BTreeMap<String, Upstream>, label: &str) -> Option<&'a String> {
+    own.keys().find(|l| l.eq_ignore_ascii_case(label))
+}
+
+/// Where the credential in `block` goes: its account's own address in `own`,
+/// or `default`. A credential that does not name its account goes nowhere.
+/// Nor does one whose label differs from a label in `own` only in case: the
+/// account store is in files, whose names may not tell the two apart, so it
+/// may be that account's.
+fn upstream_of<'a>(
+    block: &CredentialBlock,
+    own: &'a BTreeMap<String, Upstream>,
+    default: &'a Upstream,
+) -> Result<&'a Upstream, String> {
+    let label = block
+        .metadata
+        .get(ACCOUNT_LABEL)
+        .ok_or("the credential does not say which account it is")?;
+    if let Some(at) = own.get(label) {
+        return Ok(at);
+    }
+    match same_but_for_case(own, label) {
+        None => Ok(default),
+        Some(other) => Err(format!(
+            "account {label:?} has no address, and launcher.accounts has one for {other:?}"
+        )),
+    }
+}
+
+/// The relay setup of one harness: the issued model credential, the upstream
+/// of its account (one of `accounts`, or the harness's) and Claude Code's
+/// request policy for the harness's model. The caller names the
 /// host the relay asks: in the daemon, the kernel
 /// ([`relay_host`](crate::relay_host)).
 ///
@@ -745,15 +843,20 @@ pub fn upstream(r: &RelaySection) -> Result<Upstream, String> {
 /// reinstall) fails the launch instead of running under a manifest that
 /// names another build. A replacement between this check and the exec is
 /// not caught; that window is the launcher's to close.
-pub fn relay_setup(h: &HarnessSection) -> Result<RelayBuild, String> {
+pub fn relay_setup(
+    h: &HarnessSection,
+    accounts: &BTreeMap<String, Upstream>,
+) -> Result<RelayBuild, String> {
     h.runs_here()?;
-    let upstream = upstream(&h.relay)?;
+    let default = upstream(&h.relay.base_url, h.relay.ca_pem.as_deref())?;
+    let own = accounts.clone();
     let policy =
         RequestPolicy::new(&[h.model.as_str()]).apply(&mitzo_relay::policy::CLAUDE_CODE_2_1_322);
     let (program, digest) = (h.program.clone(), h.digest.clone());
     Ok(Arc::new(move |name, stand_in, blocks, host| {
         check_digest(&program, &digest)?;
         let credential = model_credential(blocks, SystemTime::now())?;
+        let upstream = upstream_of(model_block(blocks)?, &own, &default)?;
         Ok(RelayConfig::with_host(
             name,
             stand_in,
@@ -836,7 +939,7 @@ pub fn prepare(
         plan,
         program,
         manifest,
-        relay: relay_setup(h).map_err(|e| h.fault(&e))?,
+        relay: relay_setup(h, &account_upstreams(&s.accounts)?).map_err(|e| h.fault(&e))?,
     })
 }
 
@@ -1026,7 +1129,7 @@ mod tests {
         let installed = |h: &HarnessSection| {
             installation::installed(h, &BTreeSet::new(), PROVIDER_DEADLINE_MS).map(|_| ())
         };
-        let relay = |h: &HarnessSection| relay_setup(h).map(|_| ());
+        let relay = |h: &HarnessSection| relay_setup(h, &BTreeMap::new()).map(|_| ());
         assert_eq!((installed(&h), relay(&h)), (Ok(()), Ok(())));
         h.kind = HarnessKind::Codex;
         let why = "this build does not run codex";
@@ -1438,7 +1541,7 @@ mod tests {
     #[test]
     fn a_binary_replaced_after_the_start_fails_each_later_launch() {
         let (_dir, p, d) = fake_program();
-        let setup = relay_setup(&harness(&p, &d)).unwrap();
+        let setup = relay_setup(&harness(&p, &d), &BTreeMap::new()).unwrap();
         let blocks = [block(CredentialProfile::Model, "anthropic-api-key", VALUE)];
         let stand_in = || mitzo_relay::StandIn::generate().unwrap();
         let host = || HostLink::embedded(Arc::new(LocalBudget::new(0)));
@@ -1468,9 +1571,112 @@ mod tests {
             profile,
             kind: kind.into(),
             expiry: None,
-            metadata: BTreeMap::new(),
+            metadata: BTreeMap::from([(ACCOUNT_LABEL.to_owned(), "personal".to_owned())]),
             value: Secret::new(value),
         }
+    }
+
+    fn address(base_url: &str) -> AccountAddress {
+        AccountAddress {
+            base_url: base_url.into(),
+            ca_pem: None,
+        }
+    }
+
+    /// The label in the credential picks the address, and a credential that
+    /// may be another account's goes to neither.
+    #[test]
+    fn a_credential_goes_to_its_own_accounts_address_or_nowhere() {
+        let accounts = BTreeMap::from([
+            ("work".to_owned(), address("https://gateway.example/a")),
+            ("other".to_owned(), address("https://other.example")),
+        ]);
+        let own = account_upstreams(&accounts).unwrap();
+        let default = upstream("https://api.anthropic.com", None).unwrap();
+        let sent = |label: Option<&str>| {
+            let mut b = block(CredentialProfile::Model, "anthropic-api-key", VALUE);
+            b.metadata = label
+                .map(|l| (ACCOUNT_LABEL.to_owned(), l.to_owned()))
+                .into_iter()
+                .collect();
+            upstream_of(&b, &own, &default).map(|u| format!("{}{}", u.host(), u.prefix()))
+        };
+        assert_eq!(sent(Some("work")).unwrap(), "gateway.example/a");
+        assert_eq!(sent(Some("other")).unwrap(), "other.example");
+        assert_eq!(sent(Some("personal")).unwrap(), "api.anthropic.com");
+        let why = sent(None).unwrap_err();
+        assert!(why.contains("does not say which account"), "{why}");
+        let why = sent(Some("Work")).unwrap_err();
+        assert!(why.contains("has one for \"work\""), "{why}");
+    }
+
+    /// The whole setup of a launch fails for a credential with no address
+    /// to go to, and its error does not show the value.
+    #[test]
+    fn a_launch_whose_credential_names_no_account_fails() {
+        let (_dir, p, d) = fake_program();
+        let setup = relay_setup(&harness(&p, &d), &BTreeMap::new()).unwrap();
+        let mut unnamed = block(CredentialProfile::Model, "anthropic-api-key", VALUE);
+        unnamed.metadata.clear();
+        let refused = setup(
+            "s1-i1",
+            mitzo_relay::StandIn::generate().unwrap(),
+            &[unnamed],
+            HostLink::embedded(Arc::new(LocalBudget::new(0))),
+        )
+        .err()
+        .unwrap_or_default();
+        assert!(refused.contains("which account"), "{refused}");
+        assert!(!refused.contains(VALUE), "{refused}");
+    }
+
+    /// An address that is not one stops the start, and the error says whose
+    /// it is. A start that went on would send the account to the default.
+    #[test]
+    fn an_accounts_address_that_is_not_one_is_refused() {
+        let no_file = AccountAddress {
+            ca_pem: Some(PathBuf::from("/nonexistent/ca.pem")),
+            ..address("https://gateway.example")
+        };
+        for (label, at, why) in [
+            ("work", address(""), "base_url_scheme"),
+            ("work", address("http://gateway.example"), "base_url_scheme"),
+            ("work", address("https://"), "base_url_host"),
+            ("work", no_file, "ca_pem"),
+            ("../work", address("https://gateway.example"), "is not 1 to"),
+        ] {
+            let accounts = BTreeMap::from([(label.to_owned(), at)]);
+            let got = account_upstreams(&accounts).err().unwrap_or_default();
+            let named = format!("launcher.accounts {label:?}: ");
+            assert!(got.starts_with(&named) && got.contains(why), "{got}");
+
+            let (_dir, p, d) = fake_program();
+            let data = tempfile::tempdir().unwrap();
+            let section = LauncherSection {
+                root: PathBuf::from("/mitzo-test-launcher"),
+                gate: PathBuf::from("/nonexistent/gate"),
+                harnesses: vec![harness(&p, &d)],
+                accounts,
+                ready_timeout_ms: 1,
+                stderr_limit: 1,
+            };
+            let none = BTreeSet::new();
+            let start = prepare(&section, data.path(), &none, PROVIDER_DEADLINE_MS);
+            assert_eq!(start.unwrap_err(), got);
+        }
+    }
+
+    /// Two spellings of one label may be one stored credential, which has to
+    /// have one address.
+    #[test]
+    fn two_labels_that_differ_only_in_case_are_refused() {
+        let accounts = BTreeMap::from([
+            ("Work".to_owned(), address("https://gateway.example")),
+            ("work".to_owned(), address("https://other.example")),
+        ]);
+        let why = account_upstreams(&accounts).err().unwrap_or_default();
+        let expected = "launcher.accounts \"work\": \"Work\" differs from it only in case";
+        assert_eq!(why, expected);
     }
 
     const VALUE: &str = "sk-ant-api03-kerneld-session-test-value";
@@ -1510,6 +1716,7 @@ mod tests {
             root: data.path().join("launcher"),
             gate: PathBuf::from("/nonexistent/gate"),
             harnesses: vec![harness(&p, &d)],
+            accounts: BTreeMap::new(),
             ready_timeout_ms: 1,
             stderr_limit: 1,
         };
