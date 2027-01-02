@@ -1,10 +1,14 @@
 //! Generations and rotation: named cases and a seeded property test with
 //! faults at every step of a rotation.
 
-use mitzo_journal::sim::{FlushFault, NameFault, PowerCut, SimStorage, WriteFault};
+use std::cell::RefCell;
+use std::io;
+use std::rc::Rc;
+
+use mitzo_journal::sim::{FlushFault, NameFault, PowerCut, SimDisk, SimStorage, WriteFault};
 use mitzo_journal::{
-    AckState, Envelope, FailStop, Funding, RotationView, Storage, StorageDevice, Store, StoreError,
-    generation_name,
+    AckState, Envelope, FailStop, FlushStamp, Funding, RotationView, Storage, StorageDevice, Store,
+    StoreError, generation_name,
 };
 
 const CAP: u64 = 4096;
@@ -29,6 +33,88 @@ fn new_store() -> (SimStorage, Store<SimStorage>) {
 
 fn reopen(dir: &SimStorage) -> (Store<SimStorage>, mitzo_journal::StoreRecovery) {
     Store::open(dir.clone(), FailStop::isolated()).expect("open")
+}
+
+/// What was read of a store's devices: each read's offset and length.
+type Reads = Rc<RefCell<Vec<(u64, usize)>>>;
+
+/// A store's directory, or a device of it, that notes every read.
+struct Watched<T>(T, Reads);
+
+impl Storage for Watched<SimStorage> {
+    type Device = Watched<SimDisk>;
+
+    fn list(&mut self) -> io::Result<Vec<String>> {
+        self.0.list()
+    }
+    fn create(&mut self, name: &str) -> io::Result<Self::Device> {
+        Ok(Watched(self.0.create(name)?, self.1.clone()))
+    }
+    fn open(&mut self, name: &str) -> io::Result<Self::Device> {
+        Ok(Watched(self.0.open(name)?, self.1.clone()))
+    }
+    fn open_read_only(&mut self, name: &str) -> io::Result<Self::Device> {
+        Ok(Watched(self.0.open_read_only(name)?, self.1.clone()))
+    }
+    fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
+        self.0.rename(from, to)
+    }
+    fn remove(&mut self, name: &str) -> io::Result<()> {
+        self.0.remove(name)
+    }
+    fn sync(&mut self) -> io::Result<()> {
+        self.0.sync()
+    }
+}
+
+impl StorageDevice for Watched<SimDisk> {
+    fn write(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        self.0.write(offset, bytes)
+    }
+    fn flush(&mut self) -> io::Result<FlushStamp> {
+        self.0.flush()
+    }
+    fn read(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        self.1.borrow_mut().push((offset, buf.len()));
+        self.0.read(offset, buf)
+    }
+    fn length(&mut self) -> io::Result<u64> {
+        self.0.length()
+    }
+    fn is_read_only(&self) -> bool {
+        self.0.is_read_only()
+    }
+}
+
+/// An open reads every byte of the current generation, in order and once,
+/// and never much of it at a time: what it costs in time and memory must not
+/// be a multiple of the capacity.
+#[test]
+fn an_open_reads_the_current_generation_once_a_piece_at_a_time() {
+    const CAPACITY: u64 = 5 << 20;
+    let dir = SimStorage::new();
+    let mut store = Store::create(dir.clone(), FailStop::isolated(), CAPACITY).expect("create");
+    // Past the first piece, with a record across its edge.
+    for i in 0..30 {
+        let env = Envelope::new(2, vec![i + 1; 50_001]);
+        store
+            .journal()
+            .append(&env, Funding::Reserve)
+            .expect("append");
+    }
+    store.journal().flush().expect("flush");
+    drop(store);
+
+    let reads = Reads::default();
+    let (_, rec) = Store::open(Watched(dir, reads.clone()), FailStop::isolated()).expect("open");
+    assert_eq!(rec.current.records.len(), 30);
+    let mut next = 0;
+    for &(offset, len) in reads.borrow().iter() {
+        assert_eq!(offset, next, "read twice, or passed over");
+        assert!(len <= 1 << 20, "{len} bytes at once");
+        next += len as u64;
+    }
+    assert_eq!(next, CAPACITY);
 }
 
 #[test]

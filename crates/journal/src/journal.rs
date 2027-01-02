@@ -276,6 +276,13 @@ impl<D: StorageDevice> Journal<D> {
     /// flushed, so every recovered record is durable before anything new is
     /// appended. Returns the recovery for the caller to replay.
     pub fn open(mut device: D, latch: FailStop) -> Result<(Self, Recovery), OpenError> {
+        Self::appendable(&device, &latch)?;
+        let rec = recover(&mut device).map_err(OpenError::Recovery)?;
+        let journal = Self::resume(device, latch, &rec)?;
+        Ok((journal, rec))
+    }
+
+    fn appendable(device: &D, latch: &FailStop) -> Result<(), OpenError> {
         if let Some(c) = latch.cause() {
             return Err(OpenError::Latched(c.clone()));
         }
@@ -283,7 +290,17 @@ impl<D: StorageDevice> Journal<D> {
             // Use `recover` to read a log without appending.
             return Err(OpenError::Invalid("the device is read-only"));
         }
-        let rec = recover(&mut device).map_err(OpenError::Recovery)?;
+        Ok(())
+    }
+
+    /// Open `device` for appending after `rec`, which [`recover`] found on
+    /// this same device. The first thing that writes to it.
+    pub(crate) fn resume(
+        mut device: D,
+        latch: FailStop,
+        rec: &Recovery,
+    ) -> Result<Self, OpenError> {
+        Self::appendable(&device, &latch)?;
         let fail = |latch: &FailStop, stage, source: io::Error| {
             latch.trip(stage, &source);
             OpenError::Device { stage, source }
@@ -296,7 +313,7 @@ impl<D: StorageDevice> Journal<D> {
                 .map_err(|e| fail(&latch, Stage::Scrub, e))?;
         }
         device.flush().map_err(|e| fail(&latch, Stage::Flush, e))?;
-        let journal = Self {
+        Ok(Self {
             device,
             latch,
             key: rec.header,
@@ -304,8 +321,7 @@ impl<D: StorageDevice> Journal<D> {
             acked: rec.next_seq,
             end: rec.end_offset,
             capacity: rec.device_length,
-        };
-        Ok((journal, rec))
+        })
     }
 
     /// Append one record. See [`Appended`]: this is not durable yet.

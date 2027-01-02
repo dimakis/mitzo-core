@@ -36,9 +36,10 @@
 //!
 //! # Recovery checks across generations
 //!
-//! [`Store::open`] checks read-only before it writes anything: the current
-//! generation's header, then the previous generation. Only then is the
-//! current generation opened for appending (which may scrub a torn tail).
+//! [`Store::open`] checks everything before it writes anything: it recovers
+//! the current generation, once, then the previous one. Only then is the
+//! current generation made ready for appending (which may scrub a torn
+//! tail), on the same open device it was recovered from.
 //!
 //! Every record of the previous generation was flushed before the current
 //! one existed, so recovery marks them all [`AckState::Acknowledged`], in
@@ -378,40 +379,30 @@ impl<S: Storage> Store<S> {
         {
             return Err(StoreError::MissingGeneration(p));
         }
-        // Check everything read-only first: nothing is written to a
-        // generation this open then refuses.
-        let current_first = {
-            let mut dev = open_read_only(&mut storage, g)?;
-            let rec = recover(&mut dev).map_err(|source| StoreError::Recovery {
-                generation: g,
-                source,
-            })?;
-            check_generation(g, rec.generation)?;
-            rec.first_seq
-        };
-        let previous = match previous_g {
-            None => None,
-            Some(p) => Some(recover_previous(&mut storage, p, current_first)?),
-        };
-        let dev = storage
+        let mut dev = storage
             .open(&generation_name(g))
             .map_err(|source| StoreError::Storage {
                 stage: Stage::Read,
                 name: generation_name(g),
                 source,
             })?;
-        let (current, rec) = Journal::open(dev, latch.clone()).map_err(|source| match source {
-            OpenError::Recovery(source) => StoreError::Recovery {
-                generation: g,
-                source,
-            },
-            source => StoreError::Open {
-                generation: g,
-                source,
-            },
+        // Check everything first: nothing is written to a generation this
+        // open then refuses. `recover` only reads, and `resume`, below, is
+        // the first to write.
+        let rec = recover(&mut dev).map_err(|source| StoreError::Recovery {
+            generation: g,
+            source,
         })?;
-        // Re-checked: the read-only pass above saw the same bytes.
         check_generation(g, rec.generation)?;
+        let previous = match previous_g {
+            None => None,
+            Some(p) => Some(recover_previous(&mut storage, p, rec.first_seq)?),
+        };
+        let current =
+            Journal::resume(dev, latch.clone(), &rec).map_err(|source| StoreError::Open {
+                generation: g,
+                source,
+            })?;
         let older = committed
             .iter()
             .copied()
