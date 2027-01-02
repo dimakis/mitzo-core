@@ -64,6 +64,40 @@ expect_refused "services refuses a publication that is not there" "nothing was c
 [ ! -e "$sj" ] && cmp -s "$kj" "$WORK/kj-before" && cmp -s "$gj" "$WORK/gj-before" &&
   pass "a refused configuration changes no file that an agent reads" || fail "after a refusal: $(sums)"
 
+# The port: what is there, and how the script finds out (testing.sh stubs that
+# for the rest).
+before="$(sums)"
+echo "77 other-server" >"$h/listening"
+expect_refused "services refuses a port that another program listens on" \
+  "127.0.0.1:8654, which the services listen on, cannot be used: Address already in use. On that port: other-server (process 77). Nothing was changed" \
+  run "$h" services
+LOADED="services" expect_refused "also while their own agent is loaded and cannot get it" "other-server (process 77)" run "$h" services
+: >"$h/listening"
+expect_refused "also if it is another user's, which cannot be named" "already in use. Nothing was changed" run "$h" services
+[ "$(sums)" = "$before" ] && pass "and has written nothing" || fail "a taken port: $(sums)"
+rm "$h/listening"
+real() { env HOME="$h" bash -c '. "$1"; shift; "$@"' real "$SCRIPT" "$@"; }
+mkfifo "$WORK/port"
+python3 -c 'import socket, sys, time
+with open(sys.argv[1], "w") as f:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen()
+    f.write("%d\n" % s.getsockname()[1])
+time.sleep(60)' "$WORK/port" &
+listener=$!
+read -r port <"$WORK/port"
+[ "$(real port_trouble "$port")" = "Address already in use" ] && pass "a port that a program listens on is found taken" ||
+  fail "a taken port: $port: $(real port_trouble "$port" 2>&1)"
+if [ -n "$(PATH="$PATH:/usr/sbin" command -v lsof)" ]; then
+  [[ "$(real port_listeners "$port")" == "$listener "* ]] && pass "and by which process" || fail "not $listener: $(real port_listeners "$port" 2>&1)"
+else
+  echo "skip which process listens: there is no lsof here"
+fi
+kill "$listener"
+wait "$listener" 2>/dev/null
+[ -z "$(real port_trouble "$port" 2>&1)" ] && pass "and is free once that has ended" || fail "a free port: $(real port_trouble "$port" 2>&1)"
+
 expect_ok "services adds itself to an installation that runs" run "$h" services
 said="$LAST"
 if [ "$(tools)" = "handover_read web_read" ] && [ "$(providers)" = "mitzo web" ] &&
@@ -71,7 +105,7 @@ if [ "$(tools)" = "handover_read web_read" ] && [ "$(providers)" = "mitzo web" ]
   [ "$(json_field "$gj" 'd["instructions_dir"]')" = "$r/instructions" ] &&
   [ "$(json_field "$gj" 'd["services"]["socket"] + " " + d["services"]["credential_file"]')" = "$r/services/channel.sock $r/secrets/services-channel" ] &&
   [ "$(json_field "$sj" 'd["gateway"]["socket"] + " " + d["gateway"]["credential_file"]')" = "$r/services/channel.sock $r/secrets/services-channel" ] &&
-  [ "$(json_field "$sj" 'd["listen"] + " " + d["database"]')" = "127.0.0.1:8644 host=$r/postgres/run port=5433 dbname=mitzo_app user=mitzo_services" ] &&
+  [ "$(json_field "$sj" 'd["listen"] + " " + d["database"]')" = "127.0.0.1:8654 host=$r/postgres/run port=5433 dbname=mitzo_app user=mitzo_services" ] &&
   [ "$(json_field "$sj" 'd["provider"]["kernel_socket"]')" = "$r/kerneld/kernel.sock" ] &&
   [ "$(cat "$r/services/web.json")" = '{"pages": "any"}' ]; then
   pass "services.json, and its counterpart in kerneld.json and gateway.json"
@@ -107,6 +141,14 @@ before="$(sums)"
 LOADED="services" expect_ok "services run again" run "$h" services
 [[ "$LAST" == *"nothing changed"* && "$LAST" != *"to run it:"* && "$(sums)" = "$before" ]] &&
   pass "the second run changes nothing" || fail "second run: $LAST"
+echo "4242 mitzo-services" >"$h/listening"
+LOADED="services" expect_ok "the services' own agent may listen on the port" run "$h" services
+[[ "$LAST" == *"nothing changed"* ]] && pass "and nothing changes then" || fail "their own port: $LAST"
+rm "$h/listening"
+edit "$sj" 'd["listen"] = "127.0.0.1:8644"'
+LOADED="services" expect_ok "an installation from before the port changed" run "$h" services
+[ "$(json_field "$sj" 'd["listen"]')" = "127.0.0.1:8654" ] && [[ "$LAST" == *"changed: services.json"$'\n'*"to run it:"* ]] &&
+  pass "moves to the new one" || fail "the old port: $LAST"
 
 mkdir -p "$library/current"
 expect_ok "knowledge is added on its own" run "$h" services --knowledge "$library" --tree texts

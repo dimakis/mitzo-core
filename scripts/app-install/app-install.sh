@@ -69,7 +69,7 @@ AGENTS="$HOME/Library/LaunchAgents"
 PREFIX_LABEL="dev.mitzo.app"
 ALL_JOBS=(postgres kerneld gateway services)
 GATEWAY_PORT=8643
-SERVICES_PORT=8644
+SERVICES_PORT=8654
 DEFAULT_MODEL="claude-opus-5-5"
 CLAUDE_VERSION="2.1.322"
 PG_FORMULA="postgresql@17"
@@ -724,6 +724,7 @@ cmd_services() {
   need mitzo-kerneld
   need mitzo-services
   services_start_here
+  services_port_free
   private_dir "$SV"
   private_dir "$SECRETS"
   private_dir "$INSTRUCTIONS"
@@ -766,6 +767,46 @@ services_start_here() {
     *"$none"*) ;;
     *) die "services: mitzo-services does not start on this Mac; nothing was changed. It says: $said" ;;
   esac
+}
+
+# Another program on the services' port would keep them from starting at all,
+# and `start` would only say so after a minute. Their own agent may have it:
+# launchd's process is the one that listens, and not merely a loaded agent,
+# which is also there while it fails again and again over the port.
+services_port_free() {
+  local trouble own pid name by=""
+  trouble="$(port_trouble "$SERVICES_PORT")" || die "services: cannot check port $SERVICES_PORT; nothing was changed"
+  [ -n "$trouble" ] || return 0
+  own="$(job_pid services)"
+  while read -r pid name; do
+    [ -n "$pid" ] || continue
+    if [ "$pid" = "$own" ]; then return 0; fi
+    by="$by, $name (process $pid)"
+  done <<<"$(port_listeners "$SERVICES_PORT")"
+  die "services: 127.0.0.1:$SERVICES_PORT, which the services listen on, cannot be used: $trouble${by:+. On that port: ${by#, }}. Nothing was changed. Stop that program, or give it another port, then run services again"
+}
+
+# Why a program cannot listen on PORT of this machine, or nothing if it can. It
+# is asked for as the services process does.
+port_trouble() {
+  python3 -c 'import os, socket, sys
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    s.bind(("127.0.0.1", int(sys.argv[1])))
+except OSError as e:
+    print(os.strerror(e.errno))' "$1"
+}
+
+# Each program of this user that listens on PORT: its process and its name.
+port_listeners() {
+  { PATH="$PATH:/usr/sbin" lsof -nP -iTCP:"$1" -sTCP:LISTEN -Fpc 2>/dev/null || true; } |
+    awk '/^p/ { pid = substr($0, 2) } /^c/ { print pid, substr($0, 2) }'
+}
+
+# The process that launchd runs for a job, if it runs one.
+job_pid() {
+  { launchctl print "$(domain)/$(label "$1")" 2>/dev/null || true; } | awk '$1 == "pid" && $2 == "=" { print $3; exit }'
 }
 
 # Whether agents may read the web if the command does not say: as before, and

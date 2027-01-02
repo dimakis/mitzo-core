@@ -9,7 +9,7 @@ reached from his phone. It installs four launchd agents:
 | `dev.mitzo.app.postgres` | PostgreSQL 17, a cluster of the application's own | A Unix socket in the root, port 5433; no TCP listener |
 | `dev.mitzo.app.kerneld` | `mitzo-kerneld`, the kernel | A Unix socket in the root |
 | `dev.mitzo.app.gateway` | `mitzo-gateway`, serving the built client | `https://<tailnet name>:8643`, on the tailnet address only |
-| `dev.mitzo.app.services` | `mitzo-services`, which runs the tools Mitzo gives agents: published knowledge, web pages, handovers | `127.0.0.1:8644`, for its health only, and a Unix socket in the root |
+| `dev.mitzo.app.services` | `mitzo-services`, which runs the tools Mitzo gives agents: published knowledge, web pages, handovers | `127.0.0.1:8654`, for its health only, and a Unix socket in the root |
 
 The fourth is optional. An installation without it works, and its agents have
 no tools but their files and commands.
@@ -63,7 +63,7 @@ phone that trusts it trusts no other site.
 | PostgreSQL 17 (Homebrew) | `brew list postgresql@17 >/dev/null && echo ok` | `ok` (otherwise `brew install postgresql@17`) |
 | Tailscale, signed in, MagicDNS on | `tailscale status --json \| python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"])'` | `<mac>.<tailnet>.ts.net.` |
 | Claude Code 2.1.322, its native binary | `claude --version` | `2.1.322 (Claude Code)`. If yours is another version, install 2.1.322 somewhere and set `CLAUDE_BIN` to it for step 3 only |
-| The gateway's and the services' ports are free | `lsof -nP -iTCP:8643 -iTCP:8644 -sTCP:LISTEN` | No output |
+| The gateway's and the services' ports are free | `lsof -nP -iTCP:8643 -iTCP:8654 -sTCP:LISTEN` | No output |
 
 ## 1. Build and install
 
@@ -286,9 +286,10 @@ On a new installation, go on with step 8. On one that runs, run the line after
 `to run it:`.
 
 Before anything is written, the step checks that `mitzo-services` starts on this
-Mac at all, with an empty environment. Then `mitzo-services` checks the
-configuration, the publication and the web setting before anything is replaced.
-If one is refused, it says why, and no agent's configuration has changed.
+Mac at all, with an empty environment, and that no other program listens on
+their port, 8654. Then `mitzo-services` checks the configuration, the
+publication and the web setting before anything is replaced. If one is refused,
+it says why, and no agent's configuration has changed.
 
 What it writes:
 
@@ -331,7 +332,7 @@ Without step 7, the last three lines are missing.
 
 The gateway's check is a request to `/api/me` over TLS, verified against the
 local CA, expecting `401` (no device signed in). The services' check is their
-own health report, `curl http://127.0.0.1:8644/health`. They start last: while
+own health report, `curl http://127.0.0.1:8654/health`. They start last: while
 they are down, chats work and a call to one of their tools is refused.
 
 If a step does not come up, the script stops and prints the last lines of
