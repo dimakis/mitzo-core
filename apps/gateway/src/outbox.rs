@@ -344,8 +344,7 @@ async fn bounded<T>(
 }
 
 impl Outbox {
-    /// Every message that is not finished, in order, and every hold. Drops
-    /// finished messages and stop records older than [`FINISHED_KEPT_DAYS`].
+    /// Every message that is not finished, in order, and every hold.
     pub async fn load(&self) -> Result<(Vec<Message>, Vec<Hold>), StoreError> {
         bounded("load", async {
             match self {
@@ -354,6 +353,22 @@ impl Outbox {
                 Self::Memory(m) => {
                     m.gate().await;
                     m.load()
+                }
+            }
+        })
+        .await
+    }
+
+    /// Drops the finished messages, and the records of stops whose hold is
+    /// not in force, that have not changed for [`FINISHED_KEPT_DAYS`].
+    pub async fn prune(&self) -> Result<(), StoreError> {
+        bounded("prune", async {
+            match self {
+                Self::Postgres(p) => p.prune().await,
+                #[cfg(test)]
+                Self::Memory(m) => {
+                    m.gate().await;
+                    m.prune()
                 }
             }
         })
@@ -510,7 +525,7 @@ impl PgOutbox {
         Ok(client)
     }
 
-    async fn load(&self) -> Result<(Vec<Message>, Vec<Hold>), StoreError> {
+    async fn prune(&self) -> Result<(), StoreError> {
         let c = self.client().await?;
         c.execute(
             "DELETE FROM gateway.owner_messages \
@@ -527,6 +542,11 @@ impl PgOutbox {
         )
         .await
         .map_err(|e| StoreError(format!("prune stops: {e}")))?;
+        Ok(())
+    }
+
+    async fn load(&self) -> Result<(Vec<Message>, Vec<Hold>), StoreError> {
+        let c = self.client().await?;
         let rows = c
             .query(
                 "SELECT body FROM gateway.owner_messages WHERE NOT finished ORDER BY seq",
@@ -710,16 +730,20 @@ pub mod memory {
     use std::collections::BTreeMap;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
 
-    use super::{Hold, Message};
+    use tokio::time::Instant;
+
+    use super::{FINISHED_KEPT_DAYS, Hold, Message};
     use crate::logins::StoreError;
 
-    /// The store in memory.
+    /// The store in memory. Messages and stops' records are kept with when
+    /// they last changed, by the runtime's clock, which a test can move.
     #[derive(Debug, Default)]
     pub struct MemoryOutbox {
-        messages: Mutex<BTreeMap<String, Message>>,
+        messages: Mutex<BTreeMap<String, (Instant, Message)>>,
         holds: Mutex<BTreeMap<u64, Hold>>,
-        stops: Mutex<BTreeMap<String, Hold>>,
+        stops: Mutex<BTreeMap<String, (Instant, Hold)>>,
         down: AtomicBool,
         hung: AtomicBool,
     }
@@ -744,7 +768,7 @@ pub mod memory {
 
         pub(crate) fn stop(&self, id: &str) -> Result<Option<Hold>, StoreError> {
             self.up()?;
-            Ok(self.stops.lock().unwrap().get(id).cloned())
+            Ok(self.stops.lock().unwrap().get(id).map(|(_, h)| h.clone()))
         }
 
         fn up(&self) -> Result<(), StoreError> {
@@ -760,6 +784,21 @@ pub mod memory {
             self.holds.lock().unwrap().values().cloned().collect()
         }
 
+        pub(crate) fn prune(&self) -> Result<(), StoreError> {
+            self.up()?;
+            let kept = Duration::from_secs(u64::from(FINISHED_KEPT_DAYS.unsigned_abs()) * 86_400);
+            let held = self.holds();
+            self.messages
+                .lock()
+                .unwrap()
+                .retain(|_, (at, m)| !m.state.finished() || at.elapsed() <= kept);
+            self.stops
+                .lock()
+                .unwrap()
+                .retain(|id, (at, _)| held.iter().any(|h| h.stop == *id) || at.elapsed() <= kept);
+            Ok(())
+        }
+
         pub(crate) fn load(&self) -> Result<(Vec<Message>, Vec<Hold>), StoreError> {
             self.up()?;
             let mut ms: Vec<Message> = self
@@ -767,8 +806,8 @@ pub mod memory {
                 .lock()
                 .unwrap()
                 .values()
+                .map(|(_, m)| m.clone())
                 .filter(|m| !m.state.finished())
-                .cloned()
                 .collect();
             ms.sort_by_key(|m| m.seq);
             Ok((ms, self.holds()))
@@ -776,7 +815,8 @@ pub mod memory {
 
         pub(crate) fn message(&self, id: &str) -> Result<Option<Message>, StoreError> {
             self.up()?;
-            Ok(self.messages.lock().unwrap().get(id).cloned())
+            let messages = self.messages.lock().unwrap();
+            Ok(messages.get(id).map(|(_, m)| m.clone()))
         }
 
         pub(crate) fn put_message(&self, m: &Message) -> Result<(), StoreError> {
@@ -784,7 +824,7 @@ pub mod memory {
             self.messages
                 .lock()
                 .unwrap()
-                .insert(m.id.clone(), m.clone());
+                .insert(m.id.clone(), (Instant::now(), m.clone()));
             Ok(())
         }
 
@@ -792,7 +832,10 @@ pub mod memory {
             self.up()?;
             let mut h = h.clone();
             h.recorded = true;
-            self.stops.lock().unwrap().insert(h.stop.clone(), h.clone());
+            self.stops
+                .lock()
+                .unwrap()
+                .insert(h.stop.clone(), (Instant::now(), h.clone()));
             self.holds.lock().unwrap().insert(h.session, h);
             Ok(())
         }
@@ -913,5 +956,55 @@ mod pg_tests {
             .expect("the stop's record stays");
         assert_eq!(record.session, 7);
         assert!(s.stop("never").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL: MITZO_GATEWAY_TEST_DATABASE"]
+    async fn pruning_drops_only_what_is_finished_and_a_week_old() {
+        let (s, _g) = store().await;
+        let sent = MessageState::Sent {
+            outcome: Outcome::Turn,
+        };
+        let waiting = MessageState::Waiting {
+            behind: Behind::Queued,
+        };
+        let hold = |session, stop: &str| Hold {
+            session,
+            stop: stop.into(),
+            placed_at_ms: 1,
+            commands: vec![],
+            recorded: false,
+            unconfirmed: false,
+        };
+        let old = [
+            message("old", 1, sent.clone()),
+            message("waiting", 2, waiting),
+        ];
+        for m in &old {
+            s.put_message(m).await.unwrap();
+        }
+        s.put_hold(&hold(7, "lifted")).await.unwrap();
+        s.remove_hold(7).await.unwrap();
+        s.put_hold(&hold(8, "in-force")).await.unwrap();
+        // All of these last changed eight days ago, and what follows now.
+        let c = s.client().await.unwrap();
+        c.batch_execute(
+            "UPDATE gateway.owner_messages SET updated_at = now() - interval '8 days'; \
+             UPDATE gateway.stops SET updated_at = now() - interval '8 days';",
+        )
+        .await
+        .unwrap();
+        s.put_message(&message("new", 3, sent)).await.unwrap();
+        s.put_hold(&hold(9, "new")).await.unwrap();
+        s.remove_hold(9).await.unwrap();
+
+        s.prune().await.unwrap();
+
+        for (id, kept) in [("old", false), ("waiting", true), ("new", true)] {
+            assert_eq!(s.message(id).await.unwrap().is_some(), kept, "{id}");
+        }
+        for (id, kept) in [("lifted", false), ("in-force", true), ("new", true)] {
+            assert_eq!(s.stop(id).await.unwrap().is_some(), kept, "{id}");
+        }
     }
 }

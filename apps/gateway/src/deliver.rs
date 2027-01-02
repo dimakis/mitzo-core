@@ -76,6 +76,10 @@ use crate::{Diagnostic, DiagnosticSink};
 /// How many events one catch-up read asks for.
 const READ_PAGE: u64 = 500;
 
+/// How often the store is rid of finished messages and stops' records that
+/// are older than [`FINISHED_KEPT_DAYS`].
+const PRUNE_EVERY: Duration = Duration::from_secs(3600);
+
 /// The most commands one stop carries: a cancel and a restart.
 const STOP_COMMANDS_MAX: usize = 2;
 
@@ -333,6 +337,8 @@ pub struct Engine {
     /// Retried stages now failing: each is reported once until it succeeds.
     failing: BTreeSet<&'static str>,
     loaded: bool,
+    /// When the store was last pruned, or that was last tried.
+    pruned: Option<tokio::time::Instant>,
     next_seq: i64,
     updates: broadcast::Sender<Update>,
     /// How services learn of the holds, if the gateway has any.
@@ -374,6 +380,7 @@ impl Engine {
             dirty: BTreeSet::new(),
             failing: BTreeSet::new(),
             loaded: false,
+            pruned: None,
             next_seq: 1,
             updates: updates.clone(),
             services,
@@ -640,6 +647,21 @@ impl Engine {
             .collect();
         for s in retry {
             self.settle(s).await;
+        }
+        self.prune().await;
+    }
+
+    /// Prunes the store if that is due, which it is on the first tick after
+    /// the store was read. One that fails is next tried when the next is
+    /// due, so a stalled store does not hold up every tick, and a stop
+    /// behind it.
+    async fn prune(&mut self) {
+        if self.pruned.is_some_and(|at| at.elapsed() < PRUNE_EVERY) {
+            return;
+        }
+        self.pruned = Some(tokio::time::Instant::now());
+        if let Err(e) = self.store.prune().await {
+            self.report("outbox_prune", "store_unavailable", e.to_string());
         }
     }
 
