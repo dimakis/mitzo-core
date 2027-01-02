@@ -201,18 +201,6 @@ impl Lately {
         }
     }
 
-    /// The same about login `id`, if it is remembered.
-    fn answered_by_id(&self, id: i64, found: &Check, ends: u64, asked_ms: i64) {
-        let digest = self
-            .lock()
-            .logins
-            .iter()
-            .find_map(|(d, (l, _))| (l.id == id).then_some(*d));
-        if let Some(digest) = digest {
-            self.answered(digest, found, ends, asked_ms);
-        }
-    }
-
     fn end(&self, id: i64) {
         let mut r = self.lock();
         r.logins.retain(|_, (l, _)| l.id != id);
@@ -297,17 +285,22 @@ impl Logins {
 
     /// Checks a presented token.
     pub async fn check(&self, token: &str) -> Result<Check, StoreError> {
+        self.check_digest(token_digest(token)).await
+    }
+
+    /// The same, by the token's digest ([`token_digest`]): what an open
+    /// stream keeps of its token, to ask about its login again.
+    pub async fn check_digest(&self, digest: [u8; 32]) -> Result<Check, StoreError> {
         let (ends, asked) = (self.lately().ends(), self.now_ms());
         let found = match self {
-            Self::Postgres(p) => p.check(token).await?,
+            Self::Postgres(p) => p.check(digest).await?,
             #[cfg(test)]
             Self::Memory(m) => {
                 m.gate().await?;
-                m.check(token)
+                m.check_digest(&digest)
             }
         };
-        self.lately()
-            .answered(token_digest(token), &found, ends, asked);
+        self.lately().answered(digest, &found, ends, asked);
         Ok(found)
     }
 
@@ -323,22 +316,6 @@ impl Logins {
                 Ok(())
             }
         }
-    }
-
-    /// Login `id` now: [`Check::Live`], [`Check::Expired`], or
-    /// [`Check::Unknown`] once signed out.
-    pub async fn state(&self, id: i64) -> Result<Check, StoreError> {
-        let (ends, asked) = (self.lately().ends(), self.now_ms());
-        let found = match self {
-            Self::Postgres(p) => p.state(id).await?,
-            #[cfg(test)]
-            Self::Memory(m) => {
-                m.gate().await?;
-                m.state(id)
-            }
-        };
-        self.lately().answered_by_id(id, &found, ends, asked);
-        Ok(found)
     }
 
     /// Every device's login, live or expired, oldest first.
@@ -500,15 +477,14 @@ impl PgLogins {
         })
     }
 
-    async fn check(&self, token: &str) -> Result<Check, StoreError> {
-        let hashed = token_digest(token);
+    async fn check(&self, digest: [u8; 32]) -> Result<Check, StoreError> {
         let c = self.client().await?;
         let row = c
             .query_opt(
                 "SELECT id, device, (extract(epoch FROM expires_at) * 1000)::bigint, \
                         expires_at > now() \
                  FROM gateway.device_logins WHERE token_sha256 = $1",
-                &[&hashed.as_slice()],
+                &[&digest.as_slice()],
             )
             .await
             .map_err(|e| StoreError(format!("check: {e}")))?;
@@ -563,28 +539,6 @@ impl PgLogins {
             .await
             .map_err(|e| StoreError(format!("sign out: {e}")))?;
         Ok(())
-    }
-
-    async fn state(&self, id: i64) -> Result<Check, StoreError> {
-        let c = self.client().await?;
-        let row = c
-            .query_opt(
-                "SELECT device, (extract(epoch FROM expires_at) * 1000)::bigint, \
-                        expires_at > now() \
-                 FROM gateway.device_logins WHERE id = $1",
-                &[&id],
-            )
-            .await
-            .map_err(|e| StoreError(format!("state: {e}")))?;
-        Ok(match row {
-            None => Check::Unknown,
-            Some(r) if r.get::<_, bool>(2) => Check::Live(Login {
-                id,
-                device: r.get(0),
-                expires_at_ms: r.get(1),
-            }),
-            Some(_) => Check::Expired,
-        })
     }
 
     async fn devices(&self) -> Result<Vec<DeviceRow>, StoreError> {
@@ -801,15 +755,13 @@ pub(crate) mod pg_tests {
         };
         pg.expire(a.login.id).await.unwrap();
         assert_eq!(logins.check(&a.token).await.unwrap(), Check::Expired);
-        assert_eq!(logins.state(a.login.id).await.unwrap(), Check::Expired);
         // Ending one login leaves the other.
         assert_eq!(
-            logins.state(b.login.id).await.unwrap(),
+            logins.check(&b.token).await.unwrap(),
             Check::Live(b.login.clone())
         );
         logins.sign_out(b.login.id).await.unwrap();
         assert_eq!(logins.check(&b.token).await.unwrap(), Check::Unknown);
-        assert_eq!(logins.state(b.login.id).await.unwrap(), Check::Unknown);
     }
 
     #[tokio::test]
@@ -1070,7 +1022,15 @@ pub mod memory {
         }
 
         pub fn check(&self, token: &str) -> Check {
-            match self.rows.lock().unwrap().get(&token_digest(token)) {
+            self.check_digest(&token_digest(token))
+        }
+
+        pub fn check_digest(&self, digest: &[u8; 32]) -> Check {
+            self.found(self.rows.lock().unwrap().get(digest))
+        }
+
+        fn found(&self, login: Option<&Login>) -> Check {
+            match login {
                 None => Check::Unknown,
                 Some(l) if l.expires_at_ms > self.now_ms.load(Ordering::SeqCst) => {
                     Check::Live(l.clone())
@@ -1081,15 +1041,6 @@ pub mod memory {
 
         pub fn sign_out(&self, id: i64) {
             self.rows.lock().unwrap().retain(|_, l| l.id != id);
-        }
-
-        pub fn state(&self, id: i64) -> Check {
-            let now = self.now_ms.load(Ordering::SeqCst);
-            match self.rows.lock().unwrap().values().find(|l| l.id == id) {
-                None => Check::Unknown,
-                Some(l) if l.expires_at_ms > now => Check::Live(l.clone()),
-                Some(_) => Check::Expired,
-            }
         }
 
         /// Ends login `id` now, as its expiry would.
@@ -1144,7 +1095,8 @@ pub mod memory {
                 };
                 (d == digest).then_some(*id)
             });
-            found.map_or(Check::Unknown, |id| self.state(id))
+            let rows = self.rows.lock().unwrap();
+            self.found(found.and_then(|id| rows.values().find(|l| l.id == id)))
         }
 
         pub fn unregister_push(&self, login_id: i64) {

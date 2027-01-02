@@ -423,19 +423,40 @@ async fn a_sign_out_whose_answer_is_lost_still_ends_the_stop() {
 }
 
 /// An open event stream asks about its login again and again, so a phone
-/// that only watches can still stop once the database goes.
+/// that only watches can still stop once the database goes: also after an
+/// outage so long that the login was dropped, and when it was dropped for
+/// any other reason while the store still has it.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_open_stream_keeps_its_login_known() {
     let rig = Rig::with_deliverer();
-    let phone = rig.sign_in().await;
+    let (phone, laptop) = (rig.sign_in().await, rig.sign_in().await);
     let _stream = rig.events(Some(&phone), "head", None).await;
-    rig.memory().now_ms.fetch_add(LATELY_MS, Ordering::SeqCst);
-    let token = phone.split_once('=').unwrap().1;
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while rig.app.logins.lately_live(token).is_none() {
-        assert!(tokio::time::Instant::now() < deadline, "never asked again");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let pass = || rig.memory().now_ms.fetch_add(LATELY_MS, Ordering::SeqCst);
+    let known = async || {
+        let token = phone.split_once('=').unwrap().1;
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while rig.app.logins.lately_live(token).is_none() {
+            assert!(tokio::time::Instant::now() < deadline, "never asked again");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    pass();
+    known().await;
+
+    // A long outage, after which another device is the first to be checked.
+    rig.memory().set_down(true);
+    pass();
+    rig.memory().set_down(false);
+    assert_eq!(rig.call(get_devices(Some(&laptop))).await.0, StatusCode::OK);
+    known().await;
+
+    // A sign-out that never reached the store: the login is forgotten, and
+    // is live.
+    rig.memory().set_down(true);
+    let id = rig.login_of(&phone).id;
+    assert!(rig.app.logins.sign_out(id).await.is_err());
+    rig.memory().set_down(false);
+    known().await;
 }
 
 /// A database that takes a request and never answers is as good as down.

@@ -115,7 +115,9 @@ use crate::client_files::{ClientFiles, security_headers};
 use crate::deliver::{Deliverer, Update, now_ms, reserved_command_id};
 use crate::instructions::{self, Texts};
 use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, code_str};
-use crate::logins::{Check, DEVICE_MAX, Login, Logins, PhoneDigests, StoreError, is_push_token};
+use crate::logins::{
+    Check, DEVICE_MAX, Login, Logins, PhoneDigests, StoreError, is_push_token, token_digest,
+};
 use crate::needs_you::{DismissStore, Dismissable, NeedsYou};
 use crate::outbox::{bounded, decimal};
 use crate::passphrase::PassphraseHash;
@@ -1191,7 +1193,10 @@ async fn events(
     headers: HeaderMap,
     q: Result<Query<EventsQuery>, QueryRejection>,
 ) -> Response {
-    let login = match signed_in(&app, &headers).await {
+    let Some(token) = cookie_token(&headers) else {
+        return refusal(GatewayCode::NotSignedIn);
+    };
+    let login = match admitted(&app, app.logins.check(token).await) {
         Ok(l) => l,
         Err(r) => return r,
     };
@@ -1216,7 +1221,7 @@ async fn events(
         Some(Err(_)) => return refusal(GatewayCode::BadRequest),
     };
     let (tx, rx) = mpsc::channel(64);
-    tokio::spawn(relay(app, login, after, filter, tx));
+    tokio::spawn(relay(app, login, token_digest(token), after, filter, tx));
     let mut r = Sse::new(ReceiverStream::new(rx))
         .keep_alive(KeepAlive::default())
         .into_response();
@@ -1248,8 +1253,16 @@ fn wanted(filter: Option<&Filter>, e: &LoggedEvent) -> bool {
 /// One device's stream: from its cursor through the log, then live, with
 /// only the events `filter` passes when it has one. It ends when the device
 /// goes, its login ends, or the kernel refuses its read; and it changes
-/// nothing at the kernel when it ends.
-async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Filter>, tx: Tx) {
+/// nothing at the kernel when it ends. `digest` is of the login's token, to
+/// ask about the login again.
+async fn relay(
+    app: Arc<App>,
+    login: Login,
+    digest: [u8; 32],
+    mut after: After,
+    filter: Option<Filter>,
+    tx: Tx,
+) {
     let mut live = app.kernel.live();
     let mut status = app.kernel.status();
     let mut outbox = app.deliverer.as_ref().map(Deliverer::updates);
@@ -1287,7 +1300,7 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
                 return;
             }
             if tokio::time::Instant::now() >= until {
-                match at_expiry(&app, login.id).await {
+                match at_expiry(&app, digest).await {
                     Ok(later) => until = later,
                     Err(code) => {
                         let _ = send(&tx, ended(code)).await;
@@ -1297,7 +1310,7 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
             }
             tokio::select! {
                 biased;
-                _ = recheck.tick() => match login_recheck(&app, login.id).await {
+                _ = recheck.tick() => match login_recheck(&app, digest).await {
                     Err(code) => {
                         let _ = send(&tx, ended(code)).await;
                         return;
@@ -1352,7 +1365,7 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
                     }
                     tokio::select! {
                         () = tx.closed() => return,
-                        () = tokio::time::sleep_until(until) => match at_expiry(&app, login.id).await {
+                        () = tokio::time::sleep_until(until) => match at_expiry(&app, digest).await {
                             Ok(later) => until = later,
                             Err(code) => {
                                 let _ = send(&tx, ended(code)).await;
@@ -1361,7 +1374,7 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
                         },
                         // A sign-out elsewhere ends the stream within
                         // `recheck`, kernel or no kernel.
-                        _ = recheck.tick() => match login_recheck(&app, login.id).await {
+                        _ = recheck.tick() => match login_recheck(&app, digest).await {
                             Err(code) => {
                                 let _ = send(&tx, ended(code)).await;
                                 return;
@@ -1390,14 +1403,14 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
         loop {
             tokio::select! {
                 () = tx.closed() => return,
-                () = tokio::time::sleep_until(until) => match at_expiry(&app, login.id).await {
+                () = tokio::time::sleep_until(until) => match at_expiry(&app, digest).await {
                     Ok(later) => until = later,
                     Err(code) => {
                         let _ = send(&tx, ended(code)).await;
                         return;
                     }
                 },
-                _ = recheck.tick() => match login_recheck(&app, login.id).await {
+                _ = recheck.tick() => match login_recheck(&app, digest).await {
                     Err(code) => {
                         let _ = send(&tx, ended(code)).await;
                         return;
@@ -1516,8 +1529,11 @@ async fn relay_update(
 /// (`POST /api/devices/renew`) moves that expiry later. A store that cannot
 /// be read is reported and keeps the stream (`Ok(None)`): the expiry it
 /// last knew still ends it on time.
-async fn login_recheck(app: &App, id: i64) -> Result<Option<tokio::time::Instant>, GatewayCode> {
-    match app.logins.state(id).await {
+async fn login_recheck(
+    app: &App,
+    digest: [u8; 32],
+) -> Result<Option<tokio::time::Instant>, GatewayCode> {
+    match app.logins.check_digest(digest).await {
         Ok(Check::Live(l)) => Ok(Some(expiry_instant(l.expires_at_ms))),
         Ok(Check::Expired) => Err(GatewayCode::LoginExpired),
         Ok(Check::Unknown) => Err(GatewayCode::NotSignedIn),
@@ -1531,8 +1547,8 @@ async fn login_recheck(app: &App, id: i64) -> Result<Option<tokio::time::Instant
 /// At the expiry a stream last knew: the login's later expiry if it was
 /// renewed meanwhile, or the code to end the stream with. A store that
 /// cannot answer then ends it as expired, as the expiry said.
-async fn at_expiry(app: &App, id: i64) -> Result<tokio::time::Instant, GatewayCode> {
-    match login_recheck(app, id).await {
+async fn at_expiry(app: &App, digest: [u8; 32]) -> Result<tokio::time::Instant, GatewayCode> {
+    match login_recheck(app, digest).await {
         Ok(Some(until)) if until > tokio::time::Instant::now() => Ok(until),
         Ok(_) => Err(GatewayCode::LoginExpired),
         Err(code) => Err(code),
