@@ -965,7 +965,6 @@ dependencies = [
  "base64",
  "libc",
  "mitzo-claude-adapter",
- "mitzo-claude-protocol",
  "mitzo-codex-adapter",
  "mitzo-crypto-provider",
  "mitzo-harness",
@@ -981,6 +980,7 @@ version = "0.0.0"
 dependencies = [
  "mitzo-claude-protocol",
  "mitzo-containment",
+ "mitzo-crypto-provider",
  "mitzo-harness",
  "mitzo-relay",
  "mitzo-session-harness",
@@ -991,7 +991,7 @@ dependencies = [
 name = "mitzo-claude-driver"
 version = "0.0.0"
 dependencies = [
- "mitzo-admission",
+ "mitzo-claude-adapter",
  "mitzo-codex-adapter",
  "mitzo-harness",
  "mitzo-kernel",
@@ -1153,7 +1153,7 @@ dependencies = [
 name = "mitzo-kerneld"
 version = "0.0.0"
 dependencies = [
- "mitzo-admission",
+ "mitzo-claude-adapter",
  "mitzo-claude-driver",
  "mitzo-client-events",
  "mitzo-client-transport",

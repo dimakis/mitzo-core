@@ -896,8 +896,9 @@ Slice 15 turns it on, and no earlier change does, under these conditions:
 - The marks of rule 4 and the kernel's tool table and gate land next. They
   switch nothing on, because the launch plan does not offer `ToolSearch` yet.
 - The launch plan's tool list changes last, and that is the switch. It is in
-  `crates/admission`, a protected path, so it goes in its own pull request,
-  with nothing else in it, and waits for the owner's approval.
+  `crates/claude-adapter`, which is not a protected path. It still goes in its
+  own pull request, with nothing else in it, and waits for the owner's
+  approval.
 - Before that pull request merges, rule 6's evaluation has been run on its
   branch, which has all the parts. A smaller request is not enough evidence:
   a search costs one more request, and the agent may miss a tool.

@@ -2,6 +2,9 @@
 //! kernel and its libraries; `apps/` is the application built on them. An
 //! application crate may depend on a kernel crate, never the reverse, in any
 //! kind of dependency (normal, build or dev).
+//!
+//! Nor does any crate depend on the admission suites. They test the code that
+//! runs sessions, so they depend on it, and what runs holds no test suite.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,9 +19,8 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-#[test]
-fn no_kernel_crate_depends_on_an_application_crate() {
-    let root = workspace_root();
+/// Every workspace crate, as `cargo metadata` gives it.
+fn packages(root: &Path) -> Vec<Value> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let out = Command::new(cargo)
         .args([
@@ -28,7 +30,7 @@ fn no_kernel_crate_depends_on_an_application_crate() {
             "--no-deps",
             "--offline",
         ])
-        .current_dir(&root)
+        .current_dir(root)
         .output()
         .expect("cargo metadata runs");
     assert!(
@@ -37,7 +39,32 @@ fn no_kernel_crate_depends_on_an_application_crate() {
         String::from_utf8_lossy(&out.stderr)
     );
     let meta: Value = serde_json::from_slice(&out.stdout).expect("cargo metadata is JSON");
-    let packages = meta["packages"].as_array().expect("packages");
+    meta["packages"].as_array().expect("packages").clone()
+}
+
+#[test]
+fn no_crate_depends_on_the_admission_suites() {
+    const SUITES: &str = "mitzo-admission";
+    let packages = packages(&workspace_root());
+    assert!(packages.iter().any(|p| p["name"] == SUITES));
+    let wrong: Vec<&Value> = packages
+        .iter()
+        .filter(|p| {
+            p["dependencies"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|d| d["name"] == SUITES)
+        })
+        .map(|p| &p["name"])
+        .collect();
+    assert!(wrong.is_empty(), "these depend on {SUITES}: {wrong:?}");
+}
+
+#[test]
+fn no_kernel_crate_depends_on_an_application_crate() {
+    let root = workspace_root();
+    let packages = packages(&root);
     let (crates_dir, apps_dir) = (root.join("crates"), root.join("apps"));
     let under = |p: &Value, dir: &Path| {
         p["manifest_path"]

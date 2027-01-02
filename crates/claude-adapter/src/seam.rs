@@ -1,4 +1,4 @@
-//! The neutral harness seam over the Claude adapter (`mitzo-claude-adapter`).
+//! The neutral harness seam over the Claude [`Adapter`].
 //!
 //! The seam maps the adapter's typed events onto [`mitzo_harness::Event`] and
 //! the neutral [`Command`]s onto adapter commands. It decides nothing, with
@@ -26,7 +26,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use mitzo_claude_adapter::{
+use crate::{
     Adapter, CommandState, Config, Event as CEvent, HostAnswer, HostRequestKind,
     Process as CProcess, ProcessExit as CExit, RequestId, Stopped as CStopped, ToolOutcome,
     Transport as CTransport, UserContent,
@@ -42,7 +42,7 @@ use mitzo_harness::{
 };
 use serde_json::{Map, Value, json};
 
-use super::{HOOK_ID, SERVER, in_band_name};
+use crate::launch::{HOOK_ID, SERVER, in_band_name};
 
 /// How long a command waits for `initialize` to be answered.
 const READY_WAIT: Duration = Duration::from_secs(60);
@@ -520,16 +520,14 @@ impl ClaudeSeam {
             .answer_other(open.request, Ok(Some(map)))
             .map_err(|e| match e {
                 // The request withdrawn here is an in-band call, not a gate.
-                mitzo_claude_adapter::CommandError::Withdrawn(_) => {
-                    SendError::InBandCancelled(call.to_string())
-                }
+                crate::CommandError::Withdrawn(_) => SendError::InBandCancelled(call.to_string()),
                 other => map_err(other),
             })
     }
 }
 
-fn map_err(e: mitzo_claude_adapter::CommandError) -> SendError {
-    use mitzo_claude_adapter::CommandError as E;
+fn map_err(e: crate::CommandError) -> SendError {
+    use crate::CommandError as E;
     match e {
         E::NotReady => SendError::NotReady,
         E::TurnRunning(_) => SendError::TurnRunning,
@@ -763,14 +761,14 @@ impl HarnessAdapter for ClaudeSeam {
                 }),
                 was_running: s.was_running,
                 containment: match s.containment {
-                    mitzo_claude_adapter::Containment::Quiesced => Containment::Quiesced,
-                    mitzo_claude_adapter::Containment::QuiescedNotRecorded { error } => {
+                    crate::Containment::Quiesced => Containment::Quiesced,
+                    crate::Containment::QuiescedNotRecorded { error } => {
                         Containment::QuiescedNotRecorded { error }
                     }
-                    mitzo_claude_adapter::Containment::Unavailable { reason } => {
+                    crate::Containment::Unavailable { reason } => {
                         Containment::Unavailable { reason }
                     }
-                    mitzo_claude_adapter::Containment::NotContained => Containment::NotContained,
+                    crate::Containment::NotContained => Containment::NotContained,
                 },
             },
             None => Stopped {
@@ -810,7 +808,7 @@ impl CProcess for Shim {
             return CStopped {
                 exit: None,
                 was_running: false,
-                containment: mitzo_claude_adapter::Containment::Unavailable {
+                containment: crate::Containment::Unavailable {
                     reason: "no process".into(),
                 },
                 report: None,
@@ -824,14 +822,12 @@ impl CProcess for Shim {
             }),
             was_running: s.was_running,
             containment: match s.containment {
-                Containment::Quiesced => mitzo_claude_adapter::Containment::Quiesced,
+                Containment::Quiesced => crate::Containment::Quiesced,
                 Containment::QuiescedNotRecorded { error } => {
-                    mitzo_claude_adapter::Containment::QuiescedNotRecorded { error }
+                    crate::Containment::QuiescedNotRecorded { error }
                 }
-                Containment::Unavailable { reason } => {
-                    mitzo_claude_adapter::Containment::Unavailable { reason }
-                }
-                Containment::NotContained => mitzo_claude_adapter::Containment::NotContained,
+                Containment::Unavailable { reason } => crate::Containment::Unavailable { reason },
+                Containment::NotContained => crate::Containment::NotContained,
             },
             report: None,
         }

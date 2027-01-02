@@ -24,7 +24,8 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use mitzo_harness::{
-    Command, Event, FileRoot, GateRoute, InputId, InputState, LaunchPlan, ToolFunction,
+    ADMITTED_HOLD, Command, Event, FileRoot, GateRoute, InputId, InputState, LaunchPlan,
+    ToolFunction,
 };
 use mitzo_session_harness::{ModelScript, Reply, ScriptedCall};
 
@@ -50,7 +51,7 @@ impl Default for Timing {
         Timing {
             turn: Duration::from_secs(90),
             quiet: Duration::from_secs(10),
-            hold: Duration::from_secs(150),
+            hold: ADMITTED_HOLD,
         }
     }
 }
@@ -1660,6 +1661,23 @@ mod tests {
             ..Timing::default()
         };
         assert!(hour.in_band_timeout() > hour.hold + Duration::from_secs(60));
+    }
+
+    /// The kernel lets an approval wait for [`ADMITTED_HOLD`], which is not
+    /// on a protected path, and the admission workflow names the hold it
+    /// runs. The two agree for both harnesses, so the hold in use is never
+    /// raised above the one that was tested.
+    #[test]
+    fn the_admission_workflow_runs_the_admitted_hold() {
+        let workflow = include_str!("../../../.github/workflows/admission.yml");
+        let holds: Vec<&str> = workflow
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("HOLD_SECS: "))
+            .collect();
+        let secs = Timing::default().hold.as_secs();
+        let want = format!("${{{{ github.event.inputs.hold_secs || '{secs}' }}}}");
+        assert_eq!(holds, [want.as_str(); 2]);
+        assert_eq!(Timing::default().hold, ADMITTED_HOLD);
     }
 
     #[test]

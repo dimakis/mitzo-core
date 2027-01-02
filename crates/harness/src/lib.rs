@@ -39,8 +39,8 @@ pub use kind::{
     Capabilities, HarnessDescriptor, HarnessIdentity, HarnessKind, ModelApi, ToolFunction,
 };
 pub use launch::{
-    ConfigFile, FileRoot, HarnessLauncher, InBandTool, LaunchInputs, LaunchPlan, LoginMode,
-    PlanError, Preparation, PrepareError, RelayDelivery, RelayEndpoint, SavedState, SessionDirs,
-    ToolEntry,
+    ADMITTED_HOLD, ConfigFile, FileRoot, HarnessLauncher, InBandTool, LaunchInputs, LaunchPlan,
+    LoginMode, PlanError, Preparation, PrepareError, RelayDelivery, RelayEndpoint, SavedState,
+    SessionDirs, ToolEntry,
 };
 pub use wire::{Command, ContentKind, Event, GateRoute, InputId, InputPart, InputState, Origin};

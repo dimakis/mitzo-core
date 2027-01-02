@@ -15,7 +15,7 @@ name = "mitzo-kerneld"
 path = "src/main.rs"
 
 [dependencies]
-mitzo-admission = { path = "../admission" }
+mitzo-claude-adapter = { path = "../claude-adapter" }
 mitzo-claude-driver = { path = "../claude-driver" }
 mitzo-client-events = { path = "../client-events" }
 mitzo-client-transport = { path = "../client-transport" }
