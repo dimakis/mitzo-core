@@ -7,8 +7,8 @@ origin (`client_dir` in its configuration).
 
 It has the app shell with today's navigation, the sign-in screen, and the chat
 screens: the chat list, a chat (its transcript, writing and steering, Stop, and
-approvals), and opening a chat (the sheet, the account and model picker, and
-a working copy of its own). And Today (the first of what needs the owner, and
+approvals), and a new chat, which is the chat screen with an empty
+conversation (below). And Today (the first of what needs the owner, and
 the latest chats), the Inbox (all that needs the owner), the Work tab (slice 3,
 below), and More, which has the pages without a tab of their own: Pipelines
 (docs/mvp.md line 6.1a, below), Accounts and usage, Settings and Devices, and
@@ -25,7 +25,7 @@ signing out.
 | `src/data/work/` | The Work tab's data layer: `types.ts` (the work-item service's interface), `service.ts` (its requests through the gateway), `store.ts` (the one Work controller), `stub.ts` (the service's stub, for tests and by-hand runs) |
 | `src/data/rooms/` | The rooms' data layer (below): `entries.ts` (a room's log entries, checked), `room.ts` (the fold: members, objects, verdicts, holds and the budget), `store.ts` (follows an open room and sends the owner's acts), `describe.ts` (the words) |
 | `src/components/`, `src/pages/` | Screens. They read the stores and call their actions; they never call the gateway or open a stream themselves |
-| `src/components/chat/` | The parts of an open chat, ported from today's chat screen: its header and settings, the messages with their markdown and code blocks, the tool activity (`activity.ts` gathers neighbouring calls, `toolText.ts` words them), the approval card and the composer |
+| `src/components/chat/` | The parts of an open chat, ported from today's chat screen: its header and settings, a new chat's settings (`newChatChoices.ts` holds what the owner picked and the defaults for the rest) and first message, the messages with their markdown and code blocks, the tool activity (`activity.ts` gathers neighbouring calls, `toolText.ts` words them), the approval card and the composer |
 | `src/components/accounts/` | The form that adds an API key, and the notice, over every screen, of a key added on another device |
 | `src/components/Page.tsx`, `src/components/MainNav.tsx` | What the screens share: the frame of every page but a chat (a phone's masthead and the heading), and the one navigation, a phone's tab bar and a wide window's rail |
 | `src/appearance.ts`, `src/pages/Settings.tsx` | Today's Appearance settings: theme, accent and font, kept on this device and set before the first render |
@@ -77,6 +77,22 @@ next event or when the list's stream opens again.
 Commands carry the owner and generation from `/api/me` and the identifiers
 from the events. A command whose answer was lost is sent again unchanged,
 with the same ID, only when the owner asks ("Send again").
+
+## A new chat
+
+`/new` is the chat screen, empty and ready to type. The account, model,
+repository, mode and budget have defaults, and are changed in the header's
+settings. The harness follows from the account; it is asked for only where two
+can run the account. An account that cannot be used is in the list, disabled,
+with its reason. A repository that was picked is always shown, and no chat is
+opened on one the Mac no longer has.
+
+The first message opens the session and is then sent to it. `/new` and
+`/chats/ID` are one route element with one message field
+(`src/components/chat/ChatComposer.tsx`): it stays as the chat opens, so a
+phone keeps its keyboard. If the chat does not open, the reason is shown and the
+message is back in the composer. If the answer was lost, "Try again" sends the
+same command, and nothing else can be sent until it is settled.
 
 ## The owner's messages and stops
 
@@ -179,7 +195,9 @@ request runs and leaves the Inbox, and a new chat answers its first message.
 No agent runs, and no key is kept.
 
 It opens in Mitzo's preview, which gives a page no network, no storage and no
-address of its own, and at most 5 MB. Anything the made-up gateway has no
+address of its own, and at most 5 MB. On a phone that preview is about 358 by
+565 points and already inside the safe areas, so the page is built without any
+and its shell never scrolls. Anything the made-up gateway has no
 answer for, any failure and any link out of the client is said under the bar.
 
 To show a new screen or case:

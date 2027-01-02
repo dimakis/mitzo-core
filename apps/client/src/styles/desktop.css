@@ -54,7 +54,7 @@
   line-height: 1.15;
 }
 
-.desktop-shell :is(.new-chat-page, .auth-status) {
+.desktop-shell .auth-status {
   min-height: 100%;
 }
 

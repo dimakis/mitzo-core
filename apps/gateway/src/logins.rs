@@ -7,7 +7,9 @@
 //!
 //! A login may also carry its device's push registration
 //! (`migrations/0002_push_devices.sql`): the phone shell's APNs token, which
-//! goes with the login's row.
+//! goes with the login's row. With it may come the digests of the phone's two
+//! notification secrets (`migrations/0007_phone_answers.sql`): each does one
+//! thing ([`PhoneUse`]), for as long as the login is live, and is no login.
 
 use std::sync::Arc;
 
@@ -33,6 +35,26 @@ pub fn is_push_token(token: &str) -> bool {
         && token
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// What one of a phone's notification secrets may do. It may do nothing
+/// else, and the other secret may not do it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneUse {
+    /// Read an approval that is waiting.
+    Read,
+    /// Approve it once, or reject it.
+    Answer,
+}
+
+/// The digests of a phone's two notification secrets, each the SHA-256 of
+/// the secret's text. The gateway never has the secrets until one is used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhoneDigests {
+    /// Of the secret for [`PhoneUse::Read`].
+    pub reads: [u8; 32],
+    /// Of the secret for [`PhoneUse::Answer`].
+    pub answers: [u8; 32],
 }
 
 /// The longest device name, in characters.
@@ -196,13 +218,31 @@ impl Logins {
 
     /// Registers `token` (see [`is_push_token`]) for login `login_id`,
     /// replacing that login's earlier token and taking the token from any
-    /// other login that had it. `false`: the login no longer exists (signed
-    /// out meanwhile), and nothing was stored.
-    pub async fn register_push(&self, login_id: i64, token: &str) -> Result<bool, StoreError> {
+    /// other login that had it. `secrets` replaces the digests the login had,
+    /// and `None` leaves it with none. `false`: the login no longer exists
+    /// (signed out meanwhile), and nothing was stored.
+    pub async fn register_push(
+        &self,
+        login_id: i64,
+        token: &str,
+        secrets: Option<PhoneDigests>,
+    ) -> Result<bool, StoreError> {
         match self {
-            Self::Postgres(p) => p.register_push(login_id, token).await,
+            Self::Postgres(p) => p.register_push(login_id, token, secrets).await,
             #[cfg(test)]
-            Self::Memory(m) => Ok(m.register_push(login_id, token)),
+            Self::Memory(m) => Ok(m.register_push(login_id, token, secrets)),
+        }
+    }
+
+    /// Checks a phone's notification secret for one use: [`Check::Live`]
+    /// with the login it was registered by, [`Check::Expired`] once that
+    /// login has expired, and [`Check::Unknown`] for a secret nobody
+    /// registered for this use, or whose device is signed out.
+    pub async fn check_phone(&self, secret: &str, may: PhoneUse) -> Result<Check, StoreError> {
+        match self {
+            Self::Postgres(p) => p.check_phone(secret, may).await,
+            #[cfg(test)]
+            Self::Memory(m) => Ok(m.check_phone(secret, may)),
         }
     }
 
@@ -331,6 +371,40 @@ impl PgLogins {
         })
     }
 
+    async fn check_phone(&self, secret: &str, may: PhoneUse) -> Result<Check, StoreError> {
+        let hashed = token_digest(secret);
+        let sql = match may {
+            PhoneUse::Read => {
+                "SELECT l.id, l.device, (extract(epoch FROM l.expires_at) * 1000)::bigint, \
+                        l.expires_at > now() \
+                 FROM gateway.push_devices p \
+                 JOIN gateway.device_logins l ON l.id = p.login_id \
+                 WHERE p.reads_sha256 = $1"
+            }
+            PhoneUse::Answer => {
+                "SELECT l.id, l.device, (extract(epoch FROM l.expires_at) * 1000)::bigint, \
+                        l.expires_at > now() \
+                 FROM gateway.push_devices p \
+                 JOIN gateway.device_logins l ON l.id = p.login_id \
+                 WHERE p.answers_sha256 = $1"
+            }
+        };
+        let c = self.client().await?;
+        let row = c
+            .query_opt(sql, &[&hashed.as_slice()])
+            .await
+            .map_err(|e| StoreError(format!("check phone: {e}")))?;
+        Ok(match row {
+            None => Check::Unknown,
+            Some(r) if r.get::<_, bool>(3) => Check::Live(Login {
+                id: r.get(0),
+                device: r.get(1),
+                expires_at_ms: r.get(2),
+            }),
+            Some(_) => Check::Expired,
+        })
+    }
+
     async fn sign_out(&self, id: i64) -> Result<(), StoreError> {
         let c = self.client().await?;
         c.execute("DELETE FROM gateway.device_logins WHERE id = $1", &[&id])
@@ -420,28 +494,43 @@ impl PgLogins {
         Ok(())
     }
 
-    async fn register_push(&self, login_id: i64, token: &str) -> Result<bool, StoreError> {
+    async fn register_push(
+        &self,
+        login_id: i64,
+        token: &str,
+        secrets: Option<PhoneDigests>,
+    ) -> Result<bool, StoreError> {
         use tokio_postgres::error::SqlState;
+        let reads = secrets.as_ref().map(|s| s.reads.as_slice());
+        let answers = secrets.as_ref().map(|s| s.answers.as_slice());
         let c = self.client().await?;
         // Two statements, on a connection other requests share, so not one
-        // transaction: a token moves to the login that registered it last.
-        // Another login registering the same token between the two makes
-        // the insert conflict on the token; then both run once more. A login
+        // transaction: a token moves to the login that registered it last,
+        // and so do the secrets, which the same phone keeps when it signs in
+        // again. Another login registering the same ones between the two makes
+        // the insert conflict on them; then both run once more. A login
         // signed out meanwhile fails the foreign key: no row, and its device
         // is told it is not signed in.
         for _ in 0..2 {
             c.execute(
-                "DELETE FROM gateway.push_devices WHERE apns_token = $1 AND login_id <> $2",
-                &[&token, &login_id],
+                "DELETE FROM gateway.push_devices \
+                 WHERE login_id <> $2 \
+                   AND (apns_token = $1 OR reads_sha256 = $3 OR answers_sha256 = $4)",
+                &[&token, &login_id, &reads, &answers],
             )
             .await
             .map_err(|e| StoreError(format!("register push: {e}")))?;
             match c
                 .execute(
-                    "INSERT INTO gateway.push_devices (login_id, apns_token) VALUES ($1, $2) \
+                    "INSERT INTO gateway.push_devices \
+                         (login_id, apns_token, reads_sha256, answers_sha256) \
+                     VALUES ($1, $2, $3, $4) \
                      ON CONFLICT (login_id) DO UPDATE \
-                     SET apns_token = EXCLUDED.apns_token, registered_at = now()",
-                    &[&login_id, &token],
+                     SET apns_token = EXCLUDED.apns_token, \
+                         reads_sha256 = EXCLUDED.reads_sha256, \
+                         answers_sha256 = EXCLUDED.answers_sha256, \
+                         registered_at = now()",
+                    &[&login_id, &token, &reads, &answers],
                 )
                 .await
             {
@@ -452,7 +541,7 @@ impl PgLogins {
             }
         }
         Err(StoreError(
-            "register push: another login took the same token twice meanwhile".into(),
+            "register push: another login took the same token or secrets twice meanwhile".into(),
         ))
     }
 
@@ -629,6 +718,52 @@ pub(crate) mod pg_tests {
 
     #[tokio::test]
     #[ignore = "needs PostgreSQL: set MITZO_GATEWAY_TEST_DATABASE"]
+    async fn a_phones_secrets_do_one_thing_each_and_end_with_its_login() {
+        let _one = SERIAL.lock().await;
+        super::tests::phone_secrets_do_one_thing_each(
+            Logins::Postgres(store().await),
+            async |l: &Logins, id| match l {
+                Logins::Postgres(p) => p.expire(id).await.unwrap(),
+                Logins::Memory(_) => unreachable!("a PostgreSQL store"),
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL: set MITZO_GATEWAY_TEST_DATABASE"]
+    async fn a_registration_made_before_the_secrets_has_none_and_is_kept() {
+        let _one = SERIAL.lock().await;
+        let pg = store().await;
+        let logins = Logins::Postgres(pg);
+        let id = logins.sign_in("phone", 24).await.unwrap().login.id;
+        let c = direct().await;
+        // The table as 0002 left it, with a row, migrated again.
+        c.batch_execute(
+            "ALTER TABLE gateway.push_devices \
+             DROP COLUMN reads_sha256 CASCADE, DROP COLUMN answers_sha256 CASCADE",
+        )
+        .await
+        .unwrap();
+        c.execute(
+            "INSERT INTO gateway.push_devices (login_id, apns_token) VALUES ($1, $2)",
+            &[&id, &"a7".repeat(32)],
+        )
+        .await
+        .unwrap();
+        let Logins::Postgres(pg) = &logins else {
+            unreachable!()
+        };
+        pg.migrate().await.unwrap();
+        assert_eq!(logins.push_devices().await.unwrap().len(), 1);
+        assert_eq!(
+            logins.check_phone("", super::PhoneUse::Read).await.unwrap(),
+            Check::Unknown
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL: set MITZO_GATEWAY_TEST_DATABASE"]
     async fn devices_are_listed_renewed_and_removed() {
         let _one = SERIAL.lock().await;
         super::tests::devices_are_listed_renewed_and_removed(
@@ -648,13 +783,14 @@ pub(crate) mod pg_tests {
         let logins = Logins::Postgres(store().await);
         let old = logins.sign_in("lost phone", 1).await.unwrap().login.id;
         let recent = logins.sign_in("phone", 1).await.unwrap().login.id;
-        assert!(logins.register_push(old, &"d4".repeat(32)).await.unwrap());
-        assert!(
-            logins
-                .register_push(recent, &"e5".repeat(32))
-                .await
-                .unwrap()
-        );
+        for (id, token) in [(old, "d4"), (recent, "e5")] {
+            assert!(
+                logins
+                    .register_push(id, &token.repeat(32), None)
+                    .await
+                    .unwrap()
+            );
+        }
         let c = direct().await;
         c.execute(
             "UPDATE gateway.device_logins \
@@ -701,14 +837,20 @@ pub mod memory {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicI64, Ordering};
 
-    use super::{Check, DeviceRow, Issued, Login, PushDevice, StoreError, new_token, token_digest};
+    use super::{
+        Check, DeviceRow, Issued, Login, PhoneDigests, PhoneUse, PushDevice, StoreError, new_token,
+        token_digest,
+    };
+
+    /// A push registration's row: its token, and the phone's digests.
+    type Registered = (String, Option<PhoneDigests>);
 
     #[derive(Debug)]
     pub struct MemoryLogins {
         pub now_ms: AtomicI64,
         rows: Mutex<HashMap<[u8; 32], Login>>,
         next: AtomicI64,
-        push: Mutex<BTreeMap<i64, String>>,
+        push: Mutex<BTreeMap<i64, Registered>>,
     }
 
     impl Default for MemoryLogins {
@@ -782,22 +924,47 @@ pub mod memory {
 
         /// As the table's foreign key: a push registration lasts as long as
         /// its login's row.
-        fn live_push(&self) -> std::sync::MutexGuard<'_, BTreeMap<i64, String>> {
+        fn live_push(&self) -> std::sync::MutexGuard<'_, BTreeMap<i64, Registered>> {
             let ids: Vec<i64> = self.rows.lock().unwrap().values().map(|l| l.id).collect();
             let mut push = self.push.lock().unwrap();
             push.retain(|id, _| ids.contains(id));
             push
         }
 
-        pub fn register_push(&self, login_id: i64, token: &str) -> bool {
+        pub fn register_push(
+            &self,
+            login_id: i64,
+            token: &str,
+            secrets: Option<PhoneDigests>,
+        ) -> bool {
             let exists = self.rows.lock().unwrap().values().any(|l| l.id == login_id);
             if !exists {
                 return false;
             }
             let mut push = self.live_push();
-            push.retain(|id, t| *id == login_id || t != token);
-            push.insert(login_id, token.to_owned());
+            push.retain(|id, (t, s)| {
+                let same = |of: fn(&PhoneDigests) -> [u8; 32]| {
+                    s.as_ref()
+                        .map(of)
+                        .is_some_and(|d| secrets.as_ref().map(of) == Some(d))
+                };
+                *id == login_id || (t != token && !same(|d| d.reads) && !same(|d| d.answers))
+            });
+            push.insert(login_id, (token.to_owned(), secrets));
             true
+        }
+
+        pub fn check_phone(&self, secret: &str, may: PhoneUse) -> Check {
+            let digest = token_digest(secret);
+            let found = self.live_push().iter().find_map(|(id, (_, s))| {
+                let s = s.as_ref()?;
+                let d = match may {
+                    PhoneUse::Read => s.reads,
+                    PhoneUse::Answer => s.answers,
+                };
+                (d == digest).then_some(*id)
+            });
+            found.map_or(Check::Unknown, |id| self.state(id))
         }
 
         pub fn unregister_push(&self, login_id: i64) {
@@ -818,7 +985,7 @@ pub mod memory {
             self.live_push()
                 .iter()
                 .filter(|(id, _)| recent.contains(id))
-                .map(|(id, t)| PushDevice {
+                .map(|(id, (t, _))| PushDevice {
                     login_id: *id,
                     token: t.clone(),
                 })
@@ -826,7 +993,7 @@ pub mod memory {
         }
 
         pub fn forget_push_token(&self, token: &str) {
-            self.live_push().retain(|_, t| t != token);
+            self.live_push().retain(|_, (t, _)| t != token);
         }
 
         pub fn devices(&self) -> Vec<DeviceRow> {
@@ -863,7 +1030,7 @@ pub mod memory {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{Check, Logins, PushDevice, is_push_token};
+    use super::{Check, Logins, PhoneDigests, PushDevice, is_push_token, token_digest};
     use crate::logins::memory::MemoryLogins;
 
     /// Shared by the in-memory store's test and the PostgreSQL one: the
@@ -877,7 +1044,12 @@ pub(crate) mod tests {
         let phone = logins.sign_in("phone", 1).await.unwrap();
         let laptop = logins.sign_in("laptop", 1).await.unwrap().login.id;
         let token = "d4".repeat(32);
-        assert!(logins.register_push(phone.login.id, &token).await.unwrap());
+        assert!(
+            logins
+                .register_push(phone.login.id, &token, None)
+                .await
+                .unwrap()
+        );
         let rows = logins.devices().await.unwrap();
         assert_eq!(
             rows.iter()
@@ -931,6 +1103,82 @@ pub(crate) mod tests {
     }
 
     /// Shared by the in-memory store's test and the PostgreSQL one.
+    pub(crate) async fn phone_secrets_do_one_thing_each(
+        logins: Logins,
+        expire: impl AsyncFn(&Logins, i64),
+    ) {
+        use super::PhoneUse::{Answer, Read};
+        let digests = |r: &str, a: &str| {
+            Some(PhoneDigests {
+                reads: token_digest(r),
+                answers: token_digest(a),
+            })
+        };
+        let a = logins.sign_in("phone", 24).await.unwrap();
+        let (t1, t2) = ("a1".repeat(32), "b2".repeat(32));
+        let check = async |secret: &str, may| logins.check_phone(secret, may).await.unwrap();
+        logins
+            .register_push(a.login.id, &t1, digests("read", "answer"))
+            .await
+            .unwrap();
+        assert_eq!(check("read", Read).await, Check::Live(a.login.clone()));
+        assert_eq!(check("answer", Answer).await, Check::Live(a.login.clone()));
+        // Neither does the other's work, and neither is a login.
+        assert_eq!(check("read", Answer).await, Check::Unknown);
+        assert_eq!(check("answer", Read).await, Check::Unknown);
+        assert_eq!(logins.check("read").await.unwrap(), Check::Unknown);
+        assert_eq!(logins.check("answer").await.unwrap(), Check::Unknown);
+        // And the login's own token does neither.
+        assert_eq!(check(&a.token, Read).await, Check::Unknown);
+        assert_eq!(check(&a.token, Answer).await, Check::Unknown);
+
+        // The same phone signed in again takes them along, even with a new
+        // token from Apple.
+        let b = logins.sign_in("phone", 24).await.unwrap();
+        logins
+            .register_push(b.login.id, &t2, digests("read", "answer"))
+            .await
+            .unwrap();
+        assert_eq!(check("read", Read).await, Check::Live(b.login.clone()));
+        assert_eq!(logins.push_devices().await.unwrap().len(), 1);
+
+        // New ones replace the old; registering with none leaves none.
+        logins
+            .register_push(b.login.id, &t2, digests("read 2", "answer 2"))
+            .await
+            .unwrap();
+        assert_eq!(check("read", Read).await, Check::Unknown);
+        assert_eq!(check("read 2", Read).await, Check::Live(b.login.clone()));
+        logins.register_push(b.login.id, &t2, None).await.unwrap();
+        assert_eq!(check("read 2", Read).await, Check::Unknown);
+        assert_eq!(check("answer 2", Answer).await, Check::Unknown);
+
+        // They end with the login: expired, then signed out.
+        logins
+            .register_push(b.login.id, &t2, digests("read", "answer"))
+            .await
+            .unwrap();
+        expire(&logins, b.login.id).await;
+        assert_eq!(check("read", Read).await, Check::Expired);
+        assert_eq!(check("answer", Answer).await, Check::Expired);
+        logins.sign_out(b.login.id).await.unwrap();
+        assert_eq!(check("read", Read).await, Check::Unknown);
+        assert_eq!(check("answer", Answer).await, Check::Unknown);
+    }
+
+    #[tokio::test]
+    async fn a_phones_secrets_do_one_thing_each_and_end_with_its_login_in_memory() {
+        phone_secrets_do_one_thing_each(
+            Logins::Memory(MemoryLogins::default()),
+            async |l: &Logins, id| match l {
+                Logins::Memory(m) => m.expire(id),
+                Logins::Postgres(_) => unreachable!("a memory store"),
+            },
+        )
+        .await;
+    }
+
+    /// Shared by the in-memory store's test and the PostgreSQL one.
     pub(crate) async fn push_token_follows_its_login(logins: Logins) {
         let a = logins.sign_in("phone", 24).await.unwrap().login.id;
         let b = logins.sign_in("phone again", 24).await.unwrap().login.id;
@@ -940,24 +1188,24 @@ pub(crate) mod tests {
             login_id,
             token: token.to_owned(),
         };
-        logins.register_push(a, &t1).await.unwrap();
-        logins.register_push(a, &t2).await.unwrap();
+        logins.register_push(a, &t1, None).await.unwrap();
+        logins.register_push(a, &t2, None).await.unwrap();
         assert_eq!(logins.push_devices().await.unwrap(), [dev(a, &t2)]);
         // The token moves to the login that registered it last.
-        logins.register_push(b, &t2).await.unwrap();
+        logins.register_push(b, &t2, None).await.unwrap();
         assert_eq!(logins.push_devices().await.unwrap(), [dev(b, &t2)]);
         // Signing a device out ends its push.
-        logins.register_push(a, &t1).await.unwrap();
+        logins.register_push(a, &t1, None).await.unwrap();
         logins.sign_out(a).await.unwrap();
         assert_eq!(logins.push_devices().await.unwrap(), [dev(b, &t2)]);
         // A token the push service refuses is forgotten.
         logins.forget_push_token(&t2).await.unwrap();
         assert!(logins.push_devices().await.unwrap().is_empty());
-        logins.register_push(b, &t1).await.unwrap();
+        logins.register_push(b, &t1, None).await.unwrap();
         logins.unregister_push(b).await.unwrap();
         assert!(logins.push_devices().await.unwrap().is_empty());
         // A login that no longer exists registers nothing.
-        assert!(!logins.register_push(a, &t1).await.unwrap());
+        assert!(!logins.register_push(a, &t1, None).await.unwrap());
         assert!(logins.push_devices().await.unwrap().is_empty());
     }
 
@@ -971,7 +1219,7 @@ pub(crate) mod tests {
         use std::sync::atomic::Ordering;
         let m = MemoryLogins::default();
         let a = m.sign_in("phone", 1).unwrap().login.id;
-        assert!(m.register_push(a, &"c3".repeat(32)));
+        assert!(m.register_push(a, &"c3".repeat(32), None));
         m.expire(a);
         // Just expired: still told something waits.
         assert_eq!(m.push_devices().len(), 1);
