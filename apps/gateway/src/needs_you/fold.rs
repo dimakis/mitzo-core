@@ -188,6 +188,8 @@ struct OpFold {
     /// The provider's durable no-apply record (rows 12 and 18; R24): never
     /// at risk.
     not_applied: bool,
+    /// Its `op.proposed`, which holds its arguments.
+    proposed: Position,
     /// The record that last changed its state.
     changed: Mark,
     /// How its turn ended, and where, once it has.
@@ -446,6 +448,100 @@ pub struct Item {
     pub detail: Value,
     /// The ways to resolve it, the first being the usual one.
     pub resolve: Vec<Resolve>,
+    /// For a waiting approval: what the answer is about, for the gateway's
+    /// own use ([`crate::phone_answers`]). Not sent to a device.
+    #[serde(skip)]
+    pub asked: Option<Asked>,
+}
+
+/// What an answer to a waiting approval is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    /// The operation.
+    pub op: OperationId,
+    /// The approval.
+    pub approval: ApprovalId,
+    /// When it expires, in milliseconds since the Unix epoch.
+    pub expires_at: u64,
+    /// Where its `op.proposed` is.
+    pub proposed: Position,
+    /// The earlier operations whose warning approving it also clears (row
+    /// 3a), in log order: the ones the approval names, and any other the
+    /// log shows at risk up to it, because the release reaches them all.
+    /// The kernel names only as many as fit its record.
+    pub earlier: Vec<Earlier>,
+}
+
+/// An earlier operation that an approval also releases.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Earlier {
+    /// The operation.
+    pub op: OperationId,
+    /// Where its `op.proposed` is; `None` if this index does not have it.
+    pub proposed: Option<Position>,
+    /// Its state now, in words for the owner.
+    pub state: &'static str,
+}
+
+impl OpState {
+    /// For an operation at risk, what the owner is told of it.
+    fn in_words(&self) -> &'static str {
+        match self {
+            Self::Dispatching => "still running",
+            Self::Interrupted => "interrupted",
+            Self::Unknown { .. } => "not known whether it ran",
+            Self::Acknowledged => "not known whether it ran, which you have acknowledged",
+            Self::Result { failed: true, .. } => "failed",
+            Self::Result { failed: false, .. } => "finished, but its turn did not",
+            // None of these is at risk.
+            Self::Proposed
+            | Self::Awaiting { .. }
+            | Self::Denied
+            | Self::Expired { .. }
+            | Self::Cancelled => "not run",
+        }
+    }
+}
+
+/// What the approval of `op`, raised at `cursor`, is about.
+fn asked(
+    s: &SessionFold,
+    op: &OperationId,
+    approval: &ApprovalId,
+    expires_at: u64,
+    shown: &[OperationId],
+    cursor: Position,
+) -> Option<Asked> {
+    let mut earlier: BTreeSet<&OperationId> = shown.iter().collect();
+    if !shown.is_empty() {
+        earlier.extend(
+            s.ops
+                .iter()
+                .filter(|(_, o)| {
+                    o.holds(s.released) && o.at_risk().is_some_and(|m| m.cursor <= cursor)
+                })
+                .map(|(id, _)| id),
+        );
+    }
+    let mut earlier: Vec<Earlier> = earlier
+        .into_iter()
+        .map(|id| {
+            let o = s.ops.get(id);
+            Earlier {
+                op: id.clone(),
+                proposed: o.map(|o| o.proposed),
+                state: o.map_or("not known", |o| o.state.in_words()),
+            }
+        })
+        .collect();
+    earlier.sort_by_key(|e| e.proposed);
+    Some(Asked {
+        op: op.clone(),
+        approval: approval.clone(),
+        expires_at,
+        proposed: s.ops.get(op)?.proposed,
+        earlier,
+    })
 }
 
 fn command(body: Value) -> Resolve {
@@ -618,6 +714,7 @@ impl Fold {
                         held: p.class == EffectClass::Effectful && !subagent,
                         state: OpState::Proposed,
                         not_applied: false,
+                        proposed: pos,
                         changed: mark,
                         turn_end: None,
                     },
@@ -774,6 +871,7 @@ fn installation_item(
         mode: None,
         detail,
         resolve,
+        asked: None,
     }
 }
 
@@ -799,6 +897,7 @@ fn session_items(sid: &SessionId, s: &SessionFold, out: &mut Vec<Item>) {
         mode: s.mode,
         detail,
         resolve,
+        asked: None,
     };
     let session = sid.as_str();
     let expect = s.revision;
@@ -814,7 +913,7 @@ fn session_items(sid: &SessionId, s: &SessionFold, out: &mut Vec<Item>) {
                 cursor,
             } if !ended => {
                 let a = approval.as_str();
-                out.push(item(
+                let mut waiting = item(
                     ItemKind::ApprovalWaiting,
                     &key,
                     "awaiting_approval",
@@ -826,10 +925,16 @@ fn session_items(sid: &SessionId, s: &SessionFold, out: &mut Vec<Item>) {
                         "expires_at": expires_at, "shown": shown,
                     }),
                     vec![
-                        command(json!({"method": "op.approve", "session": session, "op": op, "approval": a})),
-                        command(json!({"method": "op.reject", "session": session, "op": op, "approval": a})),
+                        command(
+                            json!({"method": "op.approve", "session": session, "op": op, "approval": a}),
+                        ),
+                        command(
+                            json!({"method": "op.reject", "session": session, "op": op, "approval": a}),
+                        ),
                     ],
-                ));
+                );
+                waiting.asked = asked(s, op_id, approval, *expires_at, shown, *cursor);
+                out.push(waiting);
             }
             OpState::Expired { since, cursor } if !ended => out.push(item(
                 ItemKind::ApprovalExpired,

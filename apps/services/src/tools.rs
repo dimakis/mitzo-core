@@ -18,7 +18,8 @@
 //! gives it back (application spec, section 4.6). `knowledge_read` is the one
 //! way a session reads what the owner has published, beyond what its
 //! instructions say ([`crate::knowledge`]; section 3.7). The tools for work
-//! items are in [`crate::work`], and `web_read` is in [`crate::web`].
+//! items are in [`crate::work`], those for the web in [`crate::web`], and those
+//! for the owner's Google Workspace in [`crate::gws`].
 //!
 //! **Loading on demand is not on.** Every tool is loaded up front until the
 //! launch plan offers a search (section 3.11). Each entry already says which
@@ -30,12 +31,13 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::config::Config;
+use crate::gws;
 use crate::knowledge;
 use crate::web;
 use crate::work;
 
-/// The provider that runs every tool in [`TABLE`] but the web's, as
-/// `kerneld.json` names it.
+/// The provider that runs every tool in [`TABLE`] but the web's and Google's,
+/// as `kerneld.json` names it.
 pub const PROVIDER: &str = "mitzo";
 
 /// [`PROVIDER`], as a name on the kernel's wire.
@@ -44,10 +46,10 @@ pub fn provider_name() -> Name {
 }
 
 /// The areas a tool's name may start with.
-pub const AREAS: &[&str] = &["document", "handover", "knowledge", "web", "work"];
+pub const AREAS: &[&str] = &["document", "gws", "handover", "knowledge", "web", "work"];
 
 /// The actions a tool's name may end with.
-pub const ACTIONS: &[&str] = &["read", "search", "update", "write"];
+pub const ACTIONS: &[&str] = &["read", "run", "search", "update", "write"];
 
 /// The most characters a description may have.
 pub const DESCRIPTION_MAX: usize = 300;
@@ -103,6 +105,11 @@ pub enum Needs {
     Knowledge,
     /// `provider.web`: the web provider.
     Web,
+    /// `provider.web.search`: the web provider, with a file for the key of at
+    /// least one search source.
+    WebSearch,
+    /// `provider.gws`: the Google provider.
+    Gws,
     /// `provider.work_items`: the work-item service.
     WorkItems,
 }
@@ -117,6 +124,8 @@ impl Needs {
             Needs::Nothing => true,
             Needs::Knowledge => config.knowledge.is_some(),
             Needs::Web => provider.web.is_some(),
+            Needs::WebSearch => provider.web.as_ref().is_some_and(|w| w.search.any()),
+            Needs::Gws => provider.gws.is_some(),
             Needs::WorkItems => provider.work_items.is_some(),
         }
     }
@@ -180,7 +189,8 @@ impl Needs {
 pub struct Tool {
     /// `<area>_<action>`, from [`AREAS`] and [`ACTIONS`].
     pub name: &'static str,
-    /// The provider that runs it: [`PROVIDER`], or [`web::PROVIDER`].
+    /// The provider that runs it: [`PROVIDER`], [`web::PROVIDER`] or
+    /// [`gws::PROVIDER`].
     pub provider: &'static str,
     /// What it cannot do its work without.
     pub needs: Needs,
@@ -219,6 +229,12 @@ pub enum Action {
     ReadKnowledge(knowledge::Ask),
     /// Read a page of the public web.
     ReadWeb(web::Ask),
+    /// Search the public web.
+    SearchWeb(web::search::Ask),
+    /// Run a command on the owner's Google Workspace.
+    RunGws(gws::Command),
+    /// Read on in what such a command gave.
+    ReadGws(gws::More),
     /// Ask the work-item service, which is outside the services' own store.
     Work(work::Ask),
 }
@@ -336,8 +352,11 @@ pub const TABLE: &[Tool] = &[
             Ok(Action::WriteHandover { text })
         },
     },
+    gws::READ,
+    gws::RUN,
     knowledge::READ,
     web::READ,
+    web::search::SEARCH,
     work::SEARCH,
     work::READ,
     work::UPDATE,
@@ -399,7 +418,7 @@ impl Tool {
         format!("{head}{}\n{}", &text[..shown], (self.more)(from + shown))
     }
 
-    /// Its entry of `launcher.harness.mitzo_tools` in `kerneld.json`.
+    /// Its entry of `mitzo_tools` in `kerneld.json`.
     fn configured(&self) -> Value {
         let (class, always_asks, opens_session) = match self.class {
             Class::ReadOnly => ("read_only", false, false),
@@ -419,7 +438,8 @@ impl Tool {
     }
 }
 
-/// The table as `kerneld.json` takes it, in `launcher.harness.mitzo_tools`.
+/// The table as `kerneld.json` takes it, in `mitzo_tools` of a
+/// `launcher.harnesses` entry.
 pub fn configured() -> Value {
     TABLE.iter().map(Tool::configured).collect()
 }
@@ -450,7 +470,7 @@ mod tests {
     /// The table's size in bytes, as the agent is told of it: what is loaded
     /// up front, and all of it. Pinned, so that a change to it shows in the
     /// diff.
-    const SIZE: (usize, usize) = (0, 4367);
+    const SIZE: (usize, usize) = (0, 5909);
 
     /// The bytes of the line before the text that the rules are checked with.
     const HEAD: usize = 100;
@@ -611,7 +631,7 @@ mod tests {
     #[test]
     fn the_daemon_takes_the_table() {
         let tools: Vec<MitzoTool> = serde_json::from_value(configured()).expect("its form");
-        let providers = [PROVIDER, web::PROVIDER].map(ProviderName::new);
+        let providers = [PROVIDER, web::PROVIDER, gws::PROVIDER].map(ProviderName::new);
         check_mitzo_tools(&tools, &BTreeSet::from(providers)).expect("taken");
         let names: Vec<_> = tools.iter().map(|t| t.name.as_str()).collect();
         let table: Vec<_> = TABLE.iter().map(|t| t.name).collect();

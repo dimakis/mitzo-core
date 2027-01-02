@@ -115,6 +115,43 @@ export const GATEWAY_REFUSALS: Table = {
     'The gateway has not caught up with the chats yet.',
     'Try again in a moment.',
   ),
+  knowledge_unavailable: t(
+    'There is no verified publication of your knowledge to start this chat with. Nothing was opened.',
+    'Publish it again on the Mac, or open the chat without it.',
+  ),
+  instructions_too_long: t(
+    'What this chat would be told is too long. Nothing was opened.',
+    'Name fewer or shorter documents in the services’ configuration on the Mac.',
+  ),
+  instructions_failed: t(
+    'The gateway could not prepare what this chat is told. Nothing was opened.',
+    'Try again; the gateway’s log on the Mac says why.',
+  ),
+  unknown_instructions: t(
+    'The gateway has no record of what this chat was told.',
+    'It may have been opened from somewhere else.',
+  ),
+  invalid_profile: t(
+    'Something in this profile cannot be saved as it is. Nothing was saved.',
+    'Check its texts and its chat settings, then save again.',
+  ),
+  unknown_profile: t('The gateway has no such profile.', 'Choose another.'),
+  profile_exists: t(
+    'There is a profile with this ID already. Nothing was saved.',
+    'Open that one and edit it. It may be among the retired ones.',
+  ),
+  profile_changed: t(
+    'This profile was changed on another device. Nothing was saved, and your edits are still here.',
+    'Copy what you need, discard your edits and start from the newest revision.',
+  ),
+  unknown_account: t(
+    'The profile names an account that is not set up here. Nothing was saved.',
+    'Choose another account, or add this one first.',
+  ),
+  unknown_model: t(
+    'The model or agent software in the profile cannot be used with its account. Nothing was saved.',
+    'Choose the account and the model again.',
+  ),
   work_items_unavailable: t(
     'The gateway cannot reach the work-item service.',
     'Check the service on the Mac, then try again.',
