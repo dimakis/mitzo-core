@@ -28,7 +28,7 @@ env:
 #
 # Every job that can start at once does, so CI takes as long as its slowest job.
 # Only `Judge log` (it reads a finished job's log) and `CI` wait for others.
-# Pull requests land one at a time and each landing reruns CI, so its length
+# Each landing reruns CI, for a single pull request or a batch, so its length
 # limits how fast they land.
 #
 # macOS runners are the scarce resource, and every macOS build is cold. So the

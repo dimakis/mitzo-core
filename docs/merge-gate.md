@@ -82,8 +82,8 @@ cannot cancel the push run on `main`.
 
 ## Spending runners: CI's length and macOS
 
-Pull requests land one at a time, and each landing reruns CI on the latest
-`main`, so CI's length limits how fast they land. macOS runners are scarce and
+Each landing reruns CI on the latest `main`, for a single pull request or a
+batch, so CI's length limits how fast they land. macOS runners are scarce and
 every macOS build is cold (no caches, below). So:
 
 - **CI** starts every job at once, on every pull-request event, and takes as
