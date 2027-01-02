@@ -400,7 +400,7 @@ pub fn run_session(
 }
 
 /// Runs one store operation, for at most `limit`.
-async fn within<T>(
+pub(crate) async fn within<T>(
     limit: Duration,
     operation: impl Future<Output = Result<T, String>>,
 ) -> Result<T, String> {

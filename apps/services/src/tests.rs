@@ -40,6 +40,7 @@ use crate::store::Store;
 mod attempts;
 mod channel;
 mod check;
+mod deliver;
 mod gws;
 mod inbox;
 mod knowledge;
@@ -1655,6 +1656,11 @@ mod pg_tests {
         a_rule_is_asked_before_every_attempt
         a_rotation_loses_nothing_and_repeats_nothing
         a_closed_session_refuses_what_waits
+    }
+
+    rules! {
+        deliver:
+        a_row_goes_once_wherever_the_process_dies
     }
 
     rules! {

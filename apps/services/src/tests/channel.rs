@@ -43,16 +43,20 @@ pub(super) fn cursor(seq: u64) -> Cursor {
 
 /// The channel over a store in memory. A connection is a pair of sockets, as
 /// the kernel's tests make theirs; the listener has its own test.
-struct Rig {
+pub(super) struct Rig {
     server: Server,
-    channel: Channel,
-    store: Store,
-    diags: Arc<Mutex<Vec<Diagnostic>>>,
+    pub(super) channel: Channel,
+    pub(super) store: Store,
+    pub(super) diags: Arc<Mutex<Vec<Diagnostic>>>,
 }
 
 impl Rig {
     fn new() -> Self {
-        let (channel, store) = (Channel::new(), Store::memory());
+        Self::over(Store::memory())
+    }
+
+    pub(super) fn over(store: Store) -> Self {
+        let channel = Channel::new();
         let diags = Arc::new(Mutex::new(Vec::new()));
         let d = Arc::clone(&diags);
         let diag = Arc::new(move |x| d.lock().expect("diagnostics").push(x));
@@ -84,7 +88,7 @@ impl Rig {
     }
 
     /// The gateway, its exchange complete, with these sessions and holds.
-    async fn exchanged(&self, sessions: Vec<SessionNow>, holds: &[u64]) -> Wire {
+    pub(super) async fn exchanged(&self, sessions: Vec<SessionNow>, holds: &[u64]) -> Wire {
         let mut gateway = self.gateway().await;
         gateway.holds(1, holds).await;
         let at = cursor(1);
@@ -99,7 +103,7 @@ impl Rig {
         gateway
     }
 
-    async fn until(&self, is: impl Fn(&crate::channel::Status) -> bool) {
+    pub(super) async fn until(&self, is: impl Fn(&crate::channel::Status) -> bool) {
         let mut changes = self.channel.changes();
         tokio::time::timeout(Duration::from_secs(5), changes.wait_for(|s| is(s)))
             .await
@@ -107,37 +111,37 @@ impl Rig {
             .expect("the channel is there");
     }
 
-    fn codes(&self) -> Vec<&'static str> {
+    pub(super) fn codes(&self) -> Vec<&'static str> {
         let diags = self.diags.lock().expect("diagnostics");
         diags.iter().map(|d| d.code).collect()
     }
 }
 
 /// One end of a connection to the channel.
-struct Wire {
-    read: BufReader<OwnedReadHalf>,
+pub(super) struct Wire {
+    pub(super) read: BufReader<OwnedReadHalf>,
     write: OwnedWriteHalf,
 }
 
 impl Wire {
-    async fn say(&mut self, message: &ToServices) {
+    pub(super) async fn say(&mut self, message: &ToServices) {
         wire::write(&mut self.write, message).await.expect("sends");
     }
 
     /// What services say next, or `None` if they closed the connection.
-    async fn hears(&mut self) -> Option<ToGateway> {
+    pub(super) async fn hears(&mut self) -> Option<ToGateway> {
         let next = wire::read(&mut self.read, wire::LINE_MAX);
         let next = tokio::time::timeout(Duration::from_secs(5), next).await;
         // One that was closed with something unread is reset.
         next.expect("in time").unwrap_or(None)
     }
 
-    async fn ask(&mut self, message: &ToServices) -> Option<ToGateway> {
+    pub(super) async fn ask(&mut self, message: &ToServices) -> Option<ToGateway> {
         self.say(message).await;
         self.hears().await
     }
 
-    async fn holds(&mut self, n: u64, sessions: &[u64]) {
+    pub(super) async fn holds(&mut self, n: u64, sessions: &[u64]) {
         let applied = self.ask(&holds(n, sessions)).await;
         assert_eq!(applied, Some(ToGateway::HoldsApplied { n }));
     }
@@ -151,7 +155,7 @@ fn hello(caller: &str, credential: &str) -> ToServices {
     }
 }
 
-fn holds(n: u64, sessions: &[u64]) -> ToServices {
+pub(super) fn holds(n: u64, sessions: &[u64]) -> ToServices {
     ToServices::Holds {
         n,
         sessions: sessions.iter().map(|s| SessionId(*s)).collect(),
@@ -578,7 +582,7 @@ fn steer(steer: u128, turn: u128) -> Event {
     })
 }
 
-fn steered(steer: u128, turn: u128) -> SteerRef {
+pub(super) fn steered(steer: u128, turn: u128) -> SteerRef {
     SteerRef {
         steer: SteerId::from_bits(steer),
         turn: EvTurnId::from_bits(turn),

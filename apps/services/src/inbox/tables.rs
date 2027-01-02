@@ -9,7 +9,7 @@
 //! written far more rarely than one write takes, so finer locks would gain
 //! nothing. The lock does not hold up a read, the gateway's included.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use mitzo_client_events::{Cursor, Name};
@@ -395,6 +395,28 @@ impl Tables {
             Tables::Memory(m) => m.rows.iter().find(|e| e.row.id == id).cloned(),
         };
         found.ok_or_else(|| format!("there is no row {id}"))
+    }
+
+    /// The sessions that have an undelivered row.
+    pub(super) async fn sessions_of_undelivered(&self) -> Result<BTreeSet<SessionId>, String> {
+        match self {
+            Tables::Postgres(c) => {
+                let sql =
+                    format!("SELECT DISTINCT session FROM services.inbox_rows WHERE {UNDELIVERED}");
+                c.query(&sql, &[])
+                    .await
+                    .map_err(|e| format!("read the sessions with undelivered rows: {e}"))?
+                    .iter()
+                    .map(|r| stored(r.get(0)))
+                    .collect()
+            }
+            Tables::Memory(m) => Ok(m
+                .rows
+                .iter()
+                .filter(|e| e.row.state.undelivered())
+                .map(|e| e.row.given.session)
+                .collect()),
+        }
     }
 
     /// The IDs of the rows that wait for `session`, in the order they came.
