@@ -444,10 +444,21 @@ Two failures only the owner can clear come back as the job's
   restart.
 
 When the session was refused the model, the client fails with the kernel's
-reason for it, and the job's failure names it. `credential_refused` is the
-provider refusing the account's sign-in: enrol a new one (step 5).
-`permission_refused` is the provider not allowing that account this, and
-`limit_reached` is its usage limit.
+reason for it, and the job's failure names it:
+
+| Reason | What it means | What to do |
+|---|---|---|
+| `credential_refused` | The provider refused the account's sign-in | Enrol a new one (step 5) |
+| `credential_expired` | The sign-in is past the expiry it was enrolled with | Enrol a new one (step 5) |
+| `permission_refused` | The provider does not allow this account that | Use another account or model |
+| `limit_reached` | The account's usage limit | Wait for its reset |
+| `session_budget` | The session has used its own budget | Open a new session |
+| `daily_cap` | The day's cap on requests is used up | Wait for the next day, or raise the cap |
+| `gate_closed` | The session is stopping, or has stopped | Open a new session |
+| `capacity` | The kernel's log is full | Ask before you go on: nothing in it is deleted |
+
+The kernel records `credential_expired` once in a launch. A later run in the
+same launch says `no_reply`, so look for that reason in the runs before it.
 
 The existing launchd job keeps running unchanged throughout. Comparing the two
 runs, and the cut-over, are later decisions.

@@ -42,8 +42,9 @@ enum Model {
     Reply(String),
     /// The turn ends for this reason, after writing this reply if any.
     End(TurnEndReason, Option<String>),
-    /// The session is refused the model, then the turn ends for this reason.
-    Refused(Event, TurnEndReason),
+    /// The session is refused the model, then the turn ends for this reason,
+    /// after writing this reply if any.
+    Refused(Event, TurnEndReason, Option<String>),
     /// The turn never ends while the step waits.
     Hang,
 }
@@ -187,8 +188,11 @@ impl World {
                 }
                 self.ended(turn, reason);
             }
-            Model::Refused(event, reason) => {
+            Model::Refused(event, reason, text) => {
                 self.push(event, None);
+                if let Some(text) = text {
+                    fs::write(reply, text).expect("write reply");
+                }
                 self.ended(turn, reason);
             }
             Model::Hang => {}
@@ -594,7 +598,7 @@ fn a_turn_refused_the_model_says_so_and_not_that_there_is_no_reply() {
         (budget, TurnEndReason::Failed, "session_budget"),
     ] {
         let rig = Rig::new();
-        rig.world.borrow_mut().model = Model::Refused(event, end);
+        rig.world.borrow_mut().model = Model::Refused(event, end, None);
         let err = rig.run("extract these").expect_err("refused");
         assert_eq!(err.code(), code);
         assert!(!err.to_string().contains("no_reply"), "{err}");
@@ -606,6 +610,21 @@ fn a_turn_refused_the_model_says_so_and_not_that_there_is_no_reply() {
         rig.world.borrow_mut().model = Model::Reply(REPLY.into());
         assert_eq!(rig.run("extract these").expect("a reply").attempt, 2);
     }
+}
+
+/// The agent can be refused once and still finish, after a limit's reset say.
+#[test]
+fn a_reply_left_after_a_refusal_is_used() {
+    let rig = Rig::new();
+    let limit = Event::RelayUpstreamRefused(RelayUpstreamRefused {
+        reason: UpstreamRefusal::LimitReached,
+        resets_at: None,
+    });
+    rig.world.borrow_mut().model =
+        Model::Refused(limit, TurnEndReason::Completed, Some(REPLY.into()));
+    let out = rig.run("extract these").expect("a reply");
+    assert_eq!(out.reply, REPLY);
+    assert_eq!(rig.turns(), 1);
 }
 
 /// A refusal of an earlier turn is not this turn's.

@@ -26,7 +26,9 @@
 //!    restart, say) still answers if its reply is a complete JSON object.
 //!    One that left no reply after the session was refused the model (the
 //!    provider refused the sign-in, or a budget is spent) fails with that
-//!    refusal's code, not as `no_reply`.
+//!    refusal's code, not as `no_reply`. Only a refusal recorded while the
+//!    turn ran counts. The kernel records `credential_expired` once in a
+//!    launch, so later steps of that launch still say `no_reply`.
 //!
 //! A step that runs out of time leaves its attempt as it is; the next step
 //! carries it on. Nothing is sent again blindly, and nothing in the session
