@@ -1,21 +1,37 @@
 # Mitzo kernel, version 1: scope and lifecycle
 
-**Public copy of kernel design note revision 32 (accepted). Pinned to
-the private source at commit d752e08e. Normative where it states rules.**
+**Public copy of kernel design note revision 34 (accepted). Pinned to
+the private source at commit bf5e545e. Normative where it states rules.**
 
 The kernel design note is written and reviewed in the owner's private
-workspace. The owner accepted revision 32 on 2027-01-01 (decision
-V32; section 25.9). Revision 32 is the contract the builders code to. It replaces
-revision 31 (decision V31; section 24.8), which replaced revision 25 (decision
-V28; section 18.10), both accepted the same day. Revision 25 keeps its number,
-although 26 and 27 were accepted before it. The numbers 28 to 30 are given to
-other work, and sections 21 to 23 are kept for them. This file is a reviewed copy of
-revision 32, for this
+workspace. The owner accepted revisions 28 and 34 on 2027-01-02 (decisions
+V29 and V34; sections 21.9 and 27.8). Revision 34 is the contract the builders
+code to. It replaces revision 32 (decision V32; section 25.9), and has the
+changes of revision 28 too, which keeps its number although 31 and 32 were
+accepted before it. The numbers 29, 30 and 33 are given to other work, and
+sections 22, 23 and 26 are kept for them. This file is a reviewed copy of
+revision 34, for this
 public repository, made under the owner's decision D10 (section 13.1), so
 that documents here can link to the contract instead of citing a private
 note by section number.
 
-**What revision 32 changes** is that one edit may name several files, and that
+**What revision 34 changes** is that a key of a company's own gateway can be
+enrolled, and that it can only ever go to that gateway (section 4.3,
+`ENROL-address`). Such a gateway speaks Anthropic's API at an address of its
+own, and often gives keys that start with `sk-`, which the relay refuses for
+the other kinds. The address is saved together with the key and cannot be
+changed, and the owner sees it before confirming. No row changes. Section 27
+lists every change.
+
+**What revision 28 changes** is three things. A chat can be opened at a
+thinking level. The model and the level of an open chat can be changed, which
+counts from its next message. And an account's own list of models limits which
+of them a chat on it may use (section 3.5, `LEVEL-open`, `RUN-change` and
+`ACCOUNT-models`). The state reads also say what a chat runs on. Rows 1a and 1b
+are corrected to what revision 21 decided: a report from an instance that was
+replaced is counted and not answered. Section 21 lists every change.
+
+**What revision 32 changed** is that one edit may name several files, and that
 it is allowed only if every one of them is inside the session's write roots
 (sections 3.11 and 4.6, `POL-N-edit-paths` and `MAN-edit-paths`). One file
 outside, and the whole edit is denied. Codex edits this way; until now the
@@ -39,7 +55,7 @@ what became of it, and the stop itself waits for nothing (section 4.7.1,
 data directory was replaced (section 3.12.2). And two paths are in the launch
 manifest's digest by role, so the same manifest can be tested on one Mac and
 used on another (section 4.6, `MAN-role`). Section 18 lists every change.
-None of revisions 25, 31 and 32 is built yet.
+None of revisions 25, 28, 31, 32 and 34 is built yet.
 
 **What revision 27 changed** is that an account whose saved key file is
 damaged can be removed from any device the owner is signed in on (section
@@ -107,7 +123,7 @@ when a later revision of the note is accepted and a new copy is reviewed.
 - **Section numbers are the source's**, so a citation by section number
   holds for both. A reference to an omitted section (4.3.1, 4.3.2, 4.5, 10
   to 12, 15.5, 15.6, 16.5, 16.6, 17.7, 17.8, 18.8, 18.9, 19.7, 19.9, 20.7,
-  20.8, 24.6, 24.7, 25.7, 25.8, and most of 13 and 14) points into the private source.
+  20.8, 21.7, 21.8, 24.6, 24.7, 25.7, 25.8, 27.6, 27.7, and most of 13 and 14) points into the private source.
 - **"Contract"**, as in "contract 7.5" or "contract section 6.4", and
   "revision 4", refer to an earlier and fuller design that this note
   narrows. It is not public. Where the two disagree about version 1, this
@@ -124,12 +140,6 @@ when a later revision of the note is accepted and a new copy is reviewed.
 - **One cross-reference corrected.** In section 3.12, `history_rotated`'s
   resume position is "the cursor bullet above"; the source says "below",
   but the cursor bullet comes earlier in the same list. No rule changes.
-- **Three statements about revision 25 corrected.** The head of section 3 and
-  the table in section 18.3 now name row S1 among the rows that revision 25
-  changes, and the sentence after suite 3's table in section 4.7.7 now counts
-  the five rows that revision 25 adds. The source leaves S1 out of both lists
-  and still counts eighty-four; the next revision of it corrects all three. The
-  rows themselves are as the source has them. No rule changes.
 - **One open item was closed with the copy of revision 22.** Section 15.4
   says the MVP plan's wording is still to be matched to decision V20.
   `docs/mvp.md` was matched in the pull request that made the copy of
@@ -148,7 +158,7 @@ when a later revision of the note is accepted and a new copy is reviewed.
   in a run, `[src]` read in source, `[doc]` read in documentation, `[NV]`
   not verified.
 
-**Nothing in revisions 22 to 27, 31 and 32 had been modelled or run** when each was
+**Nothing in revisions 22 to 28, 31, 32 and 34 had been modelled or run** when each was
 written, but for the captures section 18.4 gives. Section 9 lists what is
 not verified.
 
@@ -165,16 +175,17 @@ approval expiry, section 15 his decisions on revision 22's three, what
 that revision changes and what is still open, section 16 the same for
 revision 23, section 17 the same for revision 24, section 18 the same for
 revision 25, section 19 the same for revision 26, section 20 the same for
-revision 27, section 24 the same for revision 31, and section 25 the same for
-revision 32. Each change these revisions made in sections 1 to 9 names its
+revision 27, section 21 the same for revision 28, section 24 the same for
+revision 31, section 25 the same for revision 32, and section 27 the same for
+revision 34. Each change these revisions made in sections 1 to 9 names its
 revision where it is made.
 
 ## Omitted from the public copy
 
 | Section | What was cut |
 |---|---|
-| Front matter | The provenance record: the list of sources, who verified what and when, and the change notes of revisions 1 to 27, 31 and 32. |
-| Status preamble | The review milestones of revisions 16 to 27, 31 and 32 and how each acceptance was relayed. This header replaces it. |
+| Front matter | The provenance record: the list of sources, who verified what and when, and the change notes of revisions 1 to 28, 31, 32 and 34. |
+| Status preamble | The review milestones of revisions 16 to 28, 31, 32 and 34 and how each acceptance was relayed. This header replaces it. |
 | 3.5 | One sentence on who orders the build work for the `fresh` start kind. |
 | 4.3 | One paragraph comparing the design with the existing application's network access, and a defect found in that application. |
 | 4.3.1, 4.3.2 | The record of experiment 3's terminal runs and of the live relay turn. |
@@ -192,8 +203,10 @@ revision where it is made.
 | 18 | 18.8 (what this copy takes); 18.9 (the answers to the reviews of revision 25). In 18.10, where the questions and the acceptance were put and answered. Kept: the head of the section, 18.1 to 18.7 and 18.10. |
 | 19 | 19.7 (what this copy takes); 19.9 (the answers to the review of revision 26). In 19.8, where the acceptance was given and who relayed the questions. Kept: the head of the section, 19.1 to 19.6 and 19.8. |
 | 20 | 20.7 (what this copy takes); 20.8 (the answers to the review of revision 27). In 20.9, where the acceptance was given and who relayed the question. Kept: the head of the section, 20.1 to 20.6 and 20.9. |
+| 21 | 21.7 (what this copy takes); 21.8 (the answers to the reviews of revision 28). In 21.1 and 21.9, where the questions were put and answered. Kept: the head of the section, 21.1 to 21.6 and 21.9. |
 | 24 | 24.6 (what this copy takes); 24.7 (the answers to the reviews of revision 31). In 24.8, where the questions were put and answered. Kept: the head of the section, 24.1 to 24.5 and 24.8. |
 | 25 | 25.7 (the answers to the reviews of revision 32); 25.8 (what this copy takes). In 25.9, where the questions were put and answered. Kept: the head of the section, 25.1 to 25.6 and 25.9. |
+| 27 | 27.6 (what this copy takes); 27.7 (the answers to the reviews of revision 34). In 27.1 and 27.8, where the questions were put and answered. In 27.1, 27.4, 27.8 and section 9, what is known of the owner's own gateway. Kept: the head of the section, 27.1 to 27.5 and 27.8. |
 | Throughout | Identifiers of private conversations, messages, work items and reports, and the names of reviewers. |
 
 ## 1. What version 1 is
@@ -218,7 +231,7 @@ application.
 | **A fixed set of tool providers**, named in configuration at start. | Providers that register at run time. |
 | **One grant per session**, set at open. It can be revoked. Sub-agents use the session's grant unchanged. **A grant's life does not depend on any client's login**: only a revocation, the grant's own expiry or a close ends it (section 3.6). **A grant can name Mitzo tools that are allowed in every mode** (section 3.11; decision V10). | Narrower grants for sub-agents, and delegation depth. Standing approvals for shell or any other native tool: those are still decided one operation at a time, by the mode. |
 | **Three account kinds through one relay**: an Anthropic API key, a Claude subscription and an OpenAI API key (section 4.3; decision V16). **A fourth, the ChatGPT subscription, if the experiments of section 9 allow it.** The harness holds a stand-in for every kind and cannot tell which account pays. | Anthropic models through Google Vertex, and any credential that must be renewed during a session. Both need a renewal the relay does not do. |
-| **Ask, Agent and Auto modes**, with the trust statement in section 4. All three run under one sandbox profile, and the mode can be changed at any time (sections 3.9 and 3.11). | A mode that is read-only by the sandbox. The extra "Sandboxed" mode. The second review found it not yet distinct from Auto. Changing model or effort mid-session. |
+| **Ask, Agent and Auto modes**, with the trust statement in section 4. All three run under one sandbox profile, and the mode can be changed at any time (sections 3.9 and 3.11). | A mode that is read-only by the sandbox. The extra "Sandboxed" mode. The second review found it not yet distinct from Auto. Changing the model or the level inside a running harness instance; from revision 28 a chat changes them with its next instance (section 3.5). |
 | **Bounded storage.** At capacity the kernel refuses new work, and keeps a reserve so that work already admitted can finish (section 3.10). Nothing is deleted. | Retention, redaction and snapshots. The review found them outlined, not specified. Version 1 makes no redaction promise. |
 | **Native resume in one safe case** (section 5). | General native resume. |
 | **Network work from the session's shell**, through its relay: `git`, `gh` and `npm`, with every write gated (section 4.7; decision V6, 2026-12-09). | Other registries and general web access, until they are named. |
@@ -460,9 +473,16 @@ Revision 26 changes no row and adds none (section 19).
 Revision 27 writes into row S8's guard a check that the kernel as built
 already makes. It adds no row (section 20).
 
+Revision 28 changes rows 1a and 1b: a report from an instance that is not
+the session's current, attached one is counted and not answered, as revision
+21 had decided. It writes the model and the level into row S8's guard and
+record, and the level into row S1's. It adds no row (section 21).
+
 Revision 31 changes no row and adds none (section 24).
 
 Revision 32 changes no row and adds none (section 25).
+
+Revision 34 changes no row and adds none (section 27).
 
 **What the judge may build from first.** Rows 1 to 30 for native tools and
 in-band Mitzo tools, the turn rows, the session rows except S10,
@@ -501,8 +521,8 @@ and 26).
 | # | From | Trigger | Guard | Durable write, first | Then, external action | To |
 |---|---|---|---|---|---|---|
 | 1 | — | A proposal arrives (section 2): the first report of a native tool call (N), or an in-band tool call (K) | It comes from the session's current harness instance in this epoch; session `open`; the turn named is the session's running turn; the tool is in the manifest's table; the session is under its limits and the storage reserve holds (sections 3.8 and 3.10) | `op.proposed` with the proposal key, the canonical operation and the policy revision | — | `proposed` |
-| 1a | — | A proposal arrives and row 1's guard fails | — | none; counted by reason | Answer deny with a stable reason, the first of these that applies, in this order: `stale_instance` (not the current instance, or not this epoch); `no_running_turn` (the session is not `open`, or the turn named is not its running turn); `unknown_tool` (not in the manifest's table for this kind of call: an in-band call that names a native tool is refused here too); `too_large` (revision 24: the call is over the call limit, section 3.8; the answer gives the call's size and the limit, so that the model can split the work); `limit` (operations in flight, or pending approvals when policy would ask; section 3.8); `capacity` (section 3.10) | no operation |
-| 1b | any state | A later report arrives for a proposal key that already has an operation (for N, the permission request after the hook) | Its canonical operation equals the recorded one; if it differs, row 26 applies instead. And it is the first report of its kind for this key: one hook report, one permission request and one in-band call are accepted. A second report of a kind already seen is denied and counted, whatever the state. | none | `proposed`, `awaiting_approval`: it waits and gets the same answer as the first report. `dispatching`: answer allow, but only while the instance is current, the turn is `running` and the send gate is open; otherwise deny. Any other state, `outcome_unknown` and `unknown_acknowledged` included: deny. | unchanged |
+| 1a | — | A proposal arrives and row 1's guard fails | — | none; counted by reason | **A report from an instance that is not the session's current, attached one is counted as `stale_instance` and not answered** (decided in revision 21, section 14, R5; written here in revision 28). That is an earlier instance, one of an earlier epoch, or any instance of a session that is not `open`. To every other report, answer deny with a stable reason, the first of these that applies, in this order: `no_running_turn` (the session has no running turn, or the turn named is not it); `unknown_tool` (not in the manifest's table for this kind of call: an in-band call that names a native tool is refused here too); `too_large` (revision 24: the call is over the call limit, section 3.8; the answer gives the call's size and the limit, so that the model can split the work); `limit` (operations in flight, or pending approvals when policy would ask; section 3.8); `capacity` (section 3.10) | no operation |
+| 1b | any state | A later report arrives for a proposal key that already has an operation (for N, the permission request after the hook), from the session's current, attached instance. From any other it is row 1a's: counted as `stale_instance` and not answered (written here in revision 28) | Its canonical operation equals the recorded one; if it differs, row 26 applies instead. And it is the first report of its kind for this key: one hook report, one permission request and one in-band call are accepted. A second report of a kind already seen is denied and counted, whatever the state. | none | `proposed`, `awaiting_approval`: it waits and gets the same answer as the first report. `dispatching`: answer allow, but only while the turn is `running` and the send gate is open; otherwise deny. Any other state, `outcome_unknown` and `unknown_acknowledged` included: deny. | unchanged |
 | 2 | `proposed` | Policy says deny | — | `op.denied {policy, rule}` | Answer deny, with the reason | `denied` |
 | 3 | `proposed` | Policy says ask, and no recovery rule applies | — | `op.awaiting_approval {approval id, expiry}` | Raise the approval to the owner | `awaiting_approval` |
 | 3a | `proposed` | Policy says allow or ask, and a recovery rule of section 5 applies | — | `op.awaiting_approval {approval id, expiry, the earlier operations shown}` | Raise the approval to the owner, showing those earlier operations | `awaiting_approval` |
@@ -548,8 +568,11 @@ Notes on the rows:
 - **Deny wins.** A policy deny (row 2) is never changed by a recovery rule.
   Row 3a only turns an allow into an ask.
 - **An old allow is never replayed.** Row 1b answers "allow" again only while
-  the operation is still `dispatching` under the same instance, turn and open
-  gate. After a cancel, a revocation or a new instance, the answer is deny.
+  the operation is still `dispatching`, its turn is `running` and the gate is
+  open. After a cancel the answer is deny. A report from an earlier instance
+  gets no answer at all, and neither does one that comes after a revocation or
+  any other stop, when the session is no longer `open`: both are counted
+  (row 1a; written here in revision 28).
 - **Native results come from one place.** A native result is accepted only
   from the harness instance that was sent the allow, while it is the current
   instance (rows 15 and 16). Once that instance is gone, nothing can reconcile
@@ -1050,14 +1073,14 @@ Rules that go with the turn rows:
 
 | # | From | Trigger | Guard | Durable write, first | Then | To |
 |---|---|---|---|---|---|---|
-| S1 | — | `session.open` is admitted | The start-up self-test passed in this epoch; the launch manifest is an admitted one (section 4.6); the storage reserve holds; the session's budget and the daily cap have room (section 4.3); the backend's reservation is made (on macOS: a relay port outside the quarantine is bound); and, if the caller is a provider, the rules for opening a session from inside another hold (below) | `session.opening {instance 1, backend, manifest digest, the backend's launch parameters (on macOS: the rendered profile's digest, the parameter values not held elsewhere, the relay's port and the boot identity; sections 2 and 4.6), the session instructions' digest, the grant's named-tool overrides, opened_for if any}` | Start the session's relay on that port; run the gated launch, which creates the markers and records the launch intent itself (section 4.4.1) | `opening` |
+| S1 | — | `session.open` is admitted | The start-up self-test passed in this epoch; the launch manifest is an admitted one (section 4.6); the storage reserve holds; the session's budget and the daily cap have room (section 4.3); the backend's reservation is made (on macOS: a relay port outside the quarantine is bound); and, if the caller is a provider, the rules for opening a session from inside another hold (below) | `session.opening {instance 1, backend, manifest digest, the backend's launch parameters (on macOS: the rendered profile's digest, the parameter values not held elsewhere, the relay's port and the boot identity; sections 2 and 4.6), the session instructions' digest, the grant's named-tool overrides, opened_for if any}`, with the session's configuration (section 3.5, "What an open names"), from revision 28 the level included | Start the session's relay on that port; run the gated launch, which creates the markers and records the launch intent itself (section 4.4.1) | `opening` |
 | S2 | `opening` | The launch is released, and the adapter reports its launch handshake complete within the launch deadline. The handshake is what the harness needs before it can take a prompt: for Claude Code, the answer to `initialize`; for Codex, that and the answer to its thread start or resume, on which its tools and instructions are delivered. A handshake step that fails or is refused is a failed launch step (row S3): the gate never opens and no prompt is written. | — | `session.open {instance n}`, with `turn.started` for a waiting turn if there still is one | Open the send gate; write the waiting turn's prompt, if there is one | `open` |
 | S3 | `opening` | Any launch step fails; the launch deadline passes; the owner closes the session or revokes its grant; or the grant reaches its own expiry | — | `session.stopping {cause}`, with row T7 | Stop: shut the relay, end the session by containment | `stopping` |
 | S4 | `open` | Any of: row T6; row T10a; rows 17, 20 (a harness instance that contradicts its own result), 20a, 22, 24 or 26, or row 29 for a result that came before its action was sent; a native result that no allow explains (section 3.2, notes); the instance exits or its channel closes; a turn has ended with a steer left over that row T10 does not make into a turn (cause `steer_unresolved`; each such steer is recorded `steer.discarded`); a turn has ended and a close or a restart was requested while it existed (as the cause of its cancel, or while it was already `cancelling`); the owner closes or restarts the session while it has no turn that is `running`, `cancelling` or `waiting`; the grant is revoked or reaches its own expiry; the relay fails; a turn is cancelled with a native operation in flight on a harness whose interrupt cannot stop a running tool (row T4; cause `interrupt_cannot_stop`) | — | `session.stopping {cause}`, in the same durable step as the cause's own records, rows 10, 29 and 30 and row T7, and `steer.discarded` for every written steer that has no outcome yet, whatever the cause; from revision 25, also row W2a's records, and row W6's when the cause is `relay_failed` (section 4.7.1, `REL-stop`) | Close the send gate, detach the instance's channel, stop the relay answering, then end the session by containment | `stopping` |
 | S5 | `stopping` | Containment returns quiesced | From revision 25: every released write of the session has its outcome (section 4.7.1, `REL-stop`). Until then the result is kept, nothing is recorded for it and the session stays `stopping`; the row is taken in the step that records the last such outcome, at the relay's stop deadline at the latest. A kernel restart in between loses the kept result, and step R1 and row W8 settle both | `session.quiesced` | Do the backend's clean-up and record it (on macOS: remove the markers). Release the backend's reservation (the relay's port). If the removal fails, the session is still `quiesced`, and the removal is tried again at the next submit and at the next start (step R1). | `quiesced` |
 | S6 | `stopping` | Containment returns unavailable | From revision 25: as row S5, the wait included | `session.unavailable {reason}` | Tell the owner, naming the session and its marker directory. The backend's clean-up is not done and its reservation stays (on macOS: the markers stay, and the relay's port stays quarantined). | `unavailable` |
 | S7 | `unavailable` | The owner asks for a retry, or the kernel restarts (step R1) | For an owner's retry: the session is under its retry limit (section 3.8); past it the retry is refused `limit`. The session's allowance paid for each retry when the session opened (section 3.10), so a retry is never refused `capacity`. | `session.stopping {retry}` | End the session by containment again | `stopping` |
-| S8 | `quiesced` | A turn is submitted (row T1) | The grant is not revoked; no close was requested; the self-test passed in this epoch; no operation of the session is `outcome_unknown` (section 5); the harness, the account and the model that the launch would use pass the checks of an open (section 3.5, "What an open names"; stated in revision 27, as built); the earlier launch's markers are recorded removed; the session's budget and the daily cap have room (section 4.3); the backend's reservation is made. If the guard fails the submit is refused, with the reason, and the session offers playback only. | `session.opening {instance n+1, backend, manifest digest, the backend's launch parameters, the session instructions' digest}`, with `turn.waiting` | Start a new relay on that port; run the gated launch, with a new marker pair. The start kind is `resume`, where the new instance resumes the harness's saved state, or `fresh {seed}`, where it starts with no saved state and the seed, if there is one, in front of its first input. Which it is comes from the pending launch configuration (section 3.5, the start kind). | `opening` |
+| S8 | `quiesced` | A turn is submitted (row T1) | The grant is not revoked; no close was requested; the self-test passed in this epoch; no operation of the session is `outcome_unknown` (section 5); the harness, the account and the model that the launch would use pass the checks of an open (section 3.5, "What an open names"; stated in revision 27, as built); from revision 28, so does the level (`LEVEL-open`), the model is on the account's own list if it has one (`ACCOUNT-models`), and a launch whose model or level differs from the newest instance's has the capability it needs to resume, or starts `fresh` (`RUN-change`; refused `unsupported`); the earlier launch's markers are recorded removed; the session's budget and the daily cap have room (section 4.3); the backend's reservation is made. If the guard fails the submit is refused, with the reason, and the session offers playback only. | `session.opening {instance n+1, backend, manifest digest, the backend's launch parameters, the session instructions' digest}`, and from revision 28 in it the harness kind, the account, the model and the level of this instance (`RUN-state`), with `turn.waiting` | Start a new relay on that port; run the gated launch, with a new marker pair. The start kind is `resume`, where the new instance resumes the harness's saved state, or `fresh {seed}`, where it starts with no saved state and the seed, if there is one, in front of its first input. Which it is comes from the pending launch configuration (section 3.5, the start kind). | `opening` |
 | S9 | `quiesced` | A close was requested, or the owner closes now | — | `session.closed` | — | `closed` |
 | S10 | `unavailable`, or any launch not recorded quiesced. Never an `abandoned` session. | At start-up, the backend's restart evidence shows a restart since that launch (on macOS: the machine's boot identity differs from the one recorded) | The boot identity is one the start-up self-test has confirmed (section 4.4.1) | `session.quiesced {reboot}` | Remove the markers, and record that | `quiesced` |
 | S11 | `unavailable` | The owner abandons the session | Caller is the owner | `session.abandoned`, saying that its processes may still be running | Keep telling the owner which marker directory it was. The backend's reservation stays, across kernel restarts, until its restart evidence shows a restart (on macOS: the relay's port stays quarantined until a reboot). | `abandoned`. Final: no later row or recovery step changes it. After a reboot the kernel removes its markers, which ends the port's quarantine, and does nothing else. |
@@ -1072,7 +1095,7 @@ computed from state and nothing is written (section 3.6).
 | Steer | Refused `no_running_turn` | Row T9, or refused with the code row T9 names | Refused `no_running_turn` | Refused `no_running_turn` | Refused `no_running_turn` | Refused `no_running_turn` |
 | Close | Row S3; then row S9 after row S5 | Row T4 if a turn is running. If a turn is already `cancelling`, the close is recorded and waits for it. Row S4 when that turn ends, or at once if there is no turn; then row S9 | Recorded; row S9 after row S5 | Row S9 | Recorded. It waits: `closed` needs `quiesced`. The owner can retry or abandon. | No effect |
 | Revoke the grant | Row S3 | Row S4 at once (rows 24 and 29) | Recorded | Recorded; row S8 then refuses `revoked` | Recorded | No effect: the grant ended with the session (section 3.6) |
-| Restart the instance | Refused `busy` | As close, without the close, and recorded in the same way if a turn is already `cancelling`: the session ends `quiesced` and reopens at the next turn | A restart that only stops: no effect. One that sets a start kind, a seed or an account: recorded, with its receipt, for the next launch (row S8) | As in `stopping` | Refused `unavailable`; retry instead | Refused `closed` |
+| Restart the instance | Refused `busy` | As close, without the close, and recorded in the same way if a turn is already `cancelling`: the session ends `quiesced` and reopens at the next turn | A restart that only stops: no effect. One that sets a start kind, a seed, an account or, from revision 28, a model or a level: recorded, with its receipt, for the next launch (row S8) | As in `stopping` | Refused `unavailable`; retry instead | Refused `closed` |
 | A change of mode, or of the grant's named-tool overrides | Recorded; in force from row S2 | In force at the next step | Recorded | Recorded | Recorded | Refused `closed` |
 | A change to the session's budget (row B5) | In force for the next request | In force for the next request | Recorded | Recorded | Recorded | Refused `closed` |
 | Retry containment | No effect | No effect | No effect | No effect | Row S7, or refused `limit` | No effect |
@@ -1103,10 +1126,11 @@ the order in which they are decided.
 | `steer_pending` | A steer, and an earlier steer of this turn is still pending (row T9) | Step 7 |
 | `not_unavailable` | An abandon, and the session is not `unavailable` | Step 7 |
 | `outcome_unknown` | A submit, and an operation of the session is `outcome_unknown` (rows T1 and S8) | Step 7 |
-| `unsupported` | The command needs a capability that the session's manifest declares off (section 4.6): a steer where steering is off is one case; `resume` together with a changed account, where the manifest does not declare `resume_across_accounts`, is another | Step 7 |
+| `unsupported` | The command needs a capability that the session's manifest declares off (section 4.6): a steer where steering is off is one case; `resume` together with a changed account, where the manifest does not declare `resume_across_accounts`, is another; from revision 28, a changed model or level that would have to resume, where the manifest does not declare `resume_across_models` or `resume_across_levels` (`RUN-change`), is a third | Step 7 |
 | `self_test` | An open or a reopen, and the start-up self-test has not passed in this epoch | Step 7 |
-| `harness_not_admitted` | An open, and no admitted launch manifest exists for the harness kind it names; also, stated in revision 27, a restart that names an account and a submit that would start an instance (row S8), for the session's harness kind | Step 7 |
-| `account_missing`, `account_expired`, `account_kind_not_allowed`, `model_not_allowed` | An open, a restart that names an account, or (stated in revision 27) a submit that would start an instance (row S8): the account's label is not enrolled, or from revision 27 its file is `unreadable`, or `unknown` as `newer` (section 4.3, `ENROL-unreadable`); its credential has expired; its kind is not one the manifest allows; the model is not on the manifest's list for that kind | Step 7 |
+| `harness_not_admitted` | An open, and no admitted launch manifest exists for the harness kind it names; also, stated in revision 27, a restart that names an account (from revision 28, or a model or a level) and a submit that would start an instance (row S8), for the session's harness kind | Step 7 |
+| `account_missing`, `account_expired`, `account_kind_not_allowed`, `model_not_allowed` | An open, a restart that names an account, or (stated in revision 27) a submit that would start an instance (row S8): the account's label is not enrolled, or from revision 27 its file is `unreadable`, or `unknown` as `newer` (section 4.3, `ENROL-unreadable`); its credential has expired; its kind is not one the manifest allows; the model is not on the manifest's list for that kind. From revision 28 a restart that names a model or a level is checked the same way, and `model_not_allowed` is also for a model that the account's own list leaves out (`ACCOUNT-models`) | Step 7 |
+| `level_not_allowed` (revision 28) | An open, a restart that names an account, a model or a level, or a submit that would start an instance: the level is not one the manifest offers for that account kind and model, or a level is named and it offers none | Step 7 |
 | `markers` | A reopen, and the earlier launch's markers cannot be removed | Step 7 |
 | `not_approved` | A provider's open that does not match an approved operation still in flight (rule 3 above) | Step 7 |
 | `revoked` | The grant the command relies on is revoked or expired | Step 8 |
@@ -1155,7 +1179,7 @@ never cancels anyone's turn; if it has one, the restart is refused
 `busy`. And it names the session revision, like any restart that sets
 something. The seed is recorded and framed under the service's origin.
 It is a patch to the pending launch configuration, and it cannot name
-an account or `resume`. **It never replaces what the owner has
+an account or `resume`, nor, from revision 28, a model or a level. **It never replaces what the owner has
 pending.** If the pending configuration holds a start kind or a seed
 that the owner set, the service's restart is refused `forbidden` and
 the owner's choice stands; a service may replace only a seed that a
@@ -1399,9 +1423,10 @@ Rules that go with the session rows:
     imitate (the origin rule above). So neither text is ever shown
     under the other's origin.
   - **The pending launch configuration.** Each session has one. It is
-    durable, and it is empty after every launch. It holds up to three
+    durable, and it is empty after every launch. It holds up to five
     things for the next launch: a start kind, a seed with its supplier,
-    and an account. An owner's command that sets any of them is a
+    an account and, from revision 28, a model and a level
+    (`RUN-change`, below). An owner's command that sets any of them is a
     **patch**: what it names replaces that part, and what it does not
     name stays as it was. Setting the start kind to `resume` clears the
     seed. So "account B", then "`fresh` with this seed", gives a fresh,
@@ -1430,7 +1455,8 @@ Rules that go with the session rows:
     pending configuration as it stands after the patch, not only what
     the command named: the start kind and who set it, the seed's digest
     and the seed's supplier as authenticated (a digest alone could not
-    say who supplied it), and the account. So the newest such record since the session's
+    say who supplied it), the account, and from revision 28 the model and
+    the level. So the newest such record since the session's
     last `session.opening` says everything the launch needs to know.
     **The seed's text is stored once**, as content of the record of the
     command that supplied it; a later patch that keeps the seed repeats
@@ -1449,12 +1475,18 @@ Rules that go with the session rows:
     a `quiesced` session that names a start kind or a seed is a patch
     too, applied in the step that launches.
   - **What row S8 launches with.** The pending configuration, checked
-    as a whole whatever the submit asks for: the account's kind and the
-    model must be ones the manifest allows (the open's refusal codes),
+    as a whole whatever the submit asks for: the account's kind, the
+    model and, from revision 28, the level must be ones the manifest
+    allows, and the model must be on the account's own list if it has one
+    (`ACCOUNT-models`), with the open's refusal codes,
     and if the account is not the one the session's last instance ran
     under, the start is `fresh` unless the manifest declares
     `resume_across_accounts`, with the pending seed if there is one and
-    with none if there is not. An owner's submit that names `resume`
+    with none if there is not. If the account is the same and the model or
+    the level is not, the start is `resume`, if the manifest declares what
+    that needs; where it does not, and nothing pending or in the submit
+    says `fresh`, the submit is refused `unsupported` and nothing is
+    launched (`RUN-change`, below). An owner's submit that names `resume`
     where `fresh` is required is refused `unsupported`, by the rule
     above. Histories a
     test must show: the owner changes only the account of a `quiesced`
@@ -1488,7 +1520,8 @@ Rules that go with the session rows:
   on instance 1 of `session.opening`. A choice that is not valid is
   refused before anything is reserved or launched, with a reason:
   `harness_not_admitted`, `account_missing`, `account_expired`,
-  `account_kind_not_allowed` or `model_not_allowed`.
+  `account_kind_not_allowed`, `model_not_allowed` or, from revision 28,
+  in which an open may also name a level, `level_not_allowed`.
 - **A restart may name another account**, of a kind the session's
   manifest allows. Like every restart it is the owner's command, and
   because it sets something for the next launch it names the session
@@ -1498,6 +1531,83 @@ Rules that go with the session rows:
   declares `resume_across_accounts`, which no manifest does until a
   suite shows it: saved state can hold content that only the first
   account's provider accepts back [NV].
+- **An account's own list of models limits it** (`ACCOUNT-models`; revision
+  28). Two accounts of one kind can go to providers that offer different models,
+  and a manifest lists models for a kind. An account already has a list of its
+  own, which the owner may give with its key (section 4.3). Until now it was
+  only shown. From this revision, if that list is not empty, a model has to be
+  on it as well as on the manifest's: otherwise an open, a restart and a submit
+  that would start an instance are refused `model_not_allowed`. An empty list
+  limits nothing. The list is the owner's word and not checked with the provider. It is
+  not in the manifest, so a change to it needs no new admission.
+- **An open may name a level** (`LEVEL-open`; revision 28). A level is how
+  hard the model is asked to think: Claude Code calls it effort, Codex
+  reasoning effort. The open's field `level` is optional, and its value is a
+  name from the manifest's list for that account kind and model (section
+  4.6), not a closed list in this note, so a later level changes no schema.
+  - **Named and offered:** the session runs at it.
+  - **Named and not offered,** or the manifest offers none for that model:
+    the open is refused `level_not_allowed`. It is never ignored.
+  - **Not named:** the session runs at the default that the manifest names
+    for that model. The record holds that name, as if it had been asked for.
+  - **The launch always gives the level to the harness in words,** if there
+    is one. So what the record says is what the harness was started with, and
+    a default that the harness changes later changes nothing here.
+
+  A level is the harness's setting, and this note promises nothing about how
+  much a model thinks at it. The session's budget counts requests (section
+  4.3), not their size, so a higher level can cost more within one budget.
+- **A chat changes its model or level with its next instance**
+  (`RUN-change`; revision 28). `session.restart` may also name `model` and
+  `level`. Like an account, each is the owner's alone, is a patch to the
+  pending launch configuration, and makes the restart one that sets
+  something: it names the session revision, and it is recorded.
+  - **Each launch runs on four things:** the harness kind, which never
+    changes in a session, the account, the model and the level. What the
+    pending configuration does not name is as the newest `session.opening`
+    records it. Where that record has no level, because it is from before
+    this revision, the launch uses the manifest's default.
+  - **The four are checked together,** when the command is admitted and again
+    by row S8, with the codes of an open. So a new model that does not offer
+    the chat's level is refused `level_not_allowed`, unless the command names
+    a level it does offer: nothing picks another level without saying so. If
+    the launch's model offers no levels and the pending configuration names
+    none, it runs without one.
+  - **The chat goes on where it was.** With the same account, a launch with
+    another model or level starts with `resume`, like any launch whose start
+    kind nobody set. For that the manifest must declare
+    `resume_across_models` for a changed model, `resume_across_levels` for a
+    changed level, and both if both change (section 4.6). The level counts as
+    changed only between two names. A launch without a level, or after a record
+    that has none, is not a change of level, so a chat from before this
+    revision resumes as it does today.
+  - **It never forgets without being told to.** Where the manifest does not
+    declare what is needed, the command is refused `unsupported`, unless the
+    configuration it would leave starts `fresh`: because the command names
+    `fresh`, because a `fresh` start is pending, or because the account
+    changes too. The pending configuration then stays as it was. So a changed
+    model or level alone never turns a chat that would have resumed into a
+    `fresh` one. Row S8 checks it again, for a manifest that changed since:
+    the submit is refused `unsupported`, and nothing is launched.
+  - **A changed account is as before:** `fresh`, unless the manifest declares
+    `resume_across_accounts`. The model and the level may be named in the same
+    command, and then have to be right for the new account's kind.
+  - **When it takes effect.** At the next launch, never inside an instance.
+    A restart ends a running turn, whatever it sets (the command table
+    above). So an application that wants the reply to finish sends the restart
+    when the turn has ended; it names the session revision, so it is refused
+    `stale` if another turn has started since. The kernel does not keep a
+    change for after the turn.
+- **What a chat runs on can be read** (`RUN-state`; revision 28).
+  `session.opening` records the harness kind, the account, the model and the
+  level of its own instance, on every launch and not only the first.
+  `session.state` and `sessions.list` give the same four as `runs`, with the
+  instance's number, from the newest `session.opening`; what is pending is
+  beside it and is never mixed into it. The level there is one of three: a
+  name; that the manifest offered none; or nothing at all, where the record is
+  from before this revision, which an application shows as not known. `runs`
+  says what the harness was started with. It is not a report by the provider.
+  It is state, not content, so a service sees it for the sessions it reads.
 - **The boot identity** has to have both halves of one property: the
   operating system gives it a new value at every boot, **and it never
   changes at any other time**. The first half is what lets row S10 fire. The
@@ -2662,7 +2772,8 @@ would wire its own wake path, as in Mitzo now.
     and mode, the budget and what it has spent, which names hold
     `deliver` and which hold `restart` there, from revision 25, to the
     owner only, the context in use (below), the pending launch configuration (a pending seed is content,
-    so a service sees only whether there is one and who set it), and
+    so a service sees only whether there is one and who set it), from
+    revision 28 what its newest instance runs on (`RUN-state`, section 3.5), and
     whether any operation is `outcome_unknown` or `awaiting_approval`.
   - **Installation** (owner only): from revision 25 the installation's ID
     (section 3.12.2); the store generation, the epoch,
@@ -2677,14 +2788,21 @@ would wire its own wake path, as in Mitzo now.
     itself (never, in version 1); from revision 24, when it was added and
     whether at the Mac or from a client (section 4.3); from revision
     26, the credential's ID, and the time and way are those of the
-    credential that is there now. Never the secret. **From revision 27**
+    credential that is there now. From revision 34, for the two gateway
+    kinds, the account's address (`ENROL-address`, section 4.3). Never the
+    secret. **From revision 27**
     every account the custodian has a file for is in the list, whatever
     is in the file. Two more states, `unreadable` and `unknown`, are for
     one it cannot use, each with a reason of its own list; section 4.3
-    (`ENROL-unreadable`) says what is then left out.
+    (`ENROL-unreadable`) says what is then left out. From revision 28 the
+    account's own list of models is given too (`ACCOUNT-models`, section
+    3.5), so that an application offers only what the account allows.
   - **Admitted manifests.** For each: the harness kind, the
     capabilities, and the credential kinds it may be opened with, each
-    with its models.
+    with its models; from revision 28, for each of those models, the levels
+    it offers, from the lowest to the highest, and which is the default. An
+    empty list means that it offers none. An application takes the levels it
+    shows from here and has no list of its own.
 - **Refusals of a read or a subscribe**, a closed list: `invalid`;
   `forbidden`; `unknown_session`, to the owner only; `cursor_ahead`, for
   a cursor past the head, which is therefore not from this log; `limit`,
@@ -3014,7 +3132,7 @@ mitzo-core, and were then checked against the rows for this revision
 | `op.outcome_unknown` | reason, and where the effect may be | For K, `external`: `timeout`, `provider_protocol`, `kernel_restart`. For N, `local`: `no_result`, `harness_lost`, `revoked`, `protocol_violation`, `session_stopped`, `kernel_restart`. From revision 21, for R, `remote` (the effect may have reached the upstream): `relay_no_answer`, `session_stopped`, `kernel_restart`. | Rows 13, 16a, 17, 22, 24, 26 and 30; steps R3 and R4; rows W6 and W8 |
 | `op.failed`; `op.reconciled` | outcome | For `op.reconciled`: `completed` or `failed`. On both records: `not_applied`, with a failure only | Rows 12 and 18; for kind R, W5 and W6a |
 | `op.query_answer` | answer | `not_found`, `still_running` | Row 28 |
-| Row 1a's deny | reason | `stale_instance`, `no_running_turn`, `unknown_tool`, `limit`, `capacity`; from revision 24, `too_large` | Row 1a. Nothing is recorded; the reason goes to the harness and is counted. |
+| Row 1a's deny | reason | `no_running_turn`, `unknown_tool`, `limit`, `capacity`; from revision 24, `too_large` | Row 1a. Nothing is recorded; the reason goes to the harness and is counted. `stale_instance` is counted only, and never sent. |
 | Row W1a's refusal (revision 21) | reason | `gate_closed`, `too_large`, `limit`, `capacity`, `writes_not_enabled`; from revision 22, `credential_expired`, `out_of_scope` | Row W1a; section 4.7. Nothing is recorded; the reason goes to the client and is counted. |
 | A relay's refusal by its grammar (revision 22) | reason | `not_listed`, `refused_route`, `refused_ref`, `out_of_scope`, `credential_expired`, `upstream_unavailable` | Sections 4.7.2 and 4.7.6. No operation; nothing is recorded; the reason goes to the client in the protocol's shape and is counted. |
 | `turn.cancelling` | cause | `owner`, `close`, `restart`, `op_deadline`, `content_limit`; from revision 24, `tool_limit` | Rows T4, 23 and 25 |
@@ -3234,13 +3352,16 @@ which no scenario of the Judge cites: they are the application's rules.
 Revision 32 adds `POL-N-edit-paths` (section
 3.11), `EV-edit-paths` (section 3.12), and `MAN-edit-paths` and
 `HARN-edit-list` (section 4.6). No scenario of the Judge cites them (section
-25.5): the kernel's tests, the application's, suite 4 and the adapter's do. The
+25.5): the kernel's tests, the application's, suite 4 and the adapter's do.
+Revision 34 adds `ENROL-address` (section 4.3). The
 byte bounds on pages and buffers are cited as `EV-read` and
 `EV-slow-subscriber`. Revision 25 adds `LIM-shown` and `STO-shown` (section
 3.10), `EV-shown` and `EV-parent` (section 3.12), `LIVE-view`,
 `LIVE-notice`, `LIVE-replace`, `LIVE-resume` and `LIVE-apart` (section
 3.12.1), `INST-id` and `INST-service` (section 3.12.2), `MAN-role`
-(section 4.6), and `REL-stop` (section 4.7.1). `S8-fresh` was reserved in revision 19 and is not any more (section
+(section 4.6), and `REL-stop` (section 4.7.1). Revision 28 adds
+`ACCOUNT-models`, `LEVEL-open`, `RUN-change` and `RUN-state` (section 3.5) and `MAN-choice`
+(section 4.6). `S8-fresh` was reserved in revision 19 and is not any more (section
 3.5); it is cited as `START-kind`.
 
 ## 4. What Agent mode honestly promises
@@ -3528,11 +3649,14 @@ it. In summary:
   | `anthropic-api-key` | An Anthropic API key | `x-api-key` | None |
   | `anthropic-oauth` | A Claude subscription, as a long-lived token enrolled explicitly | `authorization: Bearer`, with the provider's OAuth beta flag | Must be declared |
   | `openai-api-key` | An OpenAI API key | `authorization: Bearer` | None |
+  | `anthropic-gateway-key` (revision 34) | A key of a company's gateway that speaks Anthropic's API, which takes it as an API key | `x-api-key` | None |
+  | `anthropic-gateway-token` (revision 34) | The same, for a gateway that takes it as a bearer token | `authorization: Bearer`, **without** the OAuth beta flag | None |
   | `chatgpt-oauth` | A ChatGPT subscription, as the access token of a Codex login. **Conditional:** one route works offline at stated costs, one fails, and the supported one needs a live run (section 9). | `authorization: Bearer`, with an account-ID header whose value is declared at enrolment | Must be declared |
 
   A credential record is a label, a kind, the secret, an expiry where the
   kind has one, and declared non-secret metadata where the kind needs it.
-  Nothing is ever parsed out of the secret. A kind that expires is refused
+  Nothing is ever parsed out of the secret. The two gateway kinds have an
+  address too (`ENROL-address`, below). A kind that expires is refused
   at enrolment without its expiry. An expiry is checked before every
   forward, and before the relay asks the kernel, so that no count is spent:
   an expired credential is refused with no call to the provider, and the
@@ -3597,7 +3721,8 @@ it. In summary:
   - **`account.status {label}`** returns the label's kind, state
     (`usable`, `expired`, `refused`, `not_enrolled`; from revision 27
     also `unreadable` and `unknown`, `ENROL-unreadable` below), expiry and
-    allowed models, never the secret; from revision 24, also when and
+    allowed models, never the secret; from revision 34, the address of an
+    account of a gateway kind; from revision 24, also when and
     by which way it was added, and from revision 26 the credential's
     ID. The accounts read of section
     3.12 is built from it. The open's account checks (step 7) use the
@@ -3609,7 +3734,9 @@ it. In summary:
   - **`credential.issue {label, profile, session, launch, scope}`**
     returns one block of the enrolment frame: kind, expiry, declared
     metadata, value; from revision 26 the credential's ID comes with
-    it, for the kernel's record and not for the relay. `scope` is empty for a model profile; for a
+    it, for the kernel's record and not for the relay; from revision 34,
+    for a gateway kind, its address comes with it, for the relay's start.
+    `scope` is empty for a model profile; for a
     `github-app-token` it is the grant's repositories and permissions,
     and the custodian mints an installation token limited to them
     (from revision 22, a set of tokens in the one block: one read token
@@ -3644,13 +3771,106 @@ it. In summary:
     owner, as today's signed helper does. What such a caller can get is
     bounded by what is enrolled. A code-signature check of the caller
     is the build's to add and is not required by this note.
+- **A company gateway's key goes to that gateway and nowhere else**
+  (`ENROL-address`; revision 34). A **company gateway** is a server with an
+  address of its own that speaks Anthropic's API, such as the one an employer
+  gives its staff. It is not Mitzo's own gateway, which the clients connect to.
+  Its keys have no form of their own, and many start with `sk-`, as OpenAI's do.
+  So nothing can tell from the value where such a key belongs, and its address
+  has to say it.
+  - **The two kinds are for these keys only**, and differ in the header alone.
+    The owner picks one when adding the key; `anthropic-gateway-key` is the one
+    that is offered first. The kind alone still fixes how the credential is sent.
+  - **The address is saved with the key**: one call or one command gives both,
+    one file holds both, in one durable write. Without an address nothing is
+    saved. A file of a gateway kind that has none is not an account: it is
+    `unreadable`, `damaged` (`ENROL-unreadable`), and nothing starts on it. So
+    there is no moment, and no setting to remove, that leaves such a key
+    without its address.
+  - **Which addresses are taken**, by the same rule from a device and at the
+    Mac: `https://`, a host, and if need be a port and a path in front of the
+    API's own paths. **Everything else is refused**, and nothing is saved:
+
+    | Refused | Why |
+    |---|---|
+    | Anything but `https` | The key and the chats would be readable on the way |
+    | A name and password, a query or a fragment in it | It is no part of an address of an API, and can make one look like another |
+    | A host that is an IP address, has no dot in it, or is `localhost` or ends in `.localhost` | It can be another machine on another network |
+    | A host whose last part is all digits, or `0x` with nothing but hexadecimal digits after it, such as `127.1` or `10.0x1` | Some systems read it as an IP address |
+    | A host that ends in a dot, or has an empty part anywhere | With a dot at the end it is the same server under another spelling, which a comparison would miss |
+    | A host with characters other than letters, digits, `-` and `.` | Letters that look alike. A name in another script is taken in its `xn--` form, and is shown so |
+    | A path that is not plain segments, such as one with `..` or `%` | It can lead elsewhere than it reads |
+    | The public host of a provider that the relay speaks (as built, `api.anthropic.com` and `api.openai.com`) | The key is not theirs |
+    | More than 512 characters | As built for every base URL |
+
+    An address is saved in one form only: the host in lower case with no dot at
+    the end, no `:443`, no zero in front of a port, and no `/` at the end. One
+    in any other form is refused too, so that what is saved is, character for
+    character, what the owner was shown. The host is compared with a provider's
+    in that one form only, here and in the relay, and the whole host has to be
+    the same.
+  - **The owner sees it before confirming.** From a device,
+    `account.add_key` has the member `address`, which the two kinds require
+    and every other kind refuses. Before it sends the call, the application
+    puts the address in that one form and shows all of it on a step of its own,
+    the host standing out, with the kind, and says that the key and what the
+    chats on this account send will go there. Only then can the owner confirm,
+    and the call has the address that was shown. At the Mac the command shows the
+    same and asks. That it was shown is the application's to keep and to
+    test: the kernel cannot see a screen. All that `ENROL-key` says holds for
+    this call too.
+  - **The owner can see it afterwards.** The accounts read gives the address, to the
+    owner only, so every device shows where each such account goes. The other
+    devices' notice says it too (`ENROL-notice`).
+  - **Nothing falls back.** The relay for such a credential is started with the
+    address that `credential.issue` returned with it, and with no other. The
+    address of the harness, which the other kinds use, is never used for it. If
+    the installation's configuration names an address for that label too, the
+    launch fails, so that nobody takes it for the one in use. The relay checks
+    once more for itself: it does not start with a gateway kind and a
+    provider's own host, so the launch fails at row S3. The gateway's
+    redirects are not followed, as for any kind.
+  - **The address of an account cannot be changed.** No call does it. A
+    replacement (`ENROL-change`) puts a new key under the same label, names no
+    address, and goes to the same one. For another address the owner adds
+    another account, or removes this one and adds it again. The earlier key is
+    gone by then, so it never goes to the new address. The chats that name the
+    label do, from their next start (`ENROL-in-use`), and the line in the chat
+    says so.
+  - **Certificates** are checked against the public roots, and nothing adds to
+    them. A gateway whose certificate comes from its company's own authority is
+    not supported: a request to it fails before the key is sent.
+  - **What the value may not be.** A value that says whose it is, and is not a
+    gateway's, is refused (`credential_kind_mismatch`; from a device,
+    `invalid`): one that starts with
+    `sk-ant-`, `sk-proj-`, `sk-svcacct-` or `sk-admin-`, or with one of
+    GitHub's prefixes. Any other is taken, `sk-` included. **What this does
+    not catch:** an older OpenAI key with the plain `sk-`, added by mistake
+    as a gateway's. It would go to the company's gateway. Nothing in the value
+    tells them apart.
+  - **The other kinds do not change.** `anthropic-api-key` and
+    `anthropic-oauth` go on refusing a value that starts with `sk-` and not
+    with `sk-ant-`, whatever address the account has.
+  - **What this adds to what a signed-in device can do.** A person who holds
+    one can add an account whose address is a server of their own, and move
+    chats to it, so that server gets what those chats send. With a key of their
+    own at a provider they can do nearly that today. The signs are the same
+    three (`ENROL-notice`), and each names the address or leads to it.
+  - **What this does not promise.** An address typed wrong, or a gateway that
+    is not what the owner believes, gets the key and what the chats send, at
+    the first message and not before: nothing is tried out when a key is added.
+    TLS proves the host's name and nothing more. The address is in no record
+    or event, and the session is not told it. The launch record's digest covers
+    it, as it does every base URL.
 - **An API key can be added from any device the owner is signed in on**
   (`ENROL-key`; revision 24, decision V22). Until now it had to be
   enrolled at the Mac (D9). The owner types or pastes the key into the
   application, which passes it on at once.
   - **`account.add_key {label, kind, models, value}`**, from the role
     `owner` only, on the owner's client connection. `kind` is
-    `anthropic-api-key` or `openai-api-key`, and `models` is optional. The
+    `anthropic-api-key` or `openai-api-key`, and `models` is optional. From
+    revision 34 it can also be one of the two gateway kinds, and then the call
+    has one more member, `address` (`ENROL-address`, above). The
     kernel's process hands it to the custodian. The custodian checks it
     and writes it durably. Then the kernel refreshes its view of the
     accounts and answers. A session opened after that can use the label;
@@ -3687,7 +3907,8 @@ it. In summary:
     account enrolled before revision 24 shows neither. The kernel cannot
     say which device it was: every device reaches it over the gateway's
     one connection. The application can, so it keeps the label, the kind,
-    the time and the signed-in device of every try, with its answer and
+    the address if there is one (revision 34), the time and the signed-in
+    device of every try, with its answer and
     never the value, and shows the owner on his other devices that an
     account was added. The two are kept apart, so a fault in the
     application's record does not hide the account.
@@ -3697,7 +3918,8 @@ it. In summary:
     relay's life, so no running session is touched.
   - **Refusals**, a closed list: `invalid` (a malformed label, another
     kind, a value that is empty, too long, not printable, or whose known
-    prefix contradicts the kind); `forbidden` (any other role);
+    prefix contradicts the kind; from revision 34 an address that is missing,
+    refused, or given for a kind that has none); `forbidden` (any other role);
     `label_in_use`; `store_failed` (the custodian says that it wrote
     nothing); `store_unknown` (it is not known whether it did). None
     repeats any of the value.
@@ -3738,7 +3960,8 @@ it. In summary:
     gateway that has been taken over could read a key while it is being
     added.
   - **What stays at the Mac.** A subscription's long-lived token, the
-    GitHub App, a provider's base URL, and the credentials callers use to
+    GitHub App, the base URL of an account of any kind but the two gateway
+    kinds (revision 34), and the credentials callers use to
     reach the kernel (section 3.6).
 - **An API key can be replaced or removed from any device the owner is
   signed in on** (`ENROL-change`; revision 26). Two calls, from the role
@@ -3746,7 +3969,8 @@ it. In summary:
   they are not commands: they have no command ID, receipt, digest, record
   or event, so they work with the store at its bound. What `ENROL-key` says
   about the value holds here too, on its way, in the kernel's process and
-  in the store. They act on the two API key kinds only (revision 27 adds
+  in the store. They act on the two API key kinds only, and from revision
+  34 on the two gateway kinds (revision 27 adds
   one case to removing: `ENROL-unreadable`, below). The Mac's own
   commands do both as well, and are the way when the kernel is not running.
   - **Each credential has an ID.** The custodian makes a new random one of
@@ -3796,8 +4020,9 @@ it. In summary:
     write turns it into a refusal. The kernel then refreshes its view; if
     it cannot, it tries again at the next accounts read and at its next
     start. **Refusals**, a closed list: `forbidden`; `invalid`;
-    `account_missing`; `kind_not_changeable` (the account is not an API
-    key); `stale`; `store_failed` and `store_unknown`, as for adding. None
+    `account_missing`; `kind_not_changeable` (the account is of neither of
+    the two API key kinds nor, from revision 34, of the two gateway kinds);
+    `stale`; `store_failed` and `store_unknown`, as for adding. None
     repeats any of the value.
   - **A lost answer is settled by reading the accounts.** The same ID as
     before: nothing changed. Another ID, with a time and a way: the key was
@@ -3848,7 +4073,9 @@ it. In summary:
   - **Three signs, each kept in a different place.**
     1. *The application's notice.* It tells every other signed-in device,
        by push where that is on: which account, whether its key was added,
-       replaced or removed, when, and from which device. The notice cannot
+       replaced or removed, when, and from which device; from revision 34,
+       when it is opened, also the address of an account that has one. The
+       push itself does not have it. The notice cannot
        be switched off. A device that is signed out by another one is told
        that too, so a device cannot be silenced first without a sign. A try
        that ended `store_unknown` is told as well.
@@ -3856,7 +4083,8 @@ it. In summary:
        credential, whatever the application recorded.
     3. *The chat's own log.* Where `relay.credential_issued` names another
        credential than the launch before it, the chat shows a line: "This
-       chat now uses a changed key", with the time and the way if the
+       chat now uses a changed key", with the time and the way, and from
+       revision 34 the address it has, if the
        accounts read still has that credential.
   - **Putting it right.** Sign the device out. Then replace the key again,
     from any signed-in device or at the Mac; the notice opens that screen
@@ -3918,8 +4146,8 @@ it. In summary:
     | No account | `account_missing` |
     | An account it can use, repaired or put there since; or one that is `newer` | `stale`. Nothing is removed |
     | The file cannot be read just now (`read_failed`) | `store_failed`. Nothing is removed |
-    | `exposed` or `damaged`, and its kind can be read and is not one of the two API key kinds | `kind_not_changeable`. Nothing is removed |
-    | `exposed` or `damaged`, and its kind is an API key's or cannot be read | `removed` |
+    | `exposed` or `damaged`, and its kind can be read and is not one of the two API key kinds or, from revision 34, of the two gateway kinds | `kind_not_changeable`. Nothing is removed |
+    | `exposed` or `damaged`, and its kind is an API key's or, from revision 34, a gateway's, or cannot be read | `removed` |
 
     So an account that works is never removed by this word. A removal that
     names an ID or `none` is `stale` when the file is `exposed`, `newer` or
@@ -3997,7 +4225,9 @@ it. In summary:
   and never by the session; it must be `https` with no user information,
   and it is covered by the launch record's digest. No list of provider
   addresses is compiled in, because an account may sit behind a private
-  gateway. Everything else is
+  gateway. From revision 34 the relay does know the providers' own public
+  addresses, to refuse a gateway kind there (`ENROL-address`); it allows
+  nothing because of them. Everything else is
   refused. The relay is not a proxy. Redirects are not followed. One request
   from the agent causes at most one request to the provider.
 - **Headers.** Authentication, cookie, forwarding and hop-by-hop headers from
@@ -4506,7 +4736,8 @@ be tied to it (section 7). It fixes, completely:
 
 - **The harness:** `harness {kind, version, digest}`, and the
   **capabilities** this manifest relies on, from a closed list: `steer`,
-  `native_resume`, `resume_across_accounts`, `sub_agents`,
+  `native_resume`, `resume_across_accounts`, from revision 28
+  `resume_across_models` and `resume_across_levels`, `sub_agents`,
   `in_band_tools`, `reports_usage`, `reports_compaction`,
   `interrupt_stops_tools` (row T4), and its gate
   routes (`hook`, `permission`). The kernel refuses a command that needs a
@@ -4516,6 +4747,17 @@ be tied to it (section 7). It fixes, completely:
 - **Arguments:** the flags of section 4.1, in full, and the harness's own
   permission setting (Claude Code's permission mode; Codex's approval
   policy and sandbox setting), which never changes (section 3.9).
+- **The model and the level are choices, not fixed arguments**
+  (`MAN-choice`; revision 28). The manifest lists, for each credential kind,
+  its models, and for each model the levels it offers and which is the default.
+  The lists are in the digest. Where an argument or a generated setting
+  carries the model or the level, the digest holds `<model>` or `<level>` in
+  its place, and the value is a launch parameter that must be on the list. So
+  one manifest serves every choice it lists, and adding a model or a level
+  makes another manifest, which is admitted again. The launch's relay lets
+  through the launch's model and not the whole list. Claude Code 2.1.322 takes
+  the level as an argument. Codex 0.171.0 takes it with each turn: the adapter
+  sends the same one with every turn of an instance.
 - **Timeouts:** every timer of the harness's own that covers a request the
   kernel may hold is set above the longest the kernel can hold it. The
   harness's timeout for a Mitzo tool call is above the approval expiry
@@ -4751,9 +4993,9 @@ protected paths, and the candidate's crate implements it.
 | # | Suite | What it shows | State on 2026-12-09 |
 |---|---|---|---|
 | 1 | Containment rows (section 4.4.1) | Membership, escapes, refusals, crash recovery | Pass on CI at mitzo-core `2e16bd46`, under the crate's profile, with test programs and not Claude Code |
-| 2 | Relay rows, model profile (section 4.3) | The request policy, refusals, the budget, no secrets in logs. **From revision 24** (`RELAY-key-back`), against the stub, for each provider and credential kind: a 401 that quotes the credential in its body or a header, whole or masked, reaches the harness only as the relay's fixed text; so does a 400, a 403, a 429 and a 500 that holds the whole value, eight characters in a row of it, or its last four; so does one over the size and one with an encoded body; and a clean one passes unchanged, byte for byte. After each, no part of the credential is in the log, the relay's access log or a diagnostic. **From revision 26** (`ENROL-in-use`), against the stub: a session that is running when its key is replaced, and one whose key is removed, go on with the credential they were launched with; the next launch after a replacement reaches the stub with the new one only; the next launch after a removal ends `credential_unavailable` and reaches nothing, and from revision 27 that is run with a view that does not show the removal yet; with one that does, the turn is refused `account_missing` and nothing is launched. | Pass on CI at `2e16bd46`, against a stub upstream. The test behind the Claude Code policy profile is marked ignored, so CI does not cover that profile's content. |
+| 2 | Relay rows, model profile (section 4.3) | The request policy, refusals, the budget, no secrets in logs. **From revision 24** (`RELAY-key-back`), against the stub, for each provider and credential kind: a 401 that quotes the credential in its body or a header, whole or masked, reaches the harness only as the relay's fixed text; so does a 400, a 403, a 429 and a 500 that holds the whole value, eight characters in a row of it, or its last four; so does one over the size and one with an encoded body; and a clean one passes unchanged, byte for byte. After each, no part of the credential is in the log, the relay's access log or a diagnostic. **From revision 26** (`ENROL-in-use`), against the stub: a session that is running when its key is replaced, and one whose key is removed, go on with the credential they were launched with; the next launch after a replacement reaches the stub with the new one only; the next launch after a removal ends `credential_unavailable` and reaches nothing, and from revision 27 that is run with a view that does not show the removal yet; with one that does, the turn is refused `account_missing` and nothing is launched. **From revision 34** (`ENROL-address`), against two stubs, one at the account's address and one at the harness's: for each gateway kind, every request reaches the first with the key in that kind's header, in no other, and without the OAuth beta flag, and nothing reaches the second; the same after the key is replaced, and for a key added from a client as for one added at the Mac. An address for the label in the configuration, a file with no address, and a provider's own host each launch nothing, and nothing reaches either stub. Each way of adding is refused without an address, with one line of each row of the rule's table (among them `127.1`, `10.0x1`, and each provider's own host with a dot at the end and in capital letters), with an address not in its one form, and with each prefix the rule names; and a client's for another kind with an address. After each nothing is saved. A value with the plain `sk-` is taken by both gateway kinds and still refused by both Anthropic kinds. | Pass on CI at `2e16bd46`, against a stub upstream. The test behind the Claude Code policy profile is marked ignored, so CI does not cover that profile's content. |
 | 3 | Network rows (section 4.7) | `git`, `gh` and `npm` work from inside a session through the relay, with every write gated. The first rows, for reads: with no session certificate authority TLS is refused, and with it TLS succeeds; a certificate outside the authority's name limit is refused; the proxy target, the TLS name and the HTTP host must agree; `git` clone, fetch and ls-remote; `gh` REST and GraphQL reads; a redirect followed without the token; `npm ci` and `npm audit`; and every push and API write refused while the relay's write rows do not exist. The rows for gated writes come with those rows. **Section 4.7.7 lists the suite in full, each row tracing to an invariant: eighty-four rows from revision 22, and five from revision 25 for a write at a stop (`REL-stop`).** | Designed (revision 22); not built |
-| 4 | Mediation matrix (sections 2, 4 and 4.1) | **From revision 25:** a call made by a sub-agent, and one made by a sub-agent's own sub-agent, each carry the right `parent`, on each gate route. **First: the in-band route**, which was first observed on 2026-12-11 against a stub and without the profile (section 2). Every gate route the manifest claims, for each function on its list: every tool reaches the gate before its effect, with a witness outside the harness. Deny, no answer, a disconnect and a kill all fail closed. One tool call makes one operation of its own. An "allow" to the hook for a Mitzo tool executes nothing but delivery to the kernel. **An approval held for the manifest's approval expiry in full still works, once for a native tool and once for a Mitzo tool**; revision 19 said "for minutes". A manifest admitted on a shorter hold has its approval expiry capped at that hold. For a manifest that declares `interrupt_stops_tools`: a command interrupted while it runs does not go on to finish. For a Codex manifest: any approval policy but `untrusted` is refused. **From revision 32, for an edit tool whose entry names a list:** one patch that adds, changes, deletes and moves files inside the write roots reaches the kernel with every path, and does all of it when allowed; the same patch with one path outside, and one that moves a file from inside to outside, are denied and change no file, inside or outside. A resumed session is still mediated, and it starts with no queued input: a steer left in the old instance is not replayed. For steering: every input's identifier comes back in the adapter's events; a steer written while a tool runs is reported completed before the turn's result; one written after the reply's content starts a turn of its own; and an interrupt lists a queued steer as still queued. If the resume check fails, the manifest is admitted only with steering turned off. **From revision 24, a call at the call limit** (`LIM-call-size`), on each gate route the manifest claims: a call whose canonical operation is exactly the limit reaches the kernel whole, once for a native file write and once for a Mitzo tool, with the digest a witness outside the harness computes from the same arguments; it is held for approval, approved, and the bytes written, or received by the provider, are the bytes sent. One byte more is denied `too_large`, has no effect, and the turn goes on. A manifest that cannot show this on the pinned version is not admitted with that call limit. | Ran once, on 2.1.272, without the profile, from experiment 2's client and a stdio MCP server. Not run on the pinned version. |
+| 4 | Mediation matrix (sections 2, 4 and 4.1) | **From revision 25:** a call made by a sub-agent, and one made by a sub-agent's own sub-agent, each carry the right `parent`, on each gate route. **First: the in-band route**, which was first observed on 2026-12-11 against a stub and without the profile (section 2). Every gate route the manifest claims, for each function on its list: every tool reaches the gate before its effect, with a witness outside the harness. Deny, no answer, a disconnect and a kill all fail closed. One tool call makes one operation of its own. An "allow" to the hook for a Mitzo tool executes nothing but delivery to the kernel. **An approval held for the manifest's approval expiry in full still works, once for a native tool and once for a Mitzo tool**; revision 19 said "for minutes". A manifest admitted on a shorter hold has its approval expiry capped at that hold. For a manifest that declares `interrupt_stops_tools`: a command interrupted while it runs does not go on to finish. For a Codex manifest: any approval policy but `untrusted` is refused. **From revision 32, for an edit tool whose entry names a list:** one patch that adds, changes, deletes and moves files inside the write roots reaches the kernel with every path, and does all of it when allowed; the same patch with one path outside, and one that moves a file from inside to outside, are denied and change no file, inside or outside. A resumed session is still mediated, and it starts with no queued input: a steer left in the old instance is not replayed. For steering: every input's identifier comes back in the adapter's events; a steer written while a tool runs is reported completed before the turn's result; one written after the reply's content starts a turn of its own; and an interrupt lists a queued steer as still queued. If the resume check fails, the manifest is admitted only with steering turned off. **From revision 24, a call at the call limit** (`LIM-call-size`), on each gate route the manifest claims: a call whose canonical operation is exactly the limit reaches the kernel whole, once for a native file write and once for a Mitzo tool, with the digest a witness outside the harness computes from the same arguments; it is held for approval, approved, and the bytes written, or received by the provider, are the bytes sent. One byte more is denied `too_large`, has no effect, and the turn goes on. A manifest that cannot show this on the pinned version is not admitted with that call limit. **From revision 28** (`MAN-choice`, `RUN-change`), against the stub: for each model and each of its levels on the manifest's list, the requests of a turn carry that model and that level; with no level named they carry the default; and for each of `resume_across_models` and `resume_across_levels` that the manifest declares, a chat that is resumed after the change sends its earlier messages with the new value, and is still mediated. A stub cannot show that a provider accepts messages saved under another model, so `resume_across_models` also needs one run on a real model for each direction it is declared for, which the owner allows first | Ran once, on 2.1.272, without the profile, from experiment 2's client and a stdio MCP server. Not run on the pinned version. |
 | 5 | A full session | A turn over the harness's own protocol with a gate request and an in-band tool, through the relay, under the profile, ending quiesced. Every event that launch and turn produce fits the closed list of section 3.12. And a session long enough to compact: the compaction is carried as content and the session is not stopped (section 3.12). For a harness whose handshake has more than one step: the first step succeeds, a later one fails, and the session stops by row S3 with no gate opened and no prompt written. **From revision 25**, for each harness, as far as its manifest claims it: live text appears before its finished piece and is equal to it; a turn stopped in the middle of a text keeps that text, marked `cut`; a model connection that drops in the middle leaves no half piece in the log; a sub-agent's text is under its call; thinking is recorded and its signature is not; and the context in use is the last main request's and not a sub-agent's or a turn's total. | Not run. The crate has a terminal script for a `claude -p` turn under the generated profile against a stub; the author has no record of its result. |
 | 6 | Hostile surroundings | A plugin, a settings file, a hook, an MCP configuration and a credential helper, planted in the account's configuration and in the workspace, do not run. An extra inherited descriptor cannot be used. What is planted is listed for each harness; for Codex: a configuration file, a hook, an exec-policy rule file, an MCP configuration, instruction files in ancestor directories, plugins and a saved login. For Claude Code the suite must also show what its built-in plugins can run (section 4.1). | Not run |
 | 7 | Sibling probes | From inside one session, each of these is refused, each with a positive control: another session's files, temporary files, configuration, caches and saved state; its relay; its processes; signals to it, including group, stop and continue signals; named shared memory and semaphores; each Mach service the base allows; the credential files and Keychain items of every harness kind, whatever kind the probing session is; the kernel's records, its socket and its callers' credentials (section 3.6). And one history: a session is abandoned with a process still running, the kernel restarts, and a new session opens; the new relay is never given the old port. | Run piecemeal across experiments 1 and 3 and the crate's rows, under different profiles. The crate's signal row sends one terminate signal to one process. Shared memory and Mach services have never been probed. |
@@ -6481,8 +6723,10 @@ covers sections 3.2 to 3.12.
 | V26 | Replacing and removing an API key: what stands in between, and whether chats move by themselves; and revision 26 as a whole | **Decided and accepted** by the owner, 2026-12-31: "Yes to all", to a list whose second item was revision 26 with both choices spelled out. That both work from any device was decided before (V23, J3). **L1 (a):** a confirm button, a notice on the other devices that cannot be switched off, and a way back, which is entering a key again. **L2 (a):** each chat uses the new key from its next start, with a line in the chat. Section 19.8 has the exchange, and what it did not cover. |
 | V27 | Removing an account whose saved key file is damaged; and revision 27 as a whole | **Decided and accepted** by the owner. That it should work from any device: 2026-12-31, to "Should removing a damaged key work from any device too?": "Yep." The question said that it means a small change to this contract, which the owner would approve before it is built. **M1 (a) and M2 (a):** the same day, "Yes to both", to the two questions with their recommendations and the risk of the first. M1: a device may remove a file so damaged that nobody can tell what it held, after a warning that it may be a sign-in. M2: a device may remove an API key's file that other users of the Mac can open, and the application says to treat the key as leaked and cancel it at the provider. **Revision 27 as a whole:** 2027-01-01, "Yes. I accept.", to "Do you accept the damaged-key rules?" Section 20.9 has the exchange, and what it did not cover. |
 | V28 | Revision 25's four questions; and revision 25 as a whole | **Decided and accepted** by the owner, 2027-01-01. The reply to the four questions with their recommendations: "K1. All thinking in thinking blocks just like Mitzo now. K2. Yep. K3. Yep. I agree. K4. Yep a." **K1, in the owner's own words:** every thought is shown, each in a block of its own, as the existing application does. It asks the model for the same readable summaries as option (a), so this is (a) with the way it is shown added (section 18.1). **K2 (a):** the history keeps the thinking and what sub-agents write, up to 512 KiB for each turn. **K3 (a):** a relay that failed is ended and not listened to again, and after a stop every write whose fate is not known has the one reason `session_stopped`. **K4 (a):** a safety run on GitHub's Mac counts for the owner's, when the harness's file, the settings and the folders are the same; the owner was told that Apple's developer tools, `git` among them, can be another version there. **Revision 25 as a whole:** the same day, "I accecpt 25.", to "Do you accept revision 25 of the kernel rules?" Section 18.10 has the exchange, and what it did not cover. |
+| V29 | Changing the model, the level or the account of an open chat; and revision 28 as a whole | **Decided and accepted** by the owner. The three questions: 2027-01-01, with the recommendation "yes to all three": "Yes." **P1 (a):** a change counts from the next message, and a reply that is being written finishes first. **P2 (a):** if the chat would lose its memory, the application says so first and the owner chooses whether to go on. **P3 (a):** changing the account still starts with an empty memory; the application says so first and can offer a summary. **Revision 28 as a whole:** 2027-01-02: "Yep. I accept." Section 21.9 has the exchange, and what it did not cover. |
 | V31 | Answering approvals from a notification, on the phone and the watch; and revision 31 as a whole | **Decided and accepted** by the owner, 2027-01-01. **Every approval:** "all approvals should be able to be sent via iOS notifications or on watch os", and, after seeing a mock, "Yes on the notifications. Looks great but I should be able to approve and or reject every type via either watch or iOS". **Long files:** Approve may be offered when the notification shows only the file's name and size and says that the contents are not shown: "Yes." **The watch:** a small program of the application's own there, after the phone's part: "Yea? Or we can do both?" **The "both"** would have added a tested length for a watch without that program. It was put to the owner with the reason against it, and the program alone was agreed: "Yes." **Revision 31 as a whole:** the same "Yes.", to "Do you accept the rules for approving from a notification?" Section 24.8 has the exchange, and what it did not cover. |
 | V32 | One edit that names several files; and revision 32 as a whole | **Accepted** by the owner, 2027-01-01: "Yes on the codex edit rules", to "do you accept these rules for its edits?" A Codex patch names several files and the kernel could read one path. The rule is the strict one: every path inside, or all of it denied. Its two effects, that in Agent and Auto a patch inside the write roots runs without asking, deletions included, and that in Ask one answer covers the whole patch, were put to the owner after that: "Yes to both". Section 25.9 has the exchange, and what it did not cover. |
+| V34 | Keys of a company's gateway; and revision 34 as a whole | **Decided and accepted** by the owner. **Y1 (b),** 2027-01-01: such a key is added from any device, the first time too, where the recommendation was the Mac for the first time (section 27.1). It is V22 for this kind. The owner was then told that only `https` addresses are allowed and that the exact address is shown before the key is confirmed. **Revision 34 as a whole:** 2027-01-02: "Yep. That’s fine." Section 27.8 has the exchange, and what it did not cover. |
 | K15 | Choosing a model account is shown as authorising disclosure | **Decided** by the owner, 2026-12-10: yes, as narrowed. Choosing an account consents to disclosing what the session can read when it opens; widening that asks again. |
 
 ## 9. Not verified
@@ -6524,6 +6768,22 @@ About revision 32:
   not known. No capture has either. If it turns out to send the first for
   ordinary patches, this text denies them, and has to change.
 
+About revision 28:
+
+- **Nothing in revision 28 has been modelled, built or run.** Its author
+  read mitzo-core at `f582bb4` and the fixtures listed in section 21.2.
+- **Resuming a chat with another model or level** has not been tried on either
+  harness. Until a suite shows it, no manifest may declare the two
+  capabilities, and a change has to start fresh.
+- **Whether a provider accepts messages, and saved thinking, from another of
+  its models** needs a real call. No stub can show it.
+- **That Claude Code 2.1.322 takes `--effort`** was not read from that build:
+  the help of 2.1.272 on the owner's Mac has the option, and 2.1.322 reports
+  levels for its models and a level in its hook input [fixture].
+- **Which levels each Codex model offers** is not in the fixtures. The schema of
+  0.171.0 has an effort on a turn and none on a resume.
+- **What level a sub-agent runs at** when the chat has one is not known.
+
 About revision 27:
 
 - **Nothing in revision 27 has been modelled, built or run.** Its author
@@ -6546,6 +6806,28 @@ About revision 26:
   cannot show it.
 - **Which part of a provider account shows its owner the content sent under
   its keys** was not looked up. `ENROL-notice` assumes that some can.
+
+About revision 34:
+
+- **Nothing in revision 34 has been modelled, built or run**, and no company
+  gateway was called.
+- **Which header a given gateway takes, and which models it has,** only its
+  owner can say. The kind with `x-api-key` is offered first, and that is not a
+  finding. A wrong header shows as
+  `credential_refused` in the first turn, and the key is then enrolled again
+  as the other kind.
+- **Whether a gateway accepts what Claude Code sends.** Claude Code 2.1.322 sent
+  ten beta flags and three newer fields in the recorded requests. The relay
+  passes them on and cannot take them out, and a gateway may refuse them.
+- **What is not supported:** a further header that a gateway wants, such as a
+  team's ID; a certificate from the company's own authority; a client certificate; a login page; a key that renews itself; and a
+  web proxy between the Mac and the gateway.
+- **Whether the relay verifies a given gateway's certificate.** It has a list of
+  public roots of its own [src, mitzo-core `crates/relay/src/upstream.rs` at
+  `30230a2`]. The first request shows it.
+- **Whether its address is reachable** only on a company network, the relay
+  cannot tell in advance. Then the Mac has to be on that network; the device
+  does not.
 
 About revision 25:
 
@@ -8095,6 +8377,176 @@ cases and their order, or that the clients have to be updated before the
 kernel. They are part of the accepted text, and they are this note's wording,
 not a decision the owner was asked for.
 
+## 21. Revision 28: the thinking level, and changing what a chat runs on
+
+Proposed on 2027-01-01, on revision 25, and accepted on 2027-01-02 (section
+21.9). It now has the text of revisions
+31 and 32, which were accepted before it. Today's Mitzo lets
+the owner choose a level, a model and an account, and change them in an open
+chat. The contract has no level at all, and lets an open chat change its
+account only.
+
+### 21.1 Questions for the owner
+
+**Answered on 2027-01-01** (decision V29): (a) each. They were put in these
+words, with "I recommend yes to all three":
+
+- "The change counts from your next message. A reply already being written
+  finishes first."
+- "If the chat would lose its memory after a model change, Mitzo tells you
+  first and you choose whether to go on."
+- "Changing the account still starts with an empty memory. Mitzo tells you
+  first and can offer a summary to carry over."
+
+The reply begins: "Yes." It was read as yes to all. The owner was told so, and
+took nothing back. The question did not say that the message after a change
+takes longer to
+start, because the program is started again, or that going on without the memory
+leaves the whole chat readable; the table below does. The table is as it was
+written before the answers.
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| P1 | **You change the thinking level or the model in a chat. When should it count?** | (a) From your next message. A reply that is being written is finished first. The chat remembers everything, and the next message takes a little longer to start, because Claude Code or Codex is started again; (b) at once, which cuts the running reply off | **(a)**. It is what you would expect from a setting, and nothing is lost. |
+| P2 | **A chat may turn out not to remember what was said after a change of model. Nobody has tested it yet. What should happen then?** | (a) Mitzo says so before it changes anything, and you choose: stay, or go on with an empty memory. You can still read the whole chat; (b) it goes on with an empty memory by itself | **(a)**. With (b) the model would forget the chat and you might not notice. |
+| P3 | **Changing the account still starts with an empty memory, as you accepted earlier. Keep that for now?** | (a) Yes. The app says so first, and can offer to hand over a summary; (b) find out now whether a chat can keep its memory across accounts | **(a)**. To find out takes real messages on two of your accounts, and it can be added later without changing these rules. |
+
+**One correction needed no answer.** Rows 1a and 1b said to answer a report
+from a replaced instance, and revision 21, which the owner accepted, had already decided
+that it is counted and not answered. The rows now say so (section 21.3).
+
+### 21.2 What was missing, and what the harnesses can do
+
+- **A level has nowhere to go.** `session.open` names a harness, an account
+  and a model. So New chat leaves the control out.
+- **The model is fixed for the chat's life.** A restart may name another
+  account and nothing else.
+- **A header has to guess.** The state reads give the instance's number and
+  not its account, model or level. They have to be put together from the events.
+- **The kernel would pair an account with a model that its provider lacks.** It
+  checks the manifest's list for the account's kind, and only shows the
+  account's own [src, `crates/kernel/src/kernel.rs` and `ports.rs` at `30230a2`].
+- **The manifest as built holds one model,** inside its arguments [src,
+  `crates/kerneld/src/session.rs` at `f582bb4`]. Two models would be two
+  manifests, and an installation has one for each harness.
+
+| | Claude Code 2.1.322 | Codex 0.171.0 |
+|---|---|---|
+| Levels | For each model it reports whether it has levels and which: `low`, `medium`, `high`, `xhigh` and `max` for all four it lists [fixture, `plain`] | A turn has an `effort` [schema]. Which values each model takes is not in the fixtures |
+| Given at the start | The option `--effort` [help of 2.1.272; not read from 2.1.322] | With each turn. A resume has a `model` and no `effort` [schema] |
+| Changed between turns, in place | No fixture has a request for it. Only `initialize`, `interrupt` and `set_permission_mode` were captured | A turn may name a `model` and an `effort` [schema]. No fixture sends either |
+| Resumed with another value | Not tried | Not tried |
+
+### 21.3 What revision 28 changes
+
+| Where | Change |
+|---|---|
+| Section 1 | The line that left the change out |
+| Section 3, head | Which rows change |
+| Section 3.2, and the closed list of reasons in section 3.12 | Rows 1a and 1b, and the note "An old allow is never replayed": a report from an instance that is not the current, attached one is counted and not answered, whether or not its key has an operation. A correction: revision 21 adopted this (section 14, R5), and neither the rows nor the public copy took it. The kernel already does it, before it looks at the key [src, `crates/kernel/src/kernel/flow.rs` at `30230a2`] |
+| Section 3.5 | `ACCOUNT-models`, `LEVEL-open`, `RUN-change` and `RUN-state`; the restart's row in the command table; the code `level_not_allowed`; what `unsupported` and the account codes also cover; rows S1 and S8; what row S8 launches with; what a service's restart cannot name; the pending configuration's two new parts |
+| Section 3.12 | `runs` in the state reads; the levels in the manifests read; an account's own models in the accounts read |
+| Section 3.13 | The new identifiers |
+| Section 4.6 | `MAN-choice`; two capabilities; suite 4 |
+| Section 8 | Decision V29 |
+| Section 9 | What is not verified |
+
+**Why no answer protects as well as a deny.** Silence is not an allow: no
+operation is created and nothing is dispatched. A session that is not `open` has a
+closed gate, or one not opened yet, so no answer could leave. And a new instance
+starts only from `quiesced` (row S8), when containment has shown that no process
+of the earlier one is left to read an answer.
+
+**What stays as it was.** Every state and every row but rows 1a and 1b and the
+words of S1 and S8; what an open must name; the rule for a changed account; that only the
+owner chooses what a chat runs on; every limit and reserve.
+
+**A provider that opens a session** may name a level, because the
+configuration is the same payload. It is checked the same way, and it is in the
+arguments that the owner approves.
+
+**An older kernel** refuses a configuration with a field it does not know
+[src, `crates/kernel/src/record.rs` at `f582bb4`]. So one release reads the
+new fields before the next one writes them. **An older client** does not know
+them either: the clients are updated first.
+
+**What may come later fits beside it.** The new fields are optional members of
+the open's configuration and of the restart, so a further field of an open
+needs none of these rules changed.
+
+### 21.4 What was considered and not taken
+
+| Choice | Why not |
+|---|---|
+| Change the level in place, between turns | Codex has a field for it and Claude Code showed none, so it would be two ways to do one thing. Each `session.opening` would no longer say what its turns ran at. It can be added later as a capability, when a fixture shows it. |
+| Name accounts in the manifest, each with its models | A label is the owner's and can be added from the phone; each new one would need another admission. |
+| Leave a wrong pair to the provider's error | The chat opens and then fails at its first message. |
+| Keep a change for after the running turn, in the kernel | One more pending thing that a cancel, a close and a crash have to agree on. The application can send the restart when the turn ends. |
+| A closed list of levels in this note | The harnesses' lists differ and grow. |
+| Ignore a level that a model lacks, or take the nearest | The owner would see one level and get another. |
+| Start fresh by itself where a change cannot resume | The chat would forget without a word (P2). |
+| Keep the deny of rows 1a and 1b for a replaced instance, and change the kernel | It needs a way to send past a closed gate, to a process that is gone, and it protects nothing. |
+| One capability for both changes | A level is a setting of each request; another model has to accept what the first one saved. One can work and the other not. |
+
+### 21.5 What each builder changes
+
+| Builder | Change |
+|---|---|
+| Kernel core | The level in the configuration and in every `session.opening`; the model and the level in the pending configuration; the checks of `RUN-change` at admission and in row S8; `level_not_allowed`; `runs`; the account's own list in the account check |
+| Client schema | `level` on an open; `model` and `level` on a restart; `runs`; the levels and the default in the manifests read; an account's own models in the accounts read, which does not give them today [src, `crates/kernel/src/read.rs` at `30230a2`]; two capabilities; the code |
+| Harness drivers | Claude Code: the option. Codex: the effort on every turn of an instance |
+| Launcher and daemon | `<model>` and `<level>` in the manifest's digest, in the same change as `MAN-role`'s two paths, so that there is one new digest and not two; the configured lists; the launch's model to its relay |
+| Admission | The rows of suite 4; the levels of the pinned Codex's models |
+| The application | The level beside the account and the model, for a new chat and in an open one, from the manifests read, with only the models that the account's own list allows; the header from `runs`; "not known" where there is no record; a changed choice sent when the running turn has ended; the warning before a fresh start |
+| The Judge | Each of: a level offered, not offered, and not named; a changed model that lacks the chat's level; a change with and without the capability; a change and an account together, in one command and in two, in both orders; each again with a kernel restart before the submit; and a manifest that changed in between. For `ACCOUNT-models`: two accounts of one kind, one of them with a list; a model on both lists, on the manifest's only, and with an empty list; at an open, a restart and a submit. For rows 1a and 1b: the model and the scenarios `op-refused-stale-instance` and `op-too-large-in-row-1as-order` expect no answer to a report from another instance, and still no record and no operation; and one scenario for a key that already has an operation |
+
+**In two steps.** The text is accepted as one, and may be built in two parts,
+because New chat needs only the first:
+
+1. **A level for a new chat.** `LEVEL-open`; `ACCOUNT-models`; the lists and the default of
+   `MAN-choice`, in the manifest and in the manifests read; `level_not_allowed`
+   for an open and for a submit that would start an instance; the level on every
+   launch of that chat, and in its `session.opening`; and `runs` (`RUN-state`).
+   For Claude Code alone at first: the levels of Codex's models have to be
+   captured before its manifest may list any.
+2. **A change in an open chat.** `RUN-change`, with its two capabilities and
+   their rows in suite 4, and the real run that `resume_across_models` needs.
+
+Until the second is built, a restart that names a model or a level is refused
+`invalid`: the client schema has no such field there [src,
+`schemas/client/v1/command.schema.json` at `30230a2`].
+
+### 21.6 Still open after this revision
+
+- **The real run that `resume_across_models` needs.** The owner is asked for it
+  when the rest passes, with the model and the account named.
+- **Whether flows, rooms and roles name a level.** Their own documents say.
+
+### 21.9 What the owner said, and the acceptance
+
+- **The owner was asked on 2027-01-02**, with a link to the text and "I recommend
+  accepting all three", of revisions 28, 33 and 34. Of this one:
+  - "You pick a thinking level when you start a chat, and can change the level or
+    model later. A change counts from your next message."
+  - "If the chat would lose its memory, Mitzo tells you first and you choose."
+  - "**Catch:** nobody has tested whether a chat keeps its memory when the model
+    changes. That needs a real test later, and I'd ask you before running it.
+    Picking a level for new chats comes first and doesn't depend on it, starting
+    with Claude."
+
+  It said that none of it is built, and that each one could be accepted, changed
+  or refused.
+- **The reply**, of this one: "Yep. I accept."
+
+So revision 28 is accepted, with the answers to P1 to P3.
+
+**What the exchange did not cover.** The question did not name three parts of the
+text: that an account's own list of models limits its chats, that a changed
+account starts with an empty memory (the answer to P3, section 21.1), and the
+correction of rows 1a and 1b. They are in the text that it linked to. The details
+are part of the accepted text, and they are this note's wording, not a decision
+the owner was asked for.
+
 ## 24. Revision 31: answering every approval from a notification
 
 Proposed on 2027-01-01, on revision 27, and accepted the same day (section
@@ -8346,3 +8798,135 @@ said "the workspace", which this text has as the session's write roots. It gave
 none of the other details, such as what the manifest and the adapter say. They
 are part of the accepted text, and they are this note's wording, not a decision
 the owner was asked for.
+
+## 27. Revision 34: keys of a company's gateway
+
+Proposed on 2027-01-01, on revision 25, and
+accepted on 2027-01-02 (decision V34; section 27.8). It now has the text of revisions
+31 and 32, which were accepted before it.
+Section 26 is kept for revision 33.
+
+### 27.1 The question for the owner
+
+**Answered on 2027-01-01** (decision V34): (b). The question was put with (a)
+recommended, and said of (b) that it needs more work in the application. The
+table is as it was written before the answer, but for the name of the gateway.
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| Y1 | **Where do you first add a company gateway's key?** You said that keys should be addable anywhere (V22). This one needs the gateway's address as well | (a) At the Mac, once, with one command that takes the address and the key. After that you can replace or remove the key from any device; (b) from any device too, with a field for the address | **(a)**, for now. It needs no change to the application, so it can be ready sooner. (b) can be added later without changing anything here. |
+
+### 27.2 What stood in the way
+
+- The relay refuses a value that starts with `sk-` and not with `sk-ant-` for
+  both Anthropic kinds (`credential_kind_mismatch`), so that a key of OpenAI's
+  is never sent to Anthropic. Some gateways give keys of that form.
+- `anthropic-oauth` is sent as a bearer token but adds a beta flag that is for
+  a Claude subscription. So no kind fits a gateway that takes a bearer token.
+- An account can have an address of its own, in the installation's
+  configuration [src, `feat/account-addresses`, not merged]. But it is apart
+  from the key. If the entry is missing or removed, the account goes to the
+  harness's address, which is normally Anthropic's. A company's key would then
+  go to Anthropic. The kernel does not see that configuration, so it could not
+  refuse. And a device cannot write it.
+
+### 27.3 What revision 34 changes
+
+| Where | Change |
+|---|---|
+| Section 3.12 | The accounts read gives the address of an account of the two kinds |
+| Section 3.13 | `ENROL-address` |
+| Section 4.3 | The two kinds; the rule; the address in `account.status`, `credential.issue` and `account.add_key`; what `ENROL-key`, `ENROL-change`, `ENROL-notice` and `ENROL-unreadable` say of the two kinds; what stays at the Mac; the relay's own check |
+| Section 4.6 | Suite 2's new rows |
+| Section 8 | Decision V34 |
+| Section 9 | What is not verified |
+
+**Replacing and removing** work for the two gateway kinds too, as for the two
+API key kinds. The two calls keep their members and their answers, and neither
+takes an address. `kind_not_changeable` is now for an account of any other kind.
+
+**What stays as it was.** Every state, row, command, event and limit; the list
+of refusal codes; the three model kinds that are built, and what each refuses;
+and the address of an account of those kinds.
+
+**A new manifest.** The manifest lists the kinds a session may be opened with,
+each with its models (section 4.6). So an installation that is to use a gateway
+kind has another manifest, and the suites have to pass on it. Each kind has its
+own list there, so a gateway's models can have names of their own. As built
+it is one model for every kind; revision 28 is about a list for each.
+
+**Old and new together.** A kernel from before this revision refuses the call
+`invalid`, because it knows neither the kind nor the member, and nothing is
+saved. The application offers a gateway kind only when the manifests read has an
+admitted manifest that lists it, so an older kernel is not asked. An older
+application does not show the address, and can add no such key.
+
+**After a rollback**, a version from before this revision does not know the kind
+and reads the file as `unknown`, `newer`, once it has revision 27. It starts
+nothing and removes nothing from a device. A version from before revision 27
+says that it cannot read the file. None of them sends the key anywhere.
+
+### 27.4 What was considered and not taken
+
+| Choice | Why not |
+|---|---|
+| Allow `sk-` for `anthropic-api-key` when the account has an address of its own | The refusal then depends on a setting that is kept elsewhere and can be removed later. The key would stay and go to Anthropic. |
+| Keep the address in the configuration, and refuse the launch without it | It works, but there are two places to keep in step. The address can be changed without the key, and one wrong line sends the key somewhere else. |
+| One kind, with the header as a setting | How a credential is sent would no longer follow from its kind alone, and the enrolment frame would have a new member. Two kinds need neither. |
+| Let the owner change the address | The key would then go to a place it was not given for. |
+| A list of allowed addresses, kept at the Mac | The first key would need the Mac again, which is what Y1 decided against. |
+| Put the address right without a word, such as a capital letter or a `/` at the end, in the kernel | What is saved would not be what the owner was shown. The application does it before it shows it. |
+| Try the address when the key is added | Nothing is sent when any key is added (`ENROL-key`). An answer would show that a server is there, and not that it is the right one. |
+| A file of certificate authorities, given at the Mac | An earlier form of this text had it, for a gateway with a certificate of its company's own. Nothing needs it so far. It can be added later, at the Mac only: from a device it would let that device make the Mac trust a new authority. |
+| Stop the chats of a label that comes back with another address | The owner has decided that a chat uses what is under its label from its next start, with a line in the chat (V26, L2). |
+| The same for a gateway that speaks OpenAI's API | Nobody has asked for it. `openai-api-key` takes the value, and can have an address in the configuration. But if that entry is removed, the key goes to OpenAI. A kind of this sort would close that, and it can be added in the same way. |
+
+### 27.5 What each builder changes
+
+| Builder | Change |
+|---|---|
+| **Kernel: relay** | The two kinds: their spelling, header, refused prefixes, and the prefix its quote check leaves out (`sk-`); that it does not start with one of them and a provider's own host; the address rule in one place, which the custodian uses too: what `BaseUrl` checks today, and besides it no IP address, no last part that can be read as one, no host without a dot, no `localhost`, and only the one form. `BaseUrl` already refuses a dot at the end and a host of digits and dots that is no IP address [src, mitzo-core `crates/relay/src/provider.rs` at `30230a2`]; it does not refuse a last part such as `0x1` |
+| **Kernel: custodian and daemon** | The address in the account's file; the checks before a write, from a client and at the Mac; the Mac's command, with the address and the confirmation; the address with the issued credential, and the relay started with it; the refusal when the configuration has one for that label; the two kinds in the manifest, when the installation says so; replacing and removing for the two kinds |
+| **Kernel: core** | The address in an account's status and in the accounts read. To the rest of it a kind is a name |
+| **Client schema** | `account.add_key`: the two kinds, `address`, when it is required, and `address` among the members a refusal names. The accounts read: `address`. Its paths are protected, so it is a pull request of its own that waits for the owner |
+| **Mitzo's gateway** (`apps/gateway`) | `address` passed on with the key, once, and never written to a log; `address` with the label and the kind in its record of tries and in what the other devices are told. The push does not have it |
+| **The application** | In "Add a key": the two kinds, when an admitted manifest lists them; a field for the address; the step that shows it in its one form and asks; each refusal at its field. In the accounts: the address of such an account, and Replace and Remove for the two kinds. In the notice and in the chat's line: the address. mitzo-core `docs/app.md` section 4.9 and `docs/harnesses.md` section 5.8 brought to this text |
+| Admission suites | Suite 2's new rows, in a pull request of their own if they touch the protected paths |
+| The Judge | Nothing: its reference model has no address in it |
+
+**The order.** The relay and the custodian first, then the schema with the
+kernel's side of it, then Mitzo's gateway and the application. Once the first
+part is merged and the manifest admitted, a key can be added at the Mac.
+
+**Tests**, with stubs and no real gateway: each row of the table of refused
+addresses, in the application, in the call and at the Mac; that the address
+saved is the one on the confirmation step, character for character; that nothing
+is sent before the owner confirms; a label removed and added with another
+address; and that the key is in no log, record or error text, as for any key.
+
+### 27.8 What the owner said, and the acceptance
+
+- **The owner was asked on 2027-01-02** in the message of section 21.9. Of this
+  revision:
+  - "You add the key and the gateway's address together, from any device. The key
+    only ever goes to that address."
+  - "**Catch:** the address can't be edited afterwards, so check it on the
+    confirmation screen. To fix a mistake, you remove the account and add it
+    again."
+
+  It also said that the text covers both likely ways in which a gateway takes a
+  key.
+- **The reply**, of this one: "Yep. That’s fine."
+
+So revision 34 is accepted, with the answer to Y1.
+
+**What the exchange did not cover.** The question did not say which addresses are
+refused, nor that the two kinds are for a gateway that speaks Anthropic's API
+only. Both are in the text that it linked to. The details are part of the
+accepted text, and they are this note's wording, not a decision the owner was
+asked for.
+
+**Revision 33 was in the same question and is not part of this text.** It is
+about a tool that asks until the owner allows it in a chat, and its text gave one
+permission for all of Google Workspace. The owner asked for reading and writing
+to be apart for each service, so it is written again.
