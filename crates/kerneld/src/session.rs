@@ -100,9 +100,11 @@ use mitzo_harness::{
     HarnessKind, HarnessLauncher, InBandTool, LaunchInputs, LaunchPlan, LoginMode, RelayEndpoint,
     SessionDirs, ToolFunction,
 };
-use mitzo_kernel::ids::{ProviderName, ToolName};
+use mitzo_kernel::ids::{InstanceNo, ProviderName, SessionId, ToolName};
 use mitzo_kernel::policy::{Mark, ToolSpec, ToolTable};
-use mitzo_kernel::ports::{Capabilities, CredentialBlock, CredentialProfile, Manifest};
+use mitzo_kernel::ports::{
+    Capabilities, CredentialBlock, CredentialProfile, Custodian, IssueError, IssueRequest, Manifest,
+};
 use mitzo_kernel::record::Digest;
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_launcher::{Program, RESERVED_ENV};
@@ -866,6 +868,60 @@ pub fn relay_setup(
             policy.clone(),
         ))
     }))
+}
+
+/// Asks the provider of `label`'s account whether it takes the credential
+/// that `custodian` holds for it, at the address each launch sends it to, and
+/// with the same check of its value. No model runs
+/// ([`mitzo_relay::check_sign_in`]). An error says what to do, and never
+/// shows the value.
+pub fn check_sign_in(
+    s: &LauncherSection,
+    custodian: &mut dyn Custodian,
+    label: &str,
+) -> Result<(), String> {
+    let h = s
+        .harnesses
+        .iter()
+        .find(|h| h.kind == HarnessKind::ClaudeCode)
+        .ok_or("launcher.harnesses has no Claude Code, whose accounts this checks")?;
+    let block = custodian
+        .issue(&IssueRequest {
+            label: label.to_owned(),
+            profile: CredentialProfile::Model,
+            // No session: nothing is launched.
+            session: SessionId(0),
+            instance: InstanceNo(0),
+            scope: None,
+        })
+        .map_err(|e| match e {
+            IssueError::Unavailable(why) => why,
+            IssueError::Refused(why) => format!("{label} cannot be used ({why:?})"),
+        })?;
+    let default = upstream(&h.relay.base_url, h.relay.ca_pem.as_deref())?;
+    let own = account_upstreams(&s.accounts)?;
+    let at = upstream_of(&block, &own, &default)?;
+    let credential = model_credential(std::slice::from_ref(&block), SystemTime::now())?;
+    match mitzo_relay::check_sign_in(at, &credential, &h.model) {
+        Ok(200..=299) => Ok(()),
+        Ok(401) => Err(format!(
+            "the provider refused the sign-in of {label} (401): the value is not a valid {}. It \
+             may have been cut short when it was pasted, or have expired. Make a new one and put \
+             it in this one's place",
+            block.kind
+        )),
+        Ok(403) => Err(format!(
+            "the provider knows the sign-in of {label} and does not allow it to use {} (403)",
+            h.model
+        )),
+        Ok(other) => Err(format!(
+            "the provider did not say whether it takes the sign-in of {label}: it answered \
+             {other}. Try again in a few minutes"
+        )),
+        Err(code) => Err(format!(
+            "the sign-in of {label} could not be checked ({code}). Is this Mac online?"
+        )),
+    }
 }
 
 /// `path` with its longest existing ancestor resolved (symlinks included,

@@ -73,6 +73,11 @@
 //!   from its standard input and refuses to start unless that is a pipe or
 //!   socket. It never takes a credential in its arguments or environment.
 //!   The value is zeroed when dropped and redacted from `Debug`.
+//! - Enrolment cannot tell a credential that was cut short, mistyped or
+//!   revoked from a good one: the provider alone can. [`check_sign_in`] asks
+//!   it, for the owner, outside any session: one request to count the tokens
+//!   of a fixed word, which runs no model, to the same fixed upstream, with
+//!   the credential presented as above. Only the status is used.
 //!
 //! ### 3. A fixed upstream over TLS, and a request allowlist
 //!
@@ -446,4 +451,4 @@ pub use policy::{BodyRefusal, Profile, Refused, RequestPolicy, Route, Widening};
 pub use provider::{BaseUrl, BaseUrlError, Provider};
 pub use server::{Limits, Relay, RelayConfig, RelayHandle};
 pub use standin::StandIn;
-pub use upstream::Upstream;
+pub use upstream::{Upstream, check_sign_in};

@@ -8,9 +8,11 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
 
 use mitzo_client_transport::account::KeyValue;
 use mitzo_kerneld::custodian::{AccountStore, Enrolment};
+use mitzo_session_harness::{StubResponse, StubUpstream};
 
 const VALUE: &str = "sk-ant-api03-mitzo-account-cli-test-0001";
 const NEW_VALUE: &str = "sk-ant-api03-mitzo-account-cli-test-0002";
@@ -194,4 +196,115 @@ fn a_subscription_is_replaced_at_the_mac() {
     let now = listed(dir, "personal").unwrap();
     assert_eq!(now[1], "anthropic-oauth");
     assert_ne!(now[3], first);
+}
+
+/// Writes a `kerneld.json` whose Claude Code sends its requests to `url`.
+fn configure(dir: &Path, url: &str, ca: &Path) {
+    let config = serde_json::json!({
+        "owner": "owner",
+        "capacity": 16_777_216,
+        "launcher": {
+            "root": dir.join("launcher"),
+            "gate": dir.join("gate"),
+            "harness": {
+                "program": dir.join("claude"),
+                "digest": format!("sha256:{}", "0".repeat(64)),
+                "model": "claude-haiku-5-5",
+            },
+            "relay": {"base_url": url, "ca_pem": ca},
+        },
+    });
+    std::fs::write(dir.join("kerneld.json"), config.to_string()).unwrap();
+}
+
+/// `check` sends a credential as its kind is sent for an agent, and says in
+/// words what the provider made of it. The provider here is a stub, and its
+/// answers quote the credential, as a real one's might.
+#[test]
+fn a_sign_in_is_checked_with_the_provider_before_it_is_needed() {
+    for (status, says) in [
+        (200, None),
+        (401, Some("refused the sign-in")),
+        (403, Some("does not allow it")),
+        (500, Some("did not say")),
+    ] {
+        let stub = StubUpstream::start(Arc::new(move |_| {
+            StubResponse::json(status, format!("{{\"said\":\"{VALUE} {TOKEN}\"}}"))
+        }))
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let ca = dir.join("ca.pem");
+        std::fs::write(&ca, stub.ca_pem()).unwrap();
+        let url = format!("https://localhost:{}", stub.addr().port());
+        configure(dir, &url, &ca);
+        for (label, kind, value) in [
+            ("key", "anthropic-api-key", VALUE),
+            ("subscription", "anthropic-oauth", TOKEN),
+        ] {
+            done(&account(dir, &["enrol", label, "--kind", kind], value));
+            let o = account(dir, &["check", label], "");
+            match says {
+                None => assert!(!done(&o).contains(value)),
+                Some(words) => {
+                    let said = refused(&o);
+                    assert!(said.contains(words) && said.contains(label), "{said}");
+                }
+            }
+        }
+
+        let got = stub.requests();
+        assert_eq!(got.len(), 2);
+        for r in &got {
+            assert_eq!(r.method, "POST");
+            assert_eq!(r.target, "/v1/messages/count_tokens");
+            let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+            assert_eq!(body["model"], "claude-haiku-5-5");
+        }
+        let none: Vec<&str> = Vec::new();
+        assert_eq!(got[0].header("x-api-key"), [VALUE]);
+        assert_eq!(got[0].header("authorization"), none);
+        assert_eq!(got[0].header("anthropic-beta"), none);
+        assert_eq!(got[1].header("authorization"), [format!("Bearer {TOKEN}")]);
+        assert_eq!(got[1].header("x-api-key"), none);
+        assert_eq!(got[1].header("anthropic-beta"), ["oauth-2025-04-20"]);
+    }
+}
+
+/// What cannot be asked is an error too, and never counts as accepted.
+#[test]
+fn a_sign_in_that_cannot_be_checked_is_not_taken_for_a_good_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    done(&account(
+        dir,
+        &["enrol", "key", "--kind", "anthropic-api-key"],
+        VALUE,
+    ));
+    // No configuration, so no provider's address.
+    refused(&account(dir, &["check", "key"], ""));
+
+    let stub = StubUpstream::start(Arc::new(|_| StubResponse::json(200, "{}"))).unwrap();
+    let ca = dir.join("ca.pem");
+    std::fs::write(&ca, stub.ca_pem()).unwrap();
+    // Nothing listens on port 9.
+    configure(dir, "https://localhost:9", &ca);
+    let said = refused(&account(dir, &["check", "key"], ""));
+    assert!(said.contains("could not be checked"), "{said}");
+
+    let url = format!("https://localhost:{}", stub.addr().port());
+    configure(dir, &url, &ca);
+    let said = refused(&account(dir, &["check", "nobody"], ""));
+    assert!(said.contains("nothing is enrolled"), "{said}");
+    // A key of a provider that Claude Code's requests do not go to.
+    let openai = "sk-proj-mitzo-account-cli-test-0004";
+    done(&account(
+        dir,
+        &["enrol", "openai", "--kind", "openai-api-key"],
+        openai,
+    ));
+    let said = refused(&account(dir, &["check", "openai"], ""));
+    assert!(!said.contains(openai), "{said}");
+    assert!(said.contains("credential_kind_not_checked"), "{said}");
+    assert!(stub.requests().is_empty());
 }

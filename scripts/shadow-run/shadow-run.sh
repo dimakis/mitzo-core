@@ -5,7 +5,9 @@
 #
 #   shadow-run.sh install                    build from this checkout, install to ~/.mitzo-core/bin
 #   shadow-run.sh kerneld [--fake]           data dir, kerneld.json, caller credentials
-#   shadow-run.sh open --account LABEL       open the maintenance session (kerneld running)
+#   shadow-run.sh enrol LABEL [--kind KIND]  the model account: asks for its value, checks it
+#   shadow-run.sh open --account LABEL       check the sign-in, open the maintenance session
+#                                            (kerneld running)
 #   shadow-run.sh gateway                    database, gateway.json with the service feed
 #   shadow-run.sh maintenance                the maintenance client's configuration
 #   shadow-run.sh check                      check every credential and configuration
@@ -20,8 +22,9 @@
 # database, mitzo_shadow_NAME. Both are fixed by the name, never taken from
 # the environment. Nothing here deletes a file tree: uninstall moves the root
 # to ~/.Trash and prints the commands for the database and the Git branch. It
-# loads no launchd job, calls no model, and reads or writes no model
-# credential.
+# loads no launchd job and runs no model. `enrol` passes the value you type to
+# the kernel, which keeps it; nothing here shows or writes it. `enrol` and
+# `open` have the kernel ask the provider whether it takes it.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -246,6 +249,65 @@ PY
   "$BIN/mitzo-kerneld" credential list --data-dir "$KD"
 }
 
+# A value pasted at the terminal, on standard output, and not shown. A narrow
+# window can cut a long token into lines, which are copied as such: reading
+# goes on until an empty line, and joins them. Echo is off for all of it, not
+# line by line.
+read_pasted() (
+  saved="$(stty -g 2>/dev/null || true)"
+  if [ -n "$saved" ]; then
+    trap 'stty "$saved"' EXIT
+    trap 'exit 130' INT TERM
+    stty -echo
+  fi
+  all=""
+  while read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    [ -n "$line" ] || break
+    all="$all$line"
+  done
+  printf '%s' "$all"
+)
+
+# Whether the provider takes LABEL's sign-in: one request, which runs no model.
+check_sign_in() {
+  "$BIN/mitzo-kerneld" account check "$1" --data-dir "$KD" ||
+    die "the sign-in of $1 is not confirmed (above: why), so stop here. To give it a new value: $0 enrol $1"
+}
+
+at_terminal() { [ -t 0 ]; }
+
+# Enrols the model account, or gives the one that is there a new value.
+cmd_enrol() {
+  local account="${1:-}" kind=anthropic-oauth value accounts id
+  shift || true
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --kind) kind="${2:-}"; shift 2 || die "--kind needs a value" ;;
+      *) die "enrol: unknown argument $1" ;;
+    esac
+  done
+  [[ "$account" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$ ]] || die "enrol needs a LABEL, for example personal-claude"
+  need mitzo-kerneld
+  check_root "$ROOT" 1
+  [ -e "$KD/kerneld.json" ] || die "the kernel is not configured; run: $0 kerneld"
+  at_terminal || die "enrol reads the value from the terminal; run it in a Terminal window"
+  accounts="$("$BIN/mitzo-kerneld" account list --data-dir "$KD")" || die "enrol: cannot list the accounts"
+  id="$(printf '%s\n' "$accounts" | awk -F '\t' -v label="$account" '($1 "") == (label "") {print $4}')"
+  printf 'Paste the value for %s (not shown), then press Return twice: ' "$account" >&2
+  value="$(read_pasted)"
+  printf '\n' >&2
+  [ -n "$value" ] || die "enrol: no value"
+  if [ -n "$id" ]; then
+    printf '%s\n' "$value" | "$BIN/mitzo-kerneld" account replace "$account" --credential "$id" --data-dir "$KD"
+  else
+    printf '%s\n' "$value" | "$BIN/mitzo-kerneld" account enrol "$account" --kind "$kind" \
+      --models "$MODEL" --data-dir "$KD"
+  fi
+  value=""
+  check_sign_in "$account"
+}
+
 cmd_open() {
   local account="" sid
   while [ $# -gt 0 ]; do
@@ -257,6 +319,8 @@ cmd_open() {
   [ -n "$account" ] || die "open needs --account LABEL (the enrolled model account)"
   check_root "$ROOT" 1
   [ -e "$MAINT/session" ] && die "a session is already recorded in $MAINT/session"
+  # The dry run's account is a placeholder, and has no provider to ask.
+  [ -n "$DRY_KPID" ] || check_sign_in "$account"
   private_dir "$MAINT"
   private_dir "$EXCHANGE"
   owner self-test >/dev/null || die "the kernel's self-test did not pass (see $KD/kerneld.log)"
@@ -618,6 +682,7 @@ main() {
   case "$sub" in
     install) cmd_install ;;
     kerneld) cmd_kerneld ${rest[@]+"${rest[@]}"} ;;
+    enrol) cmd_enrol ${rest[@]+"${rest[@]}"} ;;
     open) cmd_open ${rest[@]+"${rest[@]}"} ;;
     gateway) cmd_gateway ;;
     maintenance) cmd_maintenance ;;

@@ -140,11 +140,12 @@ S enrol personal
 ```
 
 `--kind anthropic-oauth` (the default), `--kind anthropic-api-key` or
-`--kind openai-api-key`. Paste the value when asked; it is not shown, and it
-goes to the kernel on standard input, never on a command line.
+`--kind openai-api-key`. Paste the value when asked, and press Return twice; it
+is not shown, and it goes to the kernel on standard input, never on a command
+line. A value that your window cut into lines is joined again.
 
 ```
-Paste the anthropic-oauth value for personal (not shown), then Return:
+Paste the anthropic-oauth value for personal (not shown), then press Return twice:
 enrolled personal (anthropic-oauth)
 ```
 

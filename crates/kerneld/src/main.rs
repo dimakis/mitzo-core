@@ -30,10 +30,11 @@
 //! replaces anything. `replace` and `remove` name the credential they change,
 //! which `list` shows; if the account holds another by then, nothing is
 //! changed. `replace` keeps the account's kind, and its models unless new
-//! ones are given. A running daemon also adds, replaces and removes an API
-//! key for the owner on a client connection (`account.add_key`,
-//! `account.replace_key`, `account.remove_key`). No command ever writes a
-//! core dump.
+//! ones are given. `check` asks the provider whether it takes the credential
+//! of an account, which nothing here can tell from its shape; no model runs.
+//! A running daemon also adds, replaces and removes an API key for the owner
+//! on a client connection (`account.add_key`, `account.replace_key`,
+//! `account.remove_key`). No command ever writes a core dump.
 //!
 //! With a `launcher` section in `kerneld.json` (macOS), `serve` runs real
 //! sessions: see `mitzo_kerneld::session`.
@@ -60,7 +61,7 @@ use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kerneld::admin::{Rotated, rotate};
 use mitzo_kerneld::credentials::Store;
 use mitzo_kerneld::custodian::{
-    AccountError, AccountStore, ChangeError, Enrolment, MODEL_KINDS, Replacement,
+    AccountError, AccountStore, ChangeError, Enrolment, FileCustodian, MODEL_KINDS, Replacement,
 };
 use mitzo_kerneld::daemon::{
     Daemon, Diagnostic, DiagnosticSink, EffectsFactory, Options, system_clock,
@@ -78,6 +79,7 @@ const USAGE: &str = "usage:
   mitzo-kerneld store rotate --data-dir DIR
   mitzo-kerneld account enrol LABEL --kind KIND [--models M1,M2] [--expiry MS] --data-dir DIR  (value on stdin)
   mitzo-kerneld account list --data-dir DIR  (label, kind, state, credential)
+  mitzo-kerneld account check LABEL --data-dir DIR  (asks the provider; no model runs)
   mitzo-kerneld account replace LABEL --credential ID [--models M1,M2] [--expiry MS] --data-dir DIR  (value on stdin)
   mitzo-kerneld account remove LABEL --credential ID --data-dir DIR";
 
@@ -497,6 +499,15 @@ fn account(args: &[String], dir: &Path) -> Result<(), String> {
                     Err(e) => println!("{label}\tunreadable: {e}"),
                 }
             }
+            Ok(())
+        }
+        Some("check") => {
+            let label = args.get(1).ok_or("account check LABEL")?;
+            let section = FileConfig::read(dir)?
+                .launcher
+                .ok_or("kerneld.json has no launcher section, so no provider's address")?;
+            session::check_sign_in(&section, &mut FileCustodian::system(dir), label)?;
+            println!("checked {label}: the provider takes its sign-in");
             Ok(())
         }
         Some("remove") => {

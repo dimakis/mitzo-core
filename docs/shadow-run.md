@@ -284,23 +284,25 @@ a Console API key. `LABEL` is your name for the account, for example
 `personal-claude`.
 
 ```sh
-read -rs T && printf '%s\n' "$T" | ~/.mitzo-core/bin/mitzo-kerneld account enrol LABEL \
-  --kind anthropic-oauth --models claude-haiku-5-5 --data-dir ~/.mitzo-shadow/live/kerneld; unset T
-~/.mitzo-core/bin/mitzo-kerneld account list --data-dir ~/.mitzo-shadow/live/kerneld
+S enrol LABEL
 ```
 
-`read -rs` does not echo the value. `printf` is a shell built-in, so the value
-never appears in a process list. A value that contradicts its kind is refused.
+Add `--kind anthropic-api-key` for a Console key. Paste the value when asked,
+and press Return twice. It is not shown, and never appears in a process list.
+`claude setup-token` can print its token over two lines in a narrow window;
+the lines are joined again. A value that contradicts its kind is refused.
+
+Then the kernel asks the provider whether it takes the value: one request to
+count the tokens of one word, which runs no model.
 
 ```
+Paste the value for LABEL (not shown), then press Return twice:
 enrolled LABEL (anthropic-oauth)
-LABEL	anthropic-oauth	Usable	CREDENTIAL
+checked LABEL: the provider takes its sign-in
 ```
 
-A label holds one credential, and `CREDENTIAL` is its ID. Enrolling under a
-label in use is refused. To put a new value there, use `account replace LABEL
---credential CREDENTIAL` in place of `account enrol LABEL --kind …`. The kind
-stays, and so do the models unless `--models` is given.
+If the provider refuses it, the command says so and fails. Run it again with a
+new value: an account that is there gets the new value, and keeps its kind.
 
 The value is stored under `kerneld/accounts`, readable by you alone. The
 kernel records that a credential was issued to a launch, never its value.
@@ -331,12 +333,15 @@ and clients read on from their cursors.
 S open --account LABEL
 ```
 
-This opens a `claude-code` session on `claude-haiku-5-5` in **Agent** mode.
-Its one write root is the exchange directory (resolved), and its `serves`
-grants `maintenance` `deliver` (no `restart`). It then waits for
-`session.open`, and records the session ID in `maintenance/session`.
+This first asks the provider again whether it takes the account's sign-in, and
+opens nothing if it does not. Then it opens a `claude-code` session on
+`claude-haiku-5-5` in **Agent** mode. Its one write root is the exchange
+directory (resolved), and its `serves` grants `maintenance` `deliver` (no
+`restart`). It then waits for `session.open`, and records the session ID in
+`maintenance/session`.
 
 ```
+checked LABEL: the provider takes its sign-in
 ok   self-test passed
 ok   session <N> open: Agent mode, write root …/maintenance/exchange, maintenance may deliver
 ```
