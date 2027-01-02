@@ -199,6 +199,17 @@ impl Channel {
 }
 
 #[cfg(test)]
+impl Pass {
+    /// One that no connection waits for.
+    pub(crate) fn with_holds(holds: &[u64]) -> Self {
+        Pass {
+            holds: Arc::new(holds.iter().map(|s| SessionId(*s)).collect()),
+            _held: oneshot::channel().0,
+        }
+    }
+}
+
+#[cfg(test)]
 impl Channel {
     /// One whose exchange is complete, with nobody to ask for a pass.
     pub(crate) fn already_exchanged() -> Self {

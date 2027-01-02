@@ -657,7 +657,11 @@ earlier, in the `item/started` notification for that `fileChange` item.
 The adapter keeps them by turn and item and puts them in the gate report,
 so the kernel's edit rule has paths to check. An approval that arrives
 with no recorded `item/started` is still reported, marked as having no
-known paths, and the kernel decides (rule 1).
+known paths, and the kernel decides (rule 1). Since revision 32 the kernel note
+says how a patch is judged: every path it names has to be inside the
+session's write roots, or the whole patch is denied (`docs/kernel.md`
+sections 3.11 and 4.6, which also say when the adapter must report that it
+does not know the paths).
 
 ### 4.4 Tools
 
@@ -1773,7 +1777,7 @@ asked of the next revision, with a fifth that revision 21's approval
 expiry raises and a sixth from the owner's answer on API keys. **The sixth
 has been taken**: by revision 24 for adding a key, and by revision 26 for
 replacing and removing one. The other five were not checked
-against revisions 22 to 27. Line numbers are those of `docs/kernel.md` at revision 21.
+against revisions 22 to 27, 31 and 32. Line numbers are those of `docs/kernel.md` at revision 21.
 
 | Section of the note | Asked of the next revision | State at revision 21 |
 |---|---|---|

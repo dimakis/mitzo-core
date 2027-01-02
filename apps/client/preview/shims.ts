@@ -55,8 +55,9 @@ give(
 );
 give('sessionStorage', new MemoryStorage());
 // In the phone app the frame also has the native shell's own bridge, which
-// would make the client think that it is the app.
-give('webkit', undefined);
+// would make the client think that it is the app. That bridge, `window.webkit`,
+// can't be redefined; Capacitor asks for this one first.
+give('CapacitorCustomPlatform', { name: 'web', plugins: {} });
 
 // Only a secure page has `randomUUID`, and the frame may not be one.
 if (typeof crypto.randomUUID !== 'function') {

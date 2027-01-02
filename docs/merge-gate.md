@@ -97,6 +97,12 @@ macOS runners are scarce and every macOS build is cold (no caches, above), so:
   pull request, so a newer head cancels an older head's Judge, and a cancelled
   Judge also posts failure ("Superseded"). The `supersede` job joins that group
   when CI did not succeed, because a job skipped by its `if` never joins one.
+- **`Services on macOS`** (`services-macos.yml`) runs the services process's
+  tests on macOS, where it runs for the owner. It starts only for pull requests
+  that are not drafts, and for pushes to `main`, that change `apps/services`, a
+  crate the program is built from or the workspace's build inputs. It is not a
+  required check and not part of `CI`, so a failure there does not stop the
+  Judge.
 
 Work on drafts: iterate on the Linux job and local tests, and mark the pull
 request ready only when the head is final.
