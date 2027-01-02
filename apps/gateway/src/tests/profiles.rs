@@ -7,7 +7,7 @@
 use super::*;
 use crate::working_copies::{FileWorkingCopies, WorkingCopies};
 
-fn definition(settings: Value) -> Value {
+pub(super) fn definition(settings: Value) -> Value {
     json!({
         "name": "Planner",
         "descriptor": "Turns an idea into steps",
@@ -20,7 +20,7 @@ fn definition(settings: Value) -> Value {
     })
 }
 
-fn a_save(id: &str, from: i64, request: &str, definition: &Value) -> Value {
+pub(super) fn a_save(id: &str, from: i64, request: &str, definition: &Value) -> Value {
     json!({"id": id, "from": from, "request": request, "definition": definition})
 }
 
@@ -264,6 +264,48 @@ async fn what_cannot_be_used_is_refused_and_named() {
     rig.saves(&cookie, &a_save("p1", 1, "t-1", &edited)).await;
 }
 
+/// The editor shows what an agent would be told before anything is saved, and
+/// the chat is then told the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_is_shown_before_its_profile_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new();
+    Arc::get_mut(&mut rig.app).unwrap().instructions =
+        crate::instructions::Texts::memory(Some(dir.path().to_owned()));
+    let cookie = rig.sign_in().await;
+    let path = "/api/profiles/preview";
+
+    let whole = definition(json!({"budget": 300, "mode": "auto"}));
+    let ask = json!({ "definition": whole });
+    let (s, shown) = rig.posts(&cookie, path, &ask).await;
+    assert_eq!(s, StatusCode::OK, "{shown}");
+    assert_eq!(rig.profiles(&cookie).await, json!([]), "nothing was saved");
+
+    rig.saves(&cookie, &a_save("planner", 0, "r-1", &whole))
+        .await;
+    let ask = json!({
+        "working_copy": false,
+        "knowledge": "none",
+        "profile": {"id": "planner", "revision": 1},
+    });
+    let (s, told) = rig.posts(&cookie, "/api/instructions", &ask).await;
+    assert_eq!(s, StatusCode::OK, "{told}");
+    let (from, rest) = told["text"].as_str().unwrap().split_once("\n\n").unwrap();
+    assert_eq!(
+        from,
+        "From revision 1 of the owner's agent profile planner."
+    );
+    assert_eq!(shown, json!({ "text": rest }));
+
+    // One that could not be saved is refused, with the field.
+    let mut wrong = whole;
+    wrong["expected_output"] = json!("");
+    let ask = json!({ "definition": wrong });
+    let (s, b) = rig.posts(&cookie, path, &ask).await;
+    let why = json!({"gateway": {"code": "invalid_profile", "why": "expected_output"}});
+    assert_eq!((s, b), (StatusCode::BAD_REQUEST, why));
+}
+
 /// Only the owner's signed-in device reads or changes a profile, from the
 /// gateway's own page.
 #[tokio::test(flavor = "multi_thread")]
@@ -272,10 +314,13 @@ async fn a_profile_needs_a_login_and_the_same_origin() {
     let cookie = rig.sign_in().await;
     let save = a_save("planner", 0, "r-1", &definition(json!({})));
     let retire = json!({"id": "planner", "retired": true});
-    let writes = [
+    let preview = json!({"definition": definition(json!({}))});
+    let asks = [
         ("/api/profiles/save", save),
         ("/api/profiles/retire", retire),
+        ("/api/profiles/preview", preview),
     ];
+    let writes = &asks[..2];
 
     for path in ["/api/profiles", "/api/profiles/planner/revisions"] {
         let read = Request::get(path).body(Body::empty()).unwrap();
@@ -285,7 +330,7 @@ async fn a_profile_needs_a_login_and_the_same_origin() {
             (StatusCode::UNAUTHORIZED, "not_signed_in")
         );
     }
-    for (path, body) in &writes {
+    for (path, body) in &asks {
         let (s, _, b) = rig.call(post(path, None, body.clone())).await;
         assert_eq!(
             (s, gateway_code(&b)),
@@ -313,7 +358,7 @@ async fn a_profile_needs_a_login_and_the_same_origin() {
 
     // The store is down: it says so, and the operator is told.
     rig.app.profiles.set_unavailable(true);
-    for (path, body) in &writes {
+    for (path, body) in writes {
         let (s, b) = rig.posts(&cookie, path, body).await;
         let unavailable = (StatusCode::SERVICE_UNAVAILABLE, "store_unavailable");
         assert_eq!((s, gateway_code(&b)), unavailable);

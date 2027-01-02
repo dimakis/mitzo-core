@@ -13,6 +13,8 @@
 //! - **A profile is never removed.** Retiring hides it from a new chat's
 //!   choices, and it can be brought back. The chats that used it can still
 //!   read what they were opened with.
+//! - **A chat is opened with one revision**, which its instructions name
+//!   ([`crate::instructions`]). A later save changes no open chat.
 //! - **Each chat setting is optional.** One that is left out is the default.
 //!   A setting only fills in a new chat's settings, where the owner sees it
 //!   and can change it. The kernel decides whether a chat may open with it.
@@ -195,6 +197,47 @@ impl Definition {
         .find_map(|(field, right)| (!right).then_some(field))
         .or_else(|| self.settings.wrong())
     }
+}
+
+/// What an agent is told from a definition: its texts, and none of its
+/// settings. The words are those of the owner's earlier application, so a
+/// profile brought across tells an agent the same. A kept definition may have
+/// a setting that this build does not know, which does not matter here.
+pub(crate) fn guidance(definition: &Value) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Texts {
+        name: String,
+        descriptor: String,
+        description: String,
+        instructions: String,
+        expected_output: String,
+        success_criteria: Vec<String>,
+    }
+    let d = Texts::deserialize(definition).map_err(|e| e.to_string())?;
+    let criteria: String = d
+        .success_criteria
+        .iter()
+        .map(|c| format!("\n- {c}"))
+        .collect();
+    let parts = [
+        format!("# Agent profile: {} · {}", d.name, d.descriptor),
+        d.description,
+        d.instructions,
+        format!("Expected output: {}", d.expected_output),
+        format!("Acceptance criteria:{criteria}"),
+    ];
+    let said: Vec<String> = parts.into_iter().filter(|p| !p.is_empty()).collect();
+    Ok(said.join("\n\n"))
+}
+
+/// One revision of one profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pin {
+    /// The profile's ID.
+    pub id: String,
+    /// The revision's number.
+    pub revision: i64,
 }
 
 /// One save of a profile, as a device reads it.
@@ -436,6 +479,22 @@ impl Profiles {
             }
         };
         Ok(page.into_iter().map(|p| p.latest).collect())
+    }
+
+    /// The revision `pin` names, as its profile's latest, if there is one.
+    pub(crate) async fn at(&self, pin: &Pin) -> Result<Option<Profile>, String> {
+        match self {
+            Self::Postgres(connection) => {
+                let rest = "WHERE p.id = $1 AND r.revision = $2";
+                let found = select(connection, rest, &[&pin.id, &pin.revision]).await?;
+                Ok(found.into_iter().next())
+            }
+            Self::Memory(kept, unavailable) => {
+                let kept = Self::kept(kept, unavailable)?;
+                let named = |p: &&Profile| p.id == pin.id && p.latest.revision == pin.revision;
+                Ok(kept.iter().find(named).cloned())
+            }
+        }
     }
 
     /// What `save` is judged against, read in one statement.
@@ -716,6 +775,43 @@ pub(crate) async fn save(
     }
 }
 
+/// What a device asks of `POST /api/profiles/preview`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Preview {
+    definition: Definition,
+}
+
+/// `POST /api/profiles/preview`: what an agent would be told from a
+/// definition that may not be saved yet. Nothing is kept.
+pub(crate) async fn preview(
+    State(app): State<Arc<App>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = same_origin(&headers, &uri) {
+        return r;
+    }
+    if let Err(r) = signed_in(&app, &headers).await {
+        return r;
+    }
+    let Some(Preview { definition }) = json_body::<Preview>(&headers, &body) else {
+        return refusal(GatewayCode::BadRequest);
+    };
+    if let Some(field) = definition.wrong() {
+        return invalid(field);
+    }
+    match guidance(&json!(definition)) {
+        Ok(text) => json_response(StatusCode::OK, json!({ "text": text })),
+        Err(e) => {
+            let code = GatewayCode::InstructionsFailed;
+            app.report("profile_preview", code_str(code), e);
+            refusal(code)
+        }
+    }
+}
+
 /// What a device asks of `POST /api/profiles/retire`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -830,6 +926,19 @@ mod tests {
         assert_eq!(numbers("planner", None).await, [2, 1], "the newest first");
         let page = store.revisions("planner", Some(2)).await.unwrap();
         assert_eq!(page, [r1], "the first is as it was");
+        // Each is found by its number, and no other is.
+        let at = async |id: &str, revision: i64| {
+            let id = id.to_owned();
+            let found = store.at(&Pin { id, revision }).await.unwrap();
+            found.map(|p| (p.id, p.retired, p.latest.revision))
+        };
+        for (name, revision) in [("planner", 1), ("planner", 2), ("other", 1)] {
+            let found = Some((name.to_owned(), false, revision));
+            assert_eq!(at(name, revision).await, found);
+        }
+        for (name, revision) in [("planner", 0), ("planner", 3), ("nobody", 1)] {
+            assert_eq!(at(name, revision).await, None, "{name} {revision}");
+        }
         // The first save's request still has its answer, beside the newest.
         let now = store.now(&first).await.unwrap();
         assert!(matches!(now.standing(&first), Standing::Made));
@@ -840,6 +949,9 @@ mod tests {
         for retired in [true, true, false, false] {
             let p = store.retire("planner", retired).await.unwrap().unwrap();
             assert_eq!((p.retired, &p.latest), (retired, &latest));
+            // So is each earlier revision of it.
+            let first = Some(("planner".to_owned(), retired, 1));
+            assert_eq!(at("planner", 1).await, first);
         }
         assert_eq!(store.retire("nobody", true).await, Ok(None));
         assert!(numbers("nobody", None).await.is_empty());
@@ -866,6 +978,33 @@ mod tests {
     #[tokio::test]
     async fn a_revision_is_added_once_in_memory() {
         a_revision_is_added_once_and_stays(Profiles::memory()).await;
+    }
+
+    /// Word for word as the earlier application has it.
+    #[test]
+    fn an_agent_is_told_the_texts_and_no_setting() {
+        let mut d = a_save("planner", 0, "r-1", "Planner").definition;
+        d.success_criteria.push("Open questions are listed".into());
+        let whole = "# Agent profile: Planner · Turns an idea into steps\n\n\
+                     For the start of something.\n\n\
+                     Give one plan.\n\n\
+                     Expected output: A short plan.\n\n\
+                     Acceptance criteria:\n\
+                     - The first step fits in one day\n\
+                     - Open questions are listed";
+        let without = whole.replace("For the start of something.\n\n", "");
+        assert_eq!(guidance(&json!(d)).as_deref(), Ok(without.as_str()));
+        d.description = "For the start of something.".into();
+        assert_eq!(guidance(&json!(d)).as_deref(), Ok(whole));
+
+        // A later build's setting does not keep the text from being read.
+        let mut later = json!(d);
+        later["settings"]["web"] = json!(true);
+        later["later"] = json!("x");
+        assert_eq!(guidance(&later).as_deref(), Ok(whole));
+        // A text that is not there is never left out unsaid.
+        later.as_object_mut().unwrap().remove("instructions");
+        assert!(guidance(&later).unwrap_err().contains("instructions"));
     }
 
     /// The form of every field, by the name a refusal gives it.

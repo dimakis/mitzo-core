@@ -27,11 +27,12 @@
 //! | `GET /api/repositories` | `{repositories: [{name}]}`: the repositories a chat can have a working copy of |
 //! | `POST /api/working-copies` `{repository, request}` | A new working copy of `repository` for one open, `{repository, path}`; the same `request` again gets the same copy ([`crate::working_copies`]) |
 //! | `GET /api/knowledge` | `{revision}`: the owner's published knowledge that a chat opened now would be told, or `knowledge_unavailable` with `why` |
-//! | `POST /api/instructions` `{working_copy, knowledge}` | What a chat about to open is told, `{digest, text, parts}` ([`crate::instructions`]). `knowledge` is `latest`, or `none` if the owner chose to open without it. The open names the digest |
-//! | `GET /api/instructions/DIGEST` | The same, for a chat that was opened with `DIGEST` |
+//! | `POST /api/instructions` `{working_copy, knowledge, profile?}` | What a chat about to open is told, `{digest, text, parts}` ([`crate::instructions`]). `knowledge` is `latest`, or `none` if the owner chose to open without it. `profile` is `{id, revision}`. The open names the digest |
+//! | `GET /api/instructions/DIGEST` | The same, for a chat that was opened with `DIGEST`. The part `{kind: "profile", id, revision}` is its profile |
 //! | `GET /api/profiles` | The owner's agent profiles ([`crate::profiles`]), the oldest first, each with its newest revision: `{profiles: [{id, retired, latest: {revision, saved_at, device, definition, imported}}]}`. `imported` is there only when true |
 //! | `GET /api/profiles/ID/revisions?before=N` | `{revisions: […]}`: profile `ID`'s revisions, the newest first, 20 at most. `before` reads on from there; revision 1 is the last |
 //! | `POST /api/profiles/save` `{id, from, request, definition, imported}` | The profile's next revision, edited from revision `from`, or a new profile if that is 0: `{profile}`. The same `request` again makes no second one |
+//! | `POST /api/profiles/preview` `{definition}` | `{text}`: what an agent would be told from `definition`, which need not be saved |
 //! | `POST /api/profiles/retire` `{id, retired}` | Takes a profile out of a new chat's choices, or brings it back: `{profile}` |
 //! | `POST /api/push/device` `{token, reads_sha256?, answers_sha256?}` | This device's APNs token: notifications go to it until it signs out. With it, both or neither, the SHA-256 (64 hexadecimal digits) of its two notification secrets; registering without them ends them |
 //! | `DELETE /api/push/device` | Ends this device's push, and its notification secrets. Its login is unchanged. |
@@ -272,6 +273,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/profiles", get(profiles::list))
         .route("/api/profiles/{id}/revisions", get(profiles::revisions))
         .route("/api/profiles/save", post(profiles::save))
+        .route("/api/profiles/preview", post(profiles::preview))
         .route("/api/profiles/retire", post(profiles::retire))
         .route(
             "/api/push/device",
@@ -320,7 +322,8 @@ pub(crate) fn status_for(code: GatewayCode) -> StatusCode {
         | GatewayCode::KnowledgeUnavailable
         | GatewayCode::InstructionsTooLong
         | GatewayCode::ProfileExists
-        | GatewayCode::ProfileChanged => StatusCode::CONFLICT,
+        | GatewayCode::ProfileChanged
+        | GatewayCode::ProfileRetired => StatusCode::CONFLICT,
         GatewayCode::StoreUnavailable
         | GatewayCode::KernelUnreachable
         | GatewayCode::KernelCredentialRefused

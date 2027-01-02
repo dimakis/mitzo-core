@@ -11,6 +11,7 @@ use mitzo_kerneld::daemon::system_clock;
 use mitzo_kerneld::instructions::Texts as DaemonTexts;
 
 use super::backends::{ACCOUNT, Gateway, HARNESS, Kerneld, MODEL};
+use super::profiles::{a_save, definition};
 use super::real_kernel::{cmd, last_of};
 use super::*;
 use crate::instructions::{Knowledge, MAX_BYTES, Texts, WORKING_COPY};
@@ -38,6 +39,50 @@ async fn prepare<F: Front>(
     let ask = json!({"working_copy": working_copy, "knowledge": knowledge});
     let (s, _, b) = gw.call(post("/api/instructions", Some(cookie), ask)).await;
     (s, b)
+}
+
+/// The same for a chat on no repository, opened with this revision of this
+/// profile.
+async fn prepare_with<F: Front>(
+    gw: &F,
+    cookie: &str,
+    knowledge: &str,
+    profile: Value,
+) -> (StatusCode, Value) {
+    let ask = json!({"working_copy": false, "knowledge": knowledge, "profile": profile});
+    let (s, _, b) = gw.call(post("/api/instructions", Some(cookie), ask)).await;
+    (s, b)
+}
+
+/// The answer to a request that succeeds.
+async fn posts<F: Front>(gw: &F, cookie: &str, path: &str, body: Value) -> Value {
+    let (s, _, b) = gw.call(post(path, Some(cookie), body)).await;
+    assert_eq!(s, StatusCode::OK, "{path}: {b}");
+    b
+}
+
+/// Opens a chat with the digest in `made`: the one the kernel recorded.
+async fn opens_with(k: &Kerneld, gw: &Gateway, cookie: &str, id: &str, made: &Value) -> Value {
+    let open = Command::SessionOpen {
+        config: SessionConfig {
+            harness: HARNESS.into(),
+            account: ACCOUNT.into(),
+            model: MODEL.into(),
+            instructions: made["digest"].as_str().unwrap().parse().unwrap(),
+            mode: WireMode::Agent,
+            overrides: None,
+            budget: 100,
+            grant_expiry: None,
+            write_roots: Some(vec!["/workspace".into()]),
+        },
+        opened_for: None,
+        serves: Vec::new(),
+    };
+    let (s, b) = gw
+        .command(Some(cookie), &cmd(id, k.generation(), open))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    last_of(&k.log(), "session.opening")["data"]["instructions_digest"].clone()
 }
 
 async fn get<F: Front>(gw: &F, cookie: &str, path: &str) -> (StatusCode, Value) {
@@ -78,25 +123,7 @@ async fn a_chat_opens_with_the_knowledge_and_the_log_has_its_digest() {
             json!([{"kind": "knowledge", "revision": revision}, {"kind": "working_copy"}])
         );
 
-        let open = Command::SessionOpen {
-            config: SessionConfig {
-                harness: HARNESS.into(),
-                account: ACCOUNT.into(),
-                model: MODEL.into(),
-                instructions: made["digest"].as_str().unwrap().parse().unwrap(),
-                mode: WireMode::Agent,
-                overrides: None,
-                budget: 100,
-                grant_expiry: None,
-                write_roots: Some(vec!["/workspace".into()]),
-            },
-            opened_for: None,
-            serves: Vec::new(),
-        };
-        let open = cmd(&format!("open-{n}"), k.generation(), open);
-        let (s, b) = gw.command(Some(&cookie), &open).await;
-        assert_eq!(s, StatusCode::OK, "{b}");
-        let recorded = last_of(&k.log(), "session.opening")["data"]["instructions_digest"].clone();
+        let recorded = opens_with(&k, &gw, &cookie, &format!("open-{n}"), &made).await;
         let digest = KernelDigest::of(text.as_bytes());
         assert_eq!(recorded, WireDigest(digest.0).to_string());
         assert_eq!(recorded, made["digest"]);
@@ -114,6 +141,150 @@ async fn a_chat_opens_with_the_knowledge_and_the_log_has_its_digest() {
             (StatusCode::OK, made.clone())
         );
     }
+}
+
+/// Row 49: the digest in the launch record leads to the profile and the
+/// revision a chat was opened with. An edit and a retirement change neither.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_keeps_the_profile_revision_it_was_opened_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = Kerneld::start(HubConfig::default(), system_clock());
+    let mut gw = Gateway::start(&k, false, Arc::new(|_| {}));
+    with_texts(&mut gw.app, Some(dir.path()));
+    gw.app.instructions.set_knowledge(Ok(lamp("r1")));
+    let cookie = gw.sign_in().await;
+
+    let first = definition(json!({"budget": 300}));
+    let save = a_save("planner", 0, "s-1", &first);
+    posts(&gw, &cookie, "/api/profiles/save", save).await;
+    let one = json!({"id": "planner", "revision": 1});
+    let ask = json!({"working_copy": true, "knowledge": "latest", "profile": one});
+    let made = posts(&gw, &cookie, "/api/instructions", ask).await;
+    let told = "From revision 1 of the owner's agent profile planner.\n\n\
+                # Agent profile: Planner · Turns an idea into steps\n\n\
+                Give one plan.\n\n\
+                Expected output: A short plan.\n\n\
+                Acceptance criteria:\n- The first step fits in one day";
+    let whole = format!("{}\n\n{told}\n\n{WORKING_COPY}", lamp("r1").text);
+    assert_eq!(made["text"], whole);
+    let parts = json!([
+        {"kind": "knowledge", "revision": "r1"},
+        {"kind": "profile", "id": "planner", "revision": 1},
+        {"kind": "working_copy"},
+    ]);
+    assert_eq!(made["parts"], parts);
+    let recorded = opens_with(&k, &gw, &cookie, "open-1", &made).await;
+    assert_eq!(recorded, made["digest"]);
+
+    // What the chat was told, from what the kernel's log has of it.
+    let path = format!("/api/instructions/{}", recorded.as_str().unwrap());
+    let unchanged = async || {
+        let read = get(&gw, &cookie, &path).await;
+        assert_eq!(read, (StatusCode::OK, made.clone()));
+        let file = found(Some(dir.path()), &made);
+        assert_eq!(file.as_deref(), Ok(whole.as_str()));
+    };
+    unchanged().await;
+
+    let mut second = first.clone();
+    second["instructions"] = json!("Give two plans.");
+    let save = a_save("planner", 1, "s-2", &second);
+    posts(&gw, &cookie, "/api/profiles/save", save).await;
+    unchanged().await;
+    // A new chat is told the revision its device names, and no other.
+    let (_, old) = prepare_with(&gw, &cookie, "none", one.clone()).await;
+    assert_eq!(old["text"], told);
+    let two = json!({"id": "planner", "revision": 2});
+    let (_, new) = prepare_with(&gw, &cookie, "none", two.clone()).await;
+    let text = told
+        .replace("revision 1", "revision 2")
+        .replace("one plan", "two plans");
+    assert_eq!(new["text"], text);
+
+    // Retired: no new chat is opened with any revision of it. Brought back,
+    // it gives the same text as before.
+    let retire = json!({"id": "planner", "retired": true});
+    posts(&gw, &cookie, "/api/profiles/retire", retire).await;
+    for pin in [&one, &two] {
+        let (s, b) = prepare_with(&gw, &cookie, "none", pin.clone()).await;
+        let refused = (StatusCode::CONFLICT, "profile_retired");
+        assert_eq!((s, gateway_code(&b)), refused);
+    }
+    unchanged().await;
+    let back = json!({"id": "planner", "retired": false});
+    posts(&gw, &cookie, "/api/profiles/retire", back).await;
+    let again = prepare_with(&gw, &cookie, "none", one).await;
+    assert_eq!(again, (StatusCode::OK, old));
+}
+
+/// A profile that cannot be told stops the open, and is never left out.
+#[tokio::test]
+async fn a_profile_is_told_whole_or_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::new();
+    with_texts(&mut rig.app, Some(dir.path()));
+    let cookie = rig.sign_in().await;
+    let files = || std::fs::read_dir(dir.path()).unwrap().count();
+    for (id, request) in [("one", "s-1"), ("two", "s-2")] {
+        let save = a_save(id, 0, request, &definition(json!({})));
+        posts(&rig, &cookie, "/api/profiles/save", save).await;
+    }
+
+    for (profile, status, code) in [
+        (json!({"id": "no", "revision": 1}), 404, "unknown_profile"),
+        (json!({"id": "one", "revision": 2}), 404, "unknown_profile"),
+        (json!({"id": "one", "revision": 0}), 404, "unknown_profile"),
+        // Not the newest revision, whichever that is.
+        (json!({"id": "one"}), 400, "bad_request"),
+        (json!("one"), 400, "bad_request"),
+        (
+            json!({"id": "one", "revision": 1, "name": "Planner"}),
+            400,
+            "bad_request",
+        ),
+    ] {
+        let (s, b) = prepare_with(&rig, &cookie, "none", profile.clone()).await;
+        let refused = (s.as_u16(), gateway_code(&b));
+        assert_eq!(refused, (status, code), "{profile}");
+    }
+    assert_eq!(files(), 0);
+
+    // Asked again after a lost answer: the same text, kept once. The same
+    // words from another profile are another text.
+    let one = json!({"id": "one", "revision": 1});
+    let (s, made) = prepare_with(&rig, &cookie, "none", one.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{made}");
+    let again = prepare_with(&rig, &cookie, "none", one.clone()).await;
+    assert_eq!(again, (StatusCode::OK, made.clone()));
+    assert_eq!(files(), 1);
+    let two = json!({"id": "two", "revision": 1});
+    let (_, other) = prepare_with(&rig, &cookie, "none", two).await;
+    assert_ne!(other["digest"], made["digest"]);
+    assert_eq!(files(), 2);
+
+    // The limit is on the whole text, the profile's part with it.
+    let room = MAX_BYTES - made["text"].as_str().unwrap().len() - "\n\n".len();
+    for (bytes, status) in [(room, StatusCode::OK), (room + 1, StatusCode::CONFLICT)] {
+        rig.app.instructions.set_knowledge(Ok(Knowledge {
+            revision: "long".into(),
+            text: "x".repeat(bytes),
+        }));
+        let (s, b) = prepare_with(&rig, &cookie, "latest", one.clone()).await;
+        assert_eq!(s, status);
+        if s != StatusCode::OK {
+            assert_eq!(gateway_code(&b), "instructions_too_long");
+        }
+    }
+
+    // The profiles cannot be read: it says so, and the operator is told.
+    rig.app.profiles.set_unavailable(true);
+    let (s, b) = prepare_with(&rig, &cookie, "none", one).await;
+    assert_eq!(
+        (s, gateway_code(&b)),
+        (StatusCode::SERVICE_UNAVAILABLE, "store_unavailable")
+    );
+    let diags = rig.diags.lock().unwrap();
+    assert_eq!(diags.last().map(|d| d.stage), Some("instructions"));
 }
 
 /// Row 17's third test: with no verified publication the device is told so,

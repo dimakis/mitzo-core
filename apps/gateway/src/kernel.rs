@@ -156,13 +156,15 @@ pub enum GatewayCode {
     /// A field of an agent profile cannot be as it is. The answer's `why`
     /// names it. Nothing was saved.
     InvalidProfile,
-    /// No agent profile has this ID.
+    /// No agent profile has this ID, or this revision.
     UnknownProfile,
     /// A new agent profile has the ID of one there is. Nothing was saved.
     ProfileExists,
     /// The agent profile has a newer revision than the one that was edited.
     /// Nothing was saved.
     ProfileChanged,
+    /// The owner has retired the agent profile, and it opens no new chat.
+    ProfileRetired,
     /// The owner has set up no account with this label. Nothing was saved.
     UnknownAccount,
     /// No admitted agent software offers this model with this account.
@@ -200,6 +202,7 @@ impl GatewayCode {
         Self::UnknownProfile,
         Self::ProfileExists,
         Self::ProfileChanged,
+        Self::ProfileRetired,
         Self::UnknownAccount,
         Self::UnknownModel,
     ];
@@ -754,6 +757,7 @@ pub fn code_str(code: GatewayCode) -> &'static str {
         GatewayCode::UnknownProfile => "unknown_profile",
         GatewayCode::ProfileExists => "profile_exists",
         GatewayCode::ProfileChanged => "profile_changed",
+        GatewayCode::ProfileRetired => "profile_retired",
         GatewayCode::UnknownAccount => "unknown_account",
         GatewayCode::UnknownModel => "unknown_model",
     }

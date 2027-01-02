@@ -8,14 +8,20 @@
 //!
 //! 1. the owner's published knowledge, which the services process makes
 //!    (`services.knowledge_part`);
-//! 2. the working-copy line, for a chat with a working copy.
+//! 2. the agent profile the chat is opened with, if it has one
+//!    ([`crate::profiles`]);
+//! 3. the working-copy line, for a chat with a working copy.
 //!
-//! A seat's charter and a chat's profile will come between the two. A new
-//! kind of part needs a new [`Origin`] and no change to the table.
+//! A seat's charter will come before the profile. A new kind of part needs a
+//! new [`Origin`] and no change to the table.
 //!
 //! - **Each part begins with a line that names what it is from**, so two texts
 //!   from different sources have different digests, and the digest alone says
 //!   what a chat was told. The working-copy line is fixed, and is its own.
+//! - **A profile is told from the exact revision the device names**, and the
+//!   text's record names it too. The kernel keeps the digest, so the record
+//!   says which revision a chat was opened with, and a later edit changes
+//!   neither. A retired profile opens no new chat.
 //! - **The digest is given out only once the text can be found by it.** First
 //!   the text is a row of `gateway.instructions`, which is only added to. Then
 //!   it is the file `<64 hex digits>.txt` in `instructions_dir`, where the
@@ -50,6 +56,7 @@ use tokio_postgres::error::SqlState;
 use crate::http::{App, json_body, json_response, refusal, same_origin, signed_in};
 use crate::kernel::{GatewayCode, code_str};
 use crate::pg::Lazy;
+use crate::profiles::{Pin, Profiles, guidance};
 
 /// The most bytes a text may have, as the daemon has it (`MAX_BYTES` in
 /// `crates/kerneld/src/instructions.rs`; a test compares the two).
@@ -78,6 +85,8 @@ pub enum Origin {
         /// The publication's source revision.
         revision: String,
     },
+    /// One revision of an agent profile of the owner's.
+    Profile(Pin),
     /// The fixed line for a chat with a working copy.
     WorkingCopy,
 }
@@ -137,7 +146,7 @@ pub enum Wanted {
 }
 
 /// What a device asks for.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ask {
     /// Whether the chat has a working copy.
@@ -145,6 +154,9 @@ pub struct Ask {
     /// Whether it is told the owner's knowledge. There is no default, so
     /// leaving it out is always somebody's choice.
     pub knowledge: Wanted,
+    /// The agent profile it is opened with, if it has one.
+    #[serde(default)]
+    pub profile: Option<Pin>,
 }
 
 /// Why there is no text.
@@ -152,6 +164,10 @@ pub struct Ask {
 pub enum Refused {
     /// There is no knowledge part, for the reason this code names.
     NoKnowledge(String),
+    /// There is no such profile, or no such revision of it.
+    NoProfile,
+    /// The owner has retired the profile.
+    RetiredProfile,
     /// It would have this many bytes.
     TooLong(usize),
     /// The store cannot be used.
@@ -189,6 +205,20 @@ async fn within<T>(call: impl Future<Output = Result<T, String>>) -> Result<T, S
     tokio::time::timeout(WITHIN, call)
         .await
         .unwrap_or_else(|_| Err(format!("instructions: no answer within {WITHIN:?}")))
+}
+
+/// The part that is from the revision `pin` names.
+async fn profile(pin: Pin, profiles: &Profiles) -> Result<(Origin, String), Refused> {
+    let found = within(profiles.at(&pin)).await.map_err(Refused::Store)?;
+    let found = found.ok_or(Refused::NoProfile)?;
+    if found.retired {
+        return Err(Refused::RetiredProfile);
+    }
+    let Pin { id, revision } = &pin;
+    let text = guidance(&found.latest.definition)
+        .map_err(|e| Refused::Failed(format!("read profile {id:?}, revision {revision}: {e}")))?;
+    let text = format!("From revision {revision} of the owner's agent profile {id}.\n\n{text}");
+    Ok((Origin::Profile(pin), text))
 }
 
 /// What [`Texts::restore`] came to.
@@ -372,14 +402,17 @@ impl Texts {
         .map_err(|e| e.to_string())?
     }
 
-    /// The text for a chat as `ask` describes it. Once it is returned, a chat
-    /// can be opened with its digest.
-    pub async fn prepare(&self, ask: Ask) -> Result<Instructions, Refused> {
+    /// The text for a chat as `ask` describes it, with its profile from
+    /// `profiles`. Once it is returned, a chat can be opened with its digest.
+    pub async fn prepare(&self, ask: Ask, profiles: &Profiles) -> Result<Instructions, Refused> {
         let mut parts = Vec::new();
         if ask.knowledge == Wanted::Latest {
             let found = self.knowledge().await.map_err(Refused::Store)?;
             let Knowledge { revision, text } = found.map_err(Refused::NoKnowledge)?;
             parts.push((Origin::Knowledge { revision }, text));
+        }
+        if let Some(pin) = ask.profile {
+            parts.push(profile(pin, profiles).await?);
         }
         if ask.working_copy {
             parts.push(working_copy());
@@ -498,10 +531,12 @@ pub(crate) async fn prepare(
     let Some(ask) = json_body::<Ask>(&headers, &body) else {
         return refusal(GatewayCode::BadRequest);
     };
-    let (code, detail) = match app.instructions.prepare(ask).await {
+    let (code, detail) = match app.instructions.prepare(ask, &app.profiles).await {
         Ok(made) => return json_response(StatusCode::OK, json!(made)),
         // The services process has reported why.
         Err(Refused::NoKnowledge(why)) => return no_knowledge(&why),
+        Err(Refused::NoProfile) => return refusal(GatewayCode::UnknownProfile),
+        Err(Refused::RetiredProfile) => return refusal(GatewayCode::ProfileRetired),
         Err(Refused::TooLong(bytes)) => (
             GatewayCode::InstructionsTooLong,
             format!("{bytes} bytes, over {MAX_BYTES}"),
@@ -561,6 +596,7 @@ mod pg_tests {
     const LATEST: Ask = Ask {
         working_copy: true,
         knowledge: Wanted::Latest,
+        profile: None,
     };
 
     /// The services' row as their migration makes it
@@ -579,7 +615,8 @@ mod pg_tests {
         let c = connection.client().await.unwrap();
         let dir = tempfile::tempdir().unwrap();
         let texts = Texts::postgres(connection.clone(), Some(dir.path().to_owned()));
-        let why = async || match texts.prepare(LATEST).await {
+        let profiles = Profiles::Postgres(connection.clone());
+        let why = async || match texts.prepare(LATEST, &profiles).await {
             Err(Refused::NoKnowledge(why)) => why,
             other => panic!("{other:?}"),
         };
@@ -601,7 +638,7 @@ mod pg_tests {
         )
         .await
         .unwrap();
-        let made = texts.prepare(LATEST).await.unwrap();
+        let made = texts.prepare(LATEST, &profiles).await.unwrap();
         assert_eq!(made.text, format!("From r1.\n\n{WORKING_COPY}"));
         assert_eq!(texts.read(made.digest).await, Ok(Some(made)));
 
