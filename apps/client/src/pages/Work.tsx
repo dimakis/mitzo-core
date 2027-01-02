@@ -1,87 +1,18 @@
 // The Work tab: the work items as a tree of outcome, feature and slice, with
-// search (docs/app.md 4.7). Ported from today's outcomes tree
-// onto the Work controller: each level is read from the
-// service when it is opened, rather than filtered from one whole collection,
-// and search asks the service. Today's categories, pins, sorting, priorities
-// and chat entries are not carried: the service's interface has none of
-// them, and chats arrive with the kernel.
+// search (docs/app.md 4.7). Ported from today's pages/TodoView.tsx and
+// components/TelosOutcomesTree.tsx onto the Work controller. Search asks the
+// service, which looks in titles, briefs and criteria, and lists what matches.
 
-import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Icon } from '../components/chat/Icon';
 import { Page } from '../components/Page';
-import { Chevron, RefusalLine } from '../components/work';
+import { RefusalLine } from '../components/work/parts';
+import { CollapseAll, Level, Row } from '../components/work/Tree';
 import { useRevalidateOnReturn, useWorkState } from '../data/work/context';
-import { ROOT } from '../data/work/store';
-import type { ListItem } from '../data/work/types';
 import '../styles/work.css';
 
 /** How long typing pauses before the search is sent. */
 const SEARCH_PAUSE_MS = 250;
-
-function Row({ item }: { item: ListItem }) {
-  const expanded = useWorkState((s) => !!s.expanded[item.id]);
-  const toggle = useWorkState((s) => s.toggle);
-  return (
-    <li>
-      <div className="work-tree-row">
-        <button
-          type="button"
-          className="work-disclosure"
-          aria-expanded={expanded}
-          aria-label={`${expanded ? 'Collapse' : 'Expand'} ${item.summary}`}
-          onClick={() => toggle(item.id)}
-        >
-          <Chevron open={expanded} />
-        </button>
-        <div className="work-node-copy">
-          <Link className="work-node-title" to={`/work/${encodeURIComponent(item.id)}`}>
-            {item.summary}
-            {item.summaryTruncated && '…'}
-          </Link>
-        </div>
-        <span className="work-node-status">{item.status}</span>
-      </div>
-      {expanded && <Level parentId={item.id} />}
-    </li>
-  );
-}
-
-function Level({ parentId }: { parentId: string | null }) {
-  const branch = useWorkState((s) => s.branches[parentId ?? ROOT]);
-  const loadBranch = useWorkState((s) => s.loadBranch);
-  if (!branch) return null;
-  return (
-    <>
-      {branch.items.length > 0 && (
-        <ul className="work-tree" aria-label={parentId ? undefined : 'Work items'}>
-          {branch.items.map((item) => (
-            <Row key={item.id} item={item} />
-          ))}
-        </ul>
-      )}
-      {branch.state === 'loading' && (
-        <p className="work-quiet" role="status">
-          Reading…
-        </p>
-      )}
-      {branch.state === 'failed' && branch.refusal && (
-        <RefusalLine refusal={branch.refusal}>
-          <button type="button" onClick={() => void loadBranch(parentId)}>
-            Try again
-          </button>
-        </RefusalLine>
-      )}
-      {branch.state === 'ready' && branch.items.length === 0 && (
-        <p className="work-quiet">{parentId ? 'No child work.' : 'No work items yet.'}</p>
-      )}
-      {branch.state === 'ready' && branch.nextCursor && (
-        <button type="button" className="work-more" onClick={() => void loadBranch(parentId, true)}>
-          Show more
-        </button>
-      )}
-    </>
-  );
-}
 
 function SearchResults() {
   const search = useWorkState((s) => s.search);
@@ -92,33 +23,17 @@ function SearchResults() {
       {search.items.length > 0 && (
         <ul className="work-tree">
           {search.items.map((item) => (
-            <li key={item.id}>
-              <div className="work-tree-row">
-                <div className="work-node-copy">
-                  <Link className="work-node-title" to={`/work/${encodeURIComponent(item.id)}`}>
-                    {item.summary}
-                    {item.summaryTruncated && '…'}
-                  </Link>
-                </div>
-                <span className="work-node-status">{item.status}</span>
-              </div>
-            </li>
+            <Row key={item.id} item={item} />
           ))}
         </ul>
       )}
-      {search.state === 'loading' && (
-        <p className="work-quiet" role="status">
-          Searching…
-        </p>
-      )}
+      {search.state === 'loading' && <p role="status">Searching…</p>}
       {search.state === 'failed' && search.refusal && <RefusalLine refusal={search.refusal} />}
       {search.state === 'ready' && search.items.length === 0 && (
-        <p className="work-quiet" role="status">
-          No matching work items.
-        </p>
+        <p role="status">No matching outcomes</p>
       )}
       {search.state === 'ready' && search.nextCursor && (
-        <button type="button" className="work-more" onClick={() => void searchMore()}>
+        <button type="button" className="work-secondary" onClick={() => void searchMore()}>
           Show more
         </button>
       )}
@@ -126,17 +41,47 @@ function SearchResults() {
   );
 }
 
+function Refresh({ onChange }: { onChange(refreshing: boolean): void }) {
+  const revalidate = useWorkState((s) => s.revalidate);
+  return (
+    <button
+      type="button"
+      className="work-refresh"
+      aria-label="Refresh work"
+      onClick={() => {
+        onChange(true);
+        void revalidate({ kind: 'tree' }).finally(() => onChange(false));
+      }}
+    >
+      <Icon name="retry" size={16} />
+    </button>
+  );
+}
+
 export function Work() {
   useRevalidateOnReturn({ kind: 'tree' });
-  const loadBranch = useWorkState((s) => s.loadBranch);
+  const readTree = useWorkState((s) => s.readTree);
   const query = useWorkState((s) => s.query);
   const setQuery = useWorkState((s) => s.setQuery);
+  const treeTop = useWorkState((s) => s.treeTop);
+  const leaveTree = useWorkState((s) => s.leaveTree);
   const [typed, setTyped] = useState(query);
+  const [refreshing, setRefreshing] = useState(false);
+  const section = useRef<HTMLElement>(null);
 
-  // Read on demand: the tree's top level each time the tab is opened.
+  // Read on demand: what the tree shows, each time the tab is opened.
   useEffect(() => {
-    void loadBranch(null);
-  }, [loadBranch]);
+    void readTree(null);
+  }, [readTree]);
+
+  // The rows read before are kept, so the list is at once as it was left.
+  const [openedAt] = useState(treeTop);
+  useLayoutEffect(() => {
+    const list = section.current?.parentElement;
+    if (!list) return;
+    list.scrollTop = openedAt;
+    return () => leaveTree(list.scrollTop);
+  }, [openedAt, leaveTree]);
 
   useEffect(() => {
     if (typed === query) return;
@@ -144,25 +89,35 @@ export function Work() {
     return () => clearTimeout(timer);
   }, [typed, query, setQuery]);
 
+  const searched = query.trim();
   return (
-    <Page title="Work" description="Your outcomes and their child work." list>
-      <section className="work-outcomes" aria-label="Work">
+    <Page
+      title="Work"
+      description="Your outcomes and their child work."
+      actions={<Refresh onChange={setRefreshing} />}
+      list
+      className="work-page"
+    >
+      <section ref={section} className="work-outcomes" aria-label="Work">
         <div className="work-tree-toolbar">
           <label className="work-search">
+            <Icon name="search" size={16} />
             <input
               type="search"
               aria-label="Search work items"
-              placeholder="Search titles, briefs and criteria…"
+              placeholder="Search outcomes and work…"
               value={typed}
               onChange={(e) => setTyped(e.target.value)}
             />
           </label>
+          <CollapseAll parentId={null} />
         </div>
         <div className="work-tree-label">
-          {query.trim() ? `Search: ${query.trim()}` : 'Work items'}
+          {searched ? `Search: ${searched}` : 'Work items'}
           <span>Outcome → Feature → Slice</span>
         </div>
-        {query.trim() ? <SearchResults /> : <Level parentId={null} />}
+        {refreshing && <p role="status">Loading outcomes…</p>}
+        {searched ? <SearchResults /> : <Level parentId={null} />}
       </section>
     </Page>
   );

@@ -20,6 +20,10 @@
 // milestones; …`) and for a request ID reused with different input, and 503
 // when its store cannot be used.
 //
+// A list row's `workLevel` and `childCount` are what today's page draws its
+// rows from. A service from before they were added to the list leaves both
+// out, and the tree then does without them.
+//
 // One thing is not in today's interface: `offset` and `limit` on
 // `artifacts/read`. Today's read returns the whole document. The ranged read
 // is the one section 3.6 of docs/app.md asks of the artifact tool (slice 16),
@@ -44,6 +48,10 @@ export interface ListItem {
   parentId: string | null;
   updatedAt: string | null;
   effectiveDisposition: 'active' | 'archived' | 'trashed';
+  /** As the item's own read gives it. Absent: the service did not say. */
+  workLevel?: WorkLevel | null;
+  /** The direct children the listed view would show. Absent: the service did not say. */
+  childCount?: number;
 }
 
 export interface ListInput {
@@ -147,6 +155,9 @@ export interface ArtifactRange extends ArtifactMeta {
   /** Where the next range starts, or `null` when this one ends the document. */
   nextOffset: number | null;
 }
+
+/** The most documents one find lists, the latest first. */
+export const ARTIFACTS_LIMIT = 100;
 
 /** The most bytes the client asks for in one read. */
 export const READ_LIMIT = 64 * 1024;

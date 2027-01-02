@@ -26,12 +26,16 @@ const PATHS = {
   today: 'M3 10 12 3l9 7v11h-6v-7H9v7H3Z',
   chats: 'M4 4h16v12H9l-5 4Z',
   work: 'm4 6 2 2 4-4m3 2h7M4 14l2 2 4-4m3 2h7m-7 6h7',
+  worktree:
+    'M6 3v12m0-7h7a5 5 0 0 0 5-5M3 18a3 3 0 1 0 6 0a3 3 0 1 0-6 0M15 3a3 3 0 1 0 6 0a3 3 0 1 0-6 0',
   connections: 'M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2',
   devices: 'M3 4h18v16H3Zm4 4 4 4-4 4m6 0h4',
   agents: 'M8 4h8v6H8ZM4 16h6v5H4Zm10 0h6v5h-6ZM12 10v3M7 16v-3h10v3',
   panel: 'M3 4h18v16H3ZM9 4v16',
   panelLeft: 'M3 4h18v16H3ZM9 4v16m4-12 3 4-3 4',
   panelLeftClose: 'M3 4h18v16H3ZM9 4v16m7-12-3 4 3 4',
+  search: 'M10 3a7 7 0 1 0 0 14a7 7 0 0 0 0-14Zm5 12 6 6',
+  file: 'M14 3H5v18h14V8Zm0 0v5h5M8 13h8M8 17h5',
   error: 'M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20m0 5v6m0 4h.01',
 } as const;
 

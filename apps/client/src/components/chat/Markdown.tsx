@@ -47,9 +47,45 @@ const components: Components = {
 
 const remarkPlugins = [remarkGfm];
 
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
+interface TreeNode {
+  type: string;
+  value?: string;
+  children?: TreeNode[];
+}
+
+/** Ends a rendered text after `max` characters, at a space: no mark is cut in two. */
+function shorten(max: number) {
+  return (root: TreeNode) => {
+    let left = max;
+    const walk = (node: TreeNode) => {
+      if (node.type === 'text' && node.value !== undefined) {
+        if (node.value.length <= left) {
+          left -= node.value.length;
+          return;
+        }
+        const space = node.value.lastIndexOf(' ', left);
+        node.value = `${node.value.slice(0, space > 0 ? space : left).trimEnd()}…`;
+        left = -1;
+        return;
+      }
+      const children = node.children ?? [];
+      for (let i = 0; i < children.length; i++) {
+        walk(children[i]);
+        if (left < 0) children.length = i + 1;
+      }
+    };
+    walk(root);
+  };
+}
+
+/** `limit` shows only the start: that many characters of the text as it reads. */
+export const Markdown = memo(function Markdown({ text, limit }: { text: string; limit?: number }) {
   return (
-    <ReactMarkdown remarkPlugins={remarkPlugins} components={components}>
+    <ReactMarkdown
+      remarkPlugins={remarkPlugins}
+      rehypePlugins={limit === undefined ? undefined : [[shorten, limit]]}
+      components={components}
+    >
       {text}
     </ReactMarkdown>
   );

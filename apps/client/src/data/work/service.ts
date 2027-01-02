@@ -4,16 +4,17 @@
 // `types.ts`.
 
 import type { Refusal, Result } from '../gateway';
-import type {
-  ArtifactMeta,
-  ArtifactRange,
-  EditInput,
-  Item,
-  ListInput,
-  ListPage,
-  ReadInput,
-  UpdateInput,
-  WriteReceipt,
+import {
+  ARTIFACTS_LIMIT,
+  type ArtifactMeta,
+  type ArtifactRange,
+  type EditInput,
+  type Item,
+  type ListInput,
+  type ListPage,
+  type ReadInput,
+  type UpdateInput,
+  type WriteReceipt,
 } from './types';
 
 export interface WorkService {
@@ -70,7 +71,9 @@ function isListItem(v: unknown): boolean {
     isString(v.status) &&
     isNullableString(v.parentId) &&
     isNullableString(v.updatedAt) &&
-    isString(v.effectiveDisposition)
+    isString(v.effectiveDisposition) &&
+    (v.workLevel === undefined || isNullableString(v.workLevel)) &&
+    (v.childCount === undefined || typeof v.childCount === 'number')
   );
 }
 
@@ -189,7 +192,7 @@ export function createWorkService(
     edit: (input) => call('items/edit', input, receipt),
     update: (input) => call('items/update', input, receipt),
     artifacts: (itemId) =>
-      call('artifacts/find', { itemId, limit: 100 }, (b) =>
+      call('artifacts/find', { itemId, limit: ARTIFACTS_LIMIT }, (b) =>
         Array.isArray(b.artifacts) && b.artifacts.every(isMeta) ? b.artifacts : null,
       ),
     read: (input) =>

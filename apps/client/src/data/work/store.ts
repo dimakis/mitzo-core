@@ -34,6 +34,9 @@ export interface Branch {
   refusal?: Refusal;
 }
 
+/** The views of an item's page. */
+export type Tab = 'Overview' | 'Work' | 'Materials';
+
 /** A write the owner made from an item's page, and where it stands. */
 export interface Write {
   kind: 'edit' | 'update';
@@ -80,20 +83,33 @@ export interface WorkState {
   expanded: Record<string, boolean>;
   query: string;
   search: Branch | null;
+  /** How far down the tree was when the owner left it. */
+  treeTop: number;
+  /** The view each item was last left in, until the app is closed. */
+  tabs: Record<string, Tab>;
   pages: Record<string, Page>;
   artifacts: Record<string, ArtifactList>;
   readers: Record<string, Reader>;
 
   /** Reads one level of the tree; `more` reads its next page. */
   loadBranch(parentId: string | null, more?: boolean): Promise<void>;
+  /**
+   * Reads the tree, or the part of it under one item: what is not read yet,
+   * else again every level on screen.
+   */
+  readTree(parentId: string | null): Promise<void>;
   toggle(id: string): void;
+  /** Closes every row of the tree, or of the part under one item. */
+  collapseAll(parentId: string | null): void;
+  leaveTree(top: number): void;
+  setTab(itemId: string, tab: Tab): void;
   setQuery(query: string): Promise<void>;
   searchMore(): Promise<void>;
   /** Reads an item and its artifacts. */
   open(itemId: string): Promise<void>;
   /**
-   * Reads again what one screen shows: the tree's visible levels and the
-   * search, or one item and its artifacts.
+   * Reads again what one screen shows: the tree's visible levels or the
+   * search, or one item, its artifacts and the child work read with it.
    */
   revalidate(screen: Screen): Promise<void>;
   /**
@@ -116,6 +132,7 @@ export interface WorkState {
   dismissChanged(itemId: string): void;
   openArtifact(meta: ArtifactMeta): Promise<void>;
   readMore(artifactId: string): Promise<void>;
+  closeArtifact(artifactId: string): void;
 }
 
 /** What a screen shows, for `revalidate`. */
@@ -200,21 +217,21 @@ export function createWorkStore(service: WorkService = createWorkService()) {
       return r.value;
     }
 
-    /** The tree's levels on screen: the top, and each expanded row under an expanded row. */
-    function visibleLevels(): string[] {
+    /**
+     * One level of the tree and those under it: the ones on screen (each
+     * expanded row's, under an expanded row), or `all` that have been read.
+     */
+    function levelsFrom(key: string, all = false, out: string[] = []): string[] {
       const { branches, expanded } = get();
-      const out = [ROOT];
-      const walk = (key: string) => {
-        for (const item of branches[key]?.items ?? []) {
-          if (expanded[item.id] && !out.includes(item.id)) {
-            out.push(item.id);
-            walk(item.id);
-          }
-        }
-      };
-      walk(ROOT);
+      if (out.includes(key)) return out;
+      out.push(key);
+      for (const item of branches[key]?.items ?? []) {
+        if (expanded[item.id] || (all && branches[item.id])) levelsFrom(item.id, all, out);
+      }
       return out;
     }
+
+    const reread = (levels: string[]) => Promise.all(levels.map((key) => rereadLevel(key)));
 
     async function loadArtifacts(itemId: string) {
       const current = get().artifacts[itemId];
@@ -305,6 +322,8 @@ export function createWorkStore(service: WorkService = createWorkService()) {
       expanded: {},
       query: '',
       search: null,
+      treeTop: 0,
+      tabs: {},
       pages: {},
       artifacts: {},
       readers: {},
@@ -343,10 +362,33 @@ export function createWorkStore(service: WorkService = createWorkService()) {
         }));
       },
 
+      async readTree(parentId) {
+        const key = parentId ?? ROOT;
+        if (get().branches[key]) await reread(levelsFrom(key));
+        else await get().loadBranch(parentId);
+      },
+
       toggle(id) {
         const open = !get().expanded[id];
         set((s) => ({ expanded: { ...s.expanded, [id]: open } }));
         if (open && !get().branches[id]) void get().loadBranch(id);
+      },
+
+      collapseAll(parentId) {
+        const closed = new Set(
+          parentId === null ? Object.keys(get().expanded) : levelsFrom(parentId, true).slice(1),
+        );
+        set((s) => ({
+          expanded: Object.fromEntries(Object.entries(s.expanded).filter(([id]) => !closed.has(id))),
+        }));
+      },
+
+      leaveTree(top) {
+        set({ treeTop: top });
+      },
+
+      setTab(itemId, tab) {
+        set((s) => ({ tabs: { ...s.tabs, [itemId]: tab } }));
       },
 
       async setQuery(query) {
@@ -387,19 +429,22 @@ export function createWorkStore(service: WorkService = createWorkService()) {
 
       async revalidate(screen) {
         if (screen.kind === 'tree') {
-          const query = get().query;
-          await Promise.all(
-            query.trim()
-              ? [get().setQuery(query)]
-              : visibleLevels().map((k) => rereadLevel(k)),
-          );
+          const { query, search, expanded } = get();
+          if (!query.trim()) return get().readTree(null);
+          const open = (search?.items ?? []).filter((item) => expanded[item.id]);
+          const levels = new Set(open.flatMap((item) => levelsFrom(item.id)));
+          await Promise.all([get().setQuery(query), reread([...levels])]);
           return;
         }
         const page = get().pages[screen.itemId];
         // A page still loading, or with the owner's write in flight, is read
         // when that answer arrives; reading it now could only be older.
         if (!page || page.state === 'loading' || page.write?.state === 'sending') return;
-        await Promise.all([readItem(screen.itemId), loadArtifacts(screen.itemId)]);
+        await Promise.all([
+          readItem(screen.itemId),
+          loadArtifacts(screen.itemId),
+          reread(levelsFrom(screen.itemId)),
+        ]);
       },
 
       async edit(itemId, fields, note, baseRevision) {
@@ -521,6 +566,14 @@ export function createWorkStore(service: WorkService = createWorkService()) {
           read: reader.read + bytes.length,
           nextOffset: r.value.nextOffset,
         });
+      },
+
+      closeArtifact(artifactId) {
+        // A range still on its way is dropped (readMore compares).
+        decoders.delete(artifactId);
+        set((s) => ({
+          readers: Object.fromEntries(Object.entries(s.readers).filter(([id]) => id !== artifactId)),
+        }));
       },
     };
   });
