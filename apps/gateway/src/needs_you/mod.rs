@@ -170,7 +170,9 @@ pub use fold::{Asked, Earlier, Fold, Item, ItemGroup, ItemKind, Resolve};
 /// 7: each operation also carries where its proposal is, which a phone's
 /// notification reads; an older index is read again from the start, its
 /// chats carried over.
-pub const FORMAT: i32 = 7;
+/// 8: each chat also carries which account wrote from where; an older index
+/// is read again from the start, its chats carried over.
+pub const FORMAT: i32 = 8;
 
 /// The kernel source's code before the index's first read.
 pub const NOT_STARTED: &str = "not_started";

@@ -41,6 +41,7 @@ use crate::http::{App, router};
 use crate::kernel::{Kernel, Pump, Timing};
 use crate::logins::Logins;
 use crate::logins::memory::MemoryLogins;
+use crate::outbox::Outbox;
 use crate::passphrase::PassphraseHash;
 use crate::{Diagnostic, DiagnosticSink};
 
@@ -148,6 +149,10 @@ impl Service for FakeService {
     }
 }
 
+fn memory_logins() -> Logins {
+    Logins::Memory(MemoryLogins::default())
+}
+
 struct Rig {
     server: Server,
     service: Arc<FakeService>,
@@ -169,15 +174,19 @@ impl Rig {
     }
 
     fn with_config(credential: &str, config: HubConfig) -> Self {
-        Self::build(credential, config, false)
+        Self::build(credential, config, memory_logins(), None)
     }
 
     /// With the deliverer of the owner's messages, over a store in memory.
     fn with_deliverer() -> Self {
-        Self::build(OWNER_SECRET, HubConfig::default(), true)
+        Self::start(Setup {
+            deliverer: true,
+            ..Setup::default()
+        })
     }
 
-    fn build(credential: &str, config: HubConfig, deliverer: bool) -> Self {
+    /// With the deliverer of the owner's messages over `outbox`, if given.
+    fn build(credential: &str, config: HubConfig, logins: Logins, outbox: Option<Outbox>) -> Self {
         let source = Arc::new(FakeSource::new(1, 1_000));
         let hub = Hub::new(source.clone(), ReadRules::default(), config);
         let service = Arc::new(FakeService::default());
@@ -204,9 +213,9 @@ impl Rig {
             diag.clone(),
             TIMING,
         );
-        let deliverer = deliverer.then(|| {
+        let deliverer = outbox.map(|outbox| {
             crate::deliver::spawn(
-                crate::outbox::Outbox::Memory(Arc::default()),
+                outbox,
                 kernel.clone(),
                 crate::outbox::HoldFile::new(None),
                 None,
@@ -218,7 +227,7 @@ impl Rig {
         let pump = kernel.start_subscription().unwrap();
         let mut app = App::new(
             kernel,
-            Logins::Memory(MemoryLogins::default()),
+            logins,
             PassphraseHash::hash_with(PASSPHRASE, 1_000).unwrap(),
             24,
             diag,
@@ -235,13 +244,6 @@ impl Rig {
             pump: Some(pump),
             diags,
             counters: Counters::default(),
-        }
-    }
-
-    fn memory(&self) -> &MemoryLogins {
-        match &self.app.logins {
-            Logins::Memory(m) => m,
-            Logins::Postgres(_) => unreachable!(),
         }
     }
 
@@ -1103,10 +1105,17 @@ mod working_copies;
 
 mod instructions;
 
+// ----- The owner's agent profiles (slice 49) -----
+
+mod profiles;
+
 // ----- Needs you -----
 
 mod needs_you;
 
+// ----- The owner's reactions (slice 39) -----
+
+mod reactions;
 // ----- Answering from the phone's notification -----
 
 mod phone_answers;
@@ -1131,16 +1140,6 @@ fn get_devices(cookie: Option<&str>) -> Request<Body> {
         r = r.header(header::COOKIE, c);
     }
     r.body(Body::empty()).unwrap()
-}
-
-impl Rig {
-    /// The live login a cookie carries.
-    fn login_of(&self, cookie: &str) -> crate::logins::Login {
-        match self.memory().check(cookie.split_once('=').unwrap().1) {
-            crate::logins::Check::Live(l) => l,
-            other => panic!("{other:?}"),
-        }
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

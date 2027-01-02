@@ -481,7 +481,11 @@ async fn a_filter_on_an_unknown_session_is_refused<R: TestRig>() {
 // ----- Each chat's name and the owner's last input -----
 
 /// Keeps a Needs-you index, with its chats, from the rig's kernel.
-fn follow_index<R: TestRig>(rig: &R, index: Arc<NeedsYou>, store: Arc<IndexStore>) -> AbortOnDrop {
+pub(super) fn follow_index<R: TestRig>(
+    rig: &R,
+    index: Arc<NeedsYou>,
+    store: Arc<IndexStore>,
+) -> AbortOnDrop {
     AbortOnDrop(tokio::spawn(crate::needs_you::follow(
         index,
         rig.app().kernel.clone(),
@@ -491,7 +495,7 @@ fn follow_index<R: TestRig>(rig: &R, index: Arc<NeedsYou>, store: Arc<IndexStore
     )))
 }
 
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+pub(super) struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {

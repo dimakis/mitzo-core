@@ -294,7 +294,8 @@ fn attempt_id(id: &str, n: u32) -> String {
     format!("{ATTEMPT_PREFIX}{id}.{n}")
 }
 
-fn now_ms() -> i64 {
+/// The wall clock, in milliseconds since the Unix epoch.
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))

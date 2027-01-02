@@ -150,10 +150,7 @@ fn a_change_cut_short_is_unknown_and_is_not_made_again() {
     let question = asks(&k, a, "w1", send());
     approve(&k, a, question);
     wait_until("the command to run", || program.ran().len() == 1);
-    services
-        .registry
-        .stop(&gws::provider_name())
-        .expect("stops");
+    k.hears_stop_of(&gws::provider_name(), &services);
     program.does("echo '{}'");
     start(&services);
     answers(&k, a);

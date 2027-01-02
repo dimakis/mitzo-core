@@ -37,7 +37,9 @@
 //!   `devices_are_listed_and_removing_one_ends_only_its_login`,
 //!   `a_live_login_is_renewed_with_the_passphrase_and_an_expired_one_is_not`.
 //! - `feed.rs`: `the_feed_refuses_every_command_and_forwards_none`.
-//! - `outbox.rs`: `bad_requests_are_refused_and_reach_nothing`; and in
+//! - `outbox.rs`: `bad_requests_are_refused_and_reach_nothing`, and the
+//!   tests of who may stop a session with the database down, which the
+//!   kernel has no part in, but for the one that stops a turn; and in
 //!   `a_message_needs_a_login_and_goes_once_as_a_turn`, which runs on both,
 //!   only the check of the command's ID under the gateway's reserved prefix
 //!   (the real kernel's log shows the one turn and its text, not the
@@ -48,7 +50,8 @@
 //!
 //! - A rotation of the log: `the_live_relay_resumes_after_a_rotation`
 //!   (`tests.rs`), `a_name_outlives_a_rotation_but_not_another_log`
-//!   (`state.rs`).
+//!   (`state.rs`), `a_reaction_outlasts_a_rotation_of_the_log`
+//!   (`reactions.rs`).
 //! - A service that holds a command unanswered (`service.hold`):
 //!   `a_kernel_that_does_not_answer_is_cut_off_at_the_deadline`.
 //! - The fake's own credential key, revoked to close the gateway's
@@ -68,7 +71,10 @@
 //! `a_services_run_is_told_from_a_chat` (`state.rs`) runs on the real kernel
 //! only: what it checks is how that kernel records who opened a session and
 //! who wrote in it. So does `services_know_a_session_as_the_kernel_does`
-//! (`services.rs`), which compares the two processes' views of a session.
+//! (`services.rs`), which compares the two processes' views of a session, and
+//! `a_reaction_is_kept_with_the_account_and_the_model` and
+//! `a_reaction_waits_for_the_index_to_know_the_account` (`reactions.rs`),
+//! which need its record of a launch's account.
 //!
 //! Outside slices 5 to 11, these stay on the fake as well: the device tests
 //! of slice 2 (`tests.rs`, listed above), slice 3's `work.rs`, slice 13's
@@ -81,9 +87,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mitzo_client_events::event::{
-    ArgumentsContent, DenyReason, DispatchTarget, EffectClass, InputContent, OpAwaitingApproval,
-    OpDenied, OpDispatching, OpFailed, OpKind, OpProposed, ResultMeta, SessionModeChanged,
-    TurnEndReason, TurnEnded, TurnStarted,
+    ArgumentsContent, ContentKind as EvContentKind, DenyReason, DispatchTarget, DisplayContent,
+    EffectClass, InputContent, OpAwaitingApproval, OpDenied, OpDispatching, OpFailed, OpKind,
+    OpProposed, ResultMeta, SessionModeChanged, TurnContent, TurnEndReason, TurnEnded, TurnStarted,
 };
 use mitzo_client_events::{
     After, ApprovalId as EvApprovalId, Cursor, LoggedEvent, Name, OperationId, Origin, Position,
@@ -110,6 +116,7 @@ use mitzo_kerneld::daemon::{Clock, Daemon, Effects, Options, system_clock};
 
 use super::*;
 use crate::kernel::Connector;
+use crate::outbox::memory::MemoryOutbox;
 
 /// The test approval's prompt and arguments: content, which no notice and
 /// no Needs-you item may carry.
@@ -140,6 +147,22 @@ pub(super) use both;
 /// The gateway's routes, as a device calls them.
 pub(super) trait Front {
     fn app(&self) -> &Arc<App>;
+
+    /// Its logins, where they are in memory.
+    fn memory(&self) -> &MemoryLogins {
+        match &self.app().logins {
+            Logins::Memory(m) => m,
+            Logins::Postgres(_) => unreachable!("a memory store"),
+        }
+    }
+
+    /// The live login a cookie carries.
+    fn login_of(&self, cookie: &str) -> crate::logins::Login {
+        match self.memory().check(cookie.split_once('=').unwrap().1) {
+            crate::logins::Check::Live(l) => l,
+            other => panic!("{other:?}"),
+        }
+    }
 
     async fn call(&self, req: Request<Body>) -> (StatusCode, axum::http::HeaderMap, Value) {
         let r = router(self.app().clone()).oneshot(req).await.unwrap();
@@ -231,12 +254,20 @@ pub(super) trait Front {
 pub(super) struct Setup {
     /// The kernel's hub.
     pub(super) hub: HubConfig,
-    /// With the deliverer of the owner's messages, over a store in memory.
+    /// With the deliverer of the owner's messages, over `outbox`.
     pub(super) deliverer: bool,
+    /// Its store, in memory: a test that takes it down keeps a copy.
+    pub(super) outbox: Arc<MemoryOutbox>,
     /// A sessions read gives up on the gateway's index after 500 ms on the
     /// real kernel too, as it always does on the fake: for a test that keeps
     /// no index, where the wait can only run out.
     pub(super) short_index_wait: bool,
+}
+
+impl Setup {
+    fn store(&self) -> Option<Outbox> {
+        self.deliverer.then(|| Outbox::Memory(self.outbox.clone()))
+    }
 }
 
 /// An approval waiting on the owner: operation `op` of `session` (`g1.1` for
@@ -277,6 +308,9 @@ pub(super) trait TestRig: Front + Sized {
     /// keeps running: its `turn.started`. On the real kernel a turn still
     /// running in `session` ends first.
     async fn turn(&self, session: &str, prompt: &str) -> LoggedEvent;
+
+    /// The agent's message `text` in `turn`, running in `session`.
+    async fn says(&self, session: &str, turn: &TurnId, text: &str) -> LoggedEvent;
 
     /// A new session whose turn's shell call ([`SECRET_ARGS`]) waits for the
     /// owner's approval.
@@ -331,7 +365,7 @@ fn session_no(session: &str) -> u64 {
     session.parse().expect("a session number")
 }
 
-fn turn_of(e: &LoggedEvent) -> TurnId {
+pub(super) fn turn_of(e: &LoggedEvent) -> TurnId {
     match &e.event {
         Event::TurnStarted(t) => t.turn.clone(),
         other => panic!("not a turn.started: {other:?}"),
@@ -409,7 +443,8 @@ impl Front for Rig {
 
 impl TestRig for Rig {
     fn start(setup: Setup) -> Self {
-        Rig::build(OWNER_SECRET, setup.hub, setup.deliverer)
+        let outbox = setup.store();
+        Rig::build(OWNER_SECRET, setup.hub, memory_logins(), outbox)
     }
 
     fn diags(&self) -> &Arc<Mutex<Vec<Diagnostic>>> {
@@ -439,6 +474,19 @@ impl TestRig for Rig {
                     prompt: prompt.into(),
                     seed: None,
                 }),
+            })],
+        );
+        self.source.all().last().unwrap().clone()
+    }
+
+    async fn says(&self, session: &str, turn: &TurnId, text: &str) -> LoggedEvent {
+        self.commit(
+            session,
+            vec![Event::TurnContent(TurnContent {
+                turn: turn.clone(),
+                kind: EvContentKind::Assistant,
+                op: None,
+                content: Some(DisplayContent { body: json!(text) }),
             })],
         );
         self.source.all().last().unwrap().clone()
@@ -883,7 +931,7 @@ impl Gateway {
     /// Prints each diagnostic before handing it to `diag`: a device is told
     /// only `outcome_unknown`, and a failed test's output then says why (the
     /// deadline, or a lost connection).
-    pub(super) fn start(kerneld: &Kerneld, deliverer: bool, diag: DiagnosticSink) -> Self {
+    pub(super) fn start(kerneld: &Kerneld, outbox: Option<Outbox>, diag: DiagnosticSink) -> Self {
         let diag: DiagnosticSink = Arc::new(move |d: Diagnostic| {
             eprintln!("gateway: {}: {}: {}", d.stage, d.code, d.detail);
             diag(d);
@@ -894,7 +942,7 @@ impl Gateway {
             server.attach(theirs)?;
             Ok(ours)
         });
-        Self::over(kerneld, connector, REAL_TIMING, deliverer, diag)
+        Self::over(kerneld, connector, REAL_TIMING, outbox, diag)
     }
 
     /// The same, reaching the kernel through `connector`.
@@ -902,13 +950,13 @@ impl Gateway {
         kerneld: &Kerneld,
         connector: Connector,
         timing: Timing,
-        deliverer: bool,
+        outbox: Option<Outbox>,
         diag: DiagnosticSink,
     ) -> Self {
         let kernel = Kernel::with_timing(connector, kerneld.secret.clone(), diag.clone(), timing);
-        let deliverer = deliverer.then(|| {
+        let deliverer = outbox.map(|outbox| {
             crate::deliver::spawn(
-                crate::outbox::Outbox::Memory(Arc::default()),
+                outbox,
                 kernel.clone(),
                 crate::outbox::HoldFile::new(None),
                 None,
@@ -920,7 +968,7 @@ impl Gateway {
         let pump = kernel.start_subscription().unwrap();
         let mut app = App::new(
             kernel,
-            Logins::Memory(MemoryLogins::default()),
+            memory_logins(),
             PassphraseHash::hash_with(PASSPHRASE, 1_000).unwrap(),
             24,
             diag,
@@ -943,13 +991,6 @@ impl Gateway {
     fn stop_pump(&mut self) {
         if let Some(p) = self.pump.take() {
             tokio::task::block_in_place(|| p.stop());
-        }
-    }
-
-    pub(super) fn memory(&self) -> &MemoryLogins {
-        match &self.app.logins {
-            Logins::Memory(m) => m,
-            Logins::Postgres(_) => unreachable!(),
         }
     }
 }
@@ -1042,6 +1083,31 @@ impl RealRig {
         });
         self.kerneld.harness(session, HarnessEvent::Ready);
         session.to_string()
+    }
+
+    /// A session a device opens through the gateway, which it asks twice, as
+    /// after a lost answer: open and idle in Agent mode.
+    pub(super) async fn open_from_device(&self, cookie: &str) -> String {
+        let open = CommandParams {
+            id: "a-device-opens".parse().unwrap(),
+            owner: OWNER.parse().unwrap(),
+            generation: self.kerneld.generation(),
+            command: Command::SessionOpen {
+                config: session_config(),
+                opened_for: None,
+                serves: Vec::new(),
+            },
+        };
+        let mut session = Value::Null;
+        for answer in ["admitted", "duplicate"] {
+            let (s, b) = self.command(Some(cookie), &open).await;
+            assert_eq!(s, StatusCode::OK, "{b}");
+            assert_eq!(b["result"]["answer"], answer);
+            session = b["result"]["receipt"]["admitted"]["session"].clone();
+        }
+        let session = session.as_str().expect("a session was opened").to_owned();
+        self.harness(&session, HarnessEvent::Ready);
+        session
     }
 
     /// [`SERVICE`]'s input to `session`, as a turn that starts at once.
@@ -1188,11 +1254,12 @@ impl Front for RealRig {
 impl TestRig for RealRig {
     fn start(setup: Setup) -> Self {
         let clock = TestClock::default();
+        let outbox = setup.store();
         let kerneld = Kerneld::start(setup.hub, clock.clock());
         let diags = Arc::new(Mutex::new(Vec::new()));
         let d = diags.clone();
         let diag: DiagnosticSink = Arc::new(move |x| d.lock().unwrap().push(x));
-        let mut gateway = Gateway::start(&kerneld, setup.deliverer, diag);
+        let mut gateway = Gateway::start(&kerneld, outbox, diag);
         if setup.short_index_wait {
             Arc::get_mut(&mut gateway.app)
                 .expect("nothing else holds the app yet")
@@ -1262,6 +1329,16 @@ impl TestRig for RealRig {
         assert_eq!(turn_of(&started), TurnId::from_bits(turn), "the queued ID");
         self.running.lock().unwrap().insert(s, turn);
         started
+    }
+
+    async fn says(&self, session: &str, turn: &TurnId, text: &str) -> LoggedEvent {
+        self.harness(session, output(text));
+        let said = self.last_in(session, |e| matches!(e, Event::TurnContent(_)));
+        let Event::TurnContent(c) = &said.event else {
+            unreachable!()
+        };
+        assert_eq!((&c.turn, &c.kind), (turn, &EvContentKind::Assistant));
+        said
     }
 
     async fn call_waiting(&self, mode: Mode, kind: OpKind, tool: &str, args: Value) -> Waiting {

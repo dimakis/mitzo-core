@@ -21,6 +21,7 @@
 //! | `GET /api/messages?session=ID` | The messages not finished, and the holds |
 //! | `POST /api/messages/ID/take-back` | Takes back a message certainly not handed over (not one kept as `unsettled`) |
 //! | `POST /api/messages/ID/send` | Sends a message kept back by a stop, or refused |
+//! | `GET /api/reactions?session=ID`, `POST /api/reactions` `{id, session, turn, at, level, tags?, why?}` | The owner's reactions to agents' messages ([`crate::reactions`]) |
 //! | `POST /api/stop` `{id, session, commands}` | One recorded stop: the hold, then its cancel or restart, forwarded as made |
 //! | `POST /api/holds/ID/lift` | Lifts session `ID`'s hold |
 //! | `GET /api/repositories` | `{repositories: [{name}]}`: the repositories a chat can have a working copy of |
@@ -28,6 +29,10 @@
 //! | `GET /api/knowledge` | `{revision}`: the owner's published knowledge that a chat opened now would be told, or `knowledge_unavailable` with `why` |
 //! | `POST /api/instructions` `{working_copy, knowledge}` | What a chat about to open is told, `{digest, text, parts}` ([`crate::instructions`]). `knowledge` is `latest`, or `none` if the owner chose to open without it. The open names the digest |
 //! | `GET /api/instructions/DIGEST` | The same, for a chat that was opened with `DIGEST` |
+//! | `GET /api/profiles` | The owner's agent profiles ([`crate::profiles`]), the oldest first, each with its newest revision: `{profiles: [{id, retired, latest: {revision, saved_at, device, definition, imported}}]}`. `imported` is there only when true |
+//! | `GET /api/profiles/ID/revisions?before=N` | `{revisions: […]}`: profile `ID`'s revisions, the newest first, 20 at most. `before` reads on from there; revision 1 is the last |
+//! | `POST /api/profiles/save` `{id, from, request, definition, imported}` | The profile's next revision, edited from revision `from`, or a new profile if that is 0: `{profile}`. The same `request` again makes no second one |
+//! | `POST /api/profiles/retire` `{id, retired}` | Takes a profile out of a new chat's choices, or brings it back: `{profile}` |
 //! | `POST /api/push/device` `{token, reads_sha256?, answers_sha256?}` | This device's APNs token: notifications go to it until it signs out. With it, both or neither, the SHA-256 (64 hexadecimal digits) of its two notification secrets; registering without them ends them |
 //! | `DELETE /api/push/device` | Ends this device's push, and its notification secrets. Its login is unchanged. |
 //! | `POST /api/phone/request` `{item, from?}` | A waiting approval whole, for the phone's notification ([`crate::phone_answers`]). Takes the phone's reading secret, and no login |
@@ -39,7 +44,10 @@
 //! | `POST /api/needs-you/dismiss` `{id}` | "Not needed": dismisses a finished item for every device, once |
 //!
 //! Every request but sign-in needs a live login; the two `phone` requests
-//! need a secret that lasts as long as one. Answers:
+//! need a secret that lasts as long as one. The store is asked each time.
+//! While it does not answer, each is refused `store_unavailable`, but for
+//! `POST /api/stop` from a device whose login the store lately said is live
+//! ([`crate::logins::LATELY_MS`]). Answers:
 //!
 //! - `200 {"result": …}`: the kernel's command result, or its current-state
 //!   read's result (`{cursor, …}`), in its own shape.
@@ -50,7 +58,8 @@
 //!   (`unknown_session`), 503 (`read_failed`), or otherwise 409.
 //! - `{"gateway": {"code": …}}`: the gateway's own refusal (see
 //!   [`GatewayCode`]), with 400, 401, 403, 404, 409, 429 or 503.
-//!   `knowledge_unavailable` also has `why`, the code of the reason.
+//!   `invalid_profile` also has `why`, the name of the field, and
+//!   `knowledge_unavailable` has one, the code of the reason.
 //! - `200 {"message": …}`, `{"hold": …}` or `{"messages": […], "holds":
 //!   […]}`: the gateway's record of the owner's messages and holds.
 //!
@@ -92,7 +101,9 @@ use mitzo_client_transport::state::{
     AccountsListResult, InstallationStateResult, ManifestsListResult, NoParams, SessionStateParams,
     SessionStateResult, SessionsListParams, SessionsListResult, method,
 };
-use mitzo_client_transport::wire::{CommandParams, ReadParams, ReadRefusal, ReadRefusalCode};
+use mitzo_client_transport::wire::{
+    Admitted, Command, CommandParams, CommandResult, ReadParams, ReadRefusal, ReadRefusalCode,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -101,14 +112,18 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use crate::add_key::{self, AddKeys};
 use crate::client_files::{ClientFiles, security_headers};
-use crate::deliver::{Deliverer, Update, reserved_command_id};
+use crate::deliver::{Deliverer, Update, now_ms, reserved_command_id};
 use crate::instructions::{self, Texts};
 use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, code_str};
-use crate::logins::{Check, DEVICE_MAX, Login, Logins, PhoneDigests, is_push_token};
+use crate::logins::{
+    Check, DEVICE_MAX, Login, Logins, PhoneDigests, StoreError, is_push_token, token_digest,
+};
 use crate::needs_you::{DismissStore, Dismissable, NeedsYou};
-use crate::outbox::decimal;
+use crate::outbox::{bounded, decimal};
 use crate::passphrase::PassphraseHash;
 use crate::phone_answers;
+use crate::profiles::{self, Profiles};
+use crate::reactions::{self, Reactions};
 use crate::work_items::{self, WorkItems};
 use crate::working_copies::{CopyError, WorkingCopies};
 use crate::{Diagnostic, DiagnosticSink};
@@ -151,6 +166,8 @@ pub struct App {
     pub working_copies: Option<WorkingCopies>,
     /// What chats are told when they open.
     pub instructions: Texts,
+    /// The owner's agent profiles.
+    pub profiles: Profiles,
     /// One working copy is made at a time.
     copying: tokio::sync::Mutex<()>,
     /// The Needs-you index, kept by [`crate::needs_you::follow`].
@@ -159,6 +176,8 @@ pub struct App {
     pub dismissals: Arc<DismissStore>,
     /// Adding an API key: its record and its notices.
     pub add_keys: AddKeys,
+    /// The owner's reactions to agents' messages. They go nowhere else.
+    pub reactions: Reactions,
     throttle: Mutex<HashMap<Option<IpAddr>, Throttle>>,
     sign_in: Semaphore,
 }
@@ -200,10 +219,12 @@ impl App {
             deliverer: None,
             working_copies: None,
             instructions: Texts::memory(None),
+            profiles: Profiles::memory(),
             copying: tokio::sync::Mutex::new(()),
             needs_you: Arc::new(NeedsYou::new()),
             dismissals: Arc::new(DismissStore::memory()),
             add_keys: AddKeys::default(),
+            reactions: Reactions::memory(),
             throttle: Mutex::new(HashMap::new()),
             sign_in: Semaphore::new(1),
         }
@@ -242,6 +263,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/messages", get(messages_list).post(message_post))
         .route("/api/messages/{id}/take-back", post(message_take_back))
         .route("/api/messages/{id}/send", post(message_send))
+        .route(
+            "/api/reactions",
+            get(reactions::list).post(reactions::react),
+        )
         .route("/api/stop", post(stop))
         .route("/api/holds/{session}/lift", post(hold_lift))
         .route("/api/repositories", get(repositories))
@@ -249,6 +274,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/knowledge", get(instructions::knowledge))
         .route("/api/instructions", post(instructions::prepare))
         .route("/api/instructions/{digest}", get(instructions::read))
+        .route("/api/profiles", get(profiles::list))
+        .route("/api/profiles/{id}/revisions", get(profiles::revisions))
+        .route("/api/profiles/save", post(profiles::save))
+        .route("/api/profiles/retire", post(profiles::retire))
         .route(
             "/api/push/device",
             post(push_register).delete(push_unregister),
@@ -278,20 +307,25 @@ async fn client_file(State(app): State<Arc<App>>, method: Method, uri: Uri) -> R
     }
 }
 
-fn status_for(code: GatewayCode) -> StatusCode {
+pub(crate) fn status_for(code: GatewayCode) -> StatusCode {
     match code {
         GatewayCode::NotSignedIn | GatewayCode::LoginExpired | GatewayCode::SignInRefused => {
             StatusCode::UNAUTHORIZED
         }
-        GatewayCode::BadRequest => StatusCode::BAD_REQUEST,
-        GatewayCode::UnknownRepository => StatusCode::NOT_FOUND,
+        GatewayCode::BadRequest | GatewayCode::InvalidProfile => StatusCode::BAD_REQUEST,
+        GatewayCode::UnknownRepository
+        | GatewayCode::UnknownProfile
+        | GatewayCode::UnknownAccount
+        | GatewayCode::UnknownModel => StatusCode::NOT_FOUND,
         GatewayCode::ForbiddenOrigin => StatusCode::FORBIDDEN,
         GatewayCode::SignInThrottled => StatusCode::TOO_MANY_REQUESTS,
         GatewayCode::UnknownMessage | GatewayCode::UnknownInstructions => StatusCode::NOT_FOUND,
         GatewayCode::IdReused
         | GatewayCode::NotWaiting
         | GatewayCode::KnowledgeUnavailable
-        | GatewayCode::InstructionsTooLong => StatusCode::CONFLICT,
+        | GatewayCode::InstructionsTooLong
+        | GatewayCode::ProfileExists
+        | GatewayCode::ProfileChanged => StatusCode::CONFLICT,
         GatewayCode::StoreUnavailable
         | GatewayCode::KernelUnreachable
         | GatewayCode::KernelCredentialRefused
@@ -343,7 +377,34 @@ pub(crate) async fn signed_in(app: &App, headers: &HeaderMap) -> Result<Login, R
     let Some(token) = cookie_token(headers) else {
         return Err(refusal(GatewayCode::NotSignedIn));
     };
-    match app.logins.check(token).await {
+    admitted(app, app.logins.check(token).await)
+}
+
+/// The same, for stopping a session and for nothing else: a stop does not
+/// depend on the database (application spec, section 3.5). The store is asked
+/// first, as for every request. Only if it fails to answer, or has not within
+/// the deadline of the other store calls a stop makes, is a login accepted
+/// that it lately said is live ([`Logins::lately_live`]).
+async fn signed_in_to_stop(app: &App, headers: &HeaderMap) -> Result<Login, Response> {
+    let Some(token) = cookie_token(headers) else {
+        return Err(refusal(GatewayCode::NotSignedIn));
+    };
+    let checked = bounded("check", app.logins.check(token)).await;
+    if let Err(e) = &checked
+        && let Some(login) = app.logins.lately_live(token)
+    {
+        app.report(
+            "login_check",
+            "store_unavailable",
+            format!("{e}; login {} may stop a session meanwhile", login.id),
+        );
+        return Ok(login);
+    }
+    admitted(app, checked)
+}
+
+fn admitted(app: &App, checked: Result<Check, StoreError>) -> Result<Login, Response> {
+    match checked {
         Ok(Check::Live(l)) => Ok(l),
         Ok(Check::Expired) => Err(refusal(GatewayCode::LoginExpired)),
         Ok(Check::Unknown) => Err(refusal(GatewayCode::NotSignedIn)),
@@ -796,6 +857,10 @@ async fn command(
     if reserved_command_id(&params.id) {
         return refusal(GatewayCode::BadRequest);
     }
+    let model = match &params.command {
+        Command::SessionOpen { config, .. } => Some(config.model.clone()),
+        _ => None,
+    };
     let kernel = app.kernel.clone();
     let answer = match tokio::task::spawn_blocking(move || kernel.command(&params)).await {
         Ok(a) => a,
@@ -804,12 +869,36 @@ async fn command(
             return refusal(GatewayCode::OutcomeUnknown);
         }
     };
+    if let (Some(model), Ok(result)) = (model, &answer) {
+        note_model(&app, result, &model).await;
+    }
     match answer {
         Ok(result) => json_response(StatusCode::OK, json!({ "result": result })),
         Err(CommandError::Refused(r)) => {
             json_response(StatusCode::CONFLICT, json!({ "refused": r }))
         }
         Err(CommandError::Gateway(code)) => refusal(code),
+    }
+}
+
+/// Notes the model of the chat that `result` says was opened, which the
+/// kernel's events do not: a reaction to one of its messages is kept with it.
+/// The chat is open either way, so a store that cannot be used is reported
+/// and no more.
+async fn note_model(app: &App, result: &CommandResult, model: &str) {
+    let (CommandResult::Admitted { receipt } | CommandResult::Duplicate { receipt }) = result
+    else {
+        return;
+    };
+    let Admitted::Opened { session } = receipt.admitted else {
+        return;
+    };
+    let noted = match EventSessionId::new(session.to_string()) {
+        Ok(s) => app.reactions.opened(&s, model).await,
+        Err(e) => Err(reactions::ReactionsError(e.to_string())),
+    };
+    if let Err(e) = noted {
+        app.report("chat_model", "store_unavailable", e.to_string());
     }
 }
 
@@ -1040,11 +1129,16 @@ struct StopRequest {
 }
 
 /// `POST /api/stop`: one recorded stop: the hold, then the device's cancel
-/// or restart, forwarded as made.
+/// or restart, forwarded as made. It works while the database is down.
 async fn stop(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
-    let d = match deliverer(&app, &uri, &headers, true).await {
-        Ok(d) => d,
-        Err(r) => return r,
+    if let Err(r) = same_origin(&headers, &uri) {
+        return r;
+    }
+    if let Err(r) = signed_in_to_stop(&app, &headers).await {
+        return r;
+    }
+    let Some(d) = app.deliverer.clone() else {
+        return refusal(GatewayCode::StoreUnavailable);
     };
     let Some(req) = json_body::<StopRequest>(&headers, &body) else {
         return refusal(GatewayCode::BadRequest);
@@ -1099,7 +1193,10 @@ async fn events(
     headers: HeaderMap,
     q: Result<Query<EventsQuery>, QueryRejection>,
 ) -> Response {
-    let login = match signed_in(&app, &headers).await {
+    let Some(token) = cookie_token(&headers) else {
+        return refusal(GatewayCode::NotSignedIn);
+    };
+    let login = match admitted(&app, app.logins.check(token).await) {
         Ok(l) => l,
         Err(r) => return r,
     };
@@ -1124,7 +1221,7 @@ async fn events(
         Some(Err(_)) => return refusal(GatewayCode::BadRequest),
     };
     let (tx, rx) = mpsc::channel(64);
-    tokio::spawn(relay(app, login, after, filter, tx));
+    tokio::spawn(relay(app, login, token_digest(token), after, filter, tx));
     let mut r = Sse::new(ReceiverStream::new(rx))
         .keep_alive(KeepAlive::default())
         .into_response();
@@ -1156,8 +1253,16 @@ fn wanted(filter: Option<&Filter>, e: &LoggedEvent) -> bool {
 /// One device's stream: from its cursor through the log, then live, with
 /// only the events `filter` passes when it has one. It ends when the device
 /// goes, its login ends, or the kernel refuses its read; and it changes
-/// nothing at the kernel when it ends.
-async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Filter>, tx: Tx) {
+/// nothing at the kernel when it ends. `digest` is of the login's token, to
+/// ask about the login again.
+async fn relay(
+    app: Arc<App>,
+    login: Login,
+    digest: [u8; 32],
+    mut after: After,
+    filter: Option<Filter>,
+    tx: Tx,
+) {
     let mut live = app.kernel.live();
     let mut status = app.kernel.status();
     let mut outbox = app.deliverer.as_ref().map(Deliverer::updates);
@@ -1195,7 +1300,7 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
                 return;
             }
             if tokio::time::Instant::now() >= until {
-                match at_expiry(&app, login.id).await {
+                match at_expiry(&app, digest).await {
                     Ok(later) => until = later,
                     Err(code) => {
                         let _ = send(&tx, ended(code)).await;
@@ -1205,7 +1310,7 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
             }
             tokio::select! {
                 biased;
-                _ = recheck.tick() => match login_recheck(&app, login.id).await {
+                _ = recheck.tick() => match login_recheck(&app, digest).await {
                     Err(code) => {
                         let _ = send(&tx, ended(code)).await;
                         return;
@@ -1260,7 +1365,7 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
                     }
                     tokio::select! {
                         () = tx.closed() => return,
-                        () = tokio::time::sleep_until(until) => match at_expiry(&app, login.id).await {
+                        () = tokio::time::sleep_until(until) => match at_expiry(&app, digest).await {
                             Ok(later) => until = later,
                             Err(code) => {
                                 let _ = send(&tx, ended(code)).await;
@@ -1269,7 +1374,7 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
                         },
                         // A sign-out elsewhere ends the stream within
                         // `recheck`, kernel or no kernel.
-                        _ = recheck.tick() => match login_recheck(&app, login.id).await {
+                        _ = recheck.tick() => match login_recheck(&app, digest).await {
                             Err(code) => {
                                 let _ = send(&tx, ended(code)).await;
                                 return;
@@ -1298,14 +1403,14 @@ async fn relay(app: Arc<App>, login: Login, mut after: After, filter: Option<Fil
         loop {
             tokio::select! {
                 () = tx.closed() => return,
-                () = tokio::time::sleep_until(until) => match at_expiry(&app, login.id).await {
+                () = tokio::time::sleep_until(until) => match at_expiry(&app, digest).await {
                     Ok(later) => until = later,
                     Err(code) => {
                         let _ = send(&tx, ended(code)).await;
                         return;
                     }
                 },
-                _ = recheck.tick() => match login_recheck(&app, login.id).await {
+                _ = recheck.tick() => match login_recheck(&app, digest).await {
                     Err(code) => {
                         let _ = send(&tx, ended(code)).await;
                         return;
@@ -1424,8 +1529,11 @@ async fn relay_update(
 /// (`POST /api/devices/renew`) moves that expiry later. A store that cannot
 /// be read is reported and keeps the stream (`Ok(None)`): the expiry it
 /// last knew still ends it on time.
-async fn login_recheck(app: &App, id: i64) -> Result<Option<tokio::time::Instant>, GatewayCode> {
-    match app.logins.state(id).await {
+async fn login_recheck(
+    app: &App,
+    digest: [u8; 32],
+) -> Result<Option<tokio::time::Instant>, GatewayCode> {
+    match app.logins.check_digest(digest).await {
         Ok(Check::Live(l)) => Ok(Some(expiry_instant(l.expires_at_ms))),
         Ok(Check::Expired) => Err(GatewayCode::LoginExpired),
         Ok(Check::Unknown) => Err(GatewayCode::NotSignedIn),
@@ -1439,8 +1547,8 @@ async fn login_recheck(app: &App, id: i64) -> Result<Option<tokio::time::Instant
 /// At the expiry a stream last knew: the login's later expiry if it was
 /// renewed meanwhile, or the code to end the stream with. A store that
 /// cannot answer then ends it as expired, as the expiry said.
-async fn at_expiry(app: &App, id: i64) -> Result<tokio::time::Instant, GatewayCode> {
-    match login_recheck(app, id).await {
+async fn at_expiry(app: &App, digest: [u8; 32]) -> Result<tokio::time::Instant, GatewayCode> {
+    match login_recheck(app, digest).await {
         Ok(Some(until)) if until > tokio::time::Instant::now() => Ok(until),
         Ok(_) => Err(GatewayCode::LoginExpired),
         Err(code) => Err(code),
@@ -1456,10 +1564,7 @@ fn kernel_event(e: &LoggedEvent) -> SseEvent {
 
 /// The monotonic instant of a wall-clock expiry.
 fn expiry_instant(expires_at_ms: i64) -> tokio::time::Instant {
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-    let left = u64::try_from(expires_at_ms.saturating_sub(now_ms)).unwrap_or(0);
+    let left = u64::try_from(expires_at_ms.saturating_sub(now_ms())).unwrap_or(0);
     tokio::time::Instant::now() + Duration::from_millis(left)
 }
 
@@ -1494,7 +1599,11 @@ where
 
 /// The kernel's answer to one current-state read, or the response that
 /// refuses it.
-async fn state_answer<T, P>(app: &Arc<App>, method: &'static str, params: P) -> Result<T, Response>
+pub(crate) async fn state_answer<T, P>(
+    app: &Arc<App>,
+    method: &'static str,
+    params: P,
+) -> Result<T, Response>
 where
     T: DeserializeOwned + Send + 'static,
     P: Serialize + Send + 'static,
@@ -1580,7 +1689,7 @@ async fn with_chats(app: &App, cursor: Cursor, result: impl Serialize) -> Respon
     json_response(StatusCode::OK, json!({ "result": value }))
 }
 
-fn refused_read(r: &ReadRefusal) -> Response {
+pub(crate) fn refused_read(r: &ReadRefusal) -> Response {
     json_response(read_refusal_status(r.code), json!({ "refused": r }))
 }
 

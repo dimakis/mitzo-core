@@ -31,6 +31,9 @@
 //! - **An approval is answered from the phone's notification.** With two
 //!   secrets that are not its login, the phone fetches a waiting approval
 //!   whole and approves it once or rejects it ([`phone_answers`]).
+//! - **The owner's reactions stay here.** What he thinks of an agent's
+//!   message is kept in the gateway's store for him to read back, and is
+//!   never sent to the kernel, to services or to an agent ([`reactions`]).
 //! - **What a chat is told is put together before an open.** One text, from
 //!   the owner's published knowledge and the working-copy line, kept under its
 //!   digest and written where the kernel's daemon finds it
@@ -39,6 +42,9 @@
 //!   repositories the owner configured, a new clone the session will own
 //!   ([`working_copies`]). The device names it in the open it makes; the
 //!   gateway never runs Git in it afterwards.
+//! - **The owner's agent profiles are kept here.** What an agent is told, and
+//!   what a new chat with it starts with, in revisions that never change
+//!   ([`profiles`]).
 //!
 //! # A login is not a grant
 //!
@@ -65,7 +71,9 @@ pub mod outbox;
 pub mod passphrase;
 pub mod pg;
 pub mod phone_answers;
+pub mod profiles;
 pub mod push;
+pub mod reactions;
 pub mod secret_form;
 pub mod service_feed;
 pub mod services;

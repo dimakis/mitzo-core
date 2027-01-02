@@ -149,7 +149,7 @@ fn queue(waiting: &mut VecDeque<ProviderRequest>, request: ProviderRequest) {
 
 /// The longest wait before a change that was left open is asked again, in
 /// retry delays.
-const LONGEST_WAIT: u32 = 16;
+pub(crate) const LONGEST_WAIT: u32 = 16;
 
 /// When a change that was left open is asked again.
 struct Again {
@@ -400,7 +400,7 @@ pub fn run_session(
 }
 
 /// Runs one store operation, for at most `limit`.
-async fn within<T>(
+pub(crate) async fn within<T>(
     limit: Duration,
     operation: impl Future<Output = Result<T, String>>,
 ) -> Result<T, String> {

@@ -36,7 +36,9 @@ use mitzo_gateway::logins::{Logins, PgLogins};
 use mitzo_gateway::needs_you::{self, DismissStore, IndexStore, NeedsYou, PgIndex};
 use mitzo_gateway::outbox::{HoldFile, Outbox, PgOutbox};
 use mitzo_gateway::passphrase::PassphraseHash;
+use mitzo_gateway::profiles::Profiles;
 use mitzo_gateway::push::{NoPush, Notice, Push};
+use mitzo_gateway::reactions::Reactions;
 use mitzo_gateway::service_feed;
 use mitzo_gateway::services::{self, Services, changes::ServiceChanges};
 use mitzo_gateway::{Diagnostic, DiagnosticSink, stderr_diagnostics};
@@ -199,6 +201,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
     ));
     let tries = Arc::new(KeyTries::Postgres(store.connection()));
     let add_keys = AddKeys::new(tries, push.clone());
+    let reactions = Reactions::Postgres(store.connection());
     // The channel to services: one end tells them of the holds, the other is
     // the deliverer's, which places them.
     let (hold_link, channel) = match cfg.services {
@@ -267,6 +270,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
             detail: format!("{n} failure(s), the first: {first}"),
         });
     }
+    let profiles = Profiles::Postgres(store.connection());
     let mut app = App::new(
         kernel,
         Logins::Postgres(store),
@@ -277,6 +281,8 @@ async fn serve(cfg: Config) -> Result<(), String> {
     app.needs_you = needs_you;
     app.dismissals = dismissals;
     app.add_keys = add_keys;
+    app.reactions = reactions;
+    app.profiles = profiles;
     if let Some(dir) = &cfg.client_dir {
         app.client = Some(ClientFiles::load(dir)?);
     }

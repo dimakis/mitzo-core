@@ -10,10 +10,17 @@
 //! goes with the login's row. With it may come the digests of the phone's two
 //! notification secrets (`migrations/0007_phone_answers.sql`): each does one
 //! thing ([`PhoneUse`]), for as long as the login is live, and is no login.
+//!
+//! The store is asked about every request. The gateway also remembers, in
+//! memory and by digest, the logins the store has lately said are live, so
+//! that one of them can still stop a session while the store does not answer
+//! ([`Logins::lately_live`]). Nothing else uses that.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::DiagnosticSink;
+use crate::deliver::now_ms;
 use crate::pg::Lazy;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -63,6 +70,10 @@ pub const DEVICE_MAX: usize = 80;
 /// How long an expired login's row is kept, in days, before a sign-in
 /// deletes it.
 pub const EXPIRED_KEPT_DAYS: i32 = 7;
+
+/// How long after the store last said that a login is live it can still stop
+/// a session while the store does not answer, in milliseconds.
+pub const LATELY_MS: i64 = 15 * 60 * 1000;
 
 /// A live login.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +153,87 @@ impl std::fmt::Debug for Logins {
     }
 }
 
+/// The logins the store has lately said are live, by their token's digest.
+#[derive(Default)]
+struct Lately(Mutex<Remembered>);
+
+#[derive(Default)]
+struct Remembered {
+    /// Each login, and when the store was asked about it, in milliseconds
+    /// since the Unix epoch.
+    logins: HashMap<[u8; 32], (Login, i64)>,
+    /// Counts the times a login ended. An answer to a question asked before
+    /// the last of them may be older than that end, and is not remembered.
+    ends: u64,
+}
+
+impl std::fmt::Debug for Lately {
+    /// The digests are not shown.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Lately").finish_non_exhaustive()
+    }
+}
+
+impl Lately {
+    fn lock(&self) -> MutexGuard<'_, Remembered> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// To be taken before the store is asked, and given with its answer.
+    fn ends(&self) -> u64 {
+        self.lock().ends
+    }
+
+    /// The store's answer about the login with `digest`, asked at `asked_ms`.
+    fn answered(&self, digest: [u8; 32], found: &Check, ends: u64, asked_ms: i64) {
+        let mut r = self.lock();
+        match found {
+            Check::Live(l) if r.ends == ends => {
+                r.logins.retain(|_, (_, at)| asked_ms - *at < LATELY_MS);
+                r.logins.insert(digest, (l.clone(), asked_ms));
+            }
+            Check::Live(_) => {}
+            Check::Expired | Check::Unknown => {
+                if r.logins.remove(&digest).is_some() {
+                    r.ends += 1;
+                }
+            }
+        }
+    }
+
+    fn end(&self, id: i64) {
+        let mut r = self.lock();
+        r.logins.retain(|_, (l, _)| l.id != id);
+        r.ends += 1;
+    }
+
+    /// Login `id` is being ended: it is forgotten now, before the store is
+    /// told, and again when this is dropped, done or given up. So neither a
+    /// store that fails midway nor a check made meanwhile leaves it behind.
+    fn ending(&self, id: i64) -> Ending<'_> {
+        self.end(id);
+        Ending(self, id)
+    }
+
+    /// The login with `digest`, if it has not expired and the store was asked
+    /// about it less than [`LATELY_MS`] ago. With the clock set back to
+    /// before that, neither is known, and there is none.
+    fn get(&self, digest: &[u8; 32], now_ms: i64) -> Option<Login> {
+        let r = self.lock();
+        let (login, at) = r.logins.get(digest)?;
+        let live = now_ms < login.expires_at_ms && (0..LATELY_MS).contains(&(now_ms - at));
+        live.then(|| login.clone())
+    }
+}
+
+struct Ending<'a>(&'a Lately, i64);
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        self.0.end(self.1);
+    }
+}
+
 fn new_token() -> Result<(String, [u8; 32]), StoreError> {
     let mut raw = [0u8; 32];
     mitzo_crypto_provider::rand::fill(&mut raw)
@@ -156,43 +248,73 @@ pub fn token_digest(token: &str) -> [u8; 32] {
 }
 
 impl Logins {
+    fn lately(&self) -> &Lately {
+        match self {
+            Self::Postgres(p) => &p.lately,
+            #[cfg(test)]
+            Self::Memory(m) => &m.lately,
+        }
+    }
+
+    fn now_ms(&self) -> i64 {
+        match self {
+            Self::Postgres(_) => now_ms(),
+            #[cfg(test)]
+            Self::Memory(m) => m.now_ms.load(std::sync::atomic::Ordering::SeqCst),
+        }
+    }
+
+    /// The login with this token, if the store said less than [`LATELY_MS`]
+    /// ago that it is live, and it has neither ended nor expired since. Only
+    /// for stopping a session, and only once the store has failed to answer.
+    pub fn lately_live(&self, token: &str) -> Option<Login> {
+        self.lately().get(&token_digest(token), self.now_ms())
+    }
+
     /// Signs a device in for `hours`.
     pub async fn sign_in(&self, device: &str, hours: u32) -> Result<Issued, StoreError> {
         match self {
             Self::Postgres(p) => p.sign_in(device, hours).await,
             #[cfg(test)]
-            Self::Memory(m) => m.sign_in(device, hours),
+            Self::Memory(m) => {
+                m.gate().await?;
+                m.sign_in(device, hours)
+            }
         }
     }
 
     /// Checks a presented token.
     pub async fn check(&self, token: &str) -> Result<Check, StoreError> {
-        match self {
-            Self::Postgres(p) => p.check(token).await,
+        self.check_digest(token_digest(token)).await
+    }
+
+    /// The same, by the token's digest ([`token_digest`]): what an open
+    /// stream keeps of its token, to ask about its login again.
+    pub async fn check_digest(&self, digest: [u8; 32]) -> Result<Check, StoreError> {
+        let (ends, asked) = (self.lately().ends(), self.now_ms());
+        let found = match self {
+            Self::Postgres(p) => p.check(digest).await?,
             #[cfg(test)]
-            Self::Memory(m) => Ok(m.check(token)),
-        }
+            Self::Memory(m) => {
+                m.gate().await?;
+                m.check_digest(&digest)
+            }
+        };
+        self.lately().answered(digest, &found, ends, asked);
+        Ok(found)
     }
 
     /// Ends one login. Nothing else changes.
     pub async fn sign_out(&self, id: i64) -> Result<(), StoreError> {
+        let _ending = self.lately().ending(id);
         match self {
             Self::Postgres(p) => p.sign_out(id).await,
             #[cfg(test)]
             Self::Memory(m) => {
+                m.gate().await?;
                 m.sign_out(id);
                 Ok(())
             }
-        }
-    }
-
-    /// Login `id` now: [`Check::Live`], [`Check::Expired`], or
-    /// [`Check::Unknown`] once signed out.
-    pub async fn state(&self, id: i64) -> Result<Check, StoreError> {
-        match self {
-            Self::Postgres(p) => p.state(id).await,
-            #[cfg(test)]
-            Self::Memory(m) => Ok(m.state(id)),
         }
     }
 
@@ -242,7 +364,10 @@ impl Logins {
         match self {
             Self::Postgres(p) => p.check_phone(secret, may).await,
             #[cfg(test)]
-            Self::Memory(m) => Ok(m.check_phone(secret, may)),
+            Self::Memory(m) => {
+                m.gate().await?;
+                Ok(m.check_phone(secret, may))
+            }
         }
     }
 
@@ -287,6 +412,7 @@ impl Logins {
 #[derive(Debug)]
 pub struct PgLogins {
     conn: Arc<Lazy>,
+    lately: Lately,
 }
 
 impl PgLogins {
@@ -298,7 +424,10 @@ impl PgLogins {
 
     /// A store over a connection it shares.
     pub fn over(conn: Arc<Lazy>) -> Self {
-        Self { conn }
+        Self {
+            conn,
+            lately: Lately::default(),
+        }
     }
 
     /// The connection, to share with the gateway's other tables.
@@ -348,15 +477,14 @@ impl PgLogins {
         })
     }
 
-    async fn check(&self, token: &str) -> Result<Check, StoreError> {
-        let hashed = token_digest(token);
+    async fn check(&self, digest: [u8; 32]) -> Result<Check, StoreError> {
         let c = self.client().await?;
         let row = c
             .query_opt(
                 "SELECT id, device, (extract(epoch FROM expires_at) * 1000)::bigint, \
                         expires_at > now() \
                  FROM gateway.device_logins WHERE token_sha256 = $1",
-                &[&hashed.as_slice()],
+                &[&digest.as_slice()],
             )
             .await
             .map_err(|e| StoreError(format!("check: {e}")))?;
@@ -413,28 +541,6 @@ impl PgLogins {
         Ok(())
     }
 
-    async fn state(&self, id: i64) -> Result<Check, StoreError> {
-        let c = self.client().await?;
-        let row = c
-            .query_opt(
-                "SELECT device, (extract(epoch FROM expires_at) * 1000)::bigint, \
-                        expires_at > now() \
-                 FROM gateway.device_logins WHERE id = $1",
-                &[&id],
-            )
-            .await
-            .map_err(|e| StoreError(format!("state: {e}")))?;
-        Ok(match row {
-            None => Check::Unknown,
-            Some(r) if r.get::<_, bool>(2) => Check::Live(Login {
-                id,
-                device: r.get(0),
-                expires_at_ms: r.get(1),
-            }),
-            Some(_) => Check::Expired,
-        })
-    }
-
     async fn devices(&self) -> Result<Vec<DeviceRow>, StoreError> {
         let c = self.client().await?;
         let rows = c
@@ -483,6 +589,7 @@ impl PgLogins {
     /// Ends a login now, as its expiry would. For tests and for the owner's
     /// local tooling; nothing else changes.
     pub async fn expire(&self, id: i64) -> Result<(), StoreError> {
+        let _ending = self.lately.ending(id);
         let c = self.client().await?;
         c.execute(
             "UPDATE gateway.device_logins SET expires_at = signed_in_at + interval '1 microsecond' \
@@ -648,15 +755,13 @@ pub(crate) mod pg_tests {
         };
         pg.expire(a.login.id).await.unwrap();
         assert_eq!(logins.check(&a.token).await.unwrap(), Check::Expired);
-        assert_eq!(logins.state(a.login.id).await.unwrap(), Check::Expired);
         // Ending one login leaves the other.
         assert_eq!(
-            logins.state(b.login.id).await.unwrap(),
+            logins.check(&b.token).await.unwrap(),
             Check::Live(b.login.clone())
         );
         logins.sign_out(b.login.id).await.unwrap();
         assert_eq!(logins.check(&b.token).await.unwrap(), Check::Unknown);
-        assert_eq!(logins.state(b.login.id).await.unwrap(), Check::Unknown);
     }
 
     #[tokio::test]
@@ -835,11 +940,11 @@ pub mod memory {
 
     use std::collections::{BTreeMap, HashMap};
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
     use super::{
-        Check, DeviceRow, Issued, Login, PhoneDigests, PhoneUse, PushDevice, StoreError, new_token,
-        token_digest,
+        Check, DeviceRow, Issued, Lately, Login, PhoneDigests, PhoneUse, PushDevice, StoreError,
+        new_token, token_digest,
     };
 
     /// A push registration's row: its token, and the phone's digests.
@@ -851,6 +956,9 @@ pub mod memory {
         rows: Mutex<HashMap<[u8; 32], Login>>,
         next: AtomicI64,
         push: Mutex<BTreeMap<i64, Registered>>,
+        pub(super) lately: Lately,
+        down: AtomicBool,
+        hung: AtomicBool,
     }
 
     impl Default for MemoryLogins {
@@ -866,11 +974,35 @@ pub mod memory {
                 rows: Mutex::new(HashMap::new()),
                 next: AtomicI64::new(0),
                 push: Mutex::new(BTreeMap::new()),
+                lately: Lately::default(),
+                down: AtomicBool::new(false),
+                hung: AtomicBool::new(false),
             }
         }
     }
 
     impl MemoryLogins {
+        /// Makes the store unreachable, or reachable again, for the calls
+        /// that decide whether a device is signed in.
+        pub fn set_down(&self, down: bool) {
+            self.down.store(down, Ordering::SeqCst);
+        }
+
+        /// Makes the same calls wait with no answer, or answer again.
+        pub fn set_hung(&self, hung: bool) {
+            self.hung.store(hung, Ordering::SeqCst);
+        }
+
+        pub(super) async fn gate(&self) -> Result<(), StoreError> {
+            if self.hung.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            if self.down.load(Ordering::SeqCst) {
+                return Err(StoreError("connect: the test database is down".into()));
+            }
+            Ok(())
+        }
+
         pub fn sign_in(&self, device: &str, hours: u32) -> Result<Issued, StoreError> {
             let (token, hashed) = new_token()?;
             // As the PostgreSQL store: long-expired logins go on a sign-in.
@@ -890,7 +1022,15 @@ pub mod memory {
         }
 
         pub fn check(&self, token: &str) -> Check {
-            match self.rows.lock().unwrap().get(&token_digest(token)) {
+            self.check_digest(&token_digest(token))
+        }
+
+        pub fn check_digest(&self, digest: &[u8; 32]) -> Check {
+            self.found(self.rows.lock().unwrap().get(digest))
+        }
+
+        fn found(&self, login: Option<&Login>) -> Check {
+            match login {
                 None => Check::Unknown,
                 Some(l) if l.expires_at_ms > self.now_ms.load(Ordering::SeqCst) => {
                     Check::Live(l.clone())
@@ -901,15 +1041,6 @@ pub mod memory {
 
         pub fn sign_out(&self, id: i64) {
             self.rows.lock().unwrap().retain(|_, l| l.id != id);
-        }
-
-        pub fn state(&self, id: i64) -> Check {
-            let now = self.now_ms.load(Ordering::SeqCst);
-            match self.rows.lock().unwrap().values().find(|l| l.id == id) {
-                None => Check::Unknown,
-                Some(l) if l.expires_at_ms > now => Check::Live(l.clone()),
-                Some(_) => Check::Expired,
-            }
         }
 
         /// Ends login `id` now, as its expiry would.
@@ -964,7 +1095,8 @@ pub mod memory {
                 };
                 (d == digest).then_some(*id)
             });
-            found.map_or(Check::Unknown, |id| self.state(id))
+            let rows = self.rows.lock().unwrap();
+            self.found(found.and_then(|id| rows.values().find(|l| l.id == id)))
         }
 
         pub fn unregister_push(&self, login_id: i64) {
@@ -1231,6 +1363,39 @@ pub(crate) mod tests {
         // Expired for longer than the kept days, with no sign-in since to
         // delete its row: nothing more.
         assert!(m.push_devices().is_empty());
+    }
+
+    /// A check and a sign-out at the same time: whatever their order at the
+    /// store, the login is not remembered once the sign-out is done.
+    #[tokio::test]
+    async fn a_check_made_around_a_sign_out_does_not_bring_the_login_back() {
+        let logins = Logins::Memory(MemoryLogins::default());
+        let issued = logins.sign_in("phone", 24).await.unwrap();
+        let (id, live) = (issued.login.id, Check::Live(issued.login.clone()));
+        let (digest, now) = (token_digest(&issued.token), logins.now_ms());
+        let lately = logins.lately();
+        let remembered = || logins.lately_live(&issued.token).is_some();
+
+        // Asked before the sign-out, answered after it.
+        let ends = lately.ends();
+        logins.sign_out(id).await.unwrap();
+        lately.answered(digest, &live, ends, now);
+        assert!(!remembered());
+        // Asked and answered while the store was still deleting it.
+        let ending = lately.ending(id);
+        lately.answered(digest, &live, lately.ends(), now);
+        assert!(remembered());
+        drop(ending);
+        assert!(!remembered());
+        // Found gone by one check, while an older one still says live.
+        lately.answered(digest, &live, lately.ends(), now);
+        let ends = lately.ends();
+        lately.answered(digest, &Check::Unknown, ends, now);
+        lately.answered(digest, &live, ends, now);
+        assert!(!remembered());
+        // And with the clock set back, nothing is known.
+        lately.answered(digest, &live, lately.ends(), now + 1);
+        assert!(!remembered());
     }
 
     #[test]

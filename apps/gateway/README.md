@@ -44,10 +44,27 @@ Its PostgreSQL tables (application spec, section 3.5):
 - `gateway.instructions` (`migrations/0008_instructions.sql`), **owned**:
   what chats were told when they opened, under the digest the kernel
   records, and what each part of it is from. Rows are only added.
+- `gateway.message_reactions` and `gateway.chat_models`
+  (`migrations/0011_message_reactions.sql`), **owned**: every change the
+  owner made to a reaction to an agent's message, in rows that are only
+  added, with when it was written and the account and model that wrote it;
+  and the model each chat was opened with.
+- `gateway.agent_profiles` and `gateway.agent_profile_revisions`
+  (`migrations/0012_agent_profiles.sql`), **owned**: the owner's agent
+  profiles, and every revision of each with its chat settings. Revisions
+  are only added: the database refuses to change or remove one.
 
 And one small file, `holds.json` in `state_dir`: a stop's hold that the
 database could not take, until it can. If that file exists and cannot be
 read, the gateway does not start; repair or remove it.
+
+While the database is down, a device can still stop a session if the
+database said in the last 15 minutes that its login is live. The gateway
+keeps those logins in memory only, by digest, and forgets one as it is
+signed out. Nothing else works without the database, and the gateway does
+not start without it. That includes signing a device out or removing it: a
+device that is lost during the outage can still stop sessions until the 15
+minutes are over, and has to be removed once the database is back.
 
 And in `instructions_dir`, a file for each row of `gateway.instructions`,
 where the kernel's daemon finds it. None is ever removed: a chat cannot be
@@ -84,6 +101,9 @@ content.
   the session's: the gateway never reads, fetches, cleans or removes it, so
   a hook an agent writes there never runs with the owner's rights. Removing
   copies of closed chats is not done here yet.
+- Send the owner's reactions anywhere. They are for the owner to read back:
+  the kernel, services and agents are never told of one (the `reactions`
+  module, and the tests named there).
 
 ## Interface
 
@@ -107,6 +127,12 @@ the rule.
 process makes, and the working-copy line. The device names its digest in the
 open. With no verified publication it is refused with the reason, and the
 owner can choose to open the chat without it.
+`GET /api/profiles` lists the owner's agent profiles, each with its newest
+revision, `GET /api/profiles/ID/revisions` reads the earlier ones by page,
+`POST /api/profiles/save` adds a revision, and `POST /api/profiles/retire`
+takes a profile out of a new chat's choices or brings it back (the
+`profiles` module). A save names the revision it was edited from, and is
+refused if there is a newer one.
 And `POST /api/work/{operation}`, the owner's reads and edits of work items
 passed through to the work-item service (the `work_items` module: a closed
 list of operations, the body and the service's answer unchanged, nothing
@@ -126,6 +152,10 @@ takes only a submit from this origin's own page with a one-use token
 `POST /api/accounts/key-tries/seen` notes that the owner has seen some on this
 device. The other devices' event streams get an `accounts` event, and those
 with push a notification.
+`GET /api/reactions?session=ID` and `POST /api/reactions` are the owner's
+reactions to agents' messages (the `reactions` module): one for each message,
+changed or removed from any device. A message is named by its session, its
+turn and its event's cursor.
 `POST /api/phone/request` and `POST /api/phone/answer` are for the phone's
 notification of a waiting approval (the `phone_answers` module): the first
 gives the whole request, in parts if it is long, and the second approves it

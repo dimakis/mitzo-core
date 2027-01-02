@@ -36,8 +36,8 @@
 //!   cursor. Each has its own connection, so one starting or stopping does
 //!   not touch another.
 //! - **It keeps the session inbox** ([`inbox`]): the queue of input for
-//!   existing sessions that did not come from the owner. Nothing hands a row
-//!   over or delivers one yet.
+//!   existing sessions that did not come from the owner, and what sends it
+//!   ([`inbox::deliver`]). Nothing starts that yet, or hands a row over.
 //! - **It can watch pull requests on GitHub** ([`pull_requests`]), with a
 //!   credential of its own that can only read: it keeps what each was last
 //!   like, and wakes the session it is of when something changed. Nothing
