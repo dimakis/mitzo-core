@@ -18,7 +18,7 @@ const folded = (raw: string) => raw === 'true';
 
 export function DesktopSide() {
   const { pathname } = useLocation();
-  const chatShown = /^\/(new$|chats\/)/.test(pathname);
+  const chatShown = /^\/(new$|(chats|rooms)\/)/.test(pathname);
   const [railFolded, setRailFolded, railKept] = useLayoutPreference(
     'mitzo-navigation-collapsed',
     false,

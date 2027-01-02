@@ -10,8 +10,8 @@ import { Markdown } from './Markdown';
 
 const COLLAPSE_HEIGHT = 300;
 
-/** The short date is always shown; the exact one is its title. */
-function MessageTime({ at, user }: { at: number; user?: boolean }) {
+/** The short date is always shown; the exact one is its title. `brief` leaves the year to that title. */
+export function MessageTime({ at, user, brief }: { at: number; user?: boolean; brief?: boolean }) {
   if (!at) return null;
   const date = new Date(at);
   return (
@@ -32,7 +32,7 @@ function MessageTime({ at, user }: { at: number; user?: boolean }) {
       {date.toLocaleString(undefined, {
         day: 'numeric',
         month: 'short',
-        year: 'numeric',
+        year: brief ? undefined : 'numeric',
         hour: '2-digit',
         minute: '2-digit',
       })}
@@ -81,10 +81,17 @@ export function UserBubble({
 
 export const AssistantBubble = memo(function AssistantBubble({
   text,
-  at,
+  at = 0,
+  from = 'Mitzo',
+  children,
 }: {
   text?: string;
-  at: number;
+  /** Absent where the caller shows the time. */
+  at?: number;
+  /** Who wrote it, where more than one agent does. */
+  from?: string;
+  /** Between the text and its buttons. */
+  children?: ReactNode;
 }) {
   const content = useRef<HTMLDivElement>(null);
   const [long, setLong] = useState(false);
@@ -105,11 +112,12 @@ export const AssistantBubble = memo(function AssistantBubble({
     <div
       className={`msg-bubble msg-bubble--assistant${long && folded ? ' msg-bubble--collapsed' : ''}`}
       role="group"
-      aria-label="Message from Mitzo"
+      aria-label={`Message from ${from}`}
     >
       <div ref={content} className="msg-bubble-markdown">
         {text === undefined ? <p>(content not shown to this reader)</p> : <Markdown text={text} />}
       </div>
+      {children}
       <div className="msg-bubble-footer">
         {long && (
           <button

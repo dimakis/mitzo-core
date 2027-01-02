@@ -121,18 +121,33 @@ describe('the owner’s post', () => {
     await store.getState().post('r1', { text: 'Hi', mentions: [] });
     const key = roomKey.post('id1');
     expect(useChat.getState().actions[key]?.state).toBe('uncertain');
-    expect(store.getState().takeBack('id1')).toBeUndefined();
+    store.getState().takeBack('id1');
+    expect(Object.keys(store.getState().posts)).toEqual(['id1']);
+    expect(store.getState().posts.id1.accepted).toBeUndefined();
     answer = () => ok;
     await useChat.getState().retry(key);
     expect(requests[1]).toEqual(requests[0]);
     expect(useChat.getState().actions[key]).toBeUndefined();
+    expect(store.getState().posts.id1.accepted).toBe(true);
+  });
+
+  it('one the log has before the gateway answers stays settled', async () => {
+    const store = setup();
+    store.getState().openRoom('r1');
+    answer = () => {
+      send({ seq: 1, at: 1, author: 'owner', kind: 'message', text: 'Hi', mentions: [], post: 'id1' });
+      return ok;
+    };
+    await store.getState().post('r1', { text: 'Hi', mentions: [] });
+    expect(store.getState().posts).toEqual({});
   });
 
   it('one the gateway refused goes back to the composer', async () => {
     const store = setup();
     answer = () => ({ status: 400, body: { gateway: { code: 'bad_request' } } });
     await store.getState().post('r1', { text: 'Hi', mentions: ['planner'] });
-    expect(store.getState().takeBack('id1')).toMatchObject({ text: 'Hi', mentions: ['planner'] });
+    store.getState().takeBack('id1');
+    expect(store.getState().drafts.r1).toMatchObject({ text: 'Hi', mentions: ['planner'] });
     expect(store.getState().posts).toEqual({});
     expect(useChat.getState().actions).toEqual({});
   });

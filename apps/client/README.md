@@ -26,7 +26,8 @@ signing out.
 | `src/data/work/` | The Work tab's data layer: `types.ts` (the work-item service's interface), `service.ts` (its requests through the gateway), `store.ts` (the one Work controller), `stub.ts` (the service's stub, for tests and by-hand runs) |
 | `src/data/rooms/` | The rooms' data layer (below): `entries.ts` (a room's log entries, checked), `room.ts` (the fold: members, objects, verdicts, holds and the budget), `store.ts` (follows an open room and sends the owner's acts), `describe.ts` (the words) |
 | `src/components/`, `src/pages/` | Screens. They read the stores and call their actions; they never call the gateway or open a stream themselves |
-| `src/components/chat/` | The parts of an open chat, ported from today's chat screen: its header and settings, a new chat's settings (`newChatChoices.ts` holds what the owner picked and the defaults for the rest) and first message, the messages with their markdown and code blocks, the tool activity (`activity.ts` gathers neighbouring calls, `toolText.ts` words them), the approval card and the composer |
+| `src/components/chat/` | The parts of an open chat, ported from today's chat screen: its header and settings, a new chat's settings (`newChatChoices.ts` holds what the owner picked and the defaults for the rest) and first message, the messages with their markdown and code blocks, the tool activity (`activity.ts` gathers neighbouring calls, `toolText.ts` words them), the approval card and the composer. A room uses its messages, its approval card and `ComposerFrame.tsx` |
+| `src/components/rooms/`, `src/pages/Room.tsx` | A room's screen (below): the header with its members and Stop, the log, the hold and its answers, and the composer with its recipients |
 | `src/components/accounts/` | The form that adds an API key, and the notice, over every screen, of a key added on another device |
 | `src/components/secrets/` | `SecretField.tsx`, the field a secret is typed in: never in React's state, and cleared when it is sent and when the app is left |
 | `src/components/Page.tsx`, `src/components/MainNav.tsx` | What the screens share: the frame of every page but a chat (a phone's masthead and the heading), and the one navigation, a phone's tab bar and a wide window's rail |
@@ -434,8 +435,9 @@ Until one exists, run against the stub.
 ## Rooms
 
 A room is a group chat of the owner and agents (`docs/rooms.md`). **The room
-service is not built**, so today this is the data layer alone, tested against
-recorded entries (`src/data/rooms/test-fixtures.ts`). The fields of an entry
+service is not built**, so the screen (`/rooms/ID`) is tested against recorded
+entries (`src/data/rooms/test-fixtures.ts`), and nothing in the app links to it
+yet. The fields of an entry
 are a proposal, written in `docs/rooms.md` section 5.6. The routes are one
 too, and are all in `src/data/rooms/store.ts`:
 
@@ -457,6 +459,13 @@ too, and are all in `src/data/rooms/store.ts`:
 - **Each act carries its own request ID**, so one whose answer was lost is sent
   again unchanged and has one effect.
 - The composer's Stop needs no room route: it cancels each member's current
-  turn and holds nothing.
+  turn and holds nothing. The header's Stop is the one that stops members.
+- **Who gets a message is picked, never read from its text.** The line over
+  the field says who that is, or that no one is.
+- `RoomLog` draws the entries it is given, and `MessageComposer` takes its
+  draft, its members and what sending does from its caller, so another list of
+  messages can use both.
+- `src/pages/room.test.tsx` runs slice 7's acceptance tests and the owner's
+  decisions 11 to 14, 16 and 17 through the whole app.
 - The view has no line limit (`docs/rooms.md` section 8.2). To check one, run
   the tests with `ROOM_VIEW_LINE_BUDGET=1500`, or any other number of lines.

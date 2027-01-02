@@ -32,7 +32,7 @@ export const HOLD_REASONS: Table = {
 
 export function holdText(r: Room, hold: StatusOf<'hold'>): string {
   const why = pick(HOLD_REASONS, hold.reason, 'Held, for a reason');
-  const count = hold.reason === 'turn_budget' && r.budget !== undefined ? ` · ${r.used} of ${r.budget}` : '';
+  const count = hold.reason === 'turn_budget' ? ` · ${r.used} of ${r.budget}` : '';
   const code = hold.code ? `: ${kernelReason(hold.code)}` : '';
   return `${why}${count}${code}`;
 }
@@ -105,7 +105,7 @@ export const VERDICT_LABELS: Record<Verdict, string> = {
   incomplete: 'could not finish the review',
 };
 
-const shortHash = (h: string) => h.slice(0, 7);
+export const shortHash = (h: string) => h.slice(0, 7);
 
 /** An object in a few words: "Plan r2", "Fix the parser · 1a2b3c4", "PR 31". */
 export function pinLabel(pin: { object: RoomObject; title: string }): string {
@@ -120,34 +120,49 @@ export function pinLabel(pin: { object: RoomObject; title: string }): string {
   }
 }
 
+/** The exact thing an object is, which no later version changes. */
+export function objectText(o: RoomObject): string {
+  switch (o.type) {
+    case 'artifact':
+      return `artifact ${o.id} · rev ${o.revision} · sha256 ${shortHash(o.sha256)}`;
+    case 'commit':
+      return `commit ${o.repository}@${shortHash(o.sha)}`;
+    case 'pr':
+      return `pull request ${o.repository}#${o.number} · head ${shortHash(o.head)}`;
+  }
+}
+
 /**
  * Whether a review is independent of who published the object, which version
  * 1 can deny and never confirm (section 3.5).
  */
 export function independenceText(v: EntryOf<'verdict'>): string {
   const { answer, reason } = v.independent;
-  if (answer === 'unknown') return 'Independent: not known';
+  if (answer === 'unknown') return 'not known';
   return reason === 'reviewer_is_publisher'
-    ? 'Not independent: the reviewer published it'
+    ? 'no, the reviewer published it'
     : reason === 'same_family'
-      ? 'Not independent: same model family as a publisher'
-      : `Not independent: ${reason ?? 'no reason given'}`;
+      ? 'no, same model family as a publisher'
+      : `no, ${reason ?? 'no reason given'}`;
 }
 
 /** Who published an object, each with its model family. */
-export function publishersText(pin: Pin): string {
-  if (pin.publishers.length === 0) return 'Publisher not recorded';
-  const names = pin.publishers.map((p) => {
-    const who = p.who === 'owner' ? 'you' : `@${p.who}`;
-    return p.family ? `${who} (${p.family})` : who;
-  });
-  return `Published by ${names.join(', ')}`;
+export function publisherNames(pin: Pin): string {
+  if (pin.publishers.length === 0) return 'not recorded';
+  return pin.publishers
+    .map((p) => {
+      const who = p.who === 'owner' ? 'you' : `@${p.who}`;
+      return p.family ? `${who} (${p.family})` : who;
+    })
+    .join(', ');
 }
 
-export function pullRequestText(p: StatusOf<'pull_request'>): string {
-  const state = p.state === 'open' ? (p.gate ?? 'open') : p.state;
-  return `PR ${p.number} · ${state}`;
-}
+export const publishersText = (pin: Pin): string => `Published by ${publisherNames(pin)}`;
+
+export const pullRequestState = (p: StatusOf<'pull_request'>): string =>
+  p.state === 'open' ? (p.gate ?? 'open') : p.state;
+
+export const pullRequestText = (p: StatusOf<'pull_request'>): string => `PR ${p.number} · ${pullRequestState(p)}`;
 
 /** Why a turn that a delivery started is listed: it did not complete, or it never posted. */
 export function turnEndedText(e: StatusOf<'turn_ended'>): string {
@@ -179,7 +194,7 @@ export function statusText(e: EntryOf<'status'>): string | null {
         drop: 'You dropped what was waiting',
       }[e.tap];
     case 'hold':
-      return `Held: ${pick(HOLD_REASONS, e.reason, 'for a reason')}`;
+      return `Room held · ${pick(HOLD_REASONS, e.reason, 'Held, for a reason')}`;
     case 'turn_ended':
       return turnEndedText(e);
     case 'pull_request':
@@ -189,6 +204,19 @@ export function statusText(e: EntryOf<'status'>): string | null {
     case 'publisher_added':
       return null;
   }
+}
+
+/** What a status entry means for the room, where its line does not say it. */
+export function statusDetail(e: EntryOf<'status'>, r: Room): string | null {
+  if (e.event === 'hold') {
+    return e.reason === 'stopped'
+      ? 'The room is held until you continue. Nothing is retried.'
+      : 'Continue starts a new window of agent turns. Drop discards what waits.';
+  }
+  if (e.event !== 'hold_ended') return null;
+  return e.tap === 'go' || e.tap === 'continue'
+    ? `A new window of ${r.budget} agent turns. What waits is sent in order.`
+    : 'No new window starts, and the turns used stay used.';
 }
 
 export type MemberState =
@@ -305,9 +333,29 @@ export function memberStatus(
 export const isImplementer = (chat: ChatSession | undefined) =>
   chat !== undefined && chat.view.mode !== 'ask';
 
-/** The budget line: "2 of 8 agent turns". */
-export function budgetLine(r: Room): string | null {
-  return r.budget === undefined ? null : `${r.used} of ${r.budget} agent turns`;
+/** The budget line: "2 of 12 agent turns". */
+export const budgetLine = (r: Room): string => `${r.used} of ${r.budget} agent turns`;
+
+/** The composer's line: what needs the owner first, else who works and what of the budget is used. */
+export function roomLine(
+  r: Room,
+  members: readonly { handle: string; status: MemberStatus }[],
+): { text: string; warning: boolean } {
+  const inState = (...states: MemberState[]) => members.filter((m) => states.includes(m.status.state));
+  const names = (list: readonly { handle: string }[]) => list.map((m) => `@${m.handle}`).join(', ');
+  const unconfirmed = inState('stop_unconfirmed', 'stop_incomplete');
+  if (unconfirmed.length) return { text: `${names(unconfirmed)} · Stop unconfirmed`, warning: true };
+  if (r.hold?.reason === 'start_implementing') return { text: 'Held · answer the stop', warning: true };
+  if (r.hold) return { text: holdText(r, r.hold), warning: true };
+  const waiting = inState('needs_you');
+  if (waiting.length) return { text: `${names(waiting)} needs you`, warning: true };
+  const working = inState('working');
+  const doing = working.length
+    ? `${names(working)} working · `
+    : inState('idle', 'not_started').length === members.length
+      ? 'All idle · '
+      : '';
+  return { text: doing + budgetLine(r), warning: false };
 }
 
 /** What Drop is about to discard, for its confirmation. */

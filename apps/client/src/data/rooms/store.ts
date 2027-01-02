@@ -22,7 +22,13 @@ export interface PendingPost {
   mentions: string[];
   /** The message it points at ("Mention with this"). */
   link?: number;
+  /** The gateway has it; only its entry in the log is still to come. */
+  accepted?: boolean;
 }
+
+/** What the composer holds for a room, until it is posted. */
+export type Draft = Pick<PendingPost, 'text' | 'mentions' | 'link'>;
+export const EMPTY_DRAFT: Draft = { text: '', mentions: [] };
 
 export interface OpenRoom {
   room: Room;
@@ -45,11 +51,13 @@ export const messageIdFor = (post: string, handle: string) => `${post}.${handle}
 export interface RoomsState {
   rooms: Record<string, OpenRoom>;
   posts: Record<string, PendingPost>;
+  drafts: Record<string, Draft>;
+  setDraft(room: string, to: Partial<Draft>): void;
   /** Follows the room's entries after its cursor. Returns a function that stops. */
   openRoom(room: string): () => void;
-  post(room: string, post: Pick<PendingPost, 'text' | 'mentions' | 'link'>): Promise<boolean>;
-  /** Forgets a post the gateway refused, and returns it for the composer. */
-  takeBack(id: string): PendingPost | undefined;
+  post(room: string, post: Draft): Promise<boolean>;
+  /** Puts a post the gateway refused back in the composer. */
+  takeBack(id: string): void;
   /** Answers the room's hold (section 4.5). */
   tap(room: string, tap: Tap): Promise<boolean>;
   /**
@@ -78,15 +86,24 @@ export function createRoomsStore(deps: RoomsDeps = {}) {
   const path = (room: string, act: string) => `/api/rooms/${encodeURIComponent(room)}/${act}`;
 
   /** Sends one act of the owner's under `key`, with its own request ID, so a retry has one effect. */
-  const act = (key: string, room: string, what: string, body: Record<string, unknown>) => {
+  const act = (
+    key: string,
+    room: string,
+    what: string,
+    body: Record<string, unknown>,
+    /** Called once the gateway accepts it, also when that is a retry. */
+    onAccepted?: () => void,
+  ) => {
     const init: RequestInit = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id: newId(), ...body }),
     };
-    return useChat
-      .getState()
-      .perform(key, () => callGateway(path(room, what), init, { fetchImpl: deps.fetchImpl }));
+    return useChat.getState().perform(key, async () => {
+      const answer = await callGateway(path(room, what), init, { fetchImpl: deps.fetchImpl });
+      if (answer.ok) onAccepted?.();
+      return answer;
+    });
   };
 
   return create<RoomsState>()((set, get) => {
@@ -107,6 +124,13 @@ export function createRoomsStore(deps: RoomsDeps = {}) {
     return {
       rooms: {},
       posts: {},
+      drafts: {},
+
+      setDraft(room, to) {
+        set((s) => ({
+          drafts: { ...s.drafts, [room]: { ...(s.drafts[room] ?? EMPTY_DRAFT), ...to } },
+        }));
+      },
 
       openRoom(id) {
         const stop = follow<Entry>({
@@ -136,18 +160,27 @@ export function createRoomsStore(deps: RoomsDeps = {}) {
       async post(room, { text, mentions, link }) {
         const id = newId();
         set((s) => ({ posts: { ...s.posts, [id]: { id, room, text, mentions, link } } }));
-        return act(roomKey.post(id), room, 'posts', { id, text, mentions, link });
+        return act(roomKey.post(id), room, 'posts', { id, text, mentions, link }, () =>
+          // Its entry can come before this answer, and then it is settled already.
+          set((s) => (s.posts[id] ? { posts: { ...s.posts, [id]: { ...s.posts[id], accepted: true } } } : s)),
+        );
       },
 
       takeBack(id) {
         const post = get().posts[id];
         // One whose answer was lost may be in the room already: it is sent
         // again, never taken back.
-        if (!post || useChat.getState().actions[roomKey.post(id)]?.state !== 'refused') return undefined;
+        if (!post || useChat.getState().actions[roomKey.post(id)]?.state !== 'refused') return;
         const { [id]: _taken, ...posts } = get().posts;
         set({ posts });
         useChat.getState().dismiss(roomKey.post(id));
-        return post;
+        // After anything already written there, which keeps its own recipients.
+        const have = get().drafts[post.room] ?? EMPTY_DRAFT;
+        const { text, mentions, link } = post;
+        get().setDraft(
+          post.room,
+          have.text.trim() ? { text: `${have.text}\n${text}` } : { text, mentions, link },
+        );
       },
 
       async tap(room, tap) {

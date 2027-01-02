@@ -64,7 +64,7 @@ export const SESSIONS = { planner: '11', reviewer: '12', builder: '13', coderevi
 export function cycle(until: 'stop' | 'go' | 'pull_request' = 'pull_request') {
   const r = recorder();
   const gpt = { engine: 'codex', model: 'gpt-model', family: 'gpt' };
-  r.status('opened', { name: 'Kernel network design', budget: 8 }, 'owner');
+  r.status('opened', { name: 'Kernel network design', budget: 12 }, 'owner');
   r.member('planner', SESSIONS.planner);
   const idea = r.say('owner', 'Plan the network slice.', 'planner', { post: 'post-1' });
   r.delivery(idea, 'planner', 'outcome', { reason: 'turn' });
