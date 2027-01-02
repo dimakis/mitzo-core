@@ -255,7 +255,7 @@ stores as well:
 |---|---|---|
 | Holds | Devices and their logins; the owner's messages waiting to be sent, which include his answers to questions; which items he has dismissed; the holds he has placed on sessions' inboxes; chat names, pins and archive marks; his reactions to agents' messages; his agent profiles; his notes on pull requests; the kernel-derived indexes | Seats; questions agents asked; the session inbox; the last reading of each pull request; the rooms tables |
 | Written by | The gateway only | Services only |
-| Read by | The gateway only. The services' database role has no right to it (section 3.5). | Services; and the gateway, read-only, to show it |
+| Read by | The gateway only. The services' database role has no right to it (section 3.5). | Services; and the gateway, read-only, to show it, and to work out which place of a room a running turn belongs to (section 4.5) |
 
 - **From the gateway to services there is one local channel.** It carries
   the owner's changes to things services own: an edit to a seat, the
@@ -441,6 +441,13 @@ are in PostgreSQL, and this is what lives where:
   store when the database returns, as a hold is; signing in a new device
   is refused as unavailable. When the database returns, the store, with
   those revocations applied, rewrites the file.
+  *Built so far: the copy in memory, for a stop only. A device whose login
+  the store said was live in the last 15 minutes can still stop a session;
+  everything else is refused as unavailable. So is revoking a device: one
+  revoked before the outage is refused, but during it a device keeps its
+  stop until those 15 minutes are over. There is no file, so a gateway that
+  restarts meanwhile knows no login, and it does not serve until the
+  database is back.*
 - **What it costs.** One more service to run, back up and upgrade on the
   owner's machine, where a file needed none.
 
@@ -1145,6 +1152,32 @@ a reply, because prose cannot be listed.
   message waits at the gateway, in order, and says what it is waiting
   behind. So his first message during a turn is a steer, and a second one
   follows when the first has an outcome or the turn has ended.
+- **His post in a room joins a running turn only in its own place.** A room
+  has a main list and threads, and each turn of a member belongs to one of
+  them (`docs/rooms.md`, section 3.8). The gateway steers a member with a
+  post only when, besides the conditions above, it can show that the running
+  turn belongs to the place he posted in: the same thread, or the main list
+  for a post there. If the turn belongs to another place, or the gateway
+  cannot tell, the post waits, and says so. A message he writes in the
+  member's own chat is not a post: it may join any running turn, as in any
+  chat.
+- **One list for each session, and the first message that can go now goes.**
+  The gateway keeps his waiting messages for a session in the order he sent
+  them.
+  - *No turn is running*: the first in the list goes, as a new turn.
+  - *A turn is running*: the first that may join it goes, as a steer.
+    Messages that may not join it keep their place in the list and are
+    passed over. Being passed over changes nothing about a message: it may
+    still join a later turn of its own place. While a steer is pending,
+    nothing goes.
+  - *A steer was not delivered*: that message has to go as a turn, so the
+    later ones of its place wait behind it.
+
+  In a chat every message may join the running turn, so the order is simply
+  the order he sent them. In a room, the posts of one place never pass each
+  other, and a post for the running turn's place may pass posts for other
+  places. So "stop, wrong file" does not wait behind a question he asked in
+  another thread.
 - **Why only one steer at a time.** The kernel refuses a second steer while
   an earlier steer of the turn is pending: from its acceptance until it is
   read, discarded or found not delivered. So the gateway holds the second
@@ -1560,8 +1593,9 @@ the kernel's reason, or cancelled.
 
 The inbox holds input that is **not the owner's**, and the services process
 delivers it. The owner's own waiting messages have the same shape and obey
-the same rules, and the gateway delivers them (section 4.5), because only
-the gateway holds his credential (rule 5).
+the same rules, and the gateway delivers them, because only the gateway
+holds his credential (rule 5). Section 4.5 says in what order, and which
+running turn his post in a room may join.
 
 Rows come from five places: the application's own tools (a message between
 agents, a wake an agent sets), the pull-request watch, rooms, the
@@ -1829,12 +1863,33 @@ services, and its tables are in the services' store. An agent's mention is
 an inbox row, and the room's rules are that row's check (section 5.1).
 
 The owner's own post has one identity. The device gives it one identifier.
-The gateway stores the post, with its text and the members it mentions,
-before doing anything else. Two effects follow, each repeated until it is
-answered: services record the post once for that identifier, over the
-channel; and each mentioned member is sent the message by the owner's
-message path of section 4.5. The room shows each member's outcome from the
-kernel's records, and a post that reached one of two members says so.
+The gateway stores the post, with its text, the members it mentions and the
+thread it is in, before it sends anything. For a post in a thread it first
+checks, in the room's record, that the thread's first message is a message
+of that room and is in no thread itself, and refuses the post if it is not.
+Two effects follow, each repeated until it is answered: services record the
+post once for that identifier, over the channel; and each mentioned member
+is sent the message by the owner's message path of section 4.5. The room
+shows each member's outcome from the kernel's records, and a post that
+reached one of two members says so.
+
+**The identifier of each member's message is made from the post's, in a form
+the gateway accepts for nothing else.** The kernel puts the identifier of
+the command on the first event of the turn it causes. That event is the
+turn's start or, when the session has to reopen first, the record that the
+turn waits; the start that follows then carries the turn's ID and no command.
+A turn that a steer became has the steer's ID, and the steer's own event
+carries the command. Services work out from these which place of the room the
+turn belongs to (the rooms design, section 3.8). So they can tell a post they
+have not recorded yet from a message in the member's own chat.
+
+The gateway works out a running turn's place the same way: from the messages
+it sent itself, and, for a turn that an agent's mention started, from the
+inbox's attempts and the room's record in the services' store. It uses that
+answer only to choose between sending his post now and keeping it back.
+Nothing it reads there becomes a command or changes his text, so a wrong row
+could misplace or delay a post and do no more. If it cannot read the store,
+it cannot show the place, and the post waits.
 
 A room's stop is a stop as section 4.5 defines it: one recorded request
 from a device, with "stop incomplete" shown for any member whose restart
@@ -2656,9 +2711,10 @@ says where this document follows it.
   counters for them.
 - **The phone study's mockups were not opened**, and the study itself says
   they were not checked visually. Its descriptions of them were used.
-- **The rooms design was not read**, but for its tool names (its section
-  3.4), which section 3.11 cites. Section 5.4 restates the boundary its
-  author sent.
+- **The rooms design was not read in full.** Its tool names (its section
+  3.4) are cited by section 3.11, and its threads (its section 3.8) by
+  sections 4.5 and 5.4, which were written together with it. The rest of
+  section 5.4 restates the boundary its author sent.
 - **An approval held for hours has not been tested on the pinned harness.**
   Section 4.3's recommendation depends on it, and a manifest's expiry can
   be no longer than the hold its admission ran.

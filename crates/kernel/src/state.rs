@@ -282,6 +282,11 @@ pub struct State {
     /// The position of the newest step applied: the cursor a current-state
     /// read is as of (section 3.12, revision 21).
     pub head: Option<Position>,
+    /// Row 23: how many of each session's operations are awaiting approval.
+    /// A session with none has no entry. Kept by [`State::apply`], because a
+    /// replay that counted them in `ops` for every record would take time
+    /// with the square of the log.
+    awaiting: BTreeMap<SessionId, usize>,
 }
 
 /// A session opened for an operation (section 3.5, rule 3).
@@ -512,12 +517,17 @@ impl State {
             grant_all: BTreeMap::new(),
             children: BTreeMap::new(),
             head: None,
+            awaiting: BTreeMap::new(),
         }
     }
 
     /// The operations of a session, in order.
     pub fn session_ops(&self, session: SessionId) -> impl Iterator<Item = &Operation> {
-        self.ops.values().filter(move |o| o.session == session)
+        self.ops.values().filter(move |o| {
+            #[cfg(test)]
+            tests::VISITED.with(|n| n.set(n.get() + 1));
+            o.session == session
+        })
     }
 
     /// Whether any operation of the session is `outcome_unknown` (rows T1
@@ -528,9 +538,35 @@ impl State {
     }
 
     fn awaiting(&self, session: SessionId) -> usize {
-        self.session_ops(session)
+        self.awaiting.get(&session).copied().unwrap_or(0)
+    }
+
+    /// The session of `op`, if it is awaiting approval.
+    fn awaits_in(&self, op: OpId) -> Option<SessionId> {
+        self.ops
+            .get(&op)
             .filter(|o| o.state == OpState::AwaitingApproval)
-            .count()
+            .map(|o| o.session)
+    }
+
+    /// Keep `awaiting` after a record of an operation, the only one the
+    /// record can have changed: where it awaited approval before the record,
+    /// and where it does now.
+    fn count_awaiting(&mut self, before: Option<SessionId>, now: Option<SessionId>) {
+        if before == now {
+            return;
+        }
+        if let Some(s) = before
+            && let Some(n) = self.awaiting.get_mut(&s)
+        {
+            *n -= 1;
+            if *n == 0 {
+                self.awaiting.remove(&s);
+            }
+        }
+        if let Some(s) = now {
+            *self.awaiting.entry(s).or_default() += 1;
+        }
     }
 
     /// Sessions that are neither closed nor abandoned.
@@ -628,7 +664,9 @@ impl State {
             .session()
             .and_then(|s| self.sessions.get(&s))
             .map(|s| s.instance);
-        let paused_before = record.op().and(record.session()).map(|s| self.awaiting(s));
+        let op = record.op();
+        let awaited_in = op.and_then(|op| self.awaits_in(op));
+        let paused_before = op.and(record.session()).map(|s| self.awaiting(s));
         // Sections 3.10 and 3.12: content is counted against its turn's
         // content limit at the size the reserve charges for the record that
         // carries it, so the limit bounds each record's overhead too.
@@ -638,6 +676,9 @@ impl State {
             0
         };
         self.apply_inner(position, epoch, at, record, charge);
+        if let Some(op) = op {
+            self.count_awaiting(awaited_in, self.awaits_in(op));
+        }
         // Row 23: the native deadline's clock stops while any operation of
         // the session awaits approval.
         if let (Some(before), Some(sid)) = (paused_before, record.session()) {
@@ -1456,5 +1497,268 @@ impl State {
         if let Some(s) = self.sessions.get_mut(&session) {
             s.set_state(state);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+    use crate::op::{
+        BoundedResult, CancelCause, DenyReason, EffectClass, QueryAnswer, UnknownReason,
+    };
+    use crate::record::SessionConfig;
+
+    thread_local! {
+        /// Operations [`State::session_ops`] has looked at on this thread.
+        pub(super) static VISITED: Cell<u64> = const { Cell::new(0) };
+    }
+
+    fn opening(session: SessionId) -> Record {
+        let launch = LaunchParams::default();
+        Record::SessionOpening {
+            session,
+            instance: InstanceNo(1),
+            backend: "fake".into(),
+            manifest: Digest::of(b"m"),
+            launch_digest: launch.digest(),
+            launch,
+            instructions: Digest::of(b"i"),
+            opener: Some(Opener::Owner),
+            config: Some(Box::new(SessionConfig {
+                harness: "h".into(),
+                account: "a".into(),
+                model: "m".into(),
+                instructions: Digest::of(b"i"),
+                mode: Mode::Ask,
+                overrides: BTreeSet::new(),
+                budget: 1,
+                grant_expiry: None,
+                write_roots: BTreeSet::new(),
+            })),
+            launched: None,
+            serves: Vec::new(),
+            network: None,
+        }
+    }
+
+    /// How many kinds of record [`op_record`] makes: every one that names an
+    /// operation.
+    const KINDS: u64 = 12;
+
+    fn op_record(kind: u64, op: OpId, session: SessionId) -> Record {
+        let result = BoundedResult {
+            content: String::new(),
+            len: 0,
+            digest: Digest::of(b"r"),
+            truncated: false,
+        };
+        match kind {
+            0 => Record::OpProposed {
+                op,
+                session,
+                instance: InstanceNo(1),
+                turn: None,
+                op_kind: OpKind::N,
+                tool: ToolName::new("Bash"),
+                tool_call: op.to_string(),
+                args: serde_json::Value::Null,
+                digest: Digest::of(b"o"),
+                args_digest: Digest::of(b"a"),
+                class: EffectClass::Effectful,
+                policy: PolicyRevision(1),
+                held: None,
+                write: None,
+            },
+            1 => Record::OpAwaitingApproval {
+                op,
+                session,
+                approval: ApprovalId(op.n),
+                expiry: u64::MAX,
+                shown: Vec::new(),
+                more: 0,
+            },
+            2 => Record::OpDispatching {
+                op,
+                session,
+                epoch: Epoch(1),
+                policy: PolicyRevision(1),
+                provider: None,
+                instance: InstanceNo(1),
+                deadline: None,
+                approval: None,
+            },
+            3 => Record::OpDenied {
+                op,
+                session,
+                reason: DenyReason::Approver,
+                rule: None,
+            },
+            4 => Record::OpCancelled {
+                op,
+                session,
+                reason: CancelCause::TurnEnded,
+                not_sent: false,
+            },
+            5 => Record::OpCompleted {
+                op,
+                session,
+                result,
+                returned: false,
+            },
+            6 => Record::OpFailed {
+                op,
+                session,
+                result,
+                returned: false,
+                not_applied: false,
+            },
+            7 => Record::OpInterrupted {
+                op,
+                session,
+                result,
+            },
+            8 => Record::OpOutcomeUnknown {
+                op,
+                session,
+                reason: UnknownReason::NoResult,
+                local: true,
+            },
+            9 => Record::OpReconciled {
+                op,
+                session,
+                ok: true,
+                result,
+                not_applied: false,
+            },
+            10 => Record::OpAcknowledged { op, session },
+            11 => Record::OpQueryAnswer {
+                op,
+                session,
+                answer: QueryAnswer::StillRunning,
+            },
+            _ => unreachable!("KINDS"),
+        }
+    }
+
+    fn apply(state: &mut State, at: u64, record: Record) {
+        let step = Step {
+            owner: OwnerId::new("owner"),
+            epoch: Epoch(1),
+            at,
+            command: None,
+            records: vec![record],
+        };
+        state.apply_step(&ReserveConfig::default(), Position(at), &step);
+    }
+
+    fn op(n: u64) -> OpId {
+        OpId { generation: 1, n }
+    }
+
+    /// The operations awaiting approval, counted from all of them.
+    fn full_count(state: &State) -> BTreeMap<SessionId, usize> {
+        let mut n = BTreeMap::new();
+        for o in state.ops.values() {
+            if o.state == OpState::AwaitingApproval {
+                *n.entry(o.session).or_default() += 1;
+            }
+        }
+        n
+    }
+
+    /// Random histories of every record that names an operation, legal or
+    /// not: out of order, repeated, for an operation nobody proposed, for a
+    /// session nobody opened, and naming another session than the
+    /// operation's. After each record the kept count is the full count, and
+    /// row 23's pause is what the full counts before and after it give.
+    #[test]
+    fn the_kept_count_of_waiting_approvals_is_the_full_count() {
+        let (mut began, mut ended, mut elsewhere) = (0, 0, 0);
+        for seed in 1..=100u64 {
+            let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut draw = |below: u64| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x % below
+            };
+            let mut state = State::new(OwnerId::new("owner"));
+            for s in 1..=3 {
+                apply(&mut state, s, opening(SessionId(s)));
+            }
+            for at in 10..310 {
+                let op = op(1 + draw(8));
+                // Mostly its own session; session 4 is never opened.
+                let session = match state.ops.get(&op) {
+                    Some(o) if draw(4) > 0 => o.session,
+                    _ => SessionId(1 + draw(4)),
+                };
+                // Half of them propose or raise an approval.
+                let kind = if draw(2) == 0 { draw(2) } else { draw(KINDS) };
+                let record = op_record(kind, op, session);
+                let waited_in = state.awaits_in(op);
+                let count = |state: &State| full_count(state).get(&session).copied().unwrap_or(0);
+                let pause = |state: &State| {
+                    let s = state.sessions.get(&session)?;
+                    Some((s.pause_accum, s.pause_since))
+                };
+                let before = count(&state);
+                let mut expected = pause(&state);
+
+                apply(&mut state, at, record.clone());
+
+                assert_eq!(
+                    state.awaiting,
+                    full_count(&state),
+                    "seed {seed}, {record:?}"
+                );
+                if let Some((accum, since)) = &mut expected {
+                    match (before, count(&state)) {
+                        (0, 1..) => {
+                            *since = Some(at);
+                            began += 1;
+                        }
+                        (1.., 0) => {
+                            *accum += since.take().map_or(0, |s| at - s);
+                            ended += 1;
+                        }
+                        _ => {}
+                    }
+                }
+                assert_eq!(pause(&state), expected, "seed {seed}, {record:?}");
+                if waited_in.is_some_and(|s| s != session) && state.awaits_in(op) != waited_in {
+                    elsewhere += 1;
+                }
+            }
+        }
+        // The histories reach what they are for.
+        assert!(
+            began > 100 && ended > 100 && elsewhere > 100,
+            "{began} pauses began, {ended} ended, {elsewhere} approvals left another session"
+        );
+    }
+
+    /// Applying a record looks at none of the log's other operations, so a
+    /// replay takes time in line with the log and not with its square. It
+    /// counts what [`State::session_ops`] visits, the one walk over the
+    /// operations in this file, and not time.
+    #[test]
+    fn applying_a_record_walks_no_operations() {
+        let mut state = State::new(OwnerId::new("owner"));
+        apply(&mut state, 1, opening(SessionId(1)));
+        VISITED.with(|n| n.set(0));
+        let mut at = 1;
+        for n in 1..=200 {
+            for kind in [0, 1, 2, 5] {
+                at += 1;
+                apply(&mut state, at, op_record(kind, op(n), SessionId(1)));
+            }
+        }
+        assert_eq!(VISITED.with(Cell::get), 0);
+        // The counter does count.
+        assert!(!state.has_unknown(SessionId(1)));
+        assert_eq!(VISITED.with(Cell::get), 200);
     }
 }

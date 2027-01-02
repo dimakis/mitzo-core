@@ -956,6 +956,42 @@ async fn an_unreadable_hold_file_stops_the_gateway_from_starting() {
     );
 }
 
+/// The clock is paused, so the days pass at once and the timer runs as it
+/// does in a gateway that is never restarted.
+#[tokio::test(start_paused = true)]
+async fn what_is_finished_goes_a_week_later_while_the_gateway_runs() {
+    let mut r = running().await;
+    r.stop("s1", vec![]).await.unwrap();
+    // Writing lifts that hold. This steer has no outcome in this test.
+    r.post("m2", "not finished").await.unwrap();
+    assert_eq!(r.state("m2"), MessageState::Steered);
+    r.stop("s2", vec![]).await.unwrap();
+    let Rig {
+        store,
+        engine,
+        dir: _dir,
+        ..
+    } = r;
+    let (_requests, requests) = mpsc::channel(1);
+    let (_live, live) = broadcast::channel(1);
+    tokio::spawn(engine.run(vec![], requests, live, PRUNE_EVERY / 4));
+    let message = |id| store.message(id).unwrap().is_some();
+    let stop = |id| store.stop(id).unwrap().is_some();
+
+    let week = Duration::from_secs(7 * 86_400);
+    tokio::time::sleep(week - PRUNE_EVERY / 2).await;
+    assert!(message("m1") && stop("s1"), "not a week old yet");
+    // The store is away when they are due to go: they go when it is back.
+    store.set_down(true);
+    tokio::time::sleep(PRUNE_EVERY * 2).await;
+    store.set_down(false);
+    assert!(message("m1") && stop("s1"));
+    tokio::time::sleep(PRUNE_EVERY * 2).await;
+    assert!(!message("m1") && !stop("s1"));
+    assert!(message("m2"), "it is not finished");
+    assert!(stop("s2"), "its hold is in force");
+}
+
 // ----- A stop and services (slice 18) -----
 
 /// How long a stop waits for services in these tests, whose clock is paused:

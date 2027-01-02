@@ -22,7 +22,12 @@
 //! a hold before it sends a stop's commands, which is why a hold that is
 //! still on its way does no harm.
 //!
-//! Nobody enters yet: that begins when the inbox delivers.
+//! **It says where to look again.** Whatever may let an input go marks the
+//! sessions it is about ([`Looks`]): an event of theirs, states that were sent
+//! anew, the end of an exchange, a hold that was lifted, and a creator that
+//! asks ([`Channel::look_at`]). It also says when work ended in any session,
+//! for those that the kernel had no room for. Whoever delivers waits for that,
+//! so while nothing happens it does nothing.
 
 pub(crate) mod store;
 pub mod wire;
@@ -66,6 +71,27 @@ pub struct Status {
     pub last_error: Option<String>,
 }
 
+/// The sessions that something happened to since they were last looked at.
+#[derive(Debug, Default)]
+pub(crate) struct Looks {
+    every: bool,
+    sessions: BTreeSet<SessionId>,
+    gave_back: bool,
+}
+
+impl Looks {
+    /// Whether `session` is among them.
+    pub(crate) fn name(&self, session: SessionId) -> bool {
+        self.every || self.sessions.contains(&session)
+    }
+
+    /// Whether the kernel got back, from any session, some of what it sets
+    /// aside for work.
+    pub(crate) fn gave_back(&self) -> bool {
+        self.gave_back
+    }
+}
+
 /// Asks the connection for a pass.
 type Ask = oneshot::Sender<Pass>;
 
@@ -73,6 +99,7 @@ struct Shared {
     status: watch::Sender<Status>,
     /// Where to ask, while the exchange is complete.
     gate: Mutex<Option<mpsc::Sender<Ask>>>,
+    looks: watch::Sender<Looks>,
 }
 
 /// The channel, for the rest of the process. Cheap to clone.
@@ -163,6 +190,7 @@ impl Channel {
             shared: Arc::new(Shared {
                 status: watch::Sender::new(Status::default()),
                 gate: Mutex::new(None),
+                looks: watch::Sender::new(Looks::default()),
             }),
         }
     }
@@ -181,6 +209,31 @@ impl Channel {
     /// every session the kernel had when it was.
     pub fn exchanged(&self) -> bool {
         self.shared.status.borrow().exchanged
+    }
+
+    /// Has what waits for `session` looked at again. For a creator, when its
+    /// own state lets a row go that it did not.
+    pub fn look_at(&self, session: SessionId) {
+        self.look_at_each([session]);
+    }
+
+    fn look_at_each(&self, sessions: impl IntoIterator<Item = SessionId>) {
+        let looks = &self.shared.looks;
+        looks.send_modify(|l| l.sessions.extend(sessions));
+    }
+
+    /// The same for every session.
+    pub(crate) fn look_at_all(&self) {
+        self.shared.looks.send_modify(|l| l.every = true);
+    }
+
+    /// Waits until there is a session to look at, and takes all there are.
+    /// What happens from then on is in the next ones.
+    pub(crate) async fn looks(&self) -> Looks {
+        let some = |l: &Looks| l.every || !l.sessions.is_empty();
+        // It cannot fail: this has the sender.
+        let _ = self.shared.looks.subscribe().wait_for(some).await;
+        self.shared.looks.send_replace(Looks::default())
     }
 
     /// Leave to hand over inputs, or `None` while nothing may be handed over
@@ -385,7 +438,11 @@ impl Server {
                     return Err(("protocol", "a second hello".into()));
                 }
                 ToServices::Holds { n, sessions } => {
-                    told.holds = Some(Arc::new(sessions));
+                    let sessions = Arc::new(sessions);
+                    if let Some(before) = told.holds.replace(Arc::clone(&sessions)) {
+                        let lifted = before.difference(&sessions).copied();
+                        self.channel.look_at_each(lifted);
+                    }
                     ToGateway::HoldsApplied { n }
                 }
                 ToServices::Change { id, change } => {
@@ -399,6 +456,7 @@ impl Server {
                     let set = self.store.set_sessions(&sessions, cursor).await;
                     set.map_err(unstored)?;
                     told.states = true;
+                    self.channel.look_at_all();
                     ToGateway::Applied { cursor }
                 }
                 ToServices::Events {
@@ -423,6 +481,7 @@ impl Server {
                         s.exchanged = true;
                         s.last_error = None;
                     });
+                    self.channel.look_at_all();
                     continue;
                 }
             };
@@ -449,7 +508,15 @@ impl Server {
             .map_err(|e| match e {
                 NotApplied::Gap(e) => ("feed_gap", e),
                 NotApplied::Store(e) => ("store_unavailable", e),
-            })
+            })?;
+        // Any event, also one that leaves the state as it was: a steer and
+        // its outcome can come together.
+        self.channel.look_at_each(store::named_by(events));
+        if events.iter().any(|e| store::gives_back(&e.event)) {
+            let looks = &self.channel.shared.looks;
+            looks.send_modify(|l| l.gave_back = true);
+        }
+        Ok(())
     }
 }
 

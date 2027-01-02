@@ -37,7 +37,7 @@ impl Drop for Setup {
 async fn setup() -> (Setup, mitzo_kernel::ids::TurnId) {
     let k = Kerneld::start(HubConfig::default(), system_clock());
     let generation = k.generation();
-    let gw = Gateway::start(&k, false, Arc::new(|_| {}));
+    let gw = Gateway::start(&k, None, Arc::new(|_| {}));
     let index = tokio::spawn(needs_you::follow(
         gw.app.needs_you.clone(),
         gw.app.kernel.clone(),

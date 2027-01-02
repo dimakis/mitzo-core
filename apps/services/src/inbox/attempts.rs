@@ -1,6 +1,7 @@
 //! The attempts to deliver a row of the inbox, and the rules for them
 //! (application spec, section 5.1). Nothing is sent from here: whoever sends
-//! asks this module what to send, and tells it what came of it.
+//! ([`super::deliver`]) asks this module what to send, and tells it what came
+//! of it.
 //!
 //! An attempt is one whole command with an ID of its own
 //! ([`AttemptId::command`]). It is stored before it can leave, so what is sent
@@ -247,7 +248,10 @@ impl Checks {
 
     async fn ask(&self, t: &mut Tables, entry: &Entry, case: Case) -> Result<Verdict, String> {
         match self.0.get(&entry.creator) {
-            Some(check) => check.ask(t, &entry.row, case).await,
+            Some(check) => check
+                .ask(t, &entry.row, case)
+                .await
+                .map_err(|e| format!("the rule of {}: {e}", entry.creator)),
             None => Ok(Verdict::Go),
         }
     }
@@ -264,8 +268,18 @@ pub enum HandedOver {
     Stop,
 }
 
-/// Whether a row that was refused like this waits for the session's next
-/// event, or is refused for good.
+/// Whether the kernel refused because of itself, and not of the session. It
+/// has written nothing, and that says nothing against the row. No event of the
+/// session's tells that it is over.
+pub(super) fn of_the_kernel(code: Code) -> bool {
+    matches!(
+        code,
+        Code::Capacity | Code::Reservation | Code::SelfTest | Code::IdentifierUnavailable
+    )
+}
+
+/// Whether a row that was refused like this waits for something to change, or
+/// is refused for good.
 fn waits(code: Code, kind: InputKind) -> bool {
     match code {
         // The session, as the kernel has it, is not as it was known here; or
@@ -276,12 +290,9 @@ fn waits(code: Code, kind: InputKind) -> bool {
         | Code::SteerPending
         | Code::Unavailable
         | Code::OutcomeUnknown => true,
-        // The kernel itself cannot take it now, and has written nothing. That
-        // says nothing against the row.
-        Code::Capacity | Code::Reservation | Code::SelfTest | Code::IdentifierUnavailable => true,
         // It goes as a turn instead (`may_steer`).
         Code::Unsupported | Code::Limit => kind == InputKind::Steer,
-        _ => false,
+        _ => of_the_kernel(code),
     }
 }
 
@@ -519,33 +530,41 @@ impl Store {
 
     /// Records what the kernel answered to the attempt `id`. Not to be called
     /// when there was no answer.
+    ///
+    /// Says whether something else may go to the session at once. If not, the
+    /// kernel is ahead of what is known here, or cannot take an input now, and
+    /// what changes that is still to come.
     pub async fn attempt_answered(
         &self,
         id: &AttemptId,
         answer: &Result<CommandResult, Code>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let why = match answer {
             Ok(CommandResult::Admitted { .. } | CommandResult::Duplicate { .. }) => None,
             Ok(CommandResult::NoEffect) => Some(("no_effect", false)),
             // The kernel is stopping, and cannot tell whether its record is
             // there. The next start can: this stays without an answer.
-            Err(Code::StorageFailed) => return Ok(()),
+            Err(Code::StorageFailed) => return Ok(false),
             Err(code) => Some((code.code(), true)),
         };
         let mut t = Tables::begin(self).await?;
         let Some(attempt) = t.attempt(id).await? else {
             return Err(format!("there is no attempt {}", id.command()));
         };
+        let session = t.entry(&id.row).await?.row.given.session;
+        let known = t.sessions(&[session]).await?.remove(&session);
+        let passed = attempt.fence.passed(known.as_ref());
         // The log may have shown it before the answer came.
         if attempt.state != AttemptState::HandedOver {
-            return Ok(());
+            return Ok(passed);
         }
         let kind = attempt.fence.kind();
-        match why {
+        let more = match why {
             None => {
                 t.set_attempt(id, &AttemptState::Admitted).await?;
                 let input = Input { kind, id: None };
                 t.set_state(&id.row, &State::Delivered(input)).await?;
+                passed
             }
             Some((why, refused)) => {
                 let waits = refused && answer.as_ref().is_err_and(|code| waits(*code, kind));
@@ -553,9 +572,11 @@ impl Store {
                 // The session may have closed while there was no answer, and
                 // then no event of its comes to wait for.
                 t.refuse_closed().await?;
+                passed || !waits
             }
-        }
-        t.commit().await
+        };
+        t.commit().await?;
+        Ok(more)
     }
 }
 
@@ -591,9 +612,12 @@ pub(crate) async fn learn(t: &mut Tables, events: &[LoggedEvent]) -> Result<(), 
             (CallerName::Provider(_), Origin::Agent(_)) => true,
             _ => false,
         };
-        let admitted = matches!(
+        // The log is right also after a refusal: a command that had been
+        // admitted is refused when it is repeated, if its caller may not
+        // reach the session any more.
+        let admitted = !matches!(
             attempt.state,
-            AttemptState::HandedOver | AttemptState::Admitted
+            AttemptState::Stored | AttemptState::Withdrawn
         );
         if ours && admitted && kind == attempt.fence.kind() {
             t.set_attempt(&id, &AttemptState::Admitted).await?;
