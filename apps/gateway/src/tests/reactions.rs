@@ -409,12 +409,14 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
 /// services, the notices and every other process do not.
 #[test]
 fn only_the_routes_use_the_reactions() {
-    const OWNERS: [&str; 6] = [
+    const OWNERS: [&str; 7] = [
         "apps/gateway/migrations/0011_message_reactions.sql",
         "apps/gateway/src/reactions.rs",
         "apps/gateway/src/http.rs",
         "apps/gateway/src/main.rs",
         "apps/gateway/src/pg.rs",
+        // Asks every route while the database is down, and is refused.
+        "apps/gateway/src/tests/outbox.rs",
         "apps/gateway/src/tests/reactions.rs",
     ];
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))

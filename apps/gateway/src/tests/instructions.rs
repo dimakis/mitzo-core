@@ -60,7 +60,7 @@ fn found(dir: Option<&Path>, made: &Value) -> Result<String, String> {
 async fn a_chat_opens_with_the_knowledge_and_the_log_has_its_digest() {
     let dir = tempfile::tempdir().unwrap();
     let k = Kerneld::start(HubConfig::default(), system_clock());
-    let mut gw = Gateway::start(&k, false, Arc::new(|_| {}));
+    let mut gw = Gateway::start(&k, None, Arc::new(|_| {}));
     with_texts(&mut gw.app, Some(dir.path()));
     let cookie = gw.sign_in().await;
 

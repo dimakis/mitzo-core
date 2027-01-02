@@ -42,7 +42,7 @@ fn kerneld() -> Kerneld {
 }
 
 fn gateway(k: &Kerneld) -> Gateway {
-    Gateway::start(k, false, Arc::new(|_| {}))
+    Gateway::start(k, None, Arc::new(|_| {}))
 }
 
 /// A device's stream of every event, after `after` or its `last` cursor.
