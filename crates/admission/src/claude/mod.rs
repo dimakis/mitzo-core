@@ -717,6 +717,84 @@ mod tests {
         assert!(!env.contains_key("ANTHROPIC_AUTH_TOKEN"));
     }
 
+    /// The golden plan: every argument and every variable, in order. A change
+    /// here changes what every session's Claude Code is started with.
+    #[test]
+    fn the_golden_plan() {
+        let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let c = ClaudeCode::new(digest("ab")).unwrap();
+        let p = c.plan(&inputs(&digest("ab"))).unwrap();
+        let argv = strings(&[
+            "/opt/claude/bin/claude",
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--permission-prompt-tool",
+            "stdio",
+            "--model",
+            "claude-haiku-5-5",
+            "--permission-mode",
+            "default",
+            "--strict-mcp-config",
+            "--mcp-config",
+            r#"{"mcpServers":{"mitzo":{"name":"mitzo","type":"sdk"}}}"#,
+            "--setting-sources",
+            "",
+            "--settings",
+            r#"{"enabledPlugins":{"cc-plugin-agents-md@builtin":false,"cc-plugin-plugin-authoring@builtin":false,"cc-plugin-privacy@builtin":false}}"#,
+            "--disable-slash-commands",
+            "--tools",
+            "Read,Write,Edit,Bash,Task",
+        ]);
+        assert_eq!(p.argv, argv);
+        let env: Vec<(&str, &str)> = p
+            .env
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            env,
+            [
+                ("PATH", "/usr/bin:/bin"),
+                ("HOME", "/s/home"),
+                ("TMPDIR", "/s/tmp"),
+                ("CLAUDE_CODE_TMPDIR", "/s/tmp"),
+                ("CLAUDE_CONFIG_DIR", "/s/home/.claude"),
+                ("ANTHROPIC_BASE_URL", "http://127.0.0.1:9"),
+                ("ANTHROPIC_API_KEY", "stand-in"),
+                ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+                ("DISABLE_AUTOUPDATER", "1"),
+                ("DISABLE_TELEMETRY", "1"),
+                ("DISABLE_ERROR_REPORTING", "1"),
+                ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"),
+                ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "200000"),
+                ("MCP_TOOL_TIMEOUT", "600000"),
+            ]
+        );
+        assert_eq!(p.cwd, PathBuf::from("/s/work"));
+        assert!(p.files.is_empty());
+
+        // Instructions, then the session to resume, come after all of it.
+        let mut told = inputs(&digest("ab"));
+        told.instructions = Some("Be brief.".into());
+        let saved = SavedState {
+            harness_session: ["0b2c7a1e", "4000", "8000", "9abc", "0123456789ab"].join("-"),
+        };
+        let resumed = c.resume_plan(&told, &saved).unwrap();
+        let mut longer = argv;
+        longer.extend(strings(&[
+            "--append-system-prompt",
+            "Be brief.",
+            "--resume",
+            &saved.harness_session,
+        ]));
+        assert_eq!(resumed.argv, longer);
+        assert_eq!(resumed.env, p.env);
+    }
+
     #[test]
     fn the_compaction_usage_passes_the_reserve_but_not_the_window() {
         let window = u64::from(compact_window("claude-haiku-5-5"));
