@@ -21,11 +21,12 @@ use mitzo_kerneld::daemon::system_clock;
 
 use super::backends::{Gateway, HARNESS, Kerneld, MODEL, kernel_config};
 use super::*;
-use crate::add_key::{AddKeys, FORM_HEADER};
+use crate::add_key::AddKeys;
 use crate::kernel::Connector;
 use crate::key_tries::KeyTries;
 use crate::logins::{Check, token_digest};
 use crate::push::{Notice, Recorded, RecordingPush};
+use crate::secret_form::FORM_HEADER;
 
 const PATH: &str = "/api/accounts/add-key";
 const KIND: &str = "anthropic-api-key";

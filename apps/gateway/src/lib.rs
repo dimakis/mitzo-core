@@ -27,7 +27,7 @@
 //!   time for services to confirm its hold, and never depends on them.
 //! - **An API key passes through, once.** The owner adds one from a signed-in
 //!   device; the gateway hands it to the kernel, keeps none of it, and
-//!   records the try ([`add_key`], [`key_tries`]).
+//!   records the try ([`secret_form`], [`add_key`], [`key_tries`]).
 //! - **An approval is answered from the phone's notification.** With two
 //!   secrets that are not its login, the phone fetches a waiting approval
 //!   whole and approves it once or rejects it ([`phone_answers`]).
@@ -66,6 +66,7 @@ pub mod passphrase;
 pub mod pg;
 pub mod phone_answers;
 pub mod push;
+pub mod secret_form;
 pub mod service_feed;
 pub mod services;
 pub mod work_items;
