@@ -1090,6 +1090,10 @@ mod feed;
 mod services;
 mod work;
 
+// ----- Following the kernel's log -----
+
+mod follow;
+
 // ----- The current-state reads and one session's events -----
 
 mod state;

@@ -142,12 +142,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use mitzo_client_events::{After, Cursor};
-use mitzo_client_transport::wire::{ReadParams, ReadRefusalCode};
+use mitzo_client_transport::wire::ReadRefusalCode;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::watch;
 
 use crate::chats::Chats;
-use crate::kernel::{Kernel, Live, ReadError, Status, code_str};
+use crate::follow::{Follow, Next};
+use crate::kernel::{Kernel, ReadError, Status, code_str};
 use crate::pg::Lazy;
 use crate::push::{Notice, Push};
 use crate::{Diagnostic, DiagnosticSink};
@@ -176,9 +177,6 @@ pub const FORMAT: i32 = 8;
 
 /// The kernel source's code before the index's first read.
 pub const NOT_STARTED: &str = "not_started";
-
-/// The most events one catch-up read asks for.
-const READ_PAGE: u64 = 500;
 
 /// Whether a source could be checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -847,7 +845,6 @@ enum Found {
 /// The follower's working state.
 struct Follower {
     index: Arc<NeedsYou>,
-    kernel: Kernel,
     store: Arc<IndexStore>,
     diag: DiagnosticSink,
     cursor: Cursor,
@@ -1153,13 +1150,10 @@ pub async fn follow(
     push: Arc<dyn Push>,
     diag: DiagnosticSink,
 ) {
-    // Subscribed first: what arrives while the log is read is kept, and
-    // applied only past the cursor the read reached.
-    let mut live = kernel.live();
+    let mut log = Follow::new(&kernel, None, "needs_you_read");
     let mut status = kernel.status();
     let mut f = Follower {
         index,
-        kernel,
         store,
         diag,
         cursor: Cursor::Start,
@@ -1181,36 +1175,56 @@ pub async fn follow(
     f.notified = waiting_approvals(&f.saved_items).collect();
     f.index.set_push(f.push.clone());
     f.publish(Health::CouldntCheck, Some(NOT_STARTED));
-    let mut retry = READ_RETRY;
-    'catch_up: loop {
-        // Behind the head: nothing is notified, and the count is not pushed.
-        f.index.set_caught_up(false);
-        loop {
-            let params = ReadParams {
-                after: After::from(f.cursor),
-                filter: None,
-                limit: Some(READ_PAGE),
-            };
-            let kernel = f.kernel.clone();
-            let read = tokio::task::spawn_blocking(move || kernel.read(&params)).await;
-            match read {
-                Ok(Ok(page)) => {
-                    retry = READ_RETRY;
-                    let before = f.cursor;
+    let mut retry = Duration::ZERO;
+    // Behind the head: nothing is notified, and the count is not pushed.
+    f.index.set_caught_up(false);
+    loop {
+        tokio::select! {
+            changed = status.changed(), if !log.reading() => {
+                if changed.is_err() {
+                    return;
+                }
+                let s = status.borrow_and_update().clone();
+                match s {
+                    _ if log.failed() => log.again(),
+                    Status::Connected { .. } => {
+                        f.index.set_caught_up(false);
+                        log.again();
+                    }
+                    Status::Unreachable { code } => {
+                        f.publish(Health::CouldntCheck, Some(code_str(code)));
+                    }
+                    Status::Connecting => {
+                        f.publish(Health::CouldntCheck, Some("kernel_unreachable"));
+                    }
+                }
+            }
+            // A kernel that stays connected and quiet is read again all the
+            // same.
+            () = tokio::time::sleep(retry), if log.failed() => log.again(),
+            next = log.next(After::from(f.cursor)) => match next {
+                Next::Page(page) => {
+                    retry = Duration::ZERO;
                     f.apply(&page.events);
-                    let done = page.next == page.head || f.cursor == before;
                     f.save_if_due().await;
                     f.publish(Health::Ok, None);
-                    if done {
+                    if !log.reading() {
                         // At the head: now the list is the present. The
                         // count is pushed before the notices, as on a live
                         // event (Centaur CEN-78564805AF9D).
                         f.index.set_caught_up(true);
                         f.notify();
-                        break;
                     }
                 }
-                Ok(Err(ReadError::Refused(r)))
+                Next::Live(events) => {
+                    if f.apply(&events) {
+                        f.save_if_due().await;
+                        f.publish(Health::Ok, None);
+                        f.notify();
+                    }
+                }
+                Next::Behind => f.index.set_caught_up(false),
+                Next::Failed(ReadError::Refused(r))
                     if matches!(
                         r.code,
                         ReadRefusalCode::HistoryRotated | ReadRefusalCode::CursorAhead
@@ -1223,70 +1237,17 @@ pub async fn follow(
                     let keep = r.code == ReadRefusalCode::HistoryRotated;
                     f.rebuild(&format!("read refused: {:?}", r.code), keep)
                         .await;
+                    log.again();
                 }
-                failed => {
-                    // The gateway's own code, or the kernel's refusal code.
-                    let code: String = match &failed {
-                        Ok(Err(ReadError::Gateway(c))) => code_str(*c).to_owned(),
-                        Ok(Err(ReadError::Refused(r))) => serde_json::to_value(r.code)
-                            .ok()
-                            .and_then(|v| v.as_str().map(str::to_owned))
-                            .unwrap_or_else(|| "read_failed".to_owned()),
-                        Err(_) => "kernel_unreachable".to_owned(),
-                        Ok(Ok(_)) => unreachable!("a page is handled above"),
-                    };
-                    match &failed {
-                        Err(e) => f.report("needs_you_read", "read_task_failed", e.to_string()),
-                        Ok(Err(ReadError::Refused(_))) => {
-                            f.report("needs_you_read", "read_refused", code.clone());
-                        }
-                        _ => {}
+                Next::Failed(e) => {
+                    if matches!(e, ReadError::Refused(_)) {
+                        f.report("needs_you_read", "read_refused", e.code().to_owned());
                     }
-                    f.publish(Health::CouldntCheck, Some(&code));
-                    // Read again when the connection changes, a live event
-                    // arrives, or the wait runs out: a kernel that stays
-                    // connected and quiet is read again all the same.
-                    tokio::select! {
-                        changed = status.changed() => if changed.is_err() { return; },
-                        msg = live.recv() => if matches!(msg, Err(broadcast::error::RecvError::Closed)) { return; },
-                        () = tokio::time::sleep(retry) => {}
-                    }
-                    retry = (retry * 2).min(READ_RETRY_MAX);
-                    continue;
+                    f.publish(Health::CouldntCheck, Some(e.code()));
+                    retry = (retry * 2).clamp(READ_RETRY, READ_RETRY_MAX);
                 }
-            }
-        }
-        loop {
-            tokio::select! {
-                changed = status.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                    let s = status.borrow_and_update().clone();
-                    match s {
-                        Status::Connected { .. } => continue 'catch_up,
-                        Status::Unreachable { code } => {
-                            f.publish(Health::CouldntCheck, Some(code_str(code)));
-                        }
-                        Status::Connecting => {
-                            f.publish(Health::CouldntCheck, Some("kernel_unreachable"));
-                        }
-                    }
-                }
-                msg = live.recv() => match msg {
-                    Ok(Live::Events(events)) => {
-                        if f.apply(&events) {
-                            f.save_if_due().await;
-                            f.publish(Health::Ok, None);
-                            f.notify();
-                        }
-                    }
-                    Ok(Live::Resubscribed) | Err(broadcast::error::RecvError::Lagged(_)) => {
-                        continue 'catch_up;
-                    }
-                    Err(broadcast::error::RecvError::Closed) => return,
-                },
-            }
+                Next::Closed => return,
+            },
         }
     }
 }
