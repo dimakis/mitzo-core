@@ -1138,6 +1138,10 @@ a reply, because prose cannot be listed.
   say so.
 - **The header** has the state, the mode (Ask, Agent, Auto, changeable at
   any time), the context in use, and Stop.
+- **Each message has a menu**: Reply, Copy text and, on an agent's message,
+  the owner's reaction. A reply's quote is part of the text that is sent, in
+  a form the screens can tell from his own words. A reaction stays in the
+  gateway's store: no kernel, session or service is told of it.
 - **One rule for the owner's messages.** The gateway sends his next waiting
   message as soon as the session can take one: as a new turn if the session
   is idle, and as a steer if a turn is running, its harness can be steered
@@ -2127,7 +2131,7 @@ the cut-over; then the client's screens, built once, as parity screens.
 | 60 | Which account, model and thinking level an open chat uses, and changing them | 1 | The chat's header and settings | Section 4.9 fixes them at the open and does not say where they are shown | none | Slice 34, proposed |
 | 61 | Seeing the agent work as it happens: text as it is written, its thinking, what a sub-agent or a background task does | 1 | The transcript | Slice 35, proposed | none | Slice 35, proposed |
 | 62 | Queueing a message instead of steering; reordering, editing and sending what waits; sending again after a usage limit | 1 | What waits, below the transcript | Slice 37, proposed: it changes the one rule of section 4.5 | none | Slice 37, proposed |
-| 63 | Replying to a message with a quote; a reaction on an agent's message | 2 | The message's menu | Slices 38 and 39, proposed | none | Slices 38 and 39, proposed |
+| 63 | Replying to a message with a quote; a reaction on an agent's message | 2 | The message's menu | Section 4.5; parts of slices 38 and 39 | merged | 297, 299 |
 | 64 | Drafts that survive a reload, and their list | 2 | Kept on the device | Slice 38, proposed | none | Slice 38, proposed |
 | 65 | Renaming, archiving and deleting a chat | 2 | The chat's menu | Slice 39, proposed. The kernel has no deletion of a session | none | Slice 39, proposed |
 | 66 | Pins: chats in the list, chats and work items on Today | 2 | Chats; Today | Slice 39, proposed | none | Slice 39, proposed |

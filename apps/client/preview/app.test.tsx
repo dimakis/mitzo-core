@@ -84,6 +84,7 @@ describe('every example state', () => {
       empty: 'Your conversations will appear here.',
       inbox: 'Storage nearly full',
       unreachable: /cannot reach the kernel/,
+      'reactions-not-saved': 'The compost, if the beds were fed in autumn',
       'key-added': /API key added/,
       'signed-out': 'Sign in',
     }[id];
@@ -123,6 +124,34 @@ describe('what the owner does', () => {
     await tab(/^Chats/);
     expect(await screen.findByText('What can you do?', undefined, SLOW)).toBeInTheDocument();
     expect(said).toEqual([]);
+  });
+
+  it('a reaction is changed, and a message replied to', async () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    await open('/chats/2');
+    const last = (await screen.findAllByRole('button', { name: /^Message actions/ }, SLOW)).at(-1)!;
+    // The sample's reaction and quote are there.
+    expect(await screen.findByRole('button', { name: 'Message actions, reacted Good' }, SLOW)).toBeVisible();
+    expect(screen.getByRole('button', { name: /^Replying to: - Tomato seed/ })).toBeVisible();
+    await userEvent.click(last);
+    await userEvent.click(screen.getByRole('button', { name: 'Very good' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Reply' }));
+    expect(await screen.findByRole('button', { name: 'Message actions, reacted Very good' }, SLOW)).toBeVisible();
+    await userEvent.type(screen.getByRole('textbox', { name: 'Message Mitzo' }), 'Go on.');
+    await userEvent.click(screen.getByRole('button', { name: /^(Steer current turn|Send message)$/ }));
+    expect(await screen.findByText('Go on.', undefined, SLOW)).toBeVisible();
+    expect(said).toEqual([]);
+  });
+
+  it('a reaction that could not be saved says so', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await open(undefined, 'reactions-not-saved');
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Message actions, reacted Good' }, SLOW),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Very bad' }));
+    expect(await screen.findByText('Reaction not saved. Try again.', undefined, SLOW)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Good' })).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('a work item’s document opens', async () => {

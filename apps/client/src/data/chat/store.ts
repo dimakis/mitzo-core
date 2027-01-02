@@ -40,6 +40,7 @@ import {
   type PendingMessage,
   type StopCommandParams,
 } from './outbox';
+import { splitQuote, type Quote } from './quote';
 
 /** How often, and after how long, a failed one-session read is tried again. */
 const SESSION_READ_ATTEMPTS = 3;
@@ -145,6 +146,8 @@ export type EarlierState =
 export interface Transcript {
   chats: Chats;
   stream: StreamState;
+  /** How often its stream has connected: what is not in the events is read again at each. */
+  connects: number;
   /** Where the folded events start: `start`, or the cursor its first page was read after. */
   from: string;
   /** The session's turn starts as the gateway's index gave them when the chat opened, oldest first. */
@@ -186,6 +189,9 @@ export interface ChatState extends Chats {
   /** The composer's text, by session: a message taken back returns here. */
   drafts: Record<string, string>;
   setDraft(session: string, text: string): void;
+  /** What the composer's text replies to, by session, until it is sent. */
+  replies: Record<string, Quote>;
+  setReply(session: string, quote: Quote | null): void;
   /** The expired approvals (by `actionKey.ask`) the owner has asked again about. */
   askedAgain: Record<string, true>;
   /**
@@ -927,12 +933,16 @@ export function createChatStore(deps: ChatDeps = {}) {
       return false;
     }
 
-    /** Returns `text` to the session's composer, after anything already written there. */
+    /**
+     * Returns `text` to the session's composer, after anything already written
+     * there. A reply returns as one, unless the composer has a reply of its
+     * own: a message has one quote, and that is the one chosen last.
+     */
     function toComposer(session: string, text: string) {
-      set((s) => {
-        const have = s.drafts[session] ?? '';
-        return { drafts: { ...s.drafts, [session]: have.trim() ? `${have}\n${text}` : text } };
-      });
+      const have = get().drafts[session] ?? '';
+      const back = splitQuote(text);
+      get().setDraft(session, have.trim() ? `${have}\n${back.text}` : back.text);
+      if (back.quote && !get().replies[session]) get().setReply(session, back.quote);
     }
 
     /** A stop's commands, made into envelopes; or the refusal that stops it. */
@@ -981,6 +991,7 @@ export function createChatStore(deps: ChatDeps = {}) {
     const newTranscript = (): Transcript => ({
       chats: { sessions: {}, cursor: 'start' },
       stream: { state: 'idle' },
+      connects: 0,
       from: 'start',
       turns: [],
       first: 0,
@@ -1174,6 +1185,7 @@ export function createChatStore(deps: ChatDeps = {}) {
       outbox: EMPTY_OUTBOX,
       outboxRead: { state: 'idle' },
       drafts: {},
+      replies: {},
       askedAgain: {},
 
       follow() {
@@ -1225,6 +1237,8 @@ export function createChatStore(deps: ChatDeps = {}) {
             session,
             cursor: () => get().transcripts[session]?.chats.cursor ?? 'start',
             setStream: (stream) => setTranscript({ stream }),
+            onConnect: () =>
+              setTranscript({ connects: (get().transcripts[session]?.connects ?? 0) + 1 }),
             // At the first opening only: where a long chat's end begins.
             prepare: (isStopped) => positionTranscript(session, isStopped),
             // A page's start the log no longer keeps (the gateway's turn
@@ -1239,7 +1253,7 @@ export function createChatStore(deps: ChatDeps = {}) {
                 session,
                 from: t.from,
               });
-              setTranscript({ ...newTranscript(), stream: t.stream, whole: true });
+              setTranscript({ ...newTranscript(), stream: t.stream, connects: t.connects, whole: true });
               return true;
             },
             fold(events) {
@@ -1329,6 +1343,13 @@ export function createChatStore(deps: ChatDeps = {}) {
 
       setDraft(session, text) {
         set((s) => ({ drafts: { ...s.drafts, [session]: text } }));
+      },
+
+      setReply(session, quote) {
+        set((s) => {
+          const { [session]: _last, ...replies } = s.replies;
+          return { replies: quote ? { ...replies, [session]: quote } : replies };
+        });
       },
 
       async send(session, text) {

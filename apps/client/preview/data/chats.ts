@@ -1,5 +1,6 @@
 // The chats and background runs of the preview. Everything here is made up.
 
+import { excerpt, withQuote } from '../../src/data/chat/quote';
 import { DAY, HOUR, MINUTE, Story, type Step } from '../story';
 
 export interface PreviewChat {
@@ -82,6 +83,12 @@ const importer = (now: number): PreviewChat => ({
   approved: { result: 'CREATE INDEX\nTime: 1840.221 ms', reply: INDEXED },
 });
 
+const SHOPPING = `- Tomato seed, 1 packet
+- Climbing beans, 1 packet
+- Mixed salad, 2 packets
+- Canes, 2 m, 8 of them
+- Compost, 120 litres`;
+
 /** Each of the owner's messages in the garden chat, and the answer. */
 const GARDEN: readonly (readonly [ask: string, say: string])[] = [
   [
@@ -105,19 +112,22 @@ const GARDEN: readonly (readonly [ask: string, say: string])[] = [
     'What goes in after the salad?',
     'In August, sow spinach or winter salad in the same rows. Both stand some frost.',
   ],
-  [
-    'Write me a shopping list.',
-    '- Tomato seed, 1 packet\n- Climbing beans, 1 packet\n- Mixed salad, 2 packets\n- Canes, 2 m, 8 of them\n- Compost, 120 litres',
-  ],
+  ['Write me a shopping list.', SHOPPING],
 ];
 
-/** Long enough to open at its end, with earlier messages to read. */
+/** Long enough to open at its end, with earlier messages to read; there, a reaction and a reply. */
 function garden(now: number): PreviewChat {
   const story = new Story('2', now).ago(3 * DAY).open('ask', 60);
   GARDEN.forEach(([ask, say], i) =>
     story.ago(3 * DAY - (i + 1) * 20 * MINUTE).ask(ask).say(say).end(),
   );
-  return { id: '2', name: 'Plan the vegetable garden', steps: story.spent(14).steps };
+  story
+    .reactedTo(SHOPPING, { level: 1, tags: ['concise'] })
+    .ago(2 * DAY)
+    .ask(withQuote({ author: 'agent', text: excerpt(SHOPPING) }, 'I have canes already. Anything else I can leave out?'))
+    .say('The compost, if the beds were fed in autumn. The rest you need.')
+    .end();
+  return { id: '2', name: 'Plan the vegetable garden', steps: story.spent(16).steps };
 }
 
 const library = (now: number): PreviewChat => ({

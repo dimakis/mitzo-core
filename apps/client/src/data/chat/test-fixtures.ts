@@ -206,6 +206,7 @@ export const CHAT_RESET = {
   outbox: EMPTY_OUTBOX,
   outboxRead: { state: 'idle' as const },
   drafts: {},
+  replies: {},
   askedAgain: {},
 };
 

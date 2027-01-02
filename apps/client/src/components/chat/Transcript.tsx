@@ -4,7 +4,7 @@
 // keeps an unchanged item's identity, so a new event renders only its own row
 // (FE-05).
 
-import { memo, useLayoutEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import {
   noticeText,
   steerNeedsOwner,
@@ -13,13 +13,16 @@ import {
 } from '../../data/chat/describe';
 import type { TranscriptItem } from '../../data/chat/model';
 import { messageOfCommand, sendAgainId, sendAgainIds } from '../../data/chat/outbox';
+import { useReactions } from '../../data/chat/reactions';
 import { selectChat, useChat } from '../../data/chat/store';
 import { groupActivity } from './activity';
 import { AgentActivity } from './AgentActivity';
+import { ChatMessage } from './ChatMessage';
 import { EarlierMessages, readEarlierNear } from './EarlierMessages';
 import { Icon } from './Icon';
 import { AssistantBubble, UserBubble } from './MessageBubble';
 import { OutboxRows, useUnsentCount } from './Outbox';
+import { BackToReply } from './ReplyQuote';
 import { asText } from './toolText';
 
 type Item<K extends TranscriptItem['kind']> = Extract<TranscriptItem, { kind: K }>;
@@ -139,17 +142,27 @@ function ContentRow({ item }: { item: Item<'content'> }) {
 const TranscriptRow = memo(function TranscriptRow({
   session,
   item,
+  canReply,
 }: {
   session: string;
   item: Exclude<TranscriptItem, { kind: 'op' }>;
+  canReply: boolean;
 }) {
   switch (item.kind) {
     case 'input':
-      return <InputRow item={item} />;
     case 'steer':
-      return <SteerRow session={session} item={item} />;
     case 'content':
-      return <ContentRow item={item} />;
+      return (
+        <ChatMessage session={session} item={item} canReply={canReply}>
+          {item.kind === 'input' ? (
+            <InputRow item={item} />
+          ) : item.kind === 'steer' ? (
+            <SteerRow session={session} item={item} />
+          ) : (
+            <ContentRow item={item} />
+          )}
+        </ChatMessage>
+      );
     case 'turn_end':
       return (
         <StatusLine text={`${turnEndText(item.reason)}.`} error={item.reason !== 'cancelled'} />
@@ -173,7 +186,16 @@ const TranscriptRow = memo(function TranscriptRow({
  * scrolled to the end while the reader is there. Rows put in front (an
  * earlier page) keep the reader's place.
  */
-export function Transcript({ session, items }: { session: string; items: TranscriptItem[] }) {
+export function Transcript({
+  session,
+  items,
+  canReply = false,
+}: {
+  session: string;
+  items: TranscriptItem[];
+  /** There is a composer beside it that takes a reply. */
+  canReply?: boolean;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
   /** Where it was last scrolled to, by the reader or from here. */
@@ -181,6 +203,12 @@ export function Transcript({ session, items }: { session: string; items: Transcr
   const shown = useRef<{ first?: string; height: number }>({ height: 0 });
   const unsent = useUnsentCount(session);
   const rows = useMemo(() => groupActivity(items), [items]);
+  // The reactions are not in the events: read at each connection, so that
+  // another device's are here too.
+  const connects = useChat((s) => s.transcripts[session]?.connects ?? 0);
+  useEffect(() => {
+    if (connects > 0) void useReactions.getState().load(session);
+  }, [session, connects]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -224,11 +252,12 @@ export function Transcript({ session, items }: { session: string; items: Transcr
           row.type === 'activity' ? (
             <AgentActivity key={row.key} session={session} ops={row.ops} replied={row.replied} />
           ) : (
-            <TranscriptRow key={row.key} session={session} item={row.item} />
+            <TranscriptRow key={row.key} session={session} item={row.item} canReply={canReply} />
           ),
         )
       )}
       <OutboxRows session={session} />
+      <BackToReply />
     </div>
   );
 }

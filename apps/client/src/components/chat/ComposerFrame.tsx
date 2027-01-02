@@ -3,6 +3,9 @@
 // buttons do is the caller's.
 
 import { useLayoutEffect, useRef, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import type { Quote } from '../../data/chat/quote';
+import { Icon } from './Icon';
+import { ReplyQuote } from './ReplyQuote';
 
 /** Enter sends on a device with a keyboard; on a phone it is a new line. */
 function enterSends(): boolean {
@@ -20,6 +23,8 @@ export function ComposerFrame({
   notes,
   label,
   placeholder,
+  reply,
+  onCancelReply,
   text,
   onText,
   onSubmit,
@@ -38,6 +43,9 @@ export function ComposerFrame({
   notes?: ReactNode;
   label: string;
   placeholder: string;
+  /** What the text replies to. */
+  reply?: Quote;
+  onCancelReply?(): void;
   text: string;
   onText(text: string): void;
   /** Enter, on a device with a keyboard. */
@@ -58,6 +66,13 @@ export function ComposerFrame({
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, FIELD_MAX_PX)}px`;
   }, [text]);
+  // A reply chosen is a reply about to be written. Now, in the tap itself: an
+  // iPhone opens its keyboard for nothing later.
+  const replied = useRef(reply);
+  useLayoutEffect(() => {
+    if (reply && reply !== replied.current) field.current?.focus();
+    replied.current = reply;
+  }, [reply]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && enterSends()) {
@@ -97,6 +112,19 @@ export function ComposerFrame({
       </div>
       {notes}
       <div className="chat-input-row">
+        {reply && (
+          <div className="chat-reply-draft" role="group" aria-label="Your reply's quote">
+            <ReplyQuote quote={reply} />
+            <button
+              type="button"
+              className="chat-input-btn"
+              aria-label="Cancel reply"
+              onClick={onCancelReply}
+            >
+              <Icon name="close" size={16} />
+            </button>
+          </div>
+        )}
         <textarea
           ref={field}
           className="chat-input-field"

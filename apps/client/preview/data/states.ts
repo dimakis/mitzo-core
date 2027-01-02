@@ -30,6 +30,8 @@ export interface World {
   keyTries: KeyTry[];
   devices: Device[];
   work: WorkStub;
+  /** The gateway's own database can't be reached, so no reaction can be saved. */
+  databaseDown?: boolean;
 }
 
 export interface PreviewState {
@@ -130,6 +132,11 @@ export const STATES: [PreviewState, ...PreviewState[]] = [
       ...everyday(now),
       kernel: { state: 'unreachable', code: 'kernel_unreachable' },
     }),
+  },
+  {
+    id: 'reactions-not-saved',
+    label: 'A reaction can’t be saved',
+    world: (now) => ({ ...everyday(now), path: '/chats/2', databaseDown: true }),
   },
   {
     id: 'key-added',
