@@ -1352,6 +1352,22 @@ describe('an open chat', () => {
     expect(FakeSource.latest().url).toBe('/api/events?after=c1.6.0&session=1');
   });
 
+  it('is followed until the last of those that opened it has gone', async () => {
+    const { store } = listed([wireView('1')], 'c1.40.0');
+    await follow(store);
+    const first = store.getState().openChat('1');
+    const second = store.getState().openChat('1');
+    await settle();
+    const source = FakeSource.latest();
+    second();
+    second();
+    source.send(...waitingSession());
+    expect(store.getState().transcripts['1'].stream).toEqual({ state: 'live' });
+    expect(store.getState().transcripts['1'].chats.sessions['1'].items).toHaveLength(3);
+    first();
+    expect(store.getState().transcripts['1'].stream).toEqual({ state: 'idle' });
+  });
+
   it("answers an approval from the chat's own rows", async () => {
     const { store, sent } = listed([wireView('1', { awaiting_approval: true })], 'c1.40.0');
     await follow(store);

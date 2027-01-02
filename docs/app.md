@@ -943,6 +943,10 @@ closed list, how long it has waited, and the commands that resolve it. The
 list has two groups: **blocking an agent** first, then **your decision,
 nothing blocked**. Seats are filters across the top.
 
+It is drawn as today's Inbox (section 4.1): a row for each item, which opens to
+its commands, with a search and filters over the items now waiting. Seats join
+the filters when they exist (section 4.6).
+
 One session's proposal to open another needs no special item. Under the
 kernel it is an operation waiting for approval, so it is already in the
 first row.

@@ -1,14 +1,15 @@
-// One Needs-you item: its kind, its chat, why it waits and for how long, and
-// the commands that resolve it. The Needs-you list shows every item; a chat
-// shows its own (MVP 1 line 3.9), from the same store and with the same
-// controls, so the two can never disagree.
+// One Needs-you item in its own chat (MVP 1 line 3.9): its kind, why it waits
+// and for how long, and the commands that resolve it. The Inbox's open item
+// (Detail.tsx) and Today's have the same controls, from the same store, so they
+// can never disagree.
 
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useShallow } from 'zustand/react/shallow';
 import { ActionOutcome } from '../chat/ActionOutcome';
 import { ContinueElsewhere } from './ContinueElsewhere';
 import { relativeTime } from '../../data/chat/describe';
-import { chatName } from '../../data/chat/model';
+import { chatName, type ChatSession } from '../../data/chat/model';
 import { askAgainId } from '../../data/chat/outbox';
 import { actionKey, selectChat, useChat, wasAskedAgain } from '../../data/chat/store';
 import type { NeedsYouItem, Resolve } from '../../data/gateway';
@@ -151,13 +152,20 @@ function DismissOutcome({ id }: { id: string }) {
 }
 
 /** Where an item waits: its chat or background run, or Mitzo itself, which has no page. */
-export function usePlace(item: NeedsYouItem): { name: string; to?: string } {
-  const session = useChat((s) => (item.session ? s.sessions[item.session] : undefined));
+export function placeOf(
+  item: NeedsYouItem,
+  sessions: Record<string, ChatSession>,
+): { name: string; to?: string } {
   if (!item.session) return { name: 'Mitzo' };
+  const session: ChatSession | undefined = sessions[item.session];
   return {
     name: session ? chatName(session) : `Chat ${item.session}`,
     to: `/${session?.run ? 'pipelines' : 'chats'}/${encodeURIComponent(item.session)}`,
   };
+}
+
+export function usePlace(item: NeedsYouItem): { name: string; to?: string } {
+  return useChat(useShallow((s) => placeOf(item, s.sessions)));
 }
 
 /**
@@ -221,46 +229,13 @@ export function ItemControls({ item }: { item: NeedsYouItem }) {
   );
 }
 
-export const Item = memo(function Item({
-  item,
-  now,
-  opened,
-  inChat = false,
-}: {
-  item: NeedsYouItem;
-  now: number;
-  /** Opened from a notification (`?item=`): shown and focused. */
-  opened: boolean;
-  /** Shown in its own chat: the link to that chat is left out. */
-  inChat?: boolean;
-}) {
-  const { name, to } = usePlace(item);
-  const ref = useRef<HTMLLIElement>(null);
-  useEffect(() => {
-    if (!opened || !ref.current) return;
-    ref.current.scrollIntoView?.({ block: 'center' });
-    ref.current.focus();
-  }, [opened]);
+export const Item = memo(function Item({ item, now }: { item: NeedsYouItem; now: number }) {
   return (
-    <li
-      ref={ref}
-      className="needs-you-item"
-      id={item.id}
-      data-kind={item.kind}
-      tabIndex={-1}
-      aria-current={opened ? 'true' : undefined}
-    >
+    <li className="needs-you-item" data-kind={item.kind}>
       <div className="needs-you-item-head">
         <span className="needs-you-kind">{kindTitle(item.kind)}</span>
         <time dateTime={new Date(item.since).toISOString()}>{relativeTime(item.since, now)}</time>
       </div>
-      {inChat ? null : to ? (
-        <Link className="needs-you-where" to={to}>
-          {name}
-        </Link>
-      ) : (
-        <span className="needs-you-where">{name}</span>
-      )}
       <p className="needs-you-sentence">{itemSentence(item)}</p>
       <ItemControls item={item} />
     </li>

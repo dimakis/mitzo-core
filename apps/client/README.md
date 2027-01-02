@@ -27,6 +27,7 @@ signing out.
 | `src/data/rooms/` | The rooms' data layer (below): `entries.ts` (a room's log entries, checked), `room.ts` (the fold: members, objects, verdicts, holds and the budget), `store.ts` (follows an open room and sends the owner's acts), `describe.ts` (the words) |
 | `src/components/`, `src/pages/` | Screens. They read the stores and call their actions; they never call the gateway or open a stream themselves |
 | `src/components/chat/` | The parts of an open chat, ported from today's chat screen: its header and settings, a new chat's settings (`newChatChoices.ts` holds what the owner picked and the defaults for the rest) and first message, the messages with their markdown and code blocks, the tool activity (`activity.ts` gathers neighbouring calls, `toolText.ts` words them), the approval card and the composer |
+| `src/components/needs-you/` | What needs the owner: an item's commands (`ItemControls`, the one place that decides what an item offers), the Inbox's search and filters and its open item, an item in its own chat, and Today's short list |
 | `src/components/accounts/` | The form that adds an API key, and the notice, over every screen, of a key added on another device |
 | `src/components/secrets/` | `SecretField.tsx`, the field a secret is typed in: never in React's state, and cleared when it is sent and when the app is left |
 | `src/components/Page.tsx`, `src/components/MainNav.tsx` | What the screens share: the frame of every page but a chat (a phone's masthead and the heading), and the one navigation, a phone's tab bar and a wide window's rail |
@@ -145,6 +146,17 @@ stream connection, an event newer than the listing winning.
   outcome with Acknowledge, a recovery hold, a chat that could not be shown
   stopped with Retry and Abandon, and the rest), drawn by the same component
   from the same store. A waiting approval stays the approval card's.
+
+The Inbox (`/needs-you`) is today's Inbox over the Needs-you list: a row for
+each item, those blocking an agent first, and the open one with its commands. On
+a phone the open item takes the list's place, with "Back to Inbox"; a wide window
+has both. The address holds all of it: `item` is the open one, which a
+notification names too, `q` is the search, and `source`, `type`, `status` and
+`age` are the filters. They narrow the items already read; nothing is asked of
+the gateway. An item does not carry an approval's whole request, so it offers
+"Review request", which opens the chat at it, and not Approve. "You're all caught
+up" needs a read that answered, with every source checked. The gateway keeps no
+read marks and no archive, so today's controls for them are not here.
 
 Devices (from More, `/devices`) lists every device's
 login, live or expired, with this device marked. Another device is removed
