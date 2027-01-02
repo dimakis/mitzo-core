@@ -25,9 +25,10 @@
 //! **Only the last part carries `request`**, what an answer sends back
 //! unchanged, so a phone that did not fetch everything has nothing to answer
 //! with. `cannot_show` says why there is none to fetch: `content_missing`
-//! (the log no longer has the request) or `earlier_missing` (nor an earlier
-//! operation that approving it would also release). There is then no text
-//! and no `request`.
+//! (the log no longer has the request), `earlier_missing` (nor an earlier
+//! operation that approving it would also release) or `kind_not_supported`
+//! (one of them is a write to GitHub, which has no text here yet). There is
+//! then no text and no `request`.
 //!
 //! **`POST /api/phone/answer`** `{request, answer}`, with `answer` `approve`
 //! (once) or `reject`: `{"outcome"}`, one of [`Outcome`]'s names. An answer
@@ -302,7 +303,7 @@ pub(crate) async fn request(
             app.report(
                 "phone_request",
                 why,
-                "the request cannot be shown from the log, so it cannot be answered there".into(),
+                "the request cannot be shown whole, so it cannot be answered there".into(),
             );
             json_response(
                 StatusCode::OK,
@@ -410,7 +411,8 @@ fn command(r: &Request, answer: Answer) -> Option<(String, Command)> {
 /// Why a request could not be shown.
 #[derive(Debug)]
 enum Unshown {
-    /// The log does not have what it needs: the code.
+    /// The log does not have what it needs, or there is no form for it here:
+    /// the code.
     Missing(&'static str),
     /// It could not be read now.
     Gateway(GatewayCode),
@@ -497,8 +499,10 @@ impl Reader<'_> {
             let Some(content) = p.content else {
                 return Err(Unshown::Missing(missing));
             };
+            let body = text::call(p.kind, &content.arguments)
+                .ok_or(Unshown::Missing("kind_not_supported"))?;
             Ok((
-                text::call(p.kind, &content.arguments),
+                body,
                 text::one_line(&p.tool),
                 Shown {
                     op: op.clone(),
@@ -714,11 +718,12 @@ impl Reader<'_> {
                     Event::OpDenied(d) if d.op == r.asked.op => {
                         return Became::Ended(match d.reason {
                             DenyReason::Expired => Outcome::Expired,
-                            // The last two: an approval the kernel then did
+                            // The last three: an approval the kernel then did
                             // not run.
                             DenyReason::Approver
                             | DenyReason::StaleAuthority
-                            | DenyReason::ProviderUnavailable => Outcome::Answered,
+                            | DenyReason::ProviderUnavailable
+                            | DenyReason::CredentialExpired => Outcome::Answered,
                             DenyReason::Policy | DenyReason::KernelRestart => Outcome::NotWaiting,
                         });
                     }

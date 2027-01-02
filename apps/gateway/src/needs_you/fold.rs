@@ -178,7 +178,9 @@ const SUBAGENT_TOOLS: &[&str] = &["Agent", "Task"];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct OpFold {
-    turn: TurnId,
+    /// Its turn. A write's is the turn that was running, if one was, as
+    /// information only: a write belongs to its session (section 4.7.1).
+    turn: Option<TurnId>,
     tool: String,
     kind: OpKind,
     class: EffectClass,
@@ -192,7 +194,8 @@ struct OpFold {
     proposed: Position,
     /// The record that last changed its state.
     changed: Mark,
-    /// How its turn ended, and where, once it has.
+    /// How its turn ended, and where, once it has. Never set for a write,
+    /// which outlives the turn it was made in.
     turn_end: Option<(TurnEndReason, Mark)>,
 }
 
@@ -223,8 +226,14 @@ impl Mark {
 }
 
 impl OpFold {
-    /// Its at-risk position (section 5), computed as the kernel computes
-    /// it (`crates/kernel`, `at_risk`), from what the log shows.
+    /// A write to GitHub, held by its session's relay.
+    fn is_write(&self) -> bool {
+        self.kind == OpKind::Relay
+    }
+
+    /// Its at-risk position (section 5), from what the log shows. For a tool
+    /// call it is computed as the kernel computes it (`crates/kernel`,
+    /// `at_risk`).
     ///
     /// - (a) interrupted, outcome unknown or acknowledged: that record;
     /// - (b) failed, and its turn ended in any way but `completed`: the later
@@ -235,6 +244,12 @@ impl OpFold {
     ///   result and the turn's end. A result recorded and never returned to
     ///   the harness (row 12, "record only") is not visible in the log, so it
     ///   is not counted here.
+    ///
+    /// A write belongs to no turn, so (c) and (d) never apply to it, and (b)
+    /// applies whenever it failed (section 4.7.1). The kernel's `at_risk`
+    /// still reads the turn of a write that has one. It has to follow this
+    /// rule from the change that lets it dispatch a write; before that, no
+    /// write can be at risk.
     fn at_risk(&self) -> Option<Mark> {
         if !self.held || self.not_applied {
             return None;
@@ -248,6 +263,7 @@ impl OpFold {
                 Some(self.changed)
             }
             OpState::Dispatching => self.turn_end.map(|(_, m)| m),
+            OpState::Result { failed, .. } if self.is_write() => failed.then_some(self.changed),
             OpState::Result { failed, reconciled } => {
                 let b = failed
                     .then_some(not_completed)
@@ -277,10 +293,10 @@ impl OpFold {
     }
 
     /// Whether nothing can raise an item from it again, given `released`:
-    /// its turn has ended, its state is final, and no release leaves it at
-    /// risk.
+    /// its turn has ended (a write waits for none), its state is final, and
+    /// no release leaves it at risk.
     fn finished(&self, released: Option<Position>) -> bool {
-        self.turn_end.is_some()
+        (self.turn_end.is_some() || self.is_write())
             && matches!(
                 self.state,
                 OpState::Result { .. }
@@ -295,10 +311,11 @@ impl OpFold {
     /// Whether it can still raise an item after its session has ended: an
     /// outcome that is unknown, or a Mitzo tool still at its provider, which
     /// a close does not wait for and which can still end unknown (rows 12
-    /// and 13).
+    /// and 13). A write still dispatching is kept too: its relay's final
+    /// report can leave its outcome unknown (row W6).
     fn outlives_session(&self) -> bool {
         matches!(self.state, OpState::Unknown { .. })
-            || (self.kind == OpKind::Kernel && self.state == OpState::Dispatching)
+            || (self.kind != OpKind::Native && self.state == OpState::Dispatching)
     }
 }
 
@@ -697,7 +714,8 @@ impl Fold {
                 {
                     s.access = None;
                 }
-                for op in s.ops.values_mut().filter(|o| o.turn == t.turn) {
+                let ended = |o: &&mut OpFold| !o.is_write() && o.turn.as_ref() == Some(&t.turn);
+                for op in s.ops.values_mut().filter(ended) {
                     op.turn_end = Some((t.reason, mark));
                 }
             }

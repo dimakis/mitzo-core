@@ -1164,6 +1164,7 @@ dependencies = [
  "mitzo-kernel",
  "mitzo-launcher",
  "mitzo-relay",
+ "mitzo-relay-control",
  "mitzo-session-harness",
  "rustix",
  "rustls",

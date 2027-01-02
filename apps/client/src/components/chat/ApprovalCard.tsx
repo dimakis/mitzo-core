@@ -83,6 +83,8 @@ export function ApprovalCard({
   const switching = useChat((s) => modeChanging(s, session));
   const sending = action?.state === 'sending';
   const tier = tierOf(op);
+  // A write to GitHub is approved only as it is shown, whole.
+  const unseen = op.write === true && op.arguments === undefined;
   const ref = useRef<HTMLElement>(null);
   useEffect(() => {
     if (opened) ref.current?.focus();
@@ -105,7 +107,11 @@ export function ApprovalCard({
         <h2 className="perm-banner-tool">{op.tool}</h2>
         <span className={`perm-banner-tier perm-banner-tier--${tier}`}>{TIERS[tier]}</span>
         <ApprovalRequestSummary key={op.op} tool={op.tool} args={op.arguments} />
-        <p className="perm-banner-scope">Approve covers only the displayed request.</p>
+        <p className="perm-banner-scope">
+          {unseen
+            ? 'This request could not be shown, so it can only be rejected here.'
+            : 'Approve covers only the displayed request.'}
+        </p>
       </div>
       <div className="perm-banner-actions">
         {sending && (
@@ -117,7 +123,7 @@ export function ApprovalCard({
         <button
           type="button"
           className="perm-banner-btn perm-banner-btn--once"
-          disabled={sending}
+          disabled={sending || unseen}
           onClick={() => void approve(session, op.op)}
         >
           Approve

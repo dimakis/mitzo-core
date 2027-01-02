@@ -17,6 +17,7 @@ import {
   opening,
   prompt,
   proposed,
+  proposedPush,
   script,
   STEER_1,
   TURN_1,
@@ -277,6 +278,31 @@ describe('the chat fold', () => {
     expect(session.items[0]).toMatchObject({ kind: 'input', origin: 'service:timers' });
     expect(session.items[0]).not.toHaveProperty('text');
     expect(session.items[1]).not.toHaveProperty('arguments');
+  });
+
+  it('a write to GitHub waits for its answer with no turn, and is kept whole or not at all', () => {
+    const s = script();
+    const push = proposedPush('g1.3');
+    const { write, arguments: text } = push.content;
+    const waiting = (content: unknown) =>
+      pendingApprovals(
+        fold([
+          s.ev('session.opening', opening()),
+          s.ev('op.proposed', { ...push, content }),
+          s.ev('op.awaiting_approval', { op: 'g1.3', approval: '4', expires_at: 1, shown: {} }),
+        ]).sessions['1'],
+      )[0];
+    expect(waiting(push.content)).toMatchObject({
+      tool: 'R-push',
+      write: true,
+      native: false,
+      arguments: { ...write, text },
+    });
+    expect(waiting(push.content)).not.toHaveProperty('turn');
+    for (const part of [undefined, { arguments: text }, { write }]) {
+      expect(waiting(part)).toMatchObject({ write: true });
+      expect(waiting(part)).not.toHaveProperty('arguments');
+    }
   });
 });
 

@@ -82,16 +82,18 @@ pub fn output(turn: &str, text: &str) -> Event {
 pub fn proposed(op: &str, turn: &str, command: &str) -> Event {
     Event::OpProposed(OpProposed {
         op: oid(op),
-        turn: tid(turn),
+        turn: Some(tid(turn)),
         instance: 1,
-        tool_call_id: format!("toolu_{op}"),
+        tool_call_id: Some(format!("toolu_{op}")),
         tool: "Bash".into(),
         kind: OpKind::Native,
         class: EffectClass::Effectful,
         policy_revision: 1,
         arguments_digest: digest(4),
+        binding_digest: None,
         content: Some(ArgumentsContent {
             arguments: json!({"command": command}),
+            write: None,
         }),
     })
 }

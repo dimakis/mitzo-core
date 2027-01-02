@@ -32,22 +32,23 @@ const LAST: &[(&str, &str)] = &[
     ("description", "Agent's reason"),
 ];
 
-/// A call whole: the arguments of an operation of this kind.
-pub(super) fn call(kind: OpKind, arguments: &Value) -> String {
+/// A call whole: the arguments of an operation of this kind. `None` for a
+/// kind that has no rules here yet: a write to GitHub, whose arguments are
+/// only its text. Shown alone they would hide the repository and what it does
+/// there.
+pub(super) fn call(kind: OpKind, arguments: &Value) -> Option<String> {
     let mut out = String::new();
-    let Value::Object(map) = arguments else {
-        field(&mut out, "Arguments", arguments);
-        return out;
-    };
-    match kind {
-        OpKind::Native => native(&mut out, map),
+    match (kind, arguments) {
+        (OpKind::Relay, _) => return None,
+        (OpKind::Native, Value::Object(map)) => native(&mut out, map),
         // A Mitzo tool's arguments have no meaning here: each by its name.
-        OpKind::Kernel => named(&mut out, map, &[]),
+        (OpKind::Kernel, Value::Object(map)) => named(&mut out, map, &[]),
+        (OpKind::Native | OpKind::Kernel, other) => field(&mut out, "Arguments", other),
     }
     if out.is_empty() {
         out.push_str("No arguments");
     }
-    out
+    Some(out)
 }
 
 fn native(out: &mut String, map: &Map<String, Value>) {
@@ -169,6 +170,16 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn call(kind: OpKind, arguments: &Value) -> String {
+        super::call(kind, arguments).expect("the kind has rules")
+    }
+
+    #[test]
+    fn a_write_to_github_has_no_text_yet() {
+        let text = json!({"body": "All of it.", "title": null});
+        assert_eq!(super::call(OpKind::Relay, &text), None);
+    }
 
     #[test]
     fn a_shell_command_comes_first_and_the_agents_reason_last() {

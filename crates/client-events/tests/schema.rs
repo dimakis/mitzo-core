@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use mitzo_client_events::event::*;
 use mitzo_client_events::{
-    ApprovalId, CommandId, CredentialId, CredentialRef, Day, Digest, LoggedEvent, Name,
+    ApprovalId, CommandId, CredentialId, CredentialRef, Day, Digest, GitObject, LoggedEvent, Name,
     OperationId, Origin, Position, Principal, ReadRefusal, SessionId, SteerId, TurnId,
 };
 use serde_json::{Value, json};
@@ -95,10 +95,69 @@ fn result_content() -> Option<ResultContent> {
     })
 }
 
+fn object(c: char) -> GitObject {
+    GitObject::new(String::from(c).repeat(40)).unwrap()
+}
+
+/// A write held by a session's relay, as the owner reads it.
+fn write(class: WriteClass, request: WriteRequest) -> OpProposed {
+    OpProposed {
+        op: op(),
+        turn: Some(turn()),
+        instance: 1,
+        tool_call_id: None,
+        tool: class.as_str().into(),
+        kind: OpKind::Relay,
+        class: EffectClass::Effectful,
+        policy_revision: 2,
+        arguments_digest: digest(7),
+        binding_digest: Some(digest(9)),
+        content: Some(ArgumentsContent {
+            arguments: json!({"body": null, "title": null}),
+            write: Some(WriteContent {
+                repository: WriteRepository {
+                    id: 11,
+                    owner: "octo".into(),
+                    name: "app".into(),
+                },
+                body_bytes: 512,
+                request,
+            }),
+        }),
+    }
+}
+
+fn push() -> OpProposed {
+    write(
+        WriteClass::Push,
+        WriteRequest::Push(PushRequest {
+            commands: vec![PushCommand {
+                name: "refs/heads/topic".into(),
+                old: Some(object('1')),
+                new: Some(object('2')),
+            }],
+        }),
+    )
+}
+
+fn comment() -> OpProposed {
+    write(
+        WriteClass::PrWrite,
+        WriteRequest::Api(ApiRequest {
+            operation: "comment".into(),
+            targets: vec![WriteTarget {
+                kind: "pull_request".into(),
+                number: 9,
+                author: Some("agent".into()),
+            }],
+        }),
+    )
+}
+
 /// Every event type, in the schema's order, with every optional member
 /// present, so that together the samples show every member the crate can
-/// send. A type whose members depend on one another (`op.cancelled`,
-/// `op.dispatching`) has one sample per form.
+/// send. A type whose members depend on one another (`op.proposed`,
+/// `op.cancelled`, `op.dispatching`) has one sample per form.
 fn samples() -> Vec<Event> {
     let steer_ref = || SteerRef {
         steer: steer(),
@@ -202,18 +261,22 @@ fn samples() -> Vec<Event> {
         Event::SteerDeliveryUnknown(steer_ref()),
         Event::OpProposed(OpProposed {
             op: op(),
-            turn: turn(),
+            turn: Some(turn()),
             instance: 1,
-            tool_call_id: "toolu_1".into(),
+            tool_call_id: Some("toolu_1".into()),
             tool: "Bash".into(),
             kind: OpKind::Native,
             class: EffectClass::Effectful,
             policy_revision: 2,
             arguments_digest: digest(7),
+            binding_digest: None,
             content: Some(ArgumentsContent {
                 arguments: json!({"command": "ls"}),
+                write: None,
             }),
         }),
+        Event::OpProposed(push()),
+        Event::OpProposed(comment()),
         Event::OpAwaitingApproval(OpAwaitingApproval {
             op: op(),
             approval: ApprovalId::from_number(3),
@@ -233,6 +296,13 @@ fn samples() -> Vec<Event> {
             target: DispatchTarget::Instance(1),
             approval: None,
             deadline: None,
+        }),
+        Event::OpDispatching(OpDispatching {
+            op: op(),
+            policy_revision: 2,
+            target: DispatchTarget::Relay(1),
+            approval: None,
+            deadline: Some(1_796_950_000_000),
         }),
         Event::OpCompleted(OpResult {
             op: op(),
@@ -478,6 +548,12 @@ fn walk(at: &str, schema: &Value, value: &Value, seen: &mut Seen) {
         }
         return;
     }
+    if let Some(items) = schema.get("items") {
+        for v in value.as_array().unwrap() {
+            walk(&format!("{at}[]"), items, v, seen);
+        }
+        return;
+    }
     let Some(props) = schema.get("properties").and_then(Value::as_object) else {
         return;
     };
@@ -503,8 +579,14 @@ fn walk(at: &str, schema: &Value, value: &Value, seen: &mut Seen) {
 
 /// Members the schema requires only together with another member's value
 /// (its `if`/`then` rules), not in the type's `required`.
-fn conditionally_required(t: &str, member: &str) -> bool {
-    matches!((t, member), ("op.cancelled", "reason" | "cause"))
+fn conditionally_required(data: &Value, t: &str, member: &str) -> bool {
+    match (t, member) {
+        ("op.cancelled", "reason" | "cause") => true,
+        ("op.proposed", "turn" | "tool_call_id") => data["kind"] != json!("relay"),
+        ("op.proposed", "binding_digest") => data["kind"] == json!("relay"),
+        ("op.dispatching", "deadline") => data["target"].get("relay").is_some(),
+        _ => false,
+    }
 }
 
 #[test]
@@ -535,7 +617,7 @@ fn data_members_agree() {
         for m in keys(&v["data"]) {
             let mut without = v.clone();
             without["data"].as_object_mut().unwrap().remove(&m);
-            let must = required.contains(&m) || conditionally_required(t, &m);
+            let must = required.contains(&m) || conditionally_required(&v["data"], t, &m);
             assert_eq!(
                 serde_json::from_value::<Event>(without).is_err(),
                 must,
@@ -577,21 +659,65 @@ fn the_rules_between_members_agree() {
 
     // op.outcome_unknown: the reason by locality.
     let d = data("op.outcome_unknown");
+    let by_locality = d["allOf"].as_array().unwrap();
+    assert_eq!(by_locality.len(), Locality::ALL.len());
+    for (rule, locality) in by_locality.iter().zip(Locality::ALL) {
+        assert_eq!(
+            rule["if"]["properties"]["locality"]["const"],
+            json!(locality.as_str())
+        );
+        let listed = strings(&rule["then"]["properties"]["reason"]["enum"]);
+        for reason in UnknownReason::ALL {
+            let r = reason.as_str().to_owned();
+            assert_eq!(reason.fits(*locality), listed.contains(&r), "{r}");
+        }
+    }
+
+    // op.proposed: what a tool call has and a write has. The samples of
+    // `examples/operations.json` show what each rule refuses.
+    let d = data("op.proposed");
+    let rule = &d["allOf"][0];
+    assert_eq!(rule["if"]["properties"]["kind"]["const"], json!("relay"));
+    let write = &rule["then"];
+    assert_eq!(write["required"], json!(["binding_digest"]));
+    assert_eq!(write["not"]["required"], json!(["tool_call_id"]));
+    assert_eq!(
+        write["properties"]["tool"]["$ref"],
+        json!("common.schema.json#/$defs/write_class")
+    );
+    assert_eq!(
+        write["properties"]["class"]["const"],
+        json!(EffectClass::Effectful.as_str())
+    );
+    let pushes: Vec<&str> = WriteClass::ALL
+        .iter()
+        .filter(|c| c.is_push())
+        .map(|c| c.as_str())
+        .collect();
+    assert_eq!(write["if"]["properties"]["tool"]["enum"], json!(pushes));
+    assert_eq!(rule["else"]["required"], json!(["tool_call_id", "turn"]));
+    assert_eq!(rule["else"]["not"]["required"], json!(["binding_digest"]));
+
+    // op.dispatching: a write's has a deadline.
+    let d = data("op.dispatching");
     let rule = &d["allOf"][0];
     assert_eq!(
-        rule["if"]["properties"]["locality"]["const"],
-        json!("external")
+        rule["if"]["properties"]["target"]["required"],
+        json!(["relay"])
     );
-    let external = strings(&rule["then"]["properties"]["reason"]["enum"]);
-    let local = strings(&rule["else"]["properties"]["reason"]["enum"]);
-    for &reason in UnknownReason::ALL {
-        let r = reason.as_str().to_owned();
-        assert_eq!(
-            reason.fits(Locality::External),
-            external.contains(&r),
-            "{r}"
-        );
-        assert_eq!(reason.fits(Locality::Local), local.contains(&r), "{r}");
+    assert_eq!(rule["then"]["required"], json!(["deadline"]));
+    for (target, needs_deadline) in [
+        (DispatchTarget::Instance(1), false),
+        (DispatchTarget::Relay(1), true),
+    ] {
+        let e = Event::OpDispatching(OpDispatching {
+            op: op(),
+            policy_revision: 1,
+            target,
+            approval: None,
+            deadline: None,
+        });
+        assert_eq!(e.check().is_err(), needs_deadline);
     }
 
     // op.cancelled: reason without not_sent, cause with it.
@@ -655,7 +781,12 @@ fn the_rules_between_members_agree() {
         let has_rule = then["properties"]["data"].get("allOf").is_some();
         let known = matches!(
             t.as_str(),
-            "op.outcome_unknown" | "op.cancelled" | "op.reconciled" | "relay.upstream_refused"
+            "op.proposed"
+                | "op.dispatching"
+                | "op.outcome_unknown"
+                | "op.cancelled"
+                | "op.reconciled"
+                | "relay.upstream_refused"
         );
         assert_eq!(has_rule, known, "{t}: a rule this test does not know");
     }
@@ -810,12 +941,31 @@ fn every_closed_list_agrees() {
                 KernelRestart,
             }),
         ),
-        ("op_kind", closed!(OpKind { Kernel, Native })),
+        (
+            "op_kind",
+            closed!(OpKind {
+                Kernel,
+                Native,
+                Relay
+            }),
+        ),
         (
             "effect_class",
             closed!(EffectClass {
                 ReadOnly,
                 Effectful
+            }),
+        ),
+        (
+            "write_class",
+            closed!(WriteClass {
+                Push,
+                PushDelete,
+                PushTag,
+                PrOpen,
+                PrWrite,
+                PrReview,
+                PrOther,
             }),
         ),
         (
@@ -827,6 +977,7 @@ fn every_closed_list_agrees() {
                 StaleAuthority,
                 ProviderUnavailable,
                 KernelRestart,
+                CredentialExpired,
             }),
         ),
         (
@@ -836,6 +987,8 @@ fn every_closed_list_agrees() {
                 TurnEnded,
                 SessionStopped,
                 Withdrawn,
+                ClientGone,
+                AuthorityChanged,
             }),
         ),
         (
@@ -849,6 +1002,10 @@ fn every_closed_list_agrees() {
                 ProviderDisconnected,
                 GateClosed,
                 ResultBeforeSend,
+                ClientGone,
+                BindingMismatch,
+                OutOfScope,
+                CredentialExpired,
             }),
         ),
         (
@@ -871,9 +1028,17 @@ fn every_closed_list_agrees() {
                 ProtocolViolation,
                 SessionStopped,
                 KernelRestart,
+                RelayNoAnswer,
             }),
         ),
-        ("locality", closed!(Locality { Local, External })),
+        (
+            "locality",
+            closed!(Locality {
+                Local,
+                External,
+                Remote
+            }),
+        ),
         ("outcome", closed!(Outcome { Completed, Failed })),
         (
             "query_answer",
@@ -973,6 +1138,7 @@ fn identifier_forms_agree() {
     assert_eq!(pattern("credential"), "^(none|[0-9a-f]{32})$");
     assert_eq!(pattern("name"), "^[a-z0-9][a-z0-9_-]{0,62}$");
     assert_eq!(pattern("digest"), "^sha256:[0-9a-f]{64}$");
+    assert_eq!(pattern("git_object"), "^(?!0{40}$)[0-9a-f]{40}$");
     assert_eq!(pattern("day"), "^[0-9]{4}-[0-9]{2}-[0-9]{2}$");
     assert_eq!(
         pattern("cursor"),
@@ -1118,6 +1284,18 @@ fn identifier_forms_agree() {
         assert!(Digest::new(bad.clone()).is_err(), "{bad}");
     }
 
+    // git_object.
+    assert!(GitObject::new("0a".repeat(20)).is_ok());
+    for bad in [
+        "0".repeat(40),
+        "0A".repeat(20),
+        "0a".repeat(19),
+        "0a".repeat(32),
+        String::new(),
+    ] {
+        assert!(GitObject::new(bad.clone()).is_err(), "{bad}");
+    }
+
     // day.
     assert!(Day::new("2026-12-14").is_ok());
     for bad in ["2026-12-1", "26-12-14", "2026/12/14", "2026-12-14T00", ""] {
@@ -1172,6 +1350,50 @@ fn identifier_forms_agree() {
         assert!(
             serde_json::from_value::<Principal>(json!(bad)).is_err(),
             "{bad}"
+        );
+    }
+}
+
+// ----- The samples -----
+
+/// Replaces each placeholder with a value of its form, as the file's own note
+/// says. A literal one would trip the public-safety scan.
+fn filled(v: &Value) -> Value {
+    match v {
+        Value::String(s) => match s.as_str() {
+            "$TURN" => json!(turn()),
+            "$DIGEST" => json!(digest(7)),
+            "$OLD" => json!(object('1')),
+            "$NEW" => json!(object('2')),
+            "$NONE" => json!("0".repeat(40)),
+            _ => v.clone(),
+        },
+        Value::Array(a) => a.iter().map(filled).collect(),
+        Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), filled(v))).collect(),
+        _ => v.clone(),
+    }
+}
+
+/// `examples/operations.json`: every accepted sample decodes and comes back as
+/// it was, and every refused one is refused.
+#[test]
+fn the_operation_samples_agree() {
+    let file = schema("examples/operations.json");
+    let event = |sample: &Value| json!({"type": sample["type"], "data": filled(&sample["data"])});
+    let valid = file["valid"].as_array().unwrap();
+    let refused = file["refused"].as_array().unwrap();
+    assert!(!valid.is_empty() && !refused.is_empty());
+    for sample in valid {
+        let v = event(sample);
+        let e: Event = serde_json::from_value(v.clone())
+            .unwrap_or_else(|err| panic!("{}: {err}", sample["about"]));
+        assert_eq!(serde_json::to_value(&e).unwrap(), v, "{}", sample["about"]);
+    }
+    for sample in refused {
+        assert!(
+            serde_json::from_value::<Event>(event(sample)).is_err(),
+            "{}",
+            sample["why"]
         );
     }
 }

@@ -8,7 +8,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use mitzo_claude_driver::{Diagnostic, Driver, DriverConfig, InstanceIo, KernelGone, KernelSink};
-use mitzo_client_events::event::{DispatchTarget, StartKind};
+use mitzo_client_events::event::{DispatchTarget, Locality, StartKind, WriteClass as WireClass};
 use mitzo_client_events::ids::Day;
 use mitzo_client_events::{Event, LoggedEvent};
 use mitzo_harness::LaunchPlan;
@@ -20,7 +20,11 @@ use mitzo_kernel::ids::{
     SessionRevision, ToolName, TurnId,
 };
 use mitzo_kernel::log::DataDirLock;
-use mitzo_kernel::op::{CancelCause, ConnectionId, EffectClass, OpId, OpKind};
+use mitzo_kernel::network::{
+    AppId, CheckRecord, ConfiguredRepository, DEFAULT_PROTECTED_REF, InstallationId, NetworkConfig,
+    NetworkProfile, Permission, Renewal, RepositoryId,
+};
+use mitzo_kernel::op::{CancelCause, ConnectionId, EffectClass, OpId, OpKind, UnknownReason};
 use mitzo_kernel::policy::{Mark, ToolSpec};
 use mitzo_kernel::ports::{
     Account, Capabilities, ContainOutcome, HarnessEvent, Manifest, ProviderMsg,
@@ -32,6 +36,10 @@ use mitzo_kernel::record::{
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kernel::{Answer, Caller, Config, Kernel, Ports, Refusal};
 use mitzo_kerneld::events::{MapError, MapFailure, Mapper, NOT_PUBLISHED};
+use mitzo_relay_control::write::{
+    BoundBody, BoundCommand, BoundTarget, Hold, HoldAnswer, NO_OBJECT, ShownText, WireBinding,
+    WriteClass,
+};
 use serde_json::{Value, json};
 
 const OWNER: &str = "owner";
@@ -40,6 +48,7 @@ const HARNESS: &str = "claude-code";
 const ACCOUNT: &str = "acct-a";
 const ACCOUNT_KIND: &str = "anthropic-api";
 const MODEL: &str = "model-a";
+const APP_LABEL: &str = "github-app";
 
 fn tools() -> BTreeMap<ToolName, ToolSpec> {
     BTreeMap::from([
@@ -124,7 +133,10 @@ struct Rig {
 
 impl Rig {
     fn new(steering: bool) -> Self {
-        let cfg = config(steering);
+        Self::with(config(steering))
+    }
+
+    fn with(cfg: Config) -> Self {
         // No manifests: every value these tests map is one the kernel
         // records (an operation's class, its arguments' digest, an input's
         // digest). Only a restart that names no start kind reads them.
@@ -132,7 +144,10 @@ impl Rig {
         let recorder = Recorder::default();
         let (backend, handle) = FakeBackend::new();
         handle.script(|sc| {
-            sc.accounts = BTreeMap::from([(ACCOUNT.to_owned(), Account::usable(ACCOUNT_KIND))]);
+            sc.accounts = BTreeMap::from([
+                (ACCOUNT.to_owned(), Account::usable(ACCOUNT_KIND)),
+                (APP_LABEL.to_owned(), Account::usable("github-app")),
+            ]);
         });
         let (transport, _transport) = FakeTransport::new();
         let (kernel, _report) = Kernel::start(
@@ -1267,7 +1282,7 @@ fn a_record_the_client_cannot_show_is_an_error_naming_it() {
             "budget.day",
             MapFailure::Identifier(Day::new("14/12/2026").unwrap_err()),
         ),
-        // Row W1: the client schema has no form for a write yet.
+        // Row W1: a write without what it does.
         (
             Record::OpProposed {
                 op: OpId {
@@ -1289,10 +1304,7 @@ fn a_record_the_client_cannot_show_is_an_error_naming_it() {
                 write: None,
             },
             "op.proposed",
-            MapFailure::NoClientValue {
-                field: "kind",
-                value: "relay",
-            },
+            MapFailure::NotRecorded { field: "write" },
         ),
         // A cancel cause outside its row's list: `session_stopped` is row
         // 10's alone, never a send gate's (row 29).
@@ -1378,4 +1390,237 @@ fn a_record_the_client_cannot_show_is_an_error_naming_it() {
             last: 0
         })
     );
+}
+
+// ----- Writes (section 4.7.1) -----
+
+/// A kernel whose sessions may write to one repository, 101, through the
+/// App's installation 22.
+fn config_with_network() -> Config {
+    let mut cfg = config(false);
+    let app = AppId(11);
+    let installation = InstallationId(22);
+    cfg.network = Some(NetworkConfig {
+        label: APP_LABEL.to_owned(),
+        app,
+        installation,
+        repositories: vec![ConfiguredRepository {
+            owner: "octo".to_owned(),
+            name: "app".to_owned(),
+            id: RepositoryId(101),
+            permission: Permission::Write,
+            protected_refs: BTreeSet::from([DEFAULT_PROTECTED_REF.to_owned()]),
+            check: Some(CheckRecord {
+                repository: RepositoryId(101),
+                app,
+                installation,
+                passed: true,
+                checked_at: 1,
+            }),
+        }],
+        renewal: Renewal::default(),
+    });
+    for m in cfg.manifests.values_mut() {
+        *m = m
+            .clone()
+            .with_network(BTreeSet::from([NetworkProfile::Github]));
+    }
+    cfg
+}
+
+/// A request of the session's first launch: a push that updates one branch,
+/// creates a second and deletes a third.
+fn push_binding(request: u64) -> WireBinding {
+    let command = |name: &str, old: &str, new: &str| BoundCommand {
+        new: new.to_owned(),
+        old: old.to_owned(),
+        name: name.to_owned(),
+    };
+    let (one, two) = ("1".repeat(40), "2".repeat(40));
+    WireBinding {
+        body: BoundBody {
+            length: 512,
+            sha256: "0a".repeat(32),
+        },
+        commands: Some(vec![
+            command("refs/heads/a", &one, &two),
+            command("refs/heads/b", NO_OBJECT, &one),
+            command("refs/heads/c", &two, NO_OBJECT),
+        ]),
+        document: None,
+        headers: BTreeMap::new(),
+        host: "github.com".to_owned(),
+        installation: 22,
+        launch: 1,
+        method: "POST".to_owned(),
+        operation: None,
+        path: "/octo/app.git/git-receive-pack".to_owned(),
+        repository: 101,
+        request,
+        targets: None,
+    }
+}
+
+/// Holds a write, and returns its `op.proposed` as the owner reads it.
+fn held(
+    rig: &mut Rig,
+    s: SessionId,
+    class: WriteClass,
+    b: &WireBinding,
+    shown: ShownText,
+) -> Value {
+    let hold = Hold {
+        id: b.request,
+        class,
+        binding: b.canonical(),
+        shown,
+    };
+    let answer = rig.kernel.relay_hold(s, InstanceNo(1), &hold, rig.now);
+    assert_eq!(answer, HoldAnswer::Held);
+    let events = rig.drain();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].event.type_name(), "op.proposed");
+    serde_json::to_value(&events[0].event).unwrap()["data"].clone()
+}
+
+/// Row W1: a write is one operation of its session, and the owner reads all
+/// of it before answering (section 4.7.3). A turn is named only if one runs.
+#[test]
+fn a_held_write_is_shown_whole() {
+    let mut rig = Rig::with(config_with_network());
+    let (s, ..) = rig.open();
+    rig.harness(s, HarnessEvent::Ready);
+
+    let push = push_binding(1);
+    let data = held(
+        &mut rig,
+        s,
+        WriteClass::PushDelete,
+        &push,
+        ShownText::default(),
+    );
+    let arguments = json!({"body": null, "title": null});
+    assert_eq!(
+        data,
+        json!({
+            "op": "g1.1",
+            "instance": 1,
+            "tool": "R-push-delete",
+            "kind": "relay",
+            "class": "effectful",
+            "policy_revision": rig.kernel.state().sessions[&s].policy.0,
+            "arguments_digest": wire_digest(&arguments.to_string()),
+            "binding_digest": wire_digest(&push.canonical()),
+            "content": {
+                "arguments": arguments,
+                "write": {
+                    "repository": {"id": 101, "owner": "octo", "name": "app"},
+                    "body_bytes": 512,
+                    "request": {"push": {"commands": [
+                        {"ref": "refs/heads/a", "old": "1".repeat(40), "new": "2".repeat(40)},
+                        {"ref": "refs/heads/b", "new": "1".repeat(40)},
+                        {"ref": "refs/heads/c", "old": "2".repeat(40)},
+                    ]}},
+                },
+            },
+        })
+    );
+
+    let rev = rig.rev(s);
+    rig.admitted(json!({"method": "turn.submit", "session": s, "expect": rev, "prompt": "hello"}));
+    let turn = rig.kernel.state().sessions[&s].turn.expect("a turn");
+    let comment = WireBinding {
+        commands: None,
+        document: Some("0b".repeat(32)),
+        host: "api.github.com".to_owned(),
+        operation: Some("comment".to_owned()),
+        path: "/graphql".to_owned(),
+        targets: Some(vec![BoundTarget {
+            author: Some("agent".to_owned()),
+            kind: "pull_request".to_owned(),
+            number: 9,
+            repository: 101,
+        }]),
+        ..push_binding(2)
+    };
+    let text = ShownText {
+        body: Some("All of it.".to_owned()),
+        title: None,
+    };
+    let data = held(&mut rig, s, WriteClass::PrWrite, &comment, text);
+    assert_eq!(data["turn"], json!(wire_turn(turn)));
+    assert_eq!(
+        data["content"]["arguments"],
+        json!({"body": "All of it.", "title": null})
+    );
+    assert_eq!(
+        data["content"]["write"]["request"],
+        json!({"api": {"operation": "comment", "targets": [
+            {"kind": "pull_request", "number": 9, "author": "agent"},
+        ]}})
+    );
+}
+
+/// Every class the kernel records is one the client knows, by the same name.
+#[test]
+fn the_classes_of_a_write_are_the_clients() {
+    let kernel: Vec<&str> = WriteClass::ALL.iter().map(|c| c.code()).collect();
+    let client: Vec<&str> = WireClass::ALL.iter().map(|c| c.as_str()).collect();
+    assert_eq!(kernel, client);
+    for (k, c) in WriteClass::ALL.iter().zip(WireClass::ALL) {
+        assert_eq!(k.is_push(), c.is_push(), "{}", k.code());
+    }
+}
+
+/// Rows W2 and W8: a write is released to its launch's relay, and an unknown
+/// outcome of one is at GitHub. The kernel does not write these records yet,
+/// so they are made here.
+#[test]
+fn a_writes_dispatch_and_unknown_outcome_are_about_the_relay() {
+    let mut rig = Rig::with(config_with_network());
+    let (s, ..) = rig.open();
+    rig.harness(s, HarnessEvent::Ready);
+    let push = push_binding(1);
+    held(
+        &mut rig,
+        s,
+        WriteClass::PushDelete,
+        &push,
+        ShownText::default(),
+    );
+    let op = OpId {
+        generation: 1,
+        n: 1,
+    };
+    let (last, _) = rig.recorder.steps().last().cloned().unwrap();
+    let dispatching = Record::OpDispatching {
+        op,
+        session: s,
+        epoch: Epoch(1),
+        policy: PolicyRevision(1),
+        provider: None,
+        instance: InstanceNo(1),
+        deadline: Some(9_000),
+        approval: None,
+    };
+    let unknown = Record::OpOutcomeUnknown {
+        op,
+        session: s,
+        reason: UnknownReason::KernelRestart,
+        local: false,
+    };
+    let mut position = last.0;
+    let mut map = |record| {
+        position += 1;
+        let events = rig.mapper.map(Position(position), &step(vec![record]));
+        events.expect("maps").remove(0).event
+    };
+    let Event::OpDispatching(d) = map(dispatching) else {
+        panic!("a dispatch");
+    };
+    assert_eq!(d.target, DispatchTarget::Relay(1));
+    let Event::OpOutcomeUnknown(u) = map(unknown) else {
+        panic!("an unknown outcome");
+    };
+    assert_eq!(u.locality, Locality::Remote);
 }

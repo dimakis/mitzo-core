@@ -602,6 +602,71 @@ async fn what_cannot_be_shown_whole_says_so_and_has_no_answer() {
     }
 }
 
+/// A write to GitHub has no text here yet. So an approval that is of one, or
+/// that also releases one, has nothing to answer with, and an answer made up
+/// for it is not sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_to_github_has_no_answer_on_the_phone_yet() {
+    let rig = Rig::new();
+    let _f = rig.phone_and_index().await;
+    let call = rig.approval_waiting().await;
+    let call = rig.shown(&call).await;
+    let digest = format!("sha256:{}", "0a".repeat(32));
+    let write: Event = serde_json::from_value(json!({
+        "type": "op.proposed",
+        "data": {
+            "op": "g1.1",
+            "instance": 1,
+            "tool": "R-push",
+            "kind": "relay",
+            "class": "effectful",
+            "policy_revision": 1,
+            "arguments_digest": digest,
+            "binding_digest": digest,
+            "content": {
+                "arguments": {"body": null, "title": null},
+                "write": {
+                    "repository": {"id": 101, "owner": "octo", "name": "app"},
+                    "body_bytes": 512,
+                    "request": {"push": {"commands": [
+                        {"ref": "refs/heads/a", "new": "1".repeat(40)},
+                    ]}},
+                },
+            },
+        },
+    }))
+    .expect("a write");
+    let bash = super::backends::proposed(
+        2,
+        TurnId::from_bits(1),
+        OpKind::Native,
+        "Bash",
+        json!({"command": "ls"}),
+    );
+    for (session, op, events) in [
+        ("8", "g1.1", vec![write.clone(), awaiting("g1.1", &[])]),
+        ("9", "g1.2", vec![write, bash, awaiting("g1.2", &["g1.1"])]),
+    ] {
+        Rig::open_session(&rig, session);
+        let w = Waiting {
+            session: session.into(),
+            op: op.into(),
+            at: rig.commit(session, events),
+        };
+        let shown = rig.shown(&w).await;
+        assert_eq!(shown["cannot_show"], "kind_not_supported");
+        assert_eq!(shown["text"], "");
+        assert_eq!(shown.get("request"), None);
+        let mut made_up = call.clone();
+        made_up["request"]["session"] = json!(session);
+        made_up["request"]["asked"]["op"] = json!(op);
+        for answer in ["approve", "reject"] {
+            assert_eq!(rig.reply(&made_up, answer).await, "changed");
+        }
+    }
+    assert!(rig.service.received().is_empty());
+}
+
 // ----- The secrets -----
 
 /// Each secret does its one thing and nothing else, no login does either,

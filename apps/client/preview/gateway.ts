@@ -391,23 +391,26 @@ export function createPreviewGateway({ state, tell, pace = 1 }: PreviewGatewayOp
     },
     'op.approve'(c, session) {
       const op = pendingApprovals(chats.sessions[session]).find((o) => o.op === c.op);
-      if (!op) return kernelRefuses('stale');
+      // No preview proposes a write, the one operation that may have no turn.
+      if (!op?.turn) return kernelRefuses('stale');
+      const { turn } = op;
       const { result, reply: said } = names.get(session)?.approved ?? { result: 'Done.', reply: REPLY };
       now(session, 'op.dispatching', { op: op.op });
-      play(session, op.turn, [
+      play(session, turn, [
         () => now(session, 'op.completed', { op: op.op, content: { result } }),
-        () => now(session, 'turn.content', assistant(op.turn, said)),
-        () => finishTurn(session, op.turn),
+        () => now(session, 'turn.content', assistant(turn, said)),
+        () => finishTurn(session, turn),
       ]);
       return admitted();
     },
     'op.reject'(c, session) {
       const op = pendingApprovals(chats.sessions[session]).find((o) => o.op === c.op);
-      if (!op) return kernelRefuses('stale');
+      if (!op?.turn) return kernelRefuses('stale');
+      const { turn } = op;
       now(session, 'op.denied', { op: op.op, reason: 'approver' });
-      play(session, op.turn, [
-        () => now(session, 'turn.content', assistant(op.turn, 'You rejected that, so I didn’t run it. What should I do instead?')),
-        () => finishTurn(session, op.turn),
+      play(session, turn, [
+        () => now(session, 'turn.content', assistant(turn, 'You rejected that, so I didn’t run it. What should I do instead?')),
+        () => finishTurn(session, turn),
       ]);
       return admitted();
     },

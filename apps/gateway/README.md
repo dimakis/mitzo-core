@@ -153,6 +153,9 @@ notification of a waiting approval (the `phone_answers` module): the first
 gives the whole request, in parts if it is long, and the second approves it
 once or rejects it. Each takes its own secret of the phone's as
 `Authorization: Bearer`, and no login; neither secret works anywhere else.
+An approval of a write to GitHub, or one that also releases an earlier write,
+can't be answered there yet: the phone gets neither text nor an answer to
+send, and is told why.
 The owner's messages and stops: `POST /api/messages`, `GET /api/messages`,
 `POST /api/messages/ID/take-back`, `POST /api/messages/ID/send`,
 `POST /api/stop` and `POST /api/holds/ID/lift`; their changes arrive on the

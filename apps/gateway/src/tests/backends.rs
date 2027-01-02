@@ -368,15 +368,19 @@ impl Waiting {
 pub(super) fn proposed(n: u32, turn: TurnId, kind: OpKind, tool: &str, args: Value) -> Event {
     Event::OpProposed(OpProposed {
         op: OperationId::new(format!("g1.{n}")).unwrap(),
-        turn,
+        turn: Some(turn),
         instance: 1,
-        tool_call_id: format!("call-{n}"),
+        tool_call_id: Some(format!("call-{n}")),
         tool: tool.into(),
         kind,
         class: EffectClass::Effectful,
         policy_revision: 1,
         arguments_digest: digest(4),
-        content: Some(ArgumentsContent { arguments: args }),
+        binding_digest: None,
+        content: Some(ArgumentsContent {
+            arguments: args,
+            write: None,
+        }),
     })
 }
 
@@ -1338,6 +1342,7 @@ impl TestRig for RealRig {
                     self.provider(ProviderMsg::Connected);
                     HarnessEvent::InBand { call, tool, args }
                 }
+                OpKind::Relay => panic!("no tool call makes a write"),
             },
         );
         self.now_waiting(session)

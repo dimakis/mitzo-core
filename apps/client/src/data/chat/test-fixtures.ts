@@ -85,6 +85,28 @@ export const proposed = (op: string, turn: string, tool: string, args: unknown) 
   content: { arguments: args },
 });
 
+/** A push to one branch, held by the session's relay while no turn runs. */
+export const proposedPush = (op: string) => ({
+  op,
+  instance: 1,
+  tool: 'R-push',
+  kind: 'relay',
+  class: 'effectful',
+  policy_revision: 1,
+  arguments_digest: DIGEST,
+  binding_digest: DIGEST,
+  content: {
+    arguments: { body: null, title: null },
+    write: {
+      repository: { id: 101, owner: 'octo', name: 'app' },
+      body_bytes: 512,
+      request: {
+        push: { commands: [{ ref: 'refs/heads/a', old: '1'.repeat(40), new: '2'.repeat(40) }] },
+      },
+    },
+  },
+});
+
 export const assistant = (turn: string, text: string) => ({
   turn,
   kind: 'assistant',
