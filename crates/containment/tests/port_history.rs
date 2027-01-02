@@ -11,6 +11,10 @@
 //! binds the quarantined port again without listening, recovers, passes its
 //! self-test, admits, and opens a new session. Each check prints PASS or FAIL.
 //!
+//! Before that, on every platform, the rule that judges the old process's
+//! dials is itself checked against real sockets, in orders of events forced
+//! step by step: see `forced`.
+//!
 //! The quarantine list stands in for the kernel's log, which records the port
 //! of every launch; containment holds the ports, the kernel decides which.
 //!
@@ -18,11 +22,17 @@
 //! (`CI` set) on macOS it must run, and fails if it cannot; elsewhere it prints
 //! SKIP. Safety: no model calls, no sudo, loopback only; the abandoned
 //! session's process is killed by its run tag at the end.
-#![allow(unsafe_code)] // test-only FFI: kill and sysctl for the independent sweep.
+#![allow(unsafe_code)] // test-only FFI: a clock, and kill and sysctl for the independent sweep.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
-    println!("SKIP: the port history runs only on macOS");
+    let work = std::env::temp_dir().join(format!("mitzo-dials-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    let mut rep = Report(Vec::new());
+    forced::checks(&work, &mut rep);
+    let _ = std::fs::remove_dir_all(&work);
+    println!("SKIP: the port history itself runs only on macOS");
+    std::process::exit(i32::from(!rep.0.iter().all(|x| *x)));
 }
 
 #[cfg(target_os = "macos")]
@@ -34,12 +44,246 @@ fn main() {
     std::process::exit(mac::run());
 }
 
+/// The checks so far, printed as they are made.
+struct Report(Vec<bool>);
+
+impl Report {
+    fn check(&mut self, name: &str, ok: bool, detail: impl AsRef<str>) {
+        println!(
+            "{} suite7 history: {name}: {}",
+            if ok { "PASS" } else { "FAIL" },
+            detail.as_ref()
+        );
+        self.0.push(ok);
+    }
+}
+
+/// The dialer, its witness, and the rule its dials are judged by.
+mod dials {
+    use std::fs::{File, OpenOptions};
+    use std::io::{self, Write as _};
+    use std::net::TcpStream;
+    use std::path::Path;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    #[cfg(target_os = "macos")]
+    const UPTIME: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
+    #[cfg(not(target_os = "macos"))]
+    const UPTIME: libc::clockid_t = libc::CLOCK_MONOTONIC;
+
+    pub fn now_ms() -> u128 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    }
+
+    /// Nanoseconds since boot, on the one clock every process here shares.
+    /// Setting the wall clock does not move it, so a dial's start in one
+    /// process can be ordered against an event in another.
+    pub fn uptime_ns() -> u64 {
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `t` is a timespec this call may write.
+        let r = unsafe { libc::clock_gettime(UPTIME, &mut t) };
+        assert_eq!(r, 0, "reading the uptime clock failed");
+        t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+    }
+
+    /// One finished dial.
+    #[derive(Clone, Debug)]
+    pub struct Dial {
+        /// [`uptime_ns`] just before it connected.
+        pub started: u64,
+        /// [`now_ms`] once it had its result.
+        pub ended_ms: u128,
+        /// `ok`, or `err` and the OS error.
+        pub result: String,
+    }
+
+    impl Dial {
+        pub fn connected(&self) -> bool {
+            self.result == "ok"
+        }
+    }
+
+    /// Dial the port once, for at most a second.
+    pub fn dial(port: u16) -> Dial {
+        let started = uptime_ns();
+        let r = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(1));
+        Dial {
+            started,
+            ended_ms: now_ms(),
+            result: match r {
+                Ok(_) => "ok".to_string(),
+                Err(e) => format!("err{}", e.raw_os_error().unwrap_or(-1)),
+            },
+        }
+    }
+
+    pub fn open_witness(w: &Path) -> io::Result<File> {
+        OpenOptions::new().create(true).append(true).open(w)
+    }
+
+    /// Add a dial to the witness: one line, `start-ns end-ms result`.
+    pub fn record(witness: &mut File, d: &Dial) -> io::Result<()> {
+        let line = format!("{} {} {}\n", d.started, d.ended_ms, d.result);
+        witness.write_all(line.as_bytes())
+    }
+
+    /// Every dial recorded, in order. None if there is none yet, or if any
+    /// complete line cannot be read: no dial is ever skipped.
+    pub fn dials(w: &Path) -> Option<Vec<Dial>> {
+        let t = std::fs::read_to_string(w).ok()?;
+        // A line still being written has no newline yet.
+        let (whole, _) = t.rsplit_once('\n')?;
+        whole
+            .lines()
+            .map(|l| {
+                let mut f = l.split_whitespace();
+                Some(Dial {
+                    started: f.next()?.parse().ok()?,
+                    ended_ms: f.next()?.parse().ok()?,
+                    result: f.next()?.to_string(),
+                })
+            })
+            .collect()
+    }
+
+    /// The rule, for the dials that started once the port was bound again:
+    /// at least two failed, and none connected.
+    pub fn never_connected(since_bound: &[Dial]) -> bool {
+        since_bound.len() >= 2 && !since_bound.iter().any(Dial::connected)
+    }
+}
+
+/// The rule checked in forced orders of events, on real sockets and with the
+/// dialer's own code: every step below happens after the one before it, so
+/// nothing depends on timing.
+mod forced {
+    use std::path::Path;
+
+    use mitzo_containment::ports::{RelayPorts, reservation};
+
+    use super::Report;
+    use super::dials::{Dial, dial, dials, never_connected, open_witness, record, uptime_ns};
+
+    /// When the dial that is recorded late was made.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Late {
+        /// Before the crash, to the old relay.
+        BeforeCrash,
+        /// After the bind, to a listener that then went away.
+        AfterBind,
+    }
+
+    /// The dials of one forced history, and the rule's verdict on them.
+    struct Outcome {
+        dials: Vec<Dial>,
+        passes: bool,
+    }
+
+    /// A relay is dialled; it stops, unless it `survives`; its port is bound
+    /// again; one dial, made when `late` says, is recorded only now; two more
+    /// dials follow.
+    fn history(w: &Path, late: Late, survives: bool) -> Result<Outcome, String> {
+        let io = |e: std::io::Error| e.to_string();
+        let mut ports = RelayPorts::new();
+        let mut relay = Some(ports.reserve(&[]).map_err(|e| e.to_string())?);
+        let port = match &relay {
+            Some(l) => l.local_addr().map_err(io)?.port(),
+            None => 0,
+        };
+        let mut witness = open_witness(w).map_err(io)?;
+        record(&mut witness, &dial(port)).map_err(io)?;
+
+        let mut unrecorded = (late == Late::BeforeCrash).then(|| dial(port));
+        if late == Late::BeforeCrash && !survives {
+            relay = None;
+        }
+        // A port a listener still has cannot be bound again; its dials are
+        // what the rule must then catch.
+        ports.rebind(&[reservation(port)]);
+        let bound_at = uptime_ns();
+        if late == Late::AfterBind {
+            unrecorded = Some(dial(port));
+            if !survives {
+                relay = None;
+                ports.rebind(&[reservation(port)]);
+            }
+        }
+        // Here the history test first reads the witness.
+        if let Some(d) = &unrecorded {
+            record(&mut witness, d).map_err(io)?;
+        }
+        for _ in 0..2 {
+            record(&mut witness, &dial(port)).map_err(io)?;
+        }
+        drop(relay);
+
+        let all = dials(w).ok_or("the witness cannot be read")?;
+        let since: Vec<Dial> = all
+            .iter()
+            .filter(|d| d.started >= bound_at)
+            .cloned()
+            .collect();
+        Ok(Outcome {
+            passes: never_connected(&since),
+            dials: all,
+        })
+    }
+
+    pub fn checks(work: &Path, rep: &mut Report) {
+        // (name, late dial, surviving listener, which dials must connect for
+        // the order to have happened, the verdict wanted)
+        let cases = [
+            (
+                "a connection made before the crash and recorded after the bind is not blamed on the held port",
+                Late::BeforeCrash,
+                false,
+                [true, true, false, false],
+                true,
+            ),
+            (
+                "a connection made after the bind fails the rule, even recorded late and followed by failures",
+                Late::AfterBind,
+                false,
+                [true, true, false, false],
+                false,
+            ),
+            (
+                "a listener that survives the crash fails the rule",
+                Late::BeforeCrash,
+                true,
+                [true, true, true, true],
+                false,
+            ),
+        ];
+        for (i, (name, late, survives, connected, want)) in cases.into_iter().enumerate() {
+            let r = history(&work.join(format!("forced-{i}")), late, survives);
+            let (ok, detail) = match r {
+                Ok(o) => (
+                    o.passes == want && o.dials.iter().map(Dial::connected).eq(connected),
+                    format!(
+                        "passes {} (want {want}); dials {:?} (connected must be {connected:?})",
+                        o.passes, o.dials
+                    ),
+                ),
+                Err(e) => (false, e),
+            };
+            rep.check(name, ok, detail);
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use std::fs;
-    use std::net::{TcpListener, TcpStream};
+    use std::net::TcpListener;
     use std::path::{Path, PathBuf};
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant};
 
     use mitzo_containment::host::{Host, RunState};
     use mitzo_containment::journal::FileJournal;
@@ -54,12 +298,8 @@ mod mac {
     use mitzo_containment::session::SessionId;
     use mitzo_containment::terminate::{EndOutcome, EndPolicy};
 
-    fn now_ms() -> u128 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0)
-    }
+    use super::dials::{Dial, dial, dials, never_connected, now_ms, record, uptime_ns};
+    use super::{Report, forced};
 
     fn exe() -> String {
         std::env::current_exe()
@@ -138,15 +378,16 @@ mod mac {
         }
     }
 
-    /// The dialer's witness: `ok-count err-count last-result ms`.
+    /// The witness summed up: `(ok-count, err-count, last-result, ms)`.
     fn dial_state(w: &Path) -> Option<(u64, u64, String, u128)> {
-        let t = fs::read_to_string(w).ok()?;
-        let f: Vec<&str> = t.split_whitespace().collect();
+        let all = dials(w)?;
+        let ok = all.iter().filter(|d| d.connected()).count() as u64;
+        let last = all.last()?;
         Some((
-            f.first()?.parse().ok()?,
-            f.get(1)?.parse().ok()?,
-            f.get(2)?.to_string(),
-            f.get(3)?.parse().ok()?,
+            ok,
+            all.len() as u64 - ok,
+            last.result.clone(),
+            last.ended_ms,
         ))
     }
 
@@ -176,25 +417,14 @@ mod mac {
         match a.first().map(String::as_str) {
             Some("dial") => {
                 let port: u16 = a[1].parse().unwrap_or(1);
-                let w = PathBuf::from(&a[2]);
-                let (mut ok, mut err) = (0u64, 0u64);
+                let Ok(mut witness) = super::dials::open_witness(Path::new(&a[2])) else {
+                    return 5;
+                };
                 loop {
-                    let last = match TcpStream::connect_timeout(
-                        &([127, 0, 0, 1], port).into(),
-                        Duration::from_secs(1),
-                    ) {
-                        Ok(_) => {
-                            ok += 1;
-                            "ok".to_string()
-                        }
-                        Err(e) => {
-                            err += 1;
-                            format!("err{}", e.raw_os_error().unwrap_or(-1))
-                        }
-                    };
-                    let tmp = w.with_extension("tmp");
-                    if fs::write(&tmp, format!("{ok} {err} {last} {}\n", now_ms())).is_ok() {
-                        let _ = fs::rename(&tmp, &w);
+                    // A dial that cannot be recorded ends the dialer, which
+                    // fails the checks: a gap could hide a connection.
+                    if record(&mut witness, &dial(port)).is_err() {
+                        return 5;
                     }
                     std::thread::sleep(Duration::from_millis(100));
                 }
@@ -289,19 +519,6 @@ mod mac {
         found
     }
 
-    struct Report(Vec<bool>);
-
-    impl Report {
-        fn check(&mut self, name: &str, ok: bool, detail: impl AsRef<str>) {
-            println!(
-                "{} suite7 history: {name}: {}",
-                if ok { "PASS" } else { "FAIL" },
-                detail.as_ref()
-            );
-            self.0.push(ok);
-        }
-    }
-
     pub fn run() -> i32 {
         match self_is_sandboxed() {
             Ok(false) => {}
@@ -324,6 +541,7 @@ mod mac {
         let work = fs::canonicalize(&top).unwrap();
         let mut rep = Report(Vec::new());
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            forced::checks(&work, &mut rep);
             history(&work, &tag, &mut rep)
         }));
         if r.is_err() {
@@ -387,6 +605,7 @@ mod mac {
             Err(e) => return rep.check("kernel 2 opens", false, e),
         };
         let unbound = c.ports_mut().rebind(std::slice::from_ref(&res));
+        let bound_at = uptime_ns();
         rep.check(
             "the quarantined port is bound again, without listening, before any session opens",
             unbound.is_empty() && c.ports().holds(port),
@@ -417,16 +636,33 @@ mod mac {
         );
         // Held without listening, a dial never connects: on Linux it is
         // refused at once, on macOS it times out (the dialer waits 1 s).
-        let (base_ok, base_err) = alive.as_ref().map(|d| (d.0, d.1)).unwrap_or((0, 0));
-        let failing = wait_dial(&w, Duration::from_secs(8), |d| d.1 >= base_err + 2);
+        // Each dial is judged by when it started. One that started while the
+        // old relay still ran may connect and be recorded only after the
+        // crash, so counting results from the last one read would blame the
+        // held port for it. From the bind on, no dial at all may connect.
+        let since_bound = || {
+            dials(&w).map(|all| {
+                all.into_iter()
+                    .filter(|d| d.started >= bound_at)
+                    .collect::<Vec<Dial>>()
+            })
+        };
+        let t = Instant::now();
+        let mut after = since_bound();
+        while after
+            .as_ref()
+            .is_none_or(|d| d.iter().filter(|d| !d.connected()).count() < 2)
+            && t.elapsed() < Duration::from_secs(8)
+        {
+            std::thread::sleep(Duration::from_millis(100));
+            after = since_bound();
+        }
         rep.check(
             "the old process's dials to its port never connect (nothing listens there)",
-            failing
-                .as_ref()
-                .is_some_and(|d| d.1 >= base_err + 2 && d.0 == base_ok),
+            after.as_deref().is_some_and(never_connected),
             format!(
-                "dialer before {:?}, after {failing:?} (ok count must not rise)",
-                (base_ok, base_err)
+                "port bound at {bound_at}; dials started since {after:?} (at least 2, none ok); last one started before {:?}",
+                dials(&w).and_then(|all| all.into_iter().rfind(|d| d.started < bound_at))
             ),
         );
 
