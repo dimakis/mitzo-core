@@ -20,8 +20,18 @@ import {
 } from '../data/chat/test-fixtures';
 import { forgetPicks } from '../components/chat/newChatChoices';
 import { MISSING_CAPABILITY } from '../data/open/picker';
-import { WORKING_COPY_INSTRUCTIONS, useOpen } from '../data/open/store';
-import { ACCOUNTS, CLAUDE, CODEX, json, opened } from '../data/open/test-fixtures';
+import { useOpen } from '../data/open/store';
+import {
+  ACCOUNTS,
+  CLAUDE,
+  CODEX,
+  json,
+  NOTHING_DIGEST,
+  opened,
+  REVISION,
+  told,
+  type Ask,
+} from '../data/open/test-fixtures';
 import { describeRefusal } from '../data/refusals';
 import { useSession } from '../data/store';
 
@@ -30,12 +40,18 @@ interface Call {
   body?: Record<string, unknown>;
 }
 
+const without = (why: string) => json(409, { gateway: { code: 'knowledge_unavailable', why } });
+
 let calls: Call[];
 let manifests: unknown[];
 /** The kernel's count for the day, and its cap. */
 let day: Record<string, number>;
 let commandAnswer: () => Response | Promise<Response>;
 let repositoriesAnswer: () => Response;
+/** Why the gateway has no knowledge to give, if it has none. */
+let noKnowledge: string | null;
+/** What the gateway says a chat is told. */
+let toldAnswer: (ask: Ask) => unknown;
 
 /** The gateway's outbox and holds. */
 let outbox: FakeOutbox;
@@ -44,6 +60,8 @@ beforeEach(() => {
   calls = [];
   day = { day_count: 12 };
   manifests = [CLAUDE, CODEX];
+  noKnowledge = null;
+  toldAnswer = (ask) => told(ask);
   commandAnswer = () => opened('7');
   repositoriesAnswer = () => json(200, { repositories: [{ name: 'project' }] });
   outbox = new FakeOutbox();
@@ -64,6 +82,13 @@ beforeEach(() => {
           return json(200, { result: { cursor: 'start', manifests } });
         case '/api/accounts':
           return json(200, { result: { cursor: 'start', accounts: ACCOUNTS } });
+        case '/api/knowledge':
+          return noKnowledge ? without(noKnowledge) : json(200, { revision: REVISION });
+        case '/api/instructions': {
+          const ask = body as unknown as Ask;
+          if (ask.knowledge === 'latest' && noKnowledge) return without(noKnowledge);
+          return json(200, await toldAnswer(ask));
+        }
         case '/api/repositories':
           return repositoriesAnswer();
         case '/api/working-copies':
@@ -109,6 +134,8 @@ afterEach(() => {
     manifests: { state: 'idle' },
     accounts: { state: 'idle' },
     repositories: { state: 'idle' },
+    knowledge: { state: 'idle' },
+    toldOf: {},
     harnessOf: {},
     attempt: null,
   });
@@ -348,7 +375,7 @@ describe('a new chat’s settings', () => {
           model: 'model-small',
           mode: 'ask',
           budget: 50,
-          instructions: WORKING_COPY_INSTRUCTIONS.digest,
+          instructions: (await told({ working_copy: true, knowledge: 'latest' })).digest,
           write_roots: [`/copies/project--${String(copy?.body?.request)}`],
         },
       },
@@ -439,6 +466,90 @@ describe('a new chat’s settings', () => {
     await userEvent.keyboard('{Escape}');
     expect(screen.queryByRole('region', { name: 'Chat settings' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Chat settings' })).toHaveFocus();
+  });
+});
+
+describe('a new chat’s knowledge', () => {
+  const PART = /Your published knowledge did not pass its check on the Mac/;
+  const openedWith = () =>
+    commands().map((c) => (c?.command as { config: { instructions: string } }).config.instructions);
+
+  it('is said before it opens, with its revision, and the chat opens with it', async () => {
+    await newChat();
+    expect(rail()).toHaveTextContent('Ready · with your knowledge, 5e1f7ab');
+    const panel = await settings('Knowledge');
+    expect(panel.getByRole('button', { name: 'Your knowledge' })).toHaveAttribute('aria-pressed', 'true');
+    expect(panel.getByText(new RegExp(`Revision ${REVISION}`))).toBeVisible();
+    await write('Hello');
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/chats/7'));
+    expect(openedWith()).toEqual([(await told({ working_copy: false, knowledge: 'latest' })).digest]);
+  });
+
+  it('when there is none is said with the reason, and only the owner opens a chat without it', async () => {
+    noKnowledge = 'publication_broken';
+    await newChat();
+    await userEvent.type(field(), 'Hello');
+    expect(screen.getByRole('alert')).toHaveTextContent(PART);
+    expect(rail()).toHaveTextContent('Your knowledge is not available.');
+    expect(sendButton()).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Start without it' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(rail()).toHaveTextContent('Ready · without your knowledge');
+    await userEvent.click(sendButton());
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/chats/7'));
+    expect(openedWith()).toEqual([NOTHING_DIGEST]);
+    // The choice was for that chat: the next one asks again.
+    await userEvent.click(await screen.findByRole('link', { name: 'New chat' }));
+    expect(await screen.findByRole('button', { name: 'Start without it' })).toBeVisible();
+  });
+
+  it('can be tried again once it is there', async () => {
+    noKnowledge = 'knowledge_not_checked';
+    await newChat();
+    noKnowledge = null;
+    await userEvent.click(within(rail()).getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(rail()).toHaveTextContent('with your knowledge, 5e1f7ab'));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('that went away before Send opens nothing, and gives the message back', async () => {
+    await newChat();
+    noKnowledge = 'publication_broken';
+    await write('Hello');
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('The chat did not open. It can’t start with your knowledge.');
+    expect(alert).toHaveTextContent(PART);
+    expect(field()).toHaveValue('Hello');
+    expect(commands()).toEqual([]);
+    await userEvent.click(screen.getByRole('button', { name: 'Start without it' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    await userEvent.click(sendButton());
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/chats/7'));
+  });
+
+  it('that does not match its digest opens nothing, and says so', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    toldAnswer = async (ask) => ({ ...(await told(ask)), text: 'Something else.' });
+    await newChat();
+    await write('Hello');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The chat did not open. The text it would start with changed on its way from the Mac.',
+    );
+    expect(field()).toHaveValue('Hello');
+    expect(commands()).toEqual([]);
+    expect(window.location.pathname).toBe('/new');
+  });
+
+  it('can be left out, and taken back, in the settings', async () => {
+    await newChat();
+    const panel = await settings('Knowledge');
+    await userEvent.click(panel.getByRole('button', { name: 'No knowledge' }));
+    await back();
+    expect(panel.getByRole('button', { name: 'Knowledge, None' })).toBeVisible();
+    expect(rail()).toHaveTextContent('Ready · without your knowledge');
+    await userEvent.click(panel.getByRole('button', { name: 'Knowledge, None' }));
+    await userEvent.click(panel.getByRole('button', { name: 'Your knowledge' }));
+    expect(rail()).toHaveTextContent('Ready · with your knowledge');
   });
 });
 

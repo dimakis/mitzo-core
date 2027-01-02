@@ -142,6 +142,12 @@ export interface ChatSession {
   view: SessionView;
   openedBy: string;
   openedAt: number;
+  /**
+   * The digest of what the session was told when it opened, which each of its
+   * launches names again. Null if they carry none (older chats). Absent until
+   * this client has read one of them.
+   */
+  instructions?: string | null;
   /** When the session's latest event was written. */
   lastAt: number;
   /** When the owner last wrote to it, or opened it, for the list's order. */
@@ -668,6 +674,7 @@ export function applyEvents(
     d.s.lastAt = Math.max(d.s.lastAt, at);
     d.s.lastCursor = e.cursor;
     if (e.type === 'session.opening') {
+      d.s.instructions = str(data.instructions_digest) ?? d.s.instructions ?? null;
       if (prev) relaunch(d, e, data, at);
     } else {
       applyToSession(d, e, data, at, command);

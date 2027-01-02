@@ -620,6 +620,14 @@ decision.
   stub (#113). The real API accepted the owner's enrolled credential in his
   live shadow run on 2026-12-22, as reported to the seat; this document did
   not re-run it. How long the credential lasts is not checked.
+- **Knowledge in a new chat (slice 17, row 38)** is later than the
+  snapshot. The client's tests run against stub answers and show that a chat
+  opens only with a text whose digest the device checked, that the owner is
+  told when there is no knowledge and chooses whether to go on, and that the
+  chat's settings name the revision, or that there is none. What needs a try
+  on the Mac, with the services installed: a new chat that answers from the
+  owner's real publication, and the same digest check in the phone's own
+  browser engine. The read tool, slice 17's other half, is not part of this.
 - **Today's app's work-item routes (5.2)** were read from #127's
   description on 2026-12-18 and not re-checked.
 - **Section 5's sitting** follows the runbooks as written; the order and

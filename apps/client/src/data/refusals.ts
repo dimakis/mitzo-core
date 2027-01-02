@@ -158,6 +158,42 @@ export const GATEWAY_REFUSALS: Table = {
   ),
 };
 
+/**
+ * Why there is no knowledge to start a chat with: the codes the services keep
+ * (`apps/services/src/knowledge.rs` and `knowledge/part.rs`), and the
+ * gateway's own for a check that is not recent.
+ */
+export const KNOWLEDGE_REASONS: Table = {
+  knowledge_not_checked: t(
+    'The Mac has not checked your knowledge in the last minute.',
+    'Check that Mitzo’s services are running on the Mac.',
+  ),
+  knowledge_not_configured: t(
+    'No knowledge is set up on the Mac.',
+    'Set it up in the services’ configuration on the Mac.',
+  ),
+  knowledge_start_not_configured: t(
+    'No documents are chosen for new chats to start with.',
+    'Name them in the services’ configuration on the Mac.',
+  ),
+  knowledge_document_missing: t(
+    'A document that new chats start with is not in your published knowledge.',
+    'Publish it, or change the list in the services’ configuration on the Mac.',
+  ),
+  knowledge_too_long: t(
+    'The documents that new chats start with are too long together.',
+    'Name fewer or shorter ones in the services’ configuration on the Mac.',
+  ),
+  publication_unreadable: t(
+    'Your published knowledge could not be read on the Mac.',
+    'Publish it again on the Mac.',
+  ),
+  publication_broken: t(
+    'Your published knowledge did not pass its check on the Mac.',
+    'Publish it again on the Mac.',
+  ),
+};
+
 /** The work-item service's refusals, as `work/service.ts` names them. */
 export const WORK_REFUSALS: Table = {
   invalid: t('The work-item service did not take that input.', 'Check what you entered.'),
@@ -191,8 +227,29 @@ const NETWORK: Table = {
   unexpected_answer: t('The gateway answered something unexpected.', 'Reload Mitzo.'),
 };
 
+/** This device's own checks. */
+const DEVICE: Table = {
+  digest_mismatch: t(
+    'The text it would start with changed on its way from the Mac.',
+    'Try again. If it happens again, check the gateway on the Mac.',
+  ),
+  digest_unchecked: t(
+    'This device could not check the text it would start with.',
+    'Open Mitzo from its https address, then try again.',
+  ),
+  opening_not_kept: t(
+    'The Mac no longer has the start of this chat’s log.',
+    'The chat itself goes on as before.',
+  ),
+};
+
 /** The text for a refusal. Never throws; an unknown code is named. */
 export function describeRefusal(r: Refusal): RefusalText {
+  if (r.source === 'gateway' && r.code === 'knowledge_unavailable' && r.why !== undefined) {
+    return Object.hasOwn(KNOWLEDGE_REASONS, r.why)
+      ? KNOWLEDGE_REASONS[r.why]
+      : t(`Your knowledge is not available (${r.why}).`, 'Check the services on the Mac.');
+  }
   const table =
     r.source === 'command'
       ? COMMAND_REFUSALS
@@ -202,7 +259,9 @@ export function describeRefusal(r: Refusal): RefusalText {
           ? GATEWAY_REFUSALS
           : r.source === 'work'
             ? WORK_REFUSALS
-            : NETWORK;
+            : r.source === 'device'
+              ? DEVICE
+              : NETWORK;
   return (
     (Object.hasOwn(table, r.code) ? table[r.code] : undefined) ??
     t(`Refused, with a reason this version of Mitzo does not know (${r.code}).`, 'Update Mitzo.')

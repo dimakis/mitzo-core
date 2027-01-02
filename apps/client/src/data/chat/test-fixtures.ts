@@ -54,11 +54,13 @@ export function asEvent(w: Wire): KernelEvent {
   return parseKernelEvent(w.cursor, JSON.stringify(w));
 }
 
-export const opening = (mode = 'agent') => ({
+/** `instructions` is the digest of what the chat is told; older chats have none. */
+export const opening = (mode = 'agent', instructions?: string) => ({
   instance: 1,
   backend: 'claude',
   manifest_digest: DIGEST,
   launch_digest: DIGEST,
+  ...(instructions ? { instructions_digest: instructions } : {}),
   mode,
   opened_by: 'owner',
   overrides: [],

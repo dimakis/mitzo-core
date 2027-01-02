@@ -52,8 +52,9 @@ export class Story {
     return this;
   }
 
-  open(mode: Mode, budget = 100): this {
-    return this.add('session.opening', opening(mode))
+  /** `instructions` is the digest of what the chat was told; without one it is an older chat. */
+  open(mode: Mode, budget = 100, instructions?: string): this {
+    return this.add('session.opening', opening(mode, instructions))
       .add('session.open', { instance: 1 })
       .add('budget.session', { value: budget });
   }

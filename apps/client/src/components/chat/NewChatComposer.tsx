@@ -5,13 +5,14 @@
 
 import { streamText } from '../../data/chat/describe';
 import { useChat } from '../../data/chat/store';
+import { shortRevision } from '../../data/open/instructions';
 import { useOpen, type OpenChoice } from '../../data/open/store';
 import { describeRefusal } from '../../data/refusals';
 import { useSession } from '../../data/store';
 import type { ComposerProps } from './Composer';
 import { Icon } from './Icon';
 import type { FirstMessage } from './NewChat';
-import { forgetPicks, useNewChat } from './newChatChoices';
+import { forgetPicks, pick, useNewChat } from './newChatChoices';
 import type { SettingsPage } from './NewChatSettings';
 
 /** The unsent message's place among the drafts, which a session's number never is. */
@@ -28,7 +29,7 @@ export function useNewChatComposer(
   onFirst: (first: FirstMessage | null) => void,
   onPage: (page: SettingsPage) => void,
 ): ComposerProps {
-  const { picks, chosen, loading, read } = useNewChat();
+  const { picks, chosen, loading, read, knowledge } = useNewChat();
   const { account, route, model, budget, repository } = chosen;
   const attempt = useOpen((s) => s.attempt);
   const load = useOpen((s) => s.load);
@@ -38,6 +39,12 @@ export function useNewChatComposer(
   const setDraft = useChat((s) => s.setDraft);
   const sending = attempt?.state === 'sending';
   const uncertain = attempt?.state === 'uncertain';
+
+  /** Why it cannot start with the owner's knowledge, until they choose to go without. */
+  const untold =
+    picks.knowledge === 'latest' && knowledge.state === 'failed'
+      ? describeRefusal(knowledge.refusal)
+      : null;
 
   const problem = ((): Problem | null => {
     if (kernel?.state !== 'connected') {
@@ -60,6 +67,7 @@ export function useNewChatComposer(
       return { text: `${picks.repository} is not set up on the Mac now.`, page: 'repository' };
     }
     if (budget === undefined) return { text: 'The budget is not a number of requests.', page: 'more' };
+    if (untold) return { text: 'Your knowledge is not available.' };
     return null;
   })();
 
@@ -71,6 +79,7 @@ export function useNewChatComposer(
           model,
           mode: picks.mode,
           budget,
+          knowledge: picks.knowledge,
           ...(repository ? { repository } : {}),
         }
       : null;
@@ -103,14 +112,37 @@ export function useNewChatComposer(
   };
 
   const streamLine = streamText(stream);
+  const ready =
+    picks.knowledge === 'none'
+      ? 'Ready · without your knowledge'
+      : knowledge.state === 'loaded'
+        ? `Ready · with your knowledge, ${shortRevision(knowledge.value)}`
+        : 'Ready';
   const summary = sending
     ? attempt.choice.repository && !attempt.copy
       ? 'Copying the repository…'
       : 'Starting the chat…'
     : uncertain
       ? 'The chat may have opened'
-      : (problem?.text ?? streamLine ?? (loading ? 'Loading settings…' : 'Ready'));
-  const refusal = attempt?.refusal && describeRefusal(attempt.refusal);
+      : (problem?.text ?? streamLine ?? (loading ? 'Loading settings…' : ready));
+  const refused = attempt?.refusal;
+  const refusal = refused && describeRefusal(refused);
+  // That there is no knowledge is said with the choice, once, and not again after it.
+  const noKnowledge = refused?.source === 'gateway' && refused.code === 'knowledge_unavailable';
+  const untoldNote = untold && !sending && !uncertain && (
+    <div className="chat-status-message chat-status-message--action" role="alert">
+      <span>
+        <strong>
+          {noKnowledge && 'The chat did not open. '}
+          It can’t start with your knowledge.
+        </strong>{' '}
+        {untold.text} {untold.next}
+      </span>
+      <button type="button" onClick={() => pick({ knowledge: 'none' })}>
+        Start without it
+      </button>
+    </div>
+  );
 
   return {
     summary,
@@ -121,8 +153,9 @@ export function useNewChatComposer(
         {problem.page ? 'Review' : 'Try again'}
       </button>
     ),
-    notes:
+    notes: untoldNote || (
       refusal &&
+      !noKnowledge &&
       (uncertain ? (
         <div className="chat-status-message chat-status-message--action" role="alert">
           <span>
@@ -148,7 +181,8 @@ export function useNewChatComposer(
             {refusal.text} {refusal.next}
           </span>
         </p>
-      )),
+      ))
+    ),
     label: 'Message Mitzo',
     placeholder: 'Message Mitzo...',
     text,

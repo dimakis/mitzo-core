@@ -49,7 +49,12 @@ export type GatewayCode = (typeof GATEWAY_CODES)[number];
 /** Why a request did not succeed. */
 export type Refusal =
   /** The gateway refused, or could not forward. */
-  | { source: 'gateway'; code: string }
+  | {
+      source: 'gateway';
+      code: string;
+      /** Why there is no knowledge, by a code of its own (`knowledge_unavailable`). */
+      why?: string;
+    }
   /** The kernel refused a command, in its own shape. Nothing was written. */
   | { source: 'command'; code: string; detail?: string }
   /** The kernel refused a read. */
@@ -57,7 +62,9 @@ export type Refusal =
   /** The work-item service refused (`work/service.ts`). Nothing was written. */
   | { source: 'work'; code: string; detail?: string }
   /** The gateway could not be reached, or answered something unexpected. */
-  | { source: 'network'; code: 'unreachable' | 'unexpected_answer' };
+  | { source: 'network'; code: 'unreachable' | 'unexpected_answer' }
+  /** This device's own check failed (`open/instructions.ts`). */
+  | { source: 'device'; code: 'digest_mismatch' | 'digest_unchecked' | 'opening_not_kept' };
 
 export type Result<T> = { ok: true; value: T } | { ok: false; refusal: Refusal };
 
@@ -131,7 +138,13 @@ function isObject(v: unknown): v is Record<string, unknown> {
 function refusalOf(body: unknown): Refusal | null {
   if (!isObject(body)) return null;
   const g = body.gateway;
-  if (isObject(g) && typeof g.code === 'string') return { source: 'gateway', code: g.code };
+  if (isObject(g) && typeof g.code === 'string') {
+    return {
+      source: 'gateway',
+      code: g.code,
+      ...(typeof g.why === 'string' ? { why: g.why } : {}),
+    };
+  }
   const r = body.refused;
   if (isObject(r) && typeof r.code === 'string') {
     return {

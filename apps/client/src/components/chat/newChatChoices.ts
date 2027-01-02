@@ -6,6 +6,7 @@
 import { useMemo } from 'react';
 import { create } from 'zustand';
 import { kindName, pickerChoices, type AccountView, type ManifestView } from '../../data/open/picker';
+import type { Knowledge } from '../../data/open/instructions';
 import { DEFAULT_BUDGET, useOpen, type Mode, type Source } from '../../data/open/store';
 
 /** An agent that can run an account, and its models for it. */
@@ -55,6 +56,8 @@ export interface Picks {
   budget: string;
   /** A configured repository's name, or empty for none. */
   repository: string;
+  /** Without the owner's knowledge only if they chose that, for this one chat. */
+  knowledge: Knowledge;
 }
 
 const DEFAULTS: Picks = {
@@ -64,6 +67,7 @@ const DEFAULTS: Picks = {
   mode: 'agent',
   budget: String(DEFAULT_BUDGET),
   repository: '',
+  knowledge: 'latest',
 };
 
 /** The picks, kept with the unsent message while the owner is on another screen. */
@@ -104,6 +108,7 @@ export function useNewChat() {
   const manifests = useOpen((s) => s.manifests);
   const accounts = useOpen((s) => s.accounts);
   const repositories = useOpen((s) => s.repositories);
+  const knowledge = useOpen((s) => s.knowledge);
   const picks = usePicks();
   const offers = useMemo(
     () =>
@@ -117,9 +122,12 @@ export function useNewChat() {
     picks,
     offers,
     chosen: resolvePicks(offers, repositories, picks),
-    loading: [manifests, accounts].some((s) => s.state === 'loading' || s.state === 'idle'),
+    loading: [manifests, accounts, ...(picks.knowledge === 'latest' ? [knowledge] : [])].some(
+      (s) => s.state === 'loading' || s.state === 'idle',
+    ),
     /** What the accounts are read from: the one that failed, if either did. */
     read,
     repositories,
+    knowledge,
   };
 }

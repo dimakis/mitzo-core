@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode 
 import { Link } from 'react-router-dom';
 import { capReached, capText, requests } from '../../data/accounts/describe';
 import { useAccounts } from '../../data/accounts/store';
+import { shortRevision } from '../../data/open/instructions';
 import { kindName } from '../../data/open/picker';
 import type { Source } from '../../data/open/store';
 import { describeRefusal } from '../../data/refusals';
@@ -22,7 +23,7 @@ import {
 import { SettingsPanelHead } from './SettingsHeader';
 
 /** The settings' pages. `main` has the rows. */
-export type SettingsPage = 'main' | 'account' | 'model' | 'software' | 'repository' | 'more';
+export type SettingsPage = 'main' | 'account' | 'model' | 'software' | 'repository' | 'knowledge' | 'more';
 
 const TITLES: Record<SettingsPage, string> = {
   main: 'Chat settings',
@@ -30,6 +31,7 @@ const TITLES: Record<SettingsPage, string> = {
   model: 'Model',
   software: 'Agent software',
   repository: 'Repository',
+  knowledge: 'Knowledge',
   more: 'More options',
 };
 
@@ -139,6 +141,7 @@ export function NewChatSettings({
   chosen,
   accounts,
   repositories,
+  knowledge,
   locked,
 }: {
   page: SettingsPage;
@@ -150,6 +153,8 @@ export function NewChatSettings({
   /** What the accounts are read from: the one that failed, if either did. */
   accounts: Source<unknown>;
   repositories: Source<string[]>;
+  /** The revision a chat opened now starts with, or why there is none. */
+  knowledge: Source<string>;
   /** While the chat is being opened, or may have been: these are its choices. */
   locked: boolean;
 }) {
@@ -207,6 +212,16 @@ export function NewChatSettings({
           : names.length > 0
             ? row('repository', 'Add repository', { add: true })
             : row('repository', repositories.state === 'loading' ? 'Loading…' : 'Unavailable')}
+        {row(
+          'knowledge',
+          picks.knowledge === 'none'
+            ? 'None'
+            : knowledge.state === 'loaded'
+              ? `Revision ${shortRevision(knowledge.value)}`
+              : knowledge.state === 'failed'
+                ? 'Unavailable'
+                : 'Loading…',
+        )}
         {row('more', 'Permissions & budget')}
       </>
     ),
@@ -281,6 +296,30 @@ export function NewChatSettings({
             {names.length > 0
               ? 'The chat works in its own copy of the repository.'
               : 'No repositories are set up on the Mac.'}
+          </p>
+        )}
+      </>
+    ),
+    knowledge: () => (
+      <>
+        <Choices
+          title="Knowledge"
+          value={picks.knowledge}
+          choices={[
+            {
+              id: 'latest',
+              label: 'Your knowledge',
+              why: knowledge.state === 'failed' ? 'Not available now.' : undefined,
+            },
+            { id: 'none', label: 'No knowledge' },
+          ]}
+          locked={locked}
+          onChange={(id) => pick({ knowledge: id === 'none' ? 'none' : 'latest' })}
+        />
+        <Unread what="your knowledge" source={knowledge} onRetry={onRetry} />
+        {knowledge.state === 'loaded' && (
+          <p className="quick-settings-note">
+            Revision {knowledge.value}. A chat keeps what it started with.
           </p>
         )}
       </>

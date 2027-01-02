@@ -70,6 +70,49 @@ if (typeof crypto.randomUUID !== 'function') {
   };
 }
 
+// Nor has it `subtle`, with which the client checks what a chat is told. This
+// is SHA-256, the one digest it asks for (FIPS 180-4).
+if (crypto.subtle === undefined) {
+  const primes = Array.from({ length: 312 }, (_, i) => i).filter(
+    (n) => n > 1 && !Array.from({ length: n }, (_, d) => d).some((d) => d > 1 && n % d === 0),
+  );
+  const fraction = (x: number) => ((x - Math.floor(x)) * 2 ** 32) | 0;
+  const K = primes.map((p) => fraction(Math.cbrt(p)));
+  const turn = (x: number, by: number) => (x >>> by) | (x << (32 - by));
+  const sha256 = (bytes: Uint8Array): ArrayBuffer => {
+    const padded = new DataView(new ArrayBuffer(((bytes.length + 72) >> 6) << 6));
+    bytes.forEach((b, i) => padded.setUint8(i, b));
+    padded.setUint8(bytes.length, 0x80);
+    padded.setUint32(padded.byteLength - 4, bytes.length * 8);
+    const hash = primes.slice(0, 8).map((p) => fraction(Math.sqrt(p)));
+    for (let at = 0; at < padded.byteLength; at += 64) {
+      const w = Array.from({ length: 16 }, (_, i) => padded.getInt32(at + i * 4));
+      let [a, b, c, d, e, f, g, h] = hash;
+      for (let i = 0; i < 64; i += 1) {
+        if (i >= 16) {
+          const [x, y] = [w[i - 15], w[i - 2]];
+          const s0 = turn(x, 7) ^ turn(x, 18) ^ (x >>> 3);
+          const s1 = turn(y, 17) ^ turn(y, 19) ^ (y >>> 10);
+          w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+        }
+        const s1 = turn(e, 6) ^ turn(e, 11) ^ turn(e, 25);
+        const t1 = (h + s1 + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0;
+        const s0 = turn(a, 2) ^ turn(a, 13) ^ turn(a, 22);
+        const t2 = (s0 + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+        [a, b, c, d, e, f, g, h] = [(t1 + t2) | 0, a, b, c, (d + t1) | 0, e, f, g];
+      }
+      [a, b, c, d, e, f, g, h].forEach((v, i) => (hash[i] = (hash[i] + v) | 0));
+    }
+    const out = new DataView(new ArrayBuffer(32));
+    hash.forEach((v, i) => out.setInt32(i * 4, v));
+    return out.buffer;
+  };
+  Object.defineProperty(crypto, 'subtle', {
+    configurable: true,
+    value: { digest: async (_: string, bytes: Uint8Array) => sha256(bytes) },
+  });
+}
+
 // A link the client's own router did not take leads out of the preview, where
 // nothing opens: say so, and where it goes.
 document.addEventListener('click', (e) => {

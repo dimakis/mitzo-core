@@ -37,7 +37,7 @@ import {
   unknownItem,
   viewOf,
 } from '../src/data/needs-you/test-fixtures';
-import { json, opened } from '../src/data/open/test-fixtures';
+import { EARLIER_REVISION, json, opened, REVISION, told as toldText, type Ask } from '../src/data/open/test-fixtures';
 import { stubFetch } from '../src/data/work/stub';
 import type { PreviewState } from './data/states';
 import { DAY, turnId, type Step } from './story';
@@ -251,7 +251,8 @@ export function createPreviewGateway({ state, tell, pace = 1 }: PreviewGatewayOp
   function launch(session: string) {
     const v = sessionOf(session)?.view;
     const instance = (v?.instance ?? 0) + 1;
-    now(session, 'session.opening', { ...opening(v?.mode), instance });
+    const digest = sessionOf(session)?.instructions ?? undefined;
+    now(session, 'session.opening', { ...opening(v?.mode, digest), instance });
     now(session, 'session.open', { instance });
   }
 
@@ -354,10 +355,15 @@ export function createPreviewGateway({ state, tell, pace = 1 }: PreviewGatewayOp
   /** What each command does, for the kernel's methods that a screen sends. */
   const commands: Record<string, (c: Command, session: string, id: string) => Answer> = {
     'session.open'(c, _none, id) {
-      const config = c.config as { harness: string; mode: string; budget: number };
+      const config = c.config as {
+        harness: string;
+        mode: string;
+        budget: number;
+        instructions: string;
+      };
       const session = String(Math.max(0, ...Object.keys(chats.sessions).map(Number)) + 1);
       harnesses.set(session, config.harness);
-      now(session, 'session.opening', opening(config.mode));
+      now(session, 'session.opening', opening(config.mode, config.instructions));
       now(session, 'session.open', { instance: 1 });
       now(session, 'budget.session', { value: config.budget });
       return opened(session, id);
@@ -446,6 +452,32 @@ export function createPreviewGateway({ state, tell, pace = 1 }: PreviewGatewayOp
     return stopAdmitted();
   };
 
+  // ---- What a chat is told ----
+
+  const noKnowledge = (why: string): FakeAnswer => ({
+    status: 409,
+    body: { gateway: { code: 'knowledge_unavailable', why } },
+  });
+
+  async function prepare(ask: Ask): Promise<Answer> {
+    if (ask.knowledge === 'latest' && 'why' in world.knowledge) return noKnowledge(world.knowledge.why);
+    const made = await toldText(ask);
+    return ok(world.toldChanged ? { ...made, text: `${made.text} And more.` } : made);
+  }
+
+  /** The made-up text of `digest`: one of the few there are. */
+  async function toldBefore(digest: string): Promise<Answer> {
+    for (const revision of [REVISION, EARLIER_REVISION]) {
+      for (const knowledge of ['latest', 'none']) {
+        for (const working_copy of [true, false]) {
+          const made = await toldText({ working_copy, knowledge }, revision);
+          if (made.digest === digest) return ok(made);
+        }
+      }
+    }
+    return gatewayRefuses(404, 'unknown_instructions');
+  }
+
   // ---- Requests ----
 
   const me = () => ({
@@ -453,7 +485,7 @@ export function createPreviewGateway({ state, tell, pace = 1 }: PreviewGatewayOp
     expires_at: world.devices.find((d) => d.self)?.expiresAt ?? Date.now() + 30 * DAY,
   });
 
-  const routes: [method: 'GET' | 'POST', path: RegExp, answer: (r: Request) => Answer][] = [
+  const routes: [method: 'GET' | 'POST', path: RegExp, answer: (r: Request) => Answer | Promise<Answer>][] = [
     ['GET', /^me$/, () => ok({ ...me(), kernel: world.kernel })],
     ['POST', /^sign-out$/, () => {
       world.signedIn = false;
@@ -510,6 +542,10 @@ export function createPreviewGateway({ state, tell, pace = 1 }: PreviewGatewayOp
         ...(world.day.cap === undefined ? {} : { daily_cap: world.day.cap }),
       })],
     ['GET', /^repositories$/, () => ok({ repositories: world.repositories.map((name) => ({ name })) })],
+    ['GET', /^knowledge$/, () =>
+      'why' in world.knowledge ? noKnowledge(world.knowledge.why) : ok(world.knowledge)],
+    ['POST', /^instructions$/, ({ body }) => prepare(body as unknown as Ask)],
+    ['GET', /^instructions\/([^/]+)$/, ({ ids }) => toldBefore(ids[0])],
     ['POST', /^working-copies$/, ({ body }) =>
       ok({ repository: body.repository, path: `/made-up/${text(body.repository)}` })],
     ['GET', /^accounts\/key-tries$/, () =>

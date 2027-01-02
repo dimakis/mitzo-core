@@ -96,6 +96,15 @@ phone keeps its keyboard. If the chat does not open, the reason is shown and the
 message is back in the composer. If the answer was lost, "Try again" sends the
 same command, and nothing else can be sent until it is settled.
 
+A chat starts with the owner's published knowledge (`docs/app.md` section
+3.7). The composer says so, with the revision. Before an open, the device asks
+the gateway for the chat's text (`POST /api/instructions`), hashes it, and
+opens the chat with that digest only if it is the one the gateway gave; if not,
+the chat does not open and the screen says why (`src/data/open/instructions.ts`).
+Where there is no verified knowledge, the reason is shown and nothing is opened
+until the owner taps "Start without it". An open chat's settings name the
+revision it started with, or say that it has none or that none was recorded.
+
 ## The owner's messages and stops
 
 A message written goes to the gateway's outbox (`POST /api/messages`), not to
