@@ -192,7 +192,7 @@ impl Rig {
             ..TIMING
         };
         let diag: DiagnosticSink = Arc::new(move |d| b.lock().unwrap().push(format!("{d:?}")));
-        let mut gw = Gateway::over(&k, wire.connector(&k), timing, false, diag);
+        let mut gw = Gateway::over(&k, wire.connector(&k), timing, None, diag);
         let push = Arc::new(RecordingPush::new());
         Arc::get_mut(&mut gw.app)
             .expect("nothing else has the application yet")
