@@ -142,6 +142,9 @@ cat >"$STUBS" <<'EOF'
         *pg_roles*) [ ! -e "$HOME/services-role" ] || echo 1 ;;
       esac
     }
+    # Who listens on the services' port: nobody, or what the file says.
+    port_trouble() { [ ! -e "$HOME/listening" ] || echo "Address already in use"; }
+    port_listeners() { cat "$HOME/listening"; }
     # The services process's health report, or nothing listening.
     curl() {
       [ "${FAIL:-}" != services ] || { echo "curl: (7) could not connect" >&2; return 7; }
@@ -157,7 +160,7 @@ cat >"$STUBS" <<'EOF'
       case "$1" in
         print)
           case " ${GONE:-} " in *" ${2##*.} "*) return 1 ;; esac
-          case " ${LOADED:-} " in *" ${2##*.} "*) return 0 ;; *) return 1 ;; esac ;;
+          case " ${LOADED:-} " in *" ${2##*.} "*) printf '\tstate = running\n\tpid = 4242\n' ;; *) return 1 ;; esac ;;
         bootout) [ "${FAIL:-}" = bootout ] || GONE="${GONE:-} ${2##*.}"; [ "${FAIL:-}" != slow ] || return 36 ;;
         *) return 0 ;;
       esac
