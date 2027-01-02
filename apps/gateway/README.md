@@ -122,6 +122,10 @@ written in it, `last_input_at`, from the gateway's index (the `chats`
 module). A service's background run, which the Pipelines tab lists and the
 chat list leaves out, also carries `run: {"service": NAME}`; that module has
 the rule.
+`GET /api/me` also names the services process (`services`) when one is
+configured. A device puts that name in its open's `serves`, with `deliver`, so
+that the session inbox may write in the chat. The kernel decides it, and the
+gateway forwards the open as made.
 `POST /api/instructions` puts together what a chat about to open is told (the
 `instructions` module): the owner's published knowledge, which the services
 process makes, and the working-copy line. The device names its digest in the

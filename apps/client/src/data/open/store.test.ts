@@ -49,6 +49,15 @@ const CHOICE: OpenChoice = {
   budget: 50,
 };
 
+/** `GET /api/me` with no services process configured, or from an older gateway. */
+const ME = {
+  device: 'iPhone',
+  expires_at: 1_900_000_000_000,
+  kernel: { state: 'connected', owner: 'o1', generation: 3 },
+};
+
+const commands = () => calls.filter((c) => c.url === '/api/command').map((c) => c.body);
+
 beforeEach(() => {
   calls = [];
   copies = 0;
@@ -61,6 +70,7 @@ beforeEach(() => {
       copies += 1;
       return json(200, { repository: b?.repository, path: `/copies/project--${String(b?.request)}` });
     },
+    '/api/me': () => json(200, ME),
     '/api/command': () => opened('7'),
   };
   useSession.setState({ kernel: { state: 'connected', owner: 'o1', generation: 3 } });
@@ -96,14 +106,15 @@ describe('opening a chat', () => {
     // empty chat a service writes in first would be listed as its run.
     const s = createOpenStore({ fetchImpl: fetchImpl as typeof fetch, storage: null });
     await s.getState().open(CHOICE);
-    expect(calls[0].body?.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(commands()[0]?.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
   });
 
   it('opens with the choices as made, and no working copy without a repository', async () => {
     const s = store();
     expect(await s.getState().open(CHOICE)).toBe('7');
-    expect(calls.map((c) => c.url)).toEqual(['/api/command']);
-    expect(calls[0].body).toEqual({
+    expect(calls.map((c) => c.url)).toEqual(['/api/me', '/api/command']);
+    // Whole: without a services process the open has no `serves`, not an empty one.
+    expect(commands()[0]).toEqual({
       id: 'id-2',
       owner: 'o1',
       generation: 3,
@@ -203,6 +214,57 @@ describe('opening a chat', () => {
       write_roots: ['/copies/project--id-1'],
     });
   });
+
+  it('lets the services process deliver into the chat, where the gateway names one', async () => {
+    answers['/api/me'] = () => json(200, { ...ME, services: 'mitzo' });
+    const s = store();
+    expect(await s.getState().open(CHOICE)).toBe('7');
+    expect(commands()[0]).toMatchObject({
+      command: {
+        method: 'session.open',
+        serves: [{ name: 'mitzo', deliver: true, restart: false }],
+      },
+    });
+  });
+
+  it('asks for the name at each open, and a retry sends the command as it was made', async () => {
+    // Set up while this device had Mitzo open, and taken out again.
+    answers['/api/me'] = (_b, n) => json(200, n === 2 ? { ...ME, services: 'mitzo' } : ME);
+    answers['/api/command'] = (_b, n) =>
+      n === 2 ? json(503, { gateway: { code: 'outcome_unknown' } }) : opened(String(n));
+    const s = store();
+    await s.getState().open(CHOICE);
+    await s.getState().open(CHOICE);
+    expect(s.getState().attempt?.state).toBe('uncertain');
+    expect(await s.getState().retry()).toBe('3');
+    const [first, second, again] = commands();
+    expect(first?.command).not.toHaveProperty('serves');
+    expect(second?.command).toHaveProperty('serves');
+    expect(again).toEqual(second);
+  });
+
+  it.each([
+    ['does not answer', () => Promise.reject(new TypeError('offline')), 'network', 'unreachable'],
+    ['gives no name that can be read', () => json(200, { ...ME, services: 1 }), 'network', 'unexpected_answer'],
+    ['cannot tell who asks', () => json(503, { gateway: { code: 'store_unavailable' } }), 'gateway', 'store_unavailable'],
+  ] as const)(
+    'opens nothing if the gateway %s: the chat would stay without the grant',
+    async (_what, answer, source, code) => {
+      answers['/api/me'] = answer as () => Response;
+      const s = store();
+      expect(await s.getState().open({ ...CHOICE, repository: 'project' })).toBeNull();
+      // Refused, not uncertain: no command was made, so the next Send is a new try.
+      expect(s.getState().attempt).toMatchObject({
+        state: 'refused',
+        stage: 'open',
+        refusal: { source, code },
+      });
+      expect(commands()).toEqual([]);
+      answers['/api/me'] = () => json(200, ME);
+      expect(await s.getState().open({ ...CHOICE, repository: 'project' })).toBe('7');
+      expect(copies).toBe(1);
+    },
+  );
 
   it('refuses to open while the kernel is unreachable, and sends nothing', async () => {
     useSession.setState({ kernel: { state: 'unreachable', code: 'kernel_unreachable' } });

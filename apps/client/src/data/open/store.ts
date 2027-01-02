@@ -8,9 +8,13 @@
 // the open's `write_roots`. One open attempt has one request identifier for
 // its copy and one command ID: after a lost answer the same ones are sent
 // again, so a retry makes neither a second copy nor a second session.
+//
+// The open also lets the services process deliver into the chat, if the
+// gateway has one (kernel note, section 3.5): only the owner can grant that,
+// and without it nothing from the session inbox ever reaches the chat.
 
 import { create } from 'zustand';
-import { callGateway, type KernelStatus, type Refusal, type Result } from '../gateway';
+import { callGateway, createGateway, type KernelStatus, type Refusal, type Result } from '../gateway';
 import { useSession } from '../store';
 import type { AccountView, Capability, ManifestView } from './picker';
 
@@ -80,6 +84,8 @@ export interface OpenEnvelope {
       budget: number;
       write_roots?: string[];
     };
+    /** The owner's grants to named services in the new session. */
+    serves?: { name: string; deliver: boolean; restart: boolean }[];
   };
 }
 
@@ -186,6 +192,7 @@ export function createOpenStore(deps: OpenDeps = {}) {
   const newId = deps.newId ?? (() => crypto.randomUUID());
   const storage = deps.storage === undefined ? defaultStorage() : deps.storage;
 
+  const gateway = createGateway(fetchImpl);
   const read = (path: string) =>
     callGateway(path, { method: 'GET' }, { fetchImpl, read: true });
   const post = (path: string, body: unknown) =>
@@ -257,7 +264,9 @@ export function createOpenStore(deps: OpenDeps = {}) {
       if (refusal.source === 'gateway' && (refusal.code === 'not_signed_in' || refusal.code === 'login_expired')) {
         useSession.getState().loginEnded(refusal);
       }
-      update({ state: uncertain(refusal) ? 'uncertain' : 'refused', stage, refusal });
+      // Before there is a command, nothing can have opened.
+      const lost = uncertain(refusal) && (stage === 'working_copy' || a?.envelope !== undefined);
+      update({ state: lost ? 'uncertain' : 'refused', stage, refusal });
       return null;
     }
 
@@ -288,6 +297,12 @@ export function createOpenStore(deps: OpenDeps = {}) {
         if (kernel?.state !== 'connected') {
           return failed('open', { source: 'gateway', code: 'kernel_unreachable' });
         }
+        // Asked for now, not remembered: the services may have been set up
+        // since this device last asked, and a chat opened without the grant
+        // stays without it. So a failure to ask opens nothing.
+        const me = await gateway.me();
+        if (!me.ok) return failed('open', me.refusal);
+        const service = me.value.services;
         const c = a.choice;
         envelope = {
           // A bare UUID, as every command of this client has: the gateway
@@ -307,6 +322,9 @@ export function createOpenStore(deps: OpenDeps = {}) {
               budget: c.budget,
               ...(copy ? { write_roots: [copy.path] } : {}),
             },
+            ...(service === undefined
+              ? {}
+              : { serves: [{ name: service, deliver: true, restart: false }] }),
           },
         };
         update({ envelope });

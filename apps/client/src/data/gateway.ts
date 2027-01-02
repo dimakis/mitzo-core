@@ -73,6 +73,11 @@ export interface Me {
   /** Milliseconds since the Unix epoch. */
   expiresAt: number;
   kernel: KernelStatus;
+  /**
+   * The services process's name at the kernel, which a chat's open lets
+   * deliver there. Absent without one, and from an older gateway.
+   */
+  services?: string;
 }
 
 export interface SignedIn {
@@ -392,7 +397,8 @@ export function createGateway(fetchImpl: Fetch = (...a) => fetch(...a), base = '
         !isObject(v) ||
         typeof v.device !== 'string' ||
         typeof v.expires_at !== 'number' ||
-        !isObject(v.kernel)
+        !isObject(v.kernel) ||
+        !optional(v.services, 'string')
       ) {
         return { ok: false, refusal: { source: 'network', code: 'unexpected_answer' } };
       }
@@ -402,6 +408,7 @@ export function createGateway(fetchImpl: Fetch = (...a) => fetch(...a), base = '
           device: v.device,
           expiresAt: v.expires_at,
           kernel: v.kernel as KernelStatus,
+          ...(typeof v.services === 'string' ? { services: v.services } : {}),
         },
       };
     },

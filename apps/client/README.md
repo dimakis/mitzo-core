@@ -96,6 +96,11 @@ phone keeps its keyboard. If the chat does not open, the reason is shown and the
 message is back in the composer. If the answer was lost, "Try again" sends the
 same command, and nothing else can be sent until it is settled.
 
+If the gateway has a services process, the open also lets it deliver into the
+chat (`serves`, with `deliver` and without `restart`), under the name that
+`GET /api/me` gives just before the open is made. Only an open made here
+carries it: a chat opened before that stays without.
+
 ## The owner's messages and stops
 
 A message written goes to the gateway's outbox (`POST /api/messages`), not to

@@ -5,7 +5,7 @@
 //! |---|---|
 //! | `POST /api/sign-in` `{passphrase, device}` | A new login for this device, in an `HttpOnly` cookie |
 //! | `POST /api/sign-out` | Ends this device's login. Nothing else changes. |
-//! | `GET /api/me` | This device's login and the kernel connection's status |
+//! | `GET /api/me` | This device's login and the kernel connection's status: `{device, expires_at, kernel, services?}`. `services` is the name a chat's open grants `deliver` to (`serves`), and is there only when a services process is configured |
 //! | `POST /api/command` | A command envelope, forwarded unchanged; the kernel's answer |
 //! | `GET /api/events?after=CURSOR` | The kernel's events after `CURSOR` (`start`, `head` or a cursor), as server-sent events |
 //! | `POST /api/work/{operation}` | Passed through to the work-item service (see [`work_items`]) |
@@ -159,6 +159,8 @@ pub struct App {
     pub client: Option<ClientFiles>,
     /// The work-item service, when one is configured.
     pub work_items: Option<WorkItems>,
+    /// The services process's name at the kernel, when one is configured.
+    pub service_name: Option<&'static str>,
     /// The owner's waiting messages and his stops' holds. Without it the
     /// message and stop routes answer `store_unavailable`.
     pub deliverer: Option<Deliverer>,
@@ -216,6 +218,7 @@ impl App {
             diag,
             client: None,
             work_items: None,
+            service_name: None,
             deliverer: None,
             working_copies: None,
             instructions: Texts::memory(None),
@@ -827,14 +830,15 @@ async fn me(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
         Err(r) => return r,
     };
     let status = app.kernel.status().borrow().clone();
-    json_response(
-        StatusCode::OK,
-        json!({
-            "device": login.device,
-            "expires_at": login.expires_at_ms,
-            "kernel": status,
-        }),
-    )
+    let mut me = json!({
+        "device": login.device,
+        "expires_at": login.expires_at_ms,
+        "kernel": status,
+    });
+    if let Some(name) = app.service_name {
+        me["services"] = name.into();
+    }
+    json_response(StatusCode::OK, me)
 }
 
 async fn command(
