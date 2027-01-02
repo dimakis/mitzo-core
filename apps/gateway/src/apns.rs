@@ -11,7 +11,9 @@
 //! - **notify** sends an alert: the item's kind as the title, the chat's
 //!   name as the body, and the item's key and client route as data. Its
 //!   collapse ID is derived from the key, so a repeat replaces the shown
-//!   notification.
+//!   notification. A waiting approval's alert also lets the phone fetch the
+//!   request before it is shown ([`APPROVAL_CATEGORY`]); the request itself
+//!   is never sent through Apple.
 //! - **withdraw** sends a background push carrying only the key, which the
 //!   shell uses to remove the delivered notification, and, with a badge, a
 //!   second push that only sets the icon's count. A background push may be
@@ -38,6 +40,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use crate::logins::{Logins, PushDevice};
+use crate::needs_you::ItemKind;
 use crate::push::{Notice, Push};
 use crate::{Diagnostic, DiagnosticSink};
 
@@ -230,6 +233,10 @@ pub fn collapse_id(key: &str) -> String {
         .collect()
 }
 
+/// The notification category of a waiting approval. The phone shell
+/// registers it, with its own view.
+pub const APPROVAL_CATEGORY: &str = "approval";
+
 /// What one job sends to one device.
 pub fn requests(job: &Job, device: &str) -> Vec<Request> {
     match job {
@@ -241,6 +248,12 @@ pub fn requests(job: &Job, device: &str) -> Vec<Request> {
             });
             if let Some(b) = n.badge {
                 aps["badge"] = json!(b);
+            }
+            if n.kind == ItemKind::ApprovalWaiting.as_str() {
+                // The shell's extension runs first, and fetches the request
+                // from the gateway itself (`crate::phone_answers`).
+                aps["mutable-content"] = json!(1);
+                aps["category"] = json!(APPROVAL_CATEGORY);
             }
             vec![Request {
                 device: device.to_owned(),

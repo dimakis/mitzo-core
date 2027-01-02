@@ -4,7 +4,9 @@
 //!
 //! They are in the inbox's transactions ([`Tables`]), under its one lock. So
 //! a hand-over sees a session's state as of one moment, and a change's effect
-//! and its answer are one write.
+//! and its answer are one write. What the events say of the inbox's own rows
+//! is written with the cursor too: which were delivered, and which wait for a
+//! session that has closed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,6 +18,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::wire::{Answer, Change, SessionNow};
+use crate::inbox::attempts::learn as learn_attempts;
 use crate::inbox::tables::{Tables, stored, write};
 use crate::inbox::{State, Withdrawn, withdraw};
 use crate::store::Store;
@@ -56,6 +59,7 @@ impl Store {
     ) -> Result<(), String> {
         let mut t = Tables::begin(self).await?;
         t.replace_sessions(sessions).await?;
+        t.refuse_closed().await?;
         t.set_feed(Some(cursor)).await?;
         t.commit().await
     }
@@ -83,6 +87,16 @@ impl Store {
             Ok(changed) => {
                 for session in &changed {
                     t.put_session(session).await?;
+                }
+                learn_attempts(&mut t, events).await?;
+                let ended = |s: &SessionNow| {
+                    matches!(
+                        s.state,
+                        SessionStateName::Closed | SessionStateName::Abandoned
+                    )
+                };
+                if changed.iter().any(ended) {
+                    t.refuse_closed().await?;
                 }
                 t.set_feed(Some(next)).await?;
                 t.commit().await?;

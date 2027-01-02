@@ -26,15 +26,25 @@
 //! | `POST /api/holds/ID/lift` | Lifts session `ID`'s hold |
 //! | `GET /api/repositories` | `{repositories: [{name}]}`: the repositories a chat can have a working copy of |
 //! | `POST /api/working-copies` `{repository, request}` | A new working copy of `repository` for one open, `{repository, path}`; the same `request` again gets the same copy ([`crate::working_copies`]) |
-//! | `POST /api/push/device` `{token}` | This device's APNs token: notifications go to it until it signs out |
-//! | `DELETE /api/push/device` | Ends this device's push. Its login is unchanged. |
+//! | `GET /api/knowledge` | `{revision}`: the owner's published knowledge that a chat opened now would be told, or `knowledge_unavailable` with `why` |
+//! | `POST /api/instructions` `{working_copy, knowledge}` | What a chat about to open is told, `{digest, text, parts}` ([`crate::instructions`]). `knowledge` is `latest`, or `none` if the owner chose to open without it. The open names the digest |
+//! | `GET /api/instructions/DIGEST` | The same, for a chat that was opened with `DIGEST` |
+//! | `GET /api/profiles` | The owner's agent profiles ([`crate::profiles`]), the oldest first, each with its newest revision: `{profiles: [{id, retired, latest: {revision, saved_at, device, definition, imported}}]}`. `imported` is there only when true |
+//! | `GET /api/profiles/ID/revisions?before=N` | `{revisions: […]}`: profile `ID`'s revisions, the newest first, 20 at most. `before` reads on from there; revision 1 is the last |
+//! | `POST /api/profiles/save` `{id, from, request, definition, imported}` | The profile's next revision, edited from revision `from`, or a new profile if that is 0: `{profile}`. The same `request` again makes no second one |
+//! | `POST /api/profiles/retire` `{id, retired}` | Takes a profile out of a new chat's choices, or brings it back: `{profile}` |
+//! | `POST /api/push/device` `{token, reads_sha256?, answers_sha256?}` | This device's APNs token: notifications go to it until it signs out. With it, both or neither, the SHA-256 (64 hexadecimal digits) of its two notification secrets; registering without them ends them |
+//! | `DELETE /api/push/device` | Ends this device's push, and its notification secrets. Its login is unchanged. |
+//! | `POST /api/phone/request` `{item, from?}` | A waiting approval whole, for the phone's notification ([`crate::phone_answers`]). Takes the phone's reading secret, and no login |
+//! | `POST /api/phone/answer` `{request, answer}` | Approves it once or rejects it: `{"outcome": …}`. Takes the phone's answering secret, and no login |
 //! | `GET /api/devices` | Every device's login, live or expired: `{"devices": [{id, device, expires_at, state, push, this}]}`, oldest first, `this` marking the asking device |
 //! | `POST /api/devices/remove` `{id}` | Ends that device's login and its push, and no other. Once gone, removing it again changes nothing. Removing the asking device signs it out |
 //! | `POST /api/devices/renew` `{passphrase}` | The asking device's live login lasts the configured hours from now, same token; the passphrase is checked under the sign-in throttle. An expired login signs in again |
 //! | `GET /api/needs-you?after=CURSOR` | The Needs-you list (`needs_you` module): `{"needs_you": {sources, items}}`. With `after`, it answers once the kernel source has read past `CURSOR` (or cannot be read), waiting [`NEEDS_YOU_WAIT`] at most |
 //! | `POST /api/needs-you/dismiss` `{id}` | "Not needed": dismisses a finished item for every device, once |
 //!
-//! Every request but sign-in needs a live login. Answers:
+//! Every request but sign-in needs a live login; the two `phone` requests
+//! need a secret that lasts as long as one. Answers:
 //!
 //! - `200 {"result": …}`: the kernel's command result, or its current-state
 //!   read's result (`{cursor, …}`), in its own shape.
@@ -45,6 +55,8 @@
 //!   (`unknown_session`), 503 (`read_failed`), or otherwise 409.
 //! - `{"gateway": {"code": …}}`: the gateway's own refusal (see
 //!   [`GatewayCode`]), with 400, 401, 403, 404, 409, 429 or 503.
+//!   `invalid_profile` also has `why`, the name of the field, and
+//!   `knowledge_unavailable` has one, the code of the reason.
 //! - `200 {"message": …}`, `{"hold": …}` or `{"messages": […], "holds":
 //!   […]}`: the gateway's record of the owner's messages and holds.
 //!
@@ -98,11 +110,14 @@ use tokio_stream::wrappers::ReceiverStream;
 use crate::add_key::{self, AddKeys};
 use crate::client_files::{ClientFiles, security_headers};
 use crate::deliver::{Deliverer, Update, reserved_command_id};
+use crate::instructions::{self, Texts};
 use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, code_str};
-use crate::logins::{Check, DEVICE_MAX, Login, Logins, is_push_token};
+use crate::logins::{Check, DEVICE_MAX, Login, Logins, PhoneDigests, is_push_token};
 use crate::needs_you::{DismissStore, Dismissable, NeedsYou};
 use crate::outbox::decimal;
 use crate::passphrase::PassphraseHash;
+use crate::phone_answers;
+use crate::profiles::{self, Profiles};
 use crate::reactions::{self, Reactions};
 use crate::work_items::{self, WorkItems};
 use crate::working_copies::{CopyError, WorkingCopies};
@@ -144,6 +159,10 @@ pub struct App {
     pub deliverer: Option<Deliverer>,
     /// The repositories a chat can have a working copy of, when configured.
     pub working_copies: Option<WorkingCopies>,
+    /// What chats are told when they open.
+    pub instructions: Texts,
+    /// The owner's agent profiles.
+    pub profiles: Profiles,
     /// One working copy is made at a time.
     copying: tokio::sync::Mutex<()>,
     /// The Needs-you index, kept by [`crate::needs_you::follow`].
@@ -194,6 +213,8 @@ impl App {
             work_items: None,
             deliverer: None,
             working_copies: None,
+            instructions: Texts::memory(None),
+            profiles: Profiles::memory(),
             copying: tokio::sync::Mutex::new(()),
             needs_you: Arc::new(NeedsYou::new()),
             dismissals: Arc::new(DismissStore::memory()),
@@ -245,10 +266,19 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/holds/{session}/lift", post(hold_lift))
         .route("/api/repositories", get(repositories))
         .route("/api/working-copies", post(working_copy))
+        .route("/api/knowledge", get(instructions::knowledge))
+        .route("/api/instructions", post(instructions::prepare))
+        .route("/api/instructions/{digest}", get(instructions::read))
+        .route("/api/profiles", get(profiles::list))
+        .route("/api/profiles/{id}/revisions", get(profiles::revisions))
+        .route("/api/profiles/save", post(profiles::save))
+        .route("/api/profiles/retire", post(profiles::retire))
         .route(
             "/api/push/device",
             post(push_register).delete(push_unregister),
         )
+        .route("/api/phone/request", post(phone_answers::request))
+        .route("/api/phone/answer", post(phone_answers::answer))
         .route("/api/devices", get(devices_list))
         .route("/api/devices/remove", post(device_remove))
         .route("/api/devices/renew", post(device_renew))
@@ -272,17 +302,25 @@ async fn client_file(State(app): State<Arc<App>>, method: Method, uri: Uri) -> R
     }
 }
 
-fn status_for(code: GatewayCode) -> StatusCode {
+pub(crate) fn status_for(code: GatewayCode) -> StatusCode {
     match code {
         GatewayCode::NotSignedIn | GatewayCode::LoginExpired | GatewayCode::SignInRefused => {
             StatusCode::UNAUTHORIZED
         }
-        GatewayCode::BadRequest => StatusCode::BAD_REQUEST,
-        GatewayCode::UnknownRepository => StatusCode::NOT_FOUND,
+        GatewayCode::BadRequest | GatewayCode::InvalidProfile => StatusCode::BAD_REQUEST,
+        GatewayCode::UnknownRepository
+        | GatewayCode::UnknownProfile
+        | GatewayCode::UnknownAccount
+        | GatewayCode::UnknownModel => StatusCode::NOT_FOUND,
         GatewayCode::ForbiddenOrigin => StatusCode::FORBIDDEN,
         GatewayCode::SignInThrottled => StatusCode::TOO_MANY_REQUESTS,
-        GatewayCode::UnknownMessage => StatusCode::NOT_FOUND,
-        GatewayCode::IdReused | GatewayCode::NotWaiting => StatusCode::CONFLICT,
+        GatewayCode::UnknownMessage | GatewayCode::UnknownInstructions => StatusCode::NOT_FOUND,
+        GatewayCode::IdReused
+        | GatewayCode::NotWaiting
+        | GatewayCode::KnowledgeUnavailable
+        | GatewayCode::InstructionsTooLong
+        | GatewayCode::ProfileExists
+        | GatewayCode::ProfileChanged => StatusCode::CONFLICT,
         GatewayCode::StoreUnavailable
         | GatewayCode::KernelUnreachable
         | GatewayCode::KernelCredentialRefused
@@ -291,6 +329,7 @@ fn status_for(code: GatewayCode) -> StatusCode {
         | GatewayCode::OutcomeUnknown
         | GatewayCode::WorkItemsUnavailable
         | GatewayCode::WorkingCopyFailed
+        | GatewayCode::InstructionsFailed
         | GatewayCode::IndexBehind => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
@@ -533,6 +572,45 @@ async fn sign_out(State(app): State<Arc<App>>, uri: Uri, headers: HeaderMap) -> 
 #[serde(deny_unknown_fields)]
 struct PushDeviceBody {
     token: String,
+    #[serde(default)]
+    reads_sha256: Option<String>,
+    #[serde(default)]
+    answers_sha256: Option<String>,
+}
+
+impl PushDeviceBody {
+    /// The digests of the phone's notification secrets, if it sent them:
+    /// both or neither, and not the same one twice.
+    fn secrets(&self) -> Result<Option<PhoneDigests>, GatewayCode> {
+        let (reads, answers) = match (&self.reads_sha256, &self.answers_sha256) {
+            (None, None) => return Ok(None),
+            (Some(r), Some(a)) => (sha256_hex(r), sha256_hex(a)),
+            _ => return Err(GatewayCode::BadRequest),
+        };
+        match (reads, answers) {
+            (Some(reads), Some(answers)) if reads != answers => {
+                Ok(Some(PhoneDigests { reads, answers }))
+            }
+            _ => Err(GatewayCode::BadRequest),
+        }
+    }
+}
+
+/// A SHA-256 digest from its 64 lowercase hexadecimal digits.
+fn sha256_hex(s: &str) -> Option<[u8; 32]> {
+    let digit = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    };
+    let mut out = [0; 32];
+    if s.len() != 2 * out.len() {
+        return None;
+    }
+    for (o, pair) in out.iter_mut().zip(s.as_bytes().chunks_exact(2)) {
+        *o = (digit(pair[0])? << 4) | digit(pair[1])?;
+    }
+    Some(out)
 }
 
 async fn push_register(
@@ -555,7 +633,11 @@ async fn push_register(
     if !is_push_token(&token) {
         return refusal(GatewayCode::BadRequest);
     }
-    match app.logins.register_push(login.id, &token).await {
+    let secrets = match req.secrets() {
+        Ok(s) => s,
+        Err(code) => return refusal(code),
+    };
+    match app.logins.register_push(login.id, &token, secrets).await {
         Ok(true) => json_response(StatusCode::OK, json!({})),
         // Signed out between the login check and the store.
         Ok(false) => refusal(GatewayCode::NotSignedIn),
@@ -738,8 +820,8 @@ async fn command(
     let Some(params) = json_body::<CommandParams>(&headers, &body) else {
         return refusal(GatewayCode::BadRequest);
     };
-    // The gateway's own message commands use a reserved prefix, so a
-    // device's command can never share an ID with one of them.
+    // The gateway's own commands use reserved prefixes, so a device's
+    // command can never share an ID with one of them.
     if reserved_command_id(&params.id) {
         return refusal(GatewayCode::BadRequest);
     }
@@ -1469,7 +1551,11 @@ where
 
 /// The kernel's answer to one current-state read, or the response that
 /// refuses it.
-async fn state_answer<T, P>(app: &Arc<App>, method: &'static str, params: P) -> Result<T, Response>
+pub(crate) async fn state_answer<T, P>(
+    app: &Arc<App>,
+    method: &'static str,
+    params: P,
+) -> Result<T, Response>
 where
     T: DeserializeOwned + Send + 'static,
     P: Serialize + Send + 'static,

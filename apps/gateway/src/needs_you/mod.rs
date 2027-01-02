@@ -152,7 +152,7 @@ use crate::pg::Lazy;
 use crate::push::{Notice, Push};
 use crate::{Diagnostic, DiagnosticSink};
 
-pub use fold::{Fold, Item, ItemGroup, ItemKind, Resolve};
+pub use fold::{Asked, Earlier, Fold, Item, ItemGroup, ItemKind, Resolve};
 
 /// The stored fold's format. A stored index in another format is dropped
 /// and rebuilt, its chats carried over ([`IndexStore::carried_chats`]).
@@ -167,9 +167,11 @@ pub use fold::{Fold, Item, ItemGroup, ItemKind, Resolve};
 /// is read again from the start, its chats carried over.
 /// 6: each session also carries its model account; an older index is read
 /// again from the start, its chats carried over.
+/// 7: each operation also carries where its proposal is, which a phone's
+/// notification reads; an older index is read again from the start, its
+/// chats carried over.
 /// 8: each chat also carries which account wrote from where; an older index
-/// is read again from the start, its chats carried over. 7 is a change made
-/// beside this one.
+/// is read again from the start, its chats carried over.
 pub const FORMAT: i32 = 8;
 
 /// The kernel source's code before the index's first read.
@@ -426,7 +428,8 @@ impl NeedsYou {
         self.push_badge();
     }
 
-    fn publish(&self, cursor: Cursor, fold: &Fold, health: Health, code: Option<&str>) {
+    /// Publishes the kernel source's list as of `cursor`.
+    pub(crate) fn publish(&self, cursor: Cursor, fold: &Fold, health: Health, code: Option<&str>) {
         let items = fold.items();
         self.update(|p| {
             p.kernel = SourceView::new(KERNEL, cursor.into(), health, code);

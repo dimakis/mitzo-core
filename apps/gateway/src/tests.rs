@@ -63,6 +63,8 @@ struct FakeService {
     /// If set, the next command waits on it before answering: a kernel that
     /// accepts and then does not answer.
     hold: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// If set, the next command is refused with it, and not admitted.
+    refuse: Mutex<Option<CommandRefusalCode>>,
     /// Every current-state read it was asked, with its caller.
     state_reads: Mutex<Vec<(CallerName, StateRequest)>>,
     /// The cursor its current-state answers are as of: `start` if unset.
@@ -121,6 +123,9 @@ impl Service for FakeService {
         }
         if *caller != CallerName::Owner {
             return Err(CommandRefusal::new(CommandRefusalCode::Forbidden));
+        }
+        if let Some(code) = self.refuse.lock().unwrap().take() {
+            return Err(CommandRefusal::new(code));
         }
         let canonical = serde_json::to_value(&params.command).unwrap();
         let mut admitted = self.admitted.lock().unwrap();
@@ -1094,6 +1099,14 @@ mod outbox;
 
 mod working_copies;
 
+// ----- What a chat is told when it opens (slice 17) -----
+
+mod instructions;
+
+// ----- The owner's agent profiles (slice 49) -----
+
+mod profiles;
+
 // ----- Needs you -----
 
 mod needs_you;
@@ -1101,6 +1114,9 @@ mod needs_you;
 // ----- The owner's reactions (slice 39) -----
 
 mod reactions;
+// ----- Answering from the phone's notification -----
+
+mod phone_answers;
 
 // ----- The real kernel (docs/app.md section 9, slice 12) -----
 
@@ -1145,7 +1161,10 @@ async fn devices_are_listed_and_removing_one_ends_only_its_login() {
     let phone = rig.sign_in().await;
     let laptop = rig.sign_in().await;
     let (phone_id, laptop_id) = (rig.login_of(&phone).id, rig.login_of(&laptop).id);
-    assert!(rig.memory().register_push(laptop_id, &"e5".repeat(32)));
+    assert!(
+        rig.memory()
+            .register_push(laptop_id, &"e5".repeat(32), None)
+    );
 
     let (s, _, b) = rig.call(get_devices(Some(&phone))).await;
     assert_eq!(s, StatusCode::OK, "{b}");

@@ -1,9 +1,10 @@
 //! The session inbox: the one queue of input for existing sessions that did
 //! not come from the owner (application spec, section 5.1; slice 18).
 //!
-//! **What is here so far is the queue and how a creator uses it**: hand a row
-//! over, read it, list what is undelivered, cancel a key and remove a group.
-//! Nothing delivers a row yet, and nothing in this process hands one over.
+//! **Here is the queue and how a creator uses it**: hand a row over, read it,
+//! list what is undelivered, cancel a key and remove a group. What may be sent
+//! for a row, and when, is in [`attempts`]. Nothing sends yet, and nothing in
+//! this process hands a row over.
 //!
 //! A *creator* is the module or the caller that hands rows over: rooms, the
 //! pull-request watch, the orchestrator. The caller of these functions says
@@ -39,6 +40,7 @@
 //! An error says that the store did not answer. It says nothing of whether
 //! the write was made: the caller makes the same request again.
 
+pub mod attempts;
 pub(crate) mod tables;
 
 pub(crate) use tables::MemoryInbox;
@@ -86,7 +88,7 @@ pub struct HandOver {
 /// A row of the inbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
-    /// Its ID, which the IDs of its commands are to be made from.
+    /// Its ID, which the IDs of its commands are made from.
     pub id: String,
     /// What was handed over.
     pub given: HandOver,
@@ -398,11 +400,17 @@ async fn accept(
     Ok(Ok(row))
 }
 
-/// Withdraws the row `id`, which is in `state`. One that waits is cancelled;
-/// any other stays as it is.
+/// Withdraws the row `id`, which is in `state`. One that waits is cancelled,
+/// together with an attempt that is stored for it. One that may have been
+/// delivered stays as it is, and gets no other attempt if it was not.
 pub(crate) async fn withdraw(t: &mut Tables, id: &str, state: &State) -> Result<Withdrawn, String> {
-    if *state == State::Pending {
-        t.set_state(id, &State::Cancelled).await?;
+    match state {
+        State::Pending => {
+            t.withdraw_stored(id).await?;
+            t.set_state(id, &State::Cancelled).await?;
+        }
+        State::Unanswered | State::Delivered(_) => t.set_withdrawn(id).await?,
+        State::Refused(_) | State::Cancelled => {}
     }
     Ok(state.withdrawn())
 }

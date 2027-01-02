@@ -29,17 +29,19 @@ use mitzo_gateway::client_files::ClientFiles;
 use mitzo_gateway::config::{self, Config};
 use mitzo_gateway::deliver;
 use mitzo_gateway::http::{App, router};
+use mitzo_gateway::instructions::Texts;
 use mitzo_gateway::kernel::Kernel;
 use mitzo_gateway::key_tries::KeyTries;
 use mitzo_gateway::logins::{Logins, PgLogins};
 use mitzo_gateway::needs_you::{self, DismissStore, IndexStore, NeedsYou, PgIndex};
 use mitzo_gateway::outbox::{HoldFile, Outbox, PgOutbox};
 use mitzo_gateway::passphrase::PassphraseHash;
+use mitzo_gateway::profiles::Profiles;
 use mitzo_gateway::push::{NoPush, Notice, Push};
 use mitzo_gateway::reactions::Reactions;
 use mitzo_gateway::service_feed;
 use mitzo_gateway::services::{self, Services, changes::ServiceChanges};
-use mitzo_gateway::{DiagnosticSink, stderr_diagnostics};
+use mitzo_gateway::{Diagnostic, DiagnosticSink, stderr_diagnostics};
 
 const USAGE: &str = "usage:
   mitzo-gateway serve --config FILE
@@ -252,6 +254,23 @@ async fn serve(cfg: Config) -> Result<(), String> {
         }
         _ => None,
     };
+    // Before any chat opens again: what it was told is where the daemon
+    // looks. Without it that chat's launch fails and says so, and no other.
+    let texts = Texts::postgres(store.connection(), cfg.instructions_dir);
+    let restored = texts.restore().await;
+    if restored.written > 0 {
+        let n = restored.written;
+        eprintln!("mitzo-gateway: wrote {n} file(s) of instructions again");
+    }
+    if let Some(first) = restored.failed.first() {
+        let n = restored.failed.len();
+        diag(Diagnostic {
+            stage: "instructions_restore",
+            code: "instructions_failed",
+            detail: format!("{n} failure(s), the first: {first}"),
+        });
+    }
+    let profiles = Profiles::Postgres(store.connection());
     let mut app = App::new(
         kernel,
         Logins::Postgres(store),
@@ -263,6 +282,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
     app.dismissals = dismissals;
     app.add_keys = add_keys;
     app.reactions = reactions;
+    app.profiles = profiles;
     if let Some(dir) = &cfg.client_dir {
         app.client = Some(ClientFiles::load(dir)?);
     }
@@ -276,6 +296,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
         }
     }
     app.working_copies = cfg.working_copies;
+    app.instructions = texts;
     let app = Arc::new(app);
     let handle = listener::Handle::new();
     let shutdown = handle.clone();
