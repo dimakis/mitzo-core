@@ -84,6 +84,7 @@ fn call(rig: &mut Rig, s: SessionId, name: &str) -> OpId {
         "k_read_only" => inband(rig, s, c, "search", json!({"q": "x"})),
         "k_effectful" => inband(rig, s, c, "post", json!({"text": "hi"})),
         "k_always_asks" => inband(rig, s, c, "publish", json!({"text": "hi"})),
+        "k_until_allowed" => inband(rig, s, c, "mail", json!({"text": "hi"})),
         _ => unreachable!(),
     }
     rig.op(s, c)
@@ -132,6 +133,9 @@ cell! {
     pol_k_always_asks_in_ask_asks: "k_always_asks", Ask => Ask;
     pol_k_always_asks_in_agent_asks: "k_always_asks", Agent => Ask;
     pol_k_always_asks_in_auto_asks: "k_always_asks", Auto => Ask;
+    pol_k_asks_until_allowed_in_ask_asks: "k_until_allowed", Ask => Ask;
+    pol_k_asks_until_allowed_in_agent_asks: "k_until_allowed", Agent => Ask;
+    pol_k_asks_until_allowed_in_auto_asks: "k_until_allowed", Auto => Ask;
 }
 
 #[test]
@@ -301,6 +305,91 @@ fn an_override_change_is_recorded_and_a_pending_approval_is_revalidated_under_it
     // A new call is allowed by the override.
     let next = call(&mut rig, s, "k_effectful_2");
     assert_eq!(said(&rig, next), Said::Allow);
+}
+
+/// The owner's command that makes `tools` the whole override list.
+fn set_overrides(rig: &mut Rig, s: SessionId, tools: &[&str]) {
+    let policy = rig.session(s).policy;
+    receipt(rig.send(
+        json!({"method": "session.set_overrides", "session": s, "expect_policy": policy,
+        "tools": tools}),
+    ));
+}
+
+/// Revision 33: a tool that asks until it is allowed asks, in every mode,
+/// until the owner names it on the session's grant, runs there without
+/// asking, and asks again once it is taken back.
+#[test]
+fn r33_a_tool_that_asks_until_allowed_follows_the_sessions_overrides() {
+    for mode in [Mode::Ask, Mode::Agent, Mode::Auto] {
+        let (mut rig, s, _) = ready(mode);
+        let first = call(&mut rig, s, "k_until_allowed");
+        assert_eq!(said(&rig, first), Said::Ask, "{mode:?}");
+        // An approval is for its one call: the next one asks.
+        receipt(rig.approve(s, first));
+        assert_eq!(rig.op_state(first), OpState::Dispatching);
+        let waiting = call(&mut rig, s, "k_until_allowed_2");
+        assert_eq!(said(&rig, waiting), Said::Ask, "{mode:?}");
+
+        // Allowed in this session. The approval already pending still waits
+        // for its answer, and the next call does not ask.
+        set_overrides(&mut rig, s, &["mail"]);
+        assert_eq!(rig.op_state(waiting), OpState::AwaitingApproval);
+        receipt(rig.approve(s, waiting));
+        assert_eq!(rig.op_state(waiting), OpState::Dispatching);
+        assert_eq!(
+            decide(&mut rig, s, "k_until_allowed_3"),
+            Said::Allow,
+            "{mode:?}"
+        );
+        // It is allow-only: a tool that always asks still does.
+        assert_eq!(decide(&mut rig, s, "k_always_asks"), Said::Ask, "{mode:?}");
+
+        // Taken back.
+        set_overrides(&mut rig, s, &[]);
+        assert_eq!(
+            decide(&mut rig, s, "k_until_allowed_4"),
+            Said::Ask,
+            "{mode:?}"
+        );
+    }
+}
+
+/// Revision 33: the permission is the one session's. It lasts through a
+/// restart and a change of mode, and a session opened later starts without.
+#[test]
+fn r33_the_permission_is_the_sessions_own_and_lasts_as_long_as_it() {
+    let (mut rig, s, t) = ready(Mode::Ask);
+    set_overrides(&mut rig, s, &["mail"]);
+    rig.set_mode(s, Mode::Auto);
+    let op = call(&mut rig, s, "k_until_allowed");
+    assert_eq!(said(&rig, op), Said::Allow);
+    // It ends before the restart: a call whose outcome is not known asks by
+    // the recovery rule, whatever is allowed.
+    rig.provider_msg(ProviderMsg::Result {
+        op,
+        ok: true,
+        content: "sent".into(),
+        not_applied: false,
+    })
+    .expect("result");
+    rig.turn_result(s, t, false);
+
+    let other = rig.open_ready();
+    rig.turn(other, "go");
+    assert!(rig.session(other).overrides.is_empty());
+    assert_eq!(decide(&mut rig, other, "k_until_allowed"), Said::Ask);
+
+    let mut rig = rig.restart().expect("restarts");
+    assert!(rig.session(s).overrides.contains(&ToolName::new("mail")));
+    assert!(rig.session(other).overrides.is_empty());
+    rig.connect();
+    for (s, expected) in [(s, Said::Allow), (other, Said::Ask)] {
+        rig.turn(s, "resume");
+        let i = rig.instance(s);
+        rig.ready(s, i);
+        assert_eq!(decide(&mut rig, s, "k_until_allowed_2"), expected);
+    }
 }
 
 // ---- A mode change with an approval pending (section 3.9; rows 6 and 7) ---
@@ -634,6 +723,21 @@ fn an_override_allow_is_still_turned_into_an_ask_by_the_hold() {
     let next = call(&mut rig, s, "k_effectful_2");
     assert_eq!(said(&rig, next), Said::Ask);
     assert_eq!(shown(&rig, next), vec![first]);
+}
+
+/// Revision 33: a call whose outcome is not known makes the next one ask,
+/// in a session where the tool is allowed as in any other.
+#[test]
+fn r33_after_an_unknown_outcome_an_allowed_tool_asks() {
+    let (mut rig, s, _) = ready(Mode::Auto);
+    set_overrides(&mut rig, s, &["mail"]);
+    let sent = call(&mut rig, s, "k_until_allowed");
+    assert_eq!(said(&rig, sent), Said::Allow);
+    rig.at(rig.now + PROVIDER_DEADLINE);
+    assert!(matches!(rig.op_state(sent), OpState::OutcomeUnknown { .. }));
+    let next = call(&mut rig, s, "k_until_allowed_2");
+    assert_eq!(said(&rig, next), Said::Ask);
+    assert_eq!(shown(&rig, next), vec![sent]);
 }
 
 #[test]

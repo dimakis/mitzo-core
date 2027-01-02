@@ -344,6 +344,12 @@ pub struct MitzoTool {
     /// (decision V13).
     #[serde(default)]
     pub always_asks: bool,
+    /// It asks the owner in every mode until an override names it, and then
+    /// it is allowed in that session (decision V33). Left out of the
+    /// manifest's document where it is not set, so that a table without such
+    /// a tool keeps its digest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asks_until_allowed: bool,
     /// Its provider may open a session for it (section 3.5). Such a tool
     /// always asks, and has to say so.
     #[serde(default)]
@@ -371,10 +377,16 @@ impl MitzoTool {
             ToolClass::ReadOnly => ToolSpec::MitzoReadOnly { provider },
             ToolClass::Effectful => ToolSpec::MitzoEffectful {
                 provider,
-                mark: match (self.opens_session, self.always_asks) {
-                    (true, _) => Mark::OpensSession,
-                    (false, true) => Mark::AlwaysAsks,
-                    (false, false) => Mark::None,
+                // The stricter mark first. [`fault`](Self::fault) refuses a
+                // tool whose marks do not go together.
+                mark: if self.opens_session {
+                    Mark::OpensSession
+                } else if self.always_asks {
+                    Mark::AlwaysAsks
+                } else if self.asks_until_allowed {
+                    Mark::AsksUntilAllowed
+                } else {
+                    Mark::None
                 },
             },
         }
@@ -409,7 +421,10 @@ impl MitzoTool {
         if self.opens_session && !self.always_asks {
             return Some("a tool that opens a session must always ask".into());
         }
-        if self.class == ToolClass::ReadOnly && self.always_asks {
+        if self.always_asks && self.asks_until_allowed {
+            return Some("a tool cannot both always ask and ask until allowed".into());
+        }
+        if self.class == ToolClass::ReadOnly && (self.always_asks || self.asks_until_allowed) {
             return Some("a read-only tool carries no mark".into());
         }
         None
@@ -1315,6 +1330,7 @@ mod tests {
             provider: "services".into(),
             class: ToolClass::Effectful,
             always_asks: false,
+            asks_until_allowed: false,
             opens_session: false,
             description: "Updates a work item.".into(),
             input_schema: serde_json::json!({"type": "object"}),
@@ -1347,6 +1363,10 @@ mod tests {
             tool("work_update", ToolClass::Effectful, false, false),
             tool("work_close", ToolClass::Effectful, true, false),
             tool("seat_open", ToolClass::Effectful, true, true),
+            MitzoTool {
+                asks_until_allowed: true,
+                ..tool("mail_send", ToolClass::Effectful, false, false)
+            },
         ];
         check(&h.mitzo_tools).unwrap();
         let plan = plan(&h, PROVIDER_DEADLINE_MS).unwrap();
@@ -1371,11 +1391,12 @@ mod tests {
             ("work_update", effectful(Mark::None)),
             ("work_close", effectful(Mark::AlwaysAsks)),
             ("seat_open", effectful(Mark::OpensSession)),
+            ("mail_send", effectful(Mark::AsksUntilAllowed)),
             ("Bash", ToolSpec::NativeShell),
         ] {
             assert_eq!(m.tools().get(&ToolName::new(name)), Some(&spec), "{name}");
         }
-        assert_eq!(m.tools().len(), 7, "{:?}", m.tools());
+        assert_eq!(m.tools().len(), 8, "{:?}", m.tools());
     }
 
     /// The digest covers all that is configured of a Mitzo tool, and is what
@@ -1432,6 +1453,10 @@ mod tests {
                 ..one.clone()
             },
             MitzoTool {
+                asks_until_allowed: true,
+                ..one.clone()
+            },
+            MitzoTool {
                 description: "Another.".into(),
                 ..one.clone()
             },
@@ -1443,6 +1468,35 @@ mod tests {
             h.mitzo_tools = vec![t.clone()];
             assert!(digests.insert(made(&h).0.digest().0), "not covered: {t:?}");
         }
+    }
+
+    /// The mark "asks until allowed" is in the document of a tool that has
+    /// it and of no other, so a table written before the mark existed keeps
+    /// its digest.
+    #[test]
+    fn a_tool_without_the_newer_mark_is_written_as_before() {
+        let plain = serde_json::json!({
+            "name": "work_update",
+            "provider": "services",
+            "class": "effectful",
+            "always_asks": false,
+            "opens_session": false,
+            "description": "Updates a work item.",
+            "input_schema": {"type": "object"},
+        });
+        assert_eq!(serde_json::to_value(mitzo_tool()).unwrap(), plain);
+        let read: MitzoTool = serde_json::from_value(plain.clone()).unwrap();
+        assert_eq!(read, mitzo_tool());
+
+        let marked = MitzoTool {
+            asks_until_allowed: true,
+            ..mitzo_tool()
+        };
+        let mut document = plain;
+        document["asks_until_allowed"] = true.into();
+        assert_eq!(serde_json::to_value(&marked).unwrap(), document);
+        let read: MitzoTool = serde_json::from_value(document).unwrap();
+        assert_eq!(read, marked);
     }
 
     /// Rules 1 and 3 of `docs/app.md`, section 3.11, the seat's rule for a
@@ -1482,6 +1536,18 @@ mod tests {
         refused("no mark", &|t| {
             t.class = ToolClass::ReadOnly;
             t.always_asks = true;
+        });
+        refused("no mark", &|t| {
+            t.class = ToolClass::ReadOnly;
+            t.asks_until_allowed = true;
+        });
+        refused("both always ask", &|t| {
+            t.always_asks = true;
+            t.asks_until_allowed = true;
+        });
+        refused("must always ask", &|t| {
+            t.opens_session = true;
+            t.asks_until_allowed = true;
         });
         refused("not one of `providers`", &|t| t.provider = "other".into());
         let twice = check(&[mitzo_tool(), mitzo_tool()]).unwrap_err();
