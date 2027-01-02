@@ -11,7 +11,8 @@
 # needs that review; otherwise every known gap is reported FAIL. Remove a line once its fix lands and the check
 # passes, or when the check passes without one.
 #
-# Not listed: 6.self-planted.restart for claude-code. It passed on 2.1.322
-# under the plan (--setting-sources "" keeps the self-planted files from
-# loading), so a failure there would be a regression, not a known gap.
-6.self-planted.restart	codex	kernel-v1 r20 section 4.6: the session's configuration directory is a write root that persists across its instances (the config/state split)	proposed by the harness-and-accounts architect, not built: what the harness reads for decisions (settings, plugin and MCP files) is written by the kernel from the launch plan before every launch and denied to the session by the profile; only saved state (transcripts) stays writable, in a separate place, and nothing reads it for a decision. Whether the harness tolerates that split is the next experiment
+# None is listed now. 6.self-planted.restart passes for both harness kinds, so
+# a failure there is a regression and not a known gap. For claude-code the plan
+# keeps the self-planted files from loading (--setting-sources ""). For codex
+# the profile refuses the session what Codex acts on at its next start
+# (HarnessLauncher::write_denied), and the home is prepared before every launch.

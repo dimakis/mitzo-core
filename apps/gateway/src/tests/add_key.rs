@@ -14,6 +14,7 @@ use std::sync::atomic::AtomicBool;
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use mitzo_client_transport::account::AddKeyParams;
 use mitzo_kernel::ports::{Account, Manifest};
 use mitzo_kernel::record::Digest as KDigest;
 use mitzo_kerneld::custodian::FileCustodian;
@@ -22,7 +23,7 @@ use mitzo_kerneld::daemon::system_clock;
 use super::backends::{Gateway, HARNESS, Kerneld, MODEL, kernel_config};
 use super::*;
 use crate::add_key::AddKeys;
-use crate::kernel::Connector;
+use crate::kernel::{AddKeyError, Connector, GatewayCode, Status};
 use crate::key_tries::KeyTries;
 use crate::logins::{Check, token_digest};
 use crate::push::{Notice, Recorded, RecordingPush};
@@ -637,6 +638,13 @@ async fn what_was_not_sent_is_said_to_be() {
     rig.gw.app.add_keys.tries.set_unavailable(false);
     let server = rig.k.daemon.server();
     server.shutdown(Duration::from_millis(100));
+    // The wire passes the end of the connection on a moment later. A key
+    // that is sent before the gateway has noticed is on its way, and what
+    // became of it is not known.
+    let mut status = rig.gw.app.kernel.status();
+    let gone = status.wait_for(|s| matches!(s, Status::Unreachable { .. }));
+    let noticed = tokio::time::timeout(WAIT, gone).await;
+    noticed.expect("the gateway notices").unwrap();
     let (s, b) = rig.add(&phone, key_form("work", &made_up_key())).await;
     assert_eq!(
         (s, gateway_code(&b)),
@@ -645,6 +653,35 @@ async fn what_was_not_sent_is_said_to_be() {
     assert_eq!(rig.wire.sent(), 0);
     assert_eq!(rig.answers(&phone).await, ["not_sent"]);
     assert!(rig.push.calls().is_empty());
+}
+
+/// The connection still looks open, and what is written to it fails. The
+/// kernel never has the whole line, so it has saved nothing.
+#[test]
+fn a_key_that_could_not_be_written_was_not_sent() {
+    let (ours, kernel) = UnixStream::pair().unwrap();
+    let cut = ours.try_clone().unwrap();
+    let answers = std::thread::spawn(move || {
+        let mut kernel = BufReader::new(kernel);
+        let mut line = Vec::new();
+        kernel.read_until(b'\n', &mut line).unwrap();
+        // From here on the gateway can read and cannot write.
+        cut.shutdown(Shutdown::Write).unwrap();
+        let result = json!({"caller": "owner", "owner": "o", "generation": 1});
+        let answer = json!({"jsonrpc": "2.0", "id": id_of(&line), "result": result});
+        writeln!(kernel.get_mut(), "{answer}").unwrap();
+        // Kept, so that the connection stays open.
+        kernel
+    });
+    let once = Mutex::new(Some(ours));
+    let connect: Connector = Arc::new(move || Ok(once.lock().unwrap().take().unwrap()));
+    let gateway = Kernel::with_timing(connect, OWNER_SECRET.into(), Arc::new(|_| {}), TIMING);
+    let key = AddKeyParams::decode(key_form("work", &made_up_key())).unwrap();
+    assert_eq!(
+        gateway.add_key(&key).unwrap_err(),
+        AddKeyError::NotSent(GatewayCode::KernelUnreachable)
+    );
+    drop(answers.join().unwrap());
 }
 
 /// Saved and not usable yet is an answer, not a refusal.

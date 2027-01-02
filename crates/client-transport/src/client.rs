@@ -453,11 +453,11 @@ impl Client {
     /// `account.add_key`, on the owner's connection: adds an API key. The
     /// line it is sent in is cleared; `params` is the caller's to drop.
     ///
-    /// After [`ClientError::Disconnected`] or [`ClientError::Io`] it is not
-    /// known whether the key was saved, as with `store_unknown`: read the
-    /// accounts, and never send it again without the owner. A kernel from
-    /// before revision 24 answers [`ClientError::Protocol`], and has saved
-    /// nothing.
+    /// After [`ClientError::Disconnected`] it is not known whether the key was
+    /// saved, as with `store_unknown`: read the accounts, and never send it
+    /// again without the owner. After [`ClientError::Io`] the kernel does not
+    /// have the whole line, and has saved nothing. A kernel from before
+    /// revision 24 answers [`ClientError::Protocol`], and has saved nothing.
     pub fn add_key(&self, params: &AddKeyParams) -> Result<AddKeyResult, ClientError> {
         self.change_account(Kind::AddKey, account::ADD_KEY, params)
     }
