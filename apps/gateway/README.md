@@ -44,6 +44,10 @@ Its PostgreSQL tables (application spec, section 3.5):
 - `gateway.instructions` (`migrations/0008_instructions.sql`), **owned**:
   what chats were told when they opened, under the digest the kernel
   records, and what each part of it is from. Rows are only added.
+- `gateway.agent_profiles` and `gateway.agent_profile_revisions`
+  (`migrations/0012_agent_profiles.sql`), **owned**: the owner's agent
+  profiles, and every revision of each with its chat settings. Revisions
+  are only added: the database refuses to change or remove one.
 
 And one small file, `holds.json` in `state_dir`: a stop's hold that the
 database could not take, until it can. If that file exists and cannot be
@@ -107,6 +111,12 @@ the rule.
 process makes, and the working-copy line. The device names its digest in the
 open. With no verified publication it is refused with the reason, and the
 owner can choose to open the chat without it.
+`GET /api/profiles` lists the owner's agent profiles, each with its newest
+revision, `GET /api/profiles/ID/revisions` reads the earlier ones by page,
+`POST /api/profiles/save` adds a revision, and `POST /api/profiles/retire`
+takes a profile out of a new chat's choices or brings it back (the
+`profiles` module). A save names the revision it was edited from, and is
+refused if there is a newer one.
 And `POST /api/work/{operation}`, the owner's reads and edits of work items
 passed through to the work-item service (the `work_items` module: a closed
 list of operations, the body and the service's answer unchanged, nothing

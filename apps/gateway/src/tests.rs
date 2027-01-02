@@ -1103,6 +1103,10 @@ mod working_copies;
 
 mod instructions;
 
+// ----- The owner's agent profiles (slice 49) -----
+
+mod profiles;
+
 // ----- Needs you -----
 
 mod needs_you;

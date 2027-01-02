@@ -36,6 +36,12 @@ export const GATEWAY_CODES = [
   'instructions_too_long',
   'instructions_failed',
   'unknown_instructions',
+  'invalid_profile',
+  'unknown_profile',
+  'profile_exists',
+  'profile_changed',
+  'unknown_account',
+  'unknown_model',
 ] as const;
 
 export type GatewayCode = (typeof GATEWAY_CODES)[number];

@@ -131,6 +131,27 @@ export const GATEWAY_REFUSALS: Table = {
     'The gateway has no record of what this chat was told.',
     'It may have been opened from somewhere else.',
   ),
+  invalid_profile: t(
+    'Something in this profile cannot be saved as it is. Nothing was saved.',
+    'Check its texts and its chat settings, then save again.',
+  ),
+  unknown_profile: t('The gateway has no such profile.', 'Choose another.'),
+  profile_exists: t(
+    'There is a profile with this ID already. Nothing was saved.',
+    'Open that one and edit it. It may be among the retired ones.',
+  ),
+  profile_changed: t(
+    'This profile was changed on another device. Nothing was saved, and your edits are still here.',
+    'Copy what you need, discard your edits and start from the newest revision.',
+  ),
+  unknown_account: t(
+    'The profile names an account that is not set up here. Nothing was saved.',
+    'Choose another account, or add this one first.',
+  ),
+  unknown_model: t(
+    'The model or agent software in the profile cannot be used with its account. Nothing was saved.',
+    'Choose the account and the model again.',
+  ),
   work_items_unavailable: t(
     'The gateway cannot reach the work-item service.',
     'Check the service on the Mac, then try again.',
