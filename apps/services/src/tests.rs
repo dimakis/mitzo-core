@@ -37,6 +37,7 @@ use crate::feed::News;
 use crate::service::{Registry, Timing};
 use crate::store::Store;
 
+mod attempts;
 mod channel;
 mod check;
 mod gws;
@@ -1640,11 +1641,36 @@ mod pg_tests {
     }
 
     rules! {
+        attempts:
+        an_attempt_has_three_moments
+        a_refusal_ends_one_attempt
+        a_lost_answer_repeats_the_same_command
+        another_callers_command_settles_nothing
+        a_stored_attempt_can_be_taken_back
+        a_hand_over_looks_again
+        a_row_waits_until_it_can_go
+        a_withdrawn_turn_settles_when_the_session_moves
+        a_withdrawn_steer_settles_when_its_turn_ends
+        a_steer_that_was_not_taken_goes_as_a_turn
+        a_rule_is_asked_before_every_attempt
+        a_rotation_loses_nothing_and_repeats_nothing
+        a_closed_session_refuses_what_waits
+    }
+
+    rules! {
         channel:
         a_session_follows_its_events
         every_state_replaces_what_was_known
         a_change_is_applied_once
         a_hand_over_needs_a_session_that_can_take_it
+    }
+
+    #[tokio::test]
+    #[ignore = "needs MITZO_SERVICES_TEST_DATABASE"]
+    async fn a_rule_that_fails_leaves_nothing_of_what_it_wrote() {
+        let _one = serial().lock().await;
+        let (store, _) = fresh().await;
+        attempts::a_rule_that_fails_leaves_nothing_of_what_it_wrote(store).await;
     }
 
     /// A hand-over whose transaction is still open when its key is cancelled.

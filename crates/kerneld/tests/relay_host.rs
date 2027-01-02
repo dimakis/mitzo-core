@@ -43,6 +43,7 @@ use mitzo_kernel::ports::{
 use mitzo_kernel::record::{Digest as KDigest, LaunchParams};
 use mitzo_kernel::reserve::ReserveConfig;
 use mitzo_kerneld::credentials::Store;
+use mitzo_kerneld::custodian::ACCOUNT_LABEL;
 use mitzo_kerneld::daemon::{Daemon, Diagnostic, DiagnosticSink, Effects, Options, system_clock};
 use mitzo_kerneld::relay_host::{KernelRelayHost, kernel_hosted};
 use mitzo_kerneld::session::{HarnessSection, RelaySection, relay_setup};
@@ -92,7 +93,7 @@ impl Custodian for OneAccount {
             profile: request.profile,
             kind: KIND.into(),
             expiry: None,
-            metadata: BTreeMap::new(),
+            metadata: BTreeMap::from([(ACCOUNT_LABEL.to_owned(), request.label.clone())]),
             value: Secret::new(self.0.clone()),
         })
     }
@@ -248,23 +249,26 @@ fn rig(budget: u64) -> Rig {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let build = relay_setup(&HarnessSection {
-        kind: HarnessKind::ClaudeCode,
-        program,
-        digest: format!("sha256:{hex}"),
-        model: MODEL.into(),
-        exec_roots: Vec::new(),
-        read_roots: Vec::new(),
-        tools: Vec::new(),
-        mitzo_tools: Vec::new(),
-        instructions: None,
-        instructions_dir: None,
-        relay: RelaySection {
-            base_url: format!("https://localhost:{}", stub.addr().port()),
-            ca_pem: Some(ca),
-            budget: None,
+    let build = relay_setup(
+        &HarnessSection {
+            kind: HarnessKind::ClaudeCode,
+            program,
+            digest: format!("sha256:{hex}"),
+            model: MODEL.into(),
+            exec_roots: Vec::new(),
+            read_roots: Vec::new(),
+            tools: Vec::new(),
+            mitzo_tools: Vec::new(),
+            instructions: None,
+            instructions_dir: None,
+            relay: RelaySection {
+                base_url: format!("https://localhost:{}", stub.addr().port()),
+                ca_pem: Some(ca),
+                budget: None,
+            },
         },
-    })
+        &BTreeMap::new(),
+    )
     .unwrap();
 
     let diags: Arc<Mutex<Vec<Diagnostic>>> = Arc::default();
