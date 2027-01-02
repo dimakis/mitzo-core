@@ -774,7 +774,7 @@ pub(super) async fn a_rule_is_asked_before_every_attempt(store: Store) {
         .store
         .attempt_next(SESSION, 1_000, &rooms.senders, &rooms.checks)
         .await;
-    assert_eq!(failed, Err("no answer".into()));
+    assert_eq!(failed, Err("the rule of rooms: no answer".into()));
     rule.says(Ok(Verdict::Wait));
     assert_eq!(rooms.next().await, None);
     assert_eq!(rule.was_asked(), [Case::New, Case::New]);
@@ -866,7 +866,7 @@ pub(super) async fn a_rule_that_fails_leaves_nothing_of_what_it_wrote(store: Sto
         .store
         .attempt_next(SESSION, 1_000, &rooms.senders, &rooms.checks)
         .await;
-    assert_eq!(failed, Err("the store went away".into()));
+    assert_eq!(failed, Err("the rule of rooms: the store went away".into()));
     assert!(rooms.attempts("k").await.is_empty());
     let slots = rooms.store.inbox_group(&name("rooms"), &id(SLOTS)).await;
     assert_eq!(slots, Ok(1));

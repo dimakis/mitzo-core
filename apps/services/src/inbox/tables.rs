@@ -419,6 +419,30 @@ impl Tables {
         }
     }
 
+    /// When rows that wait fall due after `after`, and for which sessions.
+    pub(super) async fn due_after(&self, after: u64) -> Result<BTreeSet<(u64, SessionId)>, String> {
+        match self {
+            Tables::Postgres(c) => c
+                .query(
+                    "SELECT DISTINCT not_before, session FROM services.inbox_rows \
+                     WHERE state = 'pending' AND not_before > $1",
+                    &[&number(after)?],
+                )
+                .await
+                .map_err(|e| format!("read when rows fall due: {e}"))?
+                .iter()
+                .map(|r| Ok((unsigned(r.get(0))?, stored(r.get(1))?)))
+                .collect(),
+            Tables::Memory(m) => Ok(m
+                .rows
+                .iter()
+                .filter(|e| e.row.state == State::Pending)
+                .filter_map(|e| Some((e.row.given.not_before?, e.row.given.session)))
+                .filter(|(due, _)| *due > after)
+                .collect()),
+        }
+    }
+
     /// The IDs of the rows that wait for `session`, in the order they came.
     pub(super) async fn waiting(&self, session: SessionId) -> Result<Vec<String>, String> {
         match self {

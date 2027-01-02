@@ -25,8 +25,9 @@
 //! **It says where to look again.** Whatever may let an input go marks the
 //! sessions it is about ([`Looks`]): an event of theirs, states that were sent
 //! anew, the end of an exchange, a hold that was lifted, and a creator that
-//! asks ([`Channel::look_at`]). Whoever delivers waits for that, so while
-//! nothing happens it does nothing.
+//! asks ([`Channel::look_at`]). It also says when work ended in any session,
+//! for those that the kernel had no room for. Whoever delivers waits for that,
+//! so while nothing happens it does nothing.
 
 pub(crate) mod store;
 pub mod wire;
@@ -75,12 +76,19 @@ pub struct Status {
 pub(crate) struct Looks {
     every: bool,
     sessions: BTreeSet<SessionId>,
+    gave_back: bool,
 }
 
 impl Looks {
     /// Whether `session` is among them.
     pub(crate) fn name(&self, session: SessionId) -> bool {
         self.every || self.sessions.contains(&session)
+    }
+
+    /// Whether the kernel got back, from any session, some of what it sets
+    /// aside for work.
+    pub(crate) fn gave_back(&self) -> bool {
+        self.gave_back
     }
 }
 
@@ -504,6 +512,10 @@ impl Server {
         // Any event, also one that leaves the state as it was: a steer and
         // its outcome can come together.
         self.channel.look_at_each(store::named_by(events));
+        if events.iter().any(|e| store::gives_back(&e.event)) {
+            let looks = &self.channel.shared.looks;
+            looks.send_modify(|l| l.gave_back = true);
+        }
         Ok(())
     }
 }

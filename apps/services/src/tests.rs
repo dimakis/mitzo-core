@@ -1661,6 +1661,7 @@ mod pg_tests {
     rules! {
         deliver:
         a_row_goes_once_wherever_the_process_dies
+        a_row_with_a_time_goes_at_that_time
     }
 
     rules! {

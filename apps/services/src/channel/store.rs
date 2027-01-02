@@ -153,6 +153,20 @@ pub(super) fn named_by(events: &[LoggedEvent]) -> BTreeSet<SessionId> {
     events.iter().filter_map(|e| session_of(e).ok()).collect()
 }
 
+/// Whether the kernel gets back, by what `event` tells, some of what it set
+/// aside for work: space in its log, or a launch's port (kernel design note,
+/// section 3.10).
+pub(super) fn gives_back(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::TurnEnded(_)
+            | Event::SessionQuiesced(_)
+            | Event::SessionCleanedUp(_)
+            | Event::SessionClosed(_)
+            | Event::SessionAbandoned(_)
+    )
+}
+
 /// The sessions that `events` changed, from what was known of those they
 /// name. An event about a session that is not known is a gap in the feed.
 fn fold(

@@ -28,6 +28,7 @@ use crate::channel::wire::{SessionNow, ToGateway, ToServices};
 use crate::inbox::attempts::{Attempt, AttemptState, Checks, HandedOver, Senders, Verdict};
 use crate::inbox::deliver::{Deliverer, Port};
 use crate::inbox::{HandOver, InputKind, State};
+use crate::provider::now;
 use CommandRefusalCode as Code;
 
 /// What the kernel does with the next command, if not what its rules say.
@@ -51,6 +52,8 @@ struct KernelState {
     now: SessionNow,
     /// Every command that was handed to it, also the lost ones.
     got: Vec<CommandParams>,
+    /// When the last of them came, by the time of day.
+    got_at: u64,
     admitted: BTreeMap<GeneralId, CommandParams>,
     acts: VecDeque<Act>,
     /// The next command waits for this before anything else.
@@ -130,6 +133,7 @@ impl Kernel {
                     ..open(7)
                 },
                 got: Vec::new(),
+                got_at: 0,
                 admitted: BTreeMap::new(),
                 acts: VecDeque::new(),
                 until: None,
@@ -194,6 +198,12 @@ impl Kernel {
     fn ends(&self) {
         self.ends_with(None);
     }
+
+    /// Something happens in session 8.
+    fn elsewhere(&self, events: Vec<Event>) {
+        let events = self.log.step_of(8, events);
+        self.state().events.extend(events);
+    }
 }
 
 impl Port for Kernel {
@@ -205,6 +215,7 @@ impl Port for Kernel {
         let until = {
             let mut state = self.state();
             state.got.push(params.clone());
+            state.got_at = now();
             state.until.take()
         };
         if let Some(until) = until {
@@ -396,6 +407,20 @@ impl World {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("{n} are not {:?}", self.kernel.got());
+    }
+
+    /// The owner holds the session while the kernel has a command, until
+    /// `go_on`. He is told so once the kernel has answered, and not before.
+    async fn a_hold_waits_for_the_answer(&mut self, go_on: mpsc::Sender<()>) {
+        self.gateway().say(&holds(2, &[7])).await;
+        let early = tokio::time::timeout(
+            Duration::from_millis(100),
+            self.gateway().read.get_mut().readable(),
+        );
+        assert!(early.await.is_err(), "confirmed while a command was going");
+        go_on.send(()).expect("the kernel waits");
+        let confirmed = self.gateway().hears().await;
+        assert_eq!(confirmed, Some(ToGateway::HoldsApplied { n: 2 }));
     }
 
     /// Lets an hour pass, on a paused clock. The kernel was handed `n`
@@ -741,15 +766,7 @@ async fn a_hold_waits_for_the_command_that_is_going_and_stops_the_next() {
     world.hands_over(World::given("going")).await;
     world.sent(1).await;
     world.hands_over(World::given("behind")).await;
-    world.gateway().say(&holds(2, &[7])).await;
-    let early = tokio::time::timeout(
-        Duration::from_millis(100),
-        world.gateway().read.get_mut().readable(),
-    );
-    assert!(early.await.is_err(), "confirmed while a command was going");
-    go_on.send(()).expect("the kernel waits");
-    let confirmed = world.gateway().hears().await;
-    assert_eq!(confirmed, Some(ToGateway::HoldsApplied { n: 2 }));
+    world.a_hold_waits_for_the_answer(go_on).await;
     world.is_delivered("going", InputKind::Turn).await;
     world.kernel.ends();
     world.forwards().await;
@@ -759,8 +776,79 @@ async fn a_hold_waits_for_the_command_that_is_going_and_stops_the_next() {
     world.is_delivered("behind", InputKind::Turn).await;
 }
 
+/// The same when what sent the command is gone before the answer is there.
+#[tokio::test]
+async fn a_hold_waits_for_a_command_that_outlives_its_sender() {
+    let mut world = World::up(Store::memory()).await;
+    let (go_on, until) = mpsc::channel();
+    world.kernel.state().until = Some(until);
+    world.hands_over(World::given("k")).await;
+    world.sent(1).await;
+    world.running.shutdown().await;
+    world.a_hold_waits_for_the_answer(go_on).await;
+    assert_eq!(world.state("k").await, State::Unanswered);
+}
+
+/// A refusal because of the kernel itself waits until work has ended, in
+/// whatever session that was. One because of the session does not go for that.
+#[tokio::test(start_paused = true)]
+async fn a_row_the_kernel_had_no_room_for_goes_when_work_ends_anywhere() {
+    for (code, goes) in [
+        (Code::Capacity, true),
+        (Code::Reservation, true),
+        (Code::SelfTest, true),
+        (Code::IdentifierUnavailable, true),
+        (Code::Stale, false),
+        (Code::Unavailable, false),
+    ] {
+        let mut world = World::up(Store::memory()).await;
+        world.kernel.will(Act::Refuse(code));
+        world.hands_over(World::given("k")).await;
+        world
+            .kernel
+            .elsewhere(vec![opening(1), opened(1), started(8)]);
+        world.forwards().await;
+        world.after_an_hour_was_sent(1).await;
+        world.kernel.elsewhere(vec![ended(8)]);
+        world.forwards().await;
+        world.after_an_hour_was_sent(1 + usize::from(goes)).await;
+        let delivered = matches!(world.state("k").await, State::Delivered(_));
+        assert_eq!(delivered, goes, "{code:?}");
+    }
+}
+
+/// A row with a time goes when that comes, though nothing else happens, and
+/// not before. So does one whose time comes after the process was started
+/// again.
+pub(super) async fn a_row_with_a_time_goes_at_that_time(store: Store) {
+    let mut world = World::up(store).await;
+    let first = now() + 300;
+    let second = first + 700;
+    for (key, due) in [("second", second), ("first", first)] {
+        world
+            .hands_over(HandOver {
+                not_before: Some(due),
+                ..World::given(key)
+            })
+            .await;
+    }
+    world.is_delivered("first", InputKind::Turn).await;
+    assert!(world.kernel.state().got_at >= first);
+    world.kernel.ends();
+    world.forwards().await;
+    world.dies_and_runs_again().await;
+    world.is_delivered("second", InputKind::Turn).await;
+    assert!(world.kernel.state().got_at >= second);
+    assert_eq!(world.kernel.got().len(), 2);
+}
+
+#[tokio::test]
+async fn a_row_with_a_time_goes_at_that_time_in_memory() {
+    a_row_with_a_time_goes_at_that_time(Store::memory()).await;
+}
+
 /// A creator's rule that changes while a row waits decides, when the creator
-/// has the row looked at. A store that fails is asked again after a while, is
+/// has the row looked at. One that fails is asked again after a while, is
 /// reported once, and loses nothing.
 #[tokio::test(start_paused = true)]
 async fn a_rule_that_changes_lets_a_row_go_or_drops_it() {
@@ -791,7 +879,7 @@ async fn a_rule_that_changes_lets_a_row_go_or_drops_it() {
     world.hands_over(World::given("later")).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(world.kernel.got().len(), 1);
-    assert_eq!(world.rig.codes(), ["store_unavailable"]);
+    assert_eq!(world.rig.codes(), ["delivery_failed"]);
     rule.says(Ok(Verdict::Go));
     world.is_delivered("later", InputKind::Turn).await;
     world.after_an_hour_was_sent(2).await;

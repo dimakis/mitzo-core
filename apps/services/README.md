@@ -75,8 +75,8 @@ crate: nothing under `crates/` may depend on it.
   opened may not have been forwarded yet. What may be sent for a row, and
   when, is decided and recorded (`src/inbox/attempts.rs`), and a row that
   waits for a session is refused once the session closes. What sends them
-  (`src/inbox/deliver.rs`) looks at a session when something happened to it,
-  and by no clock. It sends one command at a time, and only while the
+  (`src/inbox/deliver.rs`) looks at a session when something happened to it
+  or a row's time has come, and repeats no refusal on a timer. It sends one command at a time, and only while the
   gateway's channel lets it. **Nothing starts it yet**: the connections it
   sends over are not made, and nothing hands a row over.
 - **It can read pull requests from GitHub** (slice 25,

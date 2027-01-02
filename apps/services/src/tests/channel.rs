@@ -512,7 +512,11 @@ impl Log {
     }
 
     pub(super) fn step(&self, events: Vec<Event>) -> Vec<LoggedEvent> {
-        let session = EvSessionId::from_number(7);
+        self.step_of(7, events)
+    }
+
+    pub(super) fn step_of(&self, session: u64, events: Vec<Event>) -> Vec<LoggedEvent> {
+        let session = EvSessionId::from_number(session);
         let step = events.into_iter().map(|e| {
             let named = e.scope() == mitzo_client_events::Scope::Session;
             (named.then(|| session.clone()), e)

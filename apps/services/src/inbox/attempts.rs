@@ -248,7 +248,10 @@ impl Checks {
 
     async fn ask(&self, t: &mut Tables, entry: &Entry, case: Case) -> Result<Verdict, String> {
         match self.0.get(&entry.creator) {
-            Some(check) => check.ask(t, &entry.row, case).await,
+            Some(check) => check
+                .ask(t, &entry.row, case)
+                .await
+                .map_err(|e| format!("the rule of {}: {e}", entry.creator)),
             None => Ok(Verdict::Go),
         }
     }
@@ -265,8 +268,18 @@ pub enum HandedOver {
     Stop,
 }
 
-/// Whether a row that was refused like this waits for the session's next
-/// event, or is refused for good.
+/// Whether the kernel refused because of itself, and not of the session. It
+/// has written nothing, and that says nothing against the row. No event of the
+/// session's tells that it is over.
+pub(super) fn of_the_kernel(code: Code) -> bool {
+    matches!(
+        code,
+        Code::Capacity | Code::Reservation | Code::SelfTest | Code::IdentifierUnavailable
+    )
+}
+
+/// Whether a row that was refused like this waits for something to change, or
+/// is refused for good.
 fn waits(code: Code, kind: InputKind) -> bool {
     match code {
         // The session, as the kernel has it, is not as it was known here; or
@@ -277,12 +290,9 @@ fn waits(code: Code, kind: InputKind) -> bool {
         | Code::SteerPending
         | Code::Unavailable
         | Code::OutcomeUnknown => true,
-        // The kernel itself cannot take it now, and has written nothing. That
-        // says nothing against the row.
-        Code::Capacity | Code::Reservation | Code::SelfTest | Code::IdentifierUnavailable => true,
         // It goes as a turn instead (`may_steer`).
         Code::Unsupported | Code::Limit => kind == InputKind::Steer,
-        _ => false,
+        _ => of_the_kernel(code),
     }
 }
 
