@@ -32,15 +32,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use mitzo_client_events::{After, Cursor, Filter, Group, LoggedEvent};
+use mitzo_client_events::{Cursor, Filter, Group, LoggedEvent};
 use mitzo_client_transport::ids::SessionId;
 use mitzo_client_transport::state::{SessionsListParams, SessionsListResult, method};
-use mitzo_client_transport::wire::{ReadParams, ReadRefusalCode, ReadResult};
+use mitzo_client_transport::wire::ReadRefusalCode;
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
-use tokio::sync::broadcast::error::{RecvError, TryRecvError};
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::kernel::{Connector, Kernel, Live, ReadError, code_str};
+use crate::follow::{Follow, Next, READ_PAGE};
+use crate::kernel::{Connector, Kernel, ReadError};
 use crate::{Diagnostic, DiagnosticSink};
 use changes::ServiceChanges;
 use wire::{SessionNow, ToGateway, ToServices};
@@ -83,9 +83,6 @@ impl Default for Timing {
         }
     }
 }
-
-/// How many events one message carries at most, while the log is followed.
-const EVENTS_MAX: usize = 500;
 
 /// The owner's holds, as the deliverer has them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -320,14 +317,6 @@ impl Drop for Up<'_> {
     }
 }
 
-/// Why no page came.
-enum NoPage {
-    /// The kernel no longer reads from that cursor, or its log is another.
-    Moved,
-    /// The kernel did not answer, or refused.
-    Failed(String),
-}
-
 impl Services {
     /// Keeps the channel up until it is dropped.
     pub async fn run(self) {
@@ -503,169 +492,123 @@ impl Services {
         Ok(Ok(none))
     }
 
-    /// Forwards the sessions' states from `at` on.
+    /// Forwards the sessions' states from `at` on: what the log has after it,
+    /// or every session's state if it cannot be read from there, and then
+    /// what is live.
     async fn send_feed(
         &self,
         line: &Line,
         done: &watch::Sender<Done>,
         at: Option<Cursor>,
     ) -> Result<Infallible, Ended> {
-        // Before anything is read, so that nothing falls between.
-        let mut live = self.kernel.live();
+        let filter = Filter {
+            session: None,
+            groups: Some(BTreeSet::from(FORWARDED)),
+        };
+        let mut log = Follow::new(&self.kernel, Some(filter), "services_channel");
         // The log's start may not be there to read from. The sessions are.
         let mut at = at.filter(|c| *c != Cursor::Start);
-        loop {
-            let caught_up = self.catch_up(line, at).await?;
-            done.send_modify(|d| d.feed = true);
-            at = Some(self.follow(line, &mut live, caught_up).await?);
-        }
-    }
-
-    /// Sends what the log has after `at`, or every session's state if it
-    /// cannot be read from there. Returns the log's end, once services are
-    /// there.
-    async fn catch_up(&self, line: &Line, mut at: Option<Cursor>) -> Result<Cursor, Ended> {
         let mut failing = false;
         loop {
             let read = match at {
                 None => self.states().await.map(|now| {
                     let cursor = now.cursor;
                     let sessions = now.sessions.into_iter().map(SessionNow::from).collect();
-                    (ToServices::States { cursor, sessions }, cursor, false)
+                    (ToServices::States { cursor, sessions }, cursor)
                 }),
-                Some(after) => self.page(after).await.map(|page| {
-                    let events = ToServices::Events {
-                        after,
-                        events: page.events.into_iter().filter_map(forwarded).collect(),
-                        next: page.next,
-                    };
+                Some(after) => match log.next(after.into()).await {
                     // A read's `next` is past every event it looked at, also
                     // those that are not forwarded.
-                    let last = page.next == page.head || page.next == after;
-                    (events, page.next, last)
+                    Next::Page(page) => Ok((
+                        page.events.into_iter().filter_map(forwarded).collect(),
+                        page.next,
+                    )),
+                    Next::Live(batch) => Ok(gather(&mut log, after, batch).await),
+                    Next::Behind => continue,
+                    Next::Failed(e) => Err(e),
+                    Next::Closed => std::future::pending().await,
+                }
+                .map(|(events, next)| {
+                    let events = ToServices::Events {
+                        after,
+                        events,
+                        next,
+                    };
+                    (events, next)
                 }),
             };
             match read {
-                Ok((message, next, last)) => {
+                Ok((message, next)) => {
                     failing = false;
                     if at != Some(next) {
                         line.forward(message, next).await?;
+                        at = Some(next);
                     }
-                    if last {
-                        return Ok(next);
+                    if !log.reading() {
+                        done.send_modify(|d| d.feed = true);
                     }
-                    at = Some(next);
                 }
-                Err(NoPage::Moved) => at = None,
-                Err(NoPage::Failed(e)) => {
+                // The kernel no longer reads from that cursor, or its log is
+                // another.
+                Err(ReadError::Refused(r))
+                    if matches!(
+                        r.code,
+                        ReadRefusalCode::HistoryRotated | ReadRefusalCode::CursorAhead
+                    ) =>
+                {
+                    at = None;
+                    log.again();
+                }
+                Err(e) => {
                     if !std::mem::replace(&mut failing, true) {
-                        self.report("kernel_read_failed", e);
+                        self.report("kernel_read_failed", e.code().to_owned());
                     }
                     tokio::time::sleep(self.timing.retry).await;
+                    log.again();
                 }
             }
         }
     }
 
-    /// Forwards live events after `at`, until some may have been missed.
-    /// Returns where services are then.
-    async fn follow(
-        &self,
-        line: &Line,
-        live: &mut broadcast::Receiver<Live>,
-        mut at: Cursor,
-    ) -> Result<Cursor, Ended> {
-        loop {
-            let mut next = at;
-            let mut events = Vec::new();
-            let mut take = |batch: &[LoggedEvent]| {
-                for e in batch {
-                    let position = Cursor::At(e.position);
-                    if position > next {
-                        next = position;
-                        events.extend(forwarded(e.clone()));
-                    }
-                }
-                events.len()
-            };
-            let mut missed = false;
-            match live.recv().await {
-                Ok(Live::Events(batch)) => {
-                    take(&batch);
-                }
-                Ok(Live::Resubscribed) | Err(RecvError::Lagged(_)) => missed = true,
-                Err(RecvError::Closed) => std::future::pending().await,
-            }
-            // What came while services were storing the last goes together.
-            while !missed {
-                match live.try_recv() {
-                    Ok(Live::Events(batch)) => {
-                        if take(&batch) >= EVENTS_MAX {
-                            break;
-                        }
-                    }
-                    Ok(Live::Resubscribed) | Err(TryRecvError::Lagged(_)) => missed = true,
-                    Err(TryRecvError::Empty | TryRecvError::Closed) => break,
-                }
-            }
-            if missed {
-                // The log has all of it, from where services are.
-                return Ok(at);
-            }
-            // Most of what the log records is content, and is not for them.
-            if !events.is_empty() {
-                let after = at;
-                let message = ToServices::Events {
-                    after,
-                    events,
-                    next,
-                };
-                line.forward(message, next).await?;
-                at = next;
+    async fn states(&self) -> Result<SessionsListResult, ReadError> {
+        let all = SessionsListParams::default();
+        let ask = move |kernel: &Kernel| kernel.state(method::SESSIONS_LIST, &all);
+        self.kernel.ask("services_channel", ask).await
+    }
+}
+
+/// What services are sent of `batch` after `after`, with the batches that
+/// came while they were storing the last; and where it ends. That is `after`
+/// if there is nothing for them, as most of what the log records is content,
+/// or if some may have been missed: the log has all of it, from there.
+async fn gather(
+    log: &mut Follow,
+    after: Cursor,
+    mut batch: Arc<Vec<LoggedEvent>>,
+) -> (Vec<LoggedEvent>, Cursor) {
+    let mut next = after;
+    let mut events = Vec::new();
+    loop {
+        for e in batch.iter() {
+            let position = Cursor::At(e.position);
+            if position > next {
+                next = position;
+                events.extend(forwarded(e.clone()));
             }
         }
-    }
-
-    async fn page(&self, after: Cursor) -> Result<ReadResult, NoPage> {
-        let read = ReadParams {
-            after: After::from(after),
-            filter: Some(Filter {
-                session: None,
-                groups: Some(BTreeSet::from(FORWARDED)),
-            }),
-            limit: Some(EVENTS_MAX as u64),
+        batch = tokio::select! {
+            biased;
+            more = log.next(after.into()), if events.len() < READ_PAGE as usize => match more {
+                Next::Live(more) => more,
+                _ => break,
+            },
+            () = std::future::ready(()) => break,
         };
-        self.ask_kernel(move |kernel| kernel.read(&read)).await
     }
-
-    async fn states(&self) -> Result<SessionsListResult, NoPage> {
-        self.ask_kernel(|kernel| {
-            kernel.state(method::SESSIONS_LIST, &SessionsListParams::default())
-        })
-        .await
+    if events.is_empty() || log.reading() {
+        return (Vec::new(), after);
     }
-
-    async fn ask_kernel<T: Send + 'static>(
-        &self,
-        ask: impl FnOnce(&Kernel) -> Result<T, ReadError> + Send + 'static,
-    ) -> Result<T, NoPage> {
-        let kernel = self.kernel.clone();
-        let answer = tokio::task::spawn_blocking(move || ask(&kernel)).await;
-        match answer {
-            Ok(Ok(answer)) => Ok(answer),
-            Ok(Err(ReadError::Refused(r)))
-                if matches!(
-                    r.code,
-                    ReadRefusalCode::HistoryRotated | ReadRefusalCode::CursorAhead
-                ) =>
-            {
-                Err(NoPage::Moved)
-            }
-            Ok(Err(ReadError::Refused(r))) => Err(NoPage::Failed(r.code.code().to_owned())),
-            Ok(Err(ReadError::Gateway(code))) => Err(NoPage::Failed(code_str(code).to_owned())),
-            Err(e) => Err(NoPage::Failed(format!("the read's task: {e}"))),
-        }
-    }
+    (events, next)
 }
 
 /// The groups services are sent: what a delivery and a room need to know.

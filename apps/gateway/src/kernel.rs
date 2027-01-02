@@ -243,6 +243,16 @@ pub enum ReadError {
     Gateway(GatewayCode),
 }
 
+impl ReadError {
+    /// The kernel's refusal code, or the gateway's own.
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::Refused(r) => r.code.code(),
+            Self::Gateway(code) => code_str(*code),
+        }
+    }
+}
+
 struct Conn {
     client: Client,
     /// A second handle on the socket, to shut it when a call overruns.
@@ -598,6 +608,21 @@ impl Kernel {
         let conn = self.conn().map_err(ReadError::Gateway)?;
         let (answer, overran) = self.guarded(&conn.socket, || conn.client.state(method, params));
         answer.map_err(|e| self.read_error("kernel_state", &conn, overran, e))
+    }
+
+    /// Asks the kernel on a blocking thread. A task that fails is reported
+    /// at `stage`, and is a kernel that cannot be reached.
+    pub(crate) async fn ask<T: Send + 'static>(
+        &self,
+        stage: &'static str,
+        ask: impl FnOnce(&Kernel) -> Result<T, ReadError> + Send + 'static,
+    ) -> Result<T, ReadError> {
+        let kernel = self.clone();
+        let answer = tokio::task::spawn_blocking(move || ask(&kernel)).await;
+        answer.unwrap_or_else(|e| {
+            self.report(stage, "read_task_failed", e.to_string());
+            Err(ReadError::Gateway(GatewayCode::KernelUnreachable))
+        })
     }
 
     /// A failed read's error, with the connection dropped when the failure

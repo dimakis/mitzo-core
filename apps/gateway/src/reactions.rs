@@ -37,7 +37,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 
 use crate::http::{App, json_body, json_response, refusal, refused_read, same_origin, signed_in};
-use crate::kernel::{GatewayCode, ReadError};
+use crate::kernel::{GatewayCode, Kernel, ReadError};
 use crate::pg::Lazy;
 
 /// The levels: very good, good, not liked, very bad.
@@ -474,10 +474,10 @@ async fn message(app: &Arc<App>, change: &Change) -> Result<Message, Response> {
         }),
         limit: Some(1),
     };
-    let kernel = app.kernel.clone();
-    let page = match tokio::task::spawn_blocking(move || kernel.read(&params)).await {
-        Ok(Ok(page)) => page,
-        Ok(Err(ReadError::Refused(r))) => {
+    let read = move |kernel: &Kernel| kernel.read(&params);
+    let page = match app.kernel.ask("reaction_message", read).await {
+        Ok(page) => page,
+        Err(ReadError::Refused(r)) => {
             return Err(match r.code {
                 // No such place in this log, or no longer: it cannot be
                 // shown to be an agent's message.
@@ -487,11 +487,7 @@ async fn message(app: &Arc<App>, change: &Change) -> Result<Message, Response> {
                 _ => refused_read(&r),
             });
         }
-        Ok(Err(ReadError::Gateway(code))) => return Err(refusal(code)),
-        Err(e) => {
-            app.report("reaction_message", "read_task_failed", e.to_string());
-            return Err(refusal(GatewayCode::KernelUnreachable));
-        }
+        Err(ReadError::Gateway(code)) => return Err(refusal(code)),
     };
     let written = page.events.first().filter(|e| {
         e.position == change.at

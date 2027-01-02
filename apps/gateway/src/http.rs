@@ -102,7 +102,7 @@ use mitzo_client_transport::state::{
     SessionStateResult, SessionsListParams, SessionsListResult, method,
 };
 use mitzo_client_transport::wire::{
-    Admitted, Command, CommandParams, CommandResult, ReadParams, ReadRefusal, ReadRefusalCode,
+    Admitted, Command, CommandParams, CommandResult, ReadRefusal, ReadRefusalCode,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -113,8 +113,9 @@ use tokio_stream::wrappers::ReceiverStream;
 use crate::add_key::{self, AddKeys};
 use crate::client_files::{ClientFiles, security_headers};
 use crate::deliver::{Deliverer, Update, now_ms, reserved_command_id};
+use crate::follow::{Follow, Next};
 use crate::instructions::{self, Texts};
-use crate::kernel::{CommandError, GatewayCode, Kernel, Live, ReadError, code_str};
+use crate::kernel::{CommandError, GatewayCode, Kernel, ReadError, code_str};
 use crate::logins::{
     Check, DEVICE_MAX, Login, Logins, PhoneDigests, StoreError, is_push_token, token_digest,
 };
@@ -130,9 +131,6 @@ use crate::{Diagnostic, DiagnosticSink};
 
 /// The login cookie's name.
 pub const COOKIE: &str = "mitzo_login";
-
-/// The most events one catch-up read asks for.
-const READ_PAGE: u64 = 500;
 
 /// The longest request body, in bytes.
 const MAX_BODY: usize = 1 << 20;
@@ -1236,18 +1234,16 @@ async fn send(tx: &Tx, e: SseEvent) -> bool {
     tx.send(Ok(e)).await.is_ok()
 }
 
-fn is_after(after: &After, p: Position) -> bool {
-    match after {
+/// Whether a live event is one for the device: past its cursor, and passed
+/// by its filter. Before [`After::Head`] is resolved by the first read, none
+/// is.
+fn wanted(after: After, filter: Option<&Filter>, e: &LoggedEvent) -> bool {
+    let past = match after {
         After::Start => true,
-        After::Cursor(c) => p > *c,
-        // Resolved by the first read before any event is sent.
+        After::Cursor(c) => e.position > c,
         After::Head => false,
-    }
-}
-
-/// Whether `e` passes the device's filter.
-fn wanted(filter: Option<&Filter>, e: &LoggedEvent) -> bool {
-    filter.is_none_or(|f| f.matches(e))
+    };
+    past && filter.is_none_or(|f| f.matches(e))
 }
 
 /// One device's stream: from its cursor through the log, then live, with
@@ -1263,7 +1259,7 @@ async fn relay(
     filter: Option<Filter>,
     tx: Tx,
 ) {
-    let mut live = app.kernel.live();
+    let mut log = Follow::new(&app.kernel, filter.clone(), "stream_read");
     let mut status = app.kernel.status();
     let mut outbox = app.deliverer.as_ref().map(Deliverer::updates);
     // Only the stream of every session's events, which each device has one
@@ -1289,177 +1285,86 @@ async fn relay(
             .event("login")
             .data(json!({"code": code_str(code)}).to_string())
     };
-    'catch_up: loop {
-        // From the device's cursor to the head of the log.
-        loop {
-            // A filtered catch-up can read many empty pages in a row, and
-            // sends nothing while it does. So before each read, as the live
-            // loop does while it waits: stop for a device that has gone, and
-            // end the stream for a login that has expired or been signed out.
-            if tx.is_closed() {
-                return;
-            }
-            if tokio::time::Instant::now() >= until {
-                match at_expiry(&app, digest).await {
-                    Ok(later) => until = later,
-                    Err(code) => {
-                        let _ = send(&tx, ended(code)).await;
-                        return;
-                    }
+    let last = loop {
+        // The other news waits while the log is read.
+        let quiet = !log.reading();
+        tokio::select! {
+            // What ends the stream is looked at first: a filtered catch-up
+            // can read many empty pages in a row, and sends nothing while it
+            // does.
+            biased;
+            () = tx.closed() => return,
+            () = tokio::time::sleep_until(until) => match at_expiry(&app, digest).await {
+                Ok(later) => until = later,
+                Err(code) => break ended(code),
+            },
+            // A sign-out elsewhere ends the stream within `recheck`, kernel
+            // or no kernel.
+            _ = recheck.tick() => match login_recheck(&app, digest).await {
+                Ok(later) => until = later.unwrap_or(until),
+                Err(code) => break ended(code),
+            },
+            changed = status.changed(), if quiet => {
+                if changed.is_err() {
+                    return;
+                }
+                let s = status.borrow_and_update().clone();
+                if !send(&tx, status_event(&s)).await {
+                    return;
+                }
+                if log.failed() {
+                    log.again();
                 }
             }
-            tokio::select! {
-                biased;
-                _ = recheck.tick() => match login_recheck(&app, digest).await {
-                    Err(code) => {
-                        let _ = send(&tx, ended(code)).await;
-                        return;
-                    }
-                    Ok(Some(later)) => until = later,
-                    Ok(None) => {}
-                },
-                () = std::future::ready(()) => {}
+            by = keys_recv(&mut keys), if quiet => {
+                if by != Some(login.id) && !send(&tx, accounts_event()).await {
+                    return;
+                }
             }
-            let params = ReadParams {
-                after,
-                filter: filter.clone(),
-                limit: Some(READ_PAGE),
-            };
-            let kernel = app.kernel.clone();
-            let read = tokio::task::spawn_blocking(move || kernel.read(&params)).await;
-            match &read {
-                Ok(Ok(page)) => {
+            u = outbox_recv(&mut outbox), if quiet => {
+                if !relay_update(&tx, filter.as_ref(), &mut outbox, u).await {
+                    return;
+                }
+            }
+            next = log.next(after) => match next {
+                Next::Page(page) => {
                     for e in &page.events {
                         if !send(&tx, kernel_event(e)).await {
                             return;
                         }
                     }
-                    let next = match &page.next {
-                        Cursor::Start => After::Start,
-                        Cursor::At(p) => After::Cursor(*p),
-                    };
-                    // A filtered page can be empty below the head: the
-                    // kernel examines a bounded number of events per read
-                    // and moves `next` past them. Only a page that reaches
-                    // the head, or moves nowhere, ends the catch-up.
-                    let done = page.next == page.head || (page.events.is_empty() && next == after);
-                    after = next;
-                    if done {
-                        break;
+                    after = page.next.into();
+                }
+                // The cursor moves only past events sent: a read from it
+                // passes over the others again.
+                Next::Live(events) => {
+                    for e in events.iter() {
+                        if wanted(after, filter.as_ref(), e) {
+                            if !send(&tx, kernel_event(e)).await {
+                                return;
+                            }
+                            after = After::Cursor(e.position);
+                        }
                     }
                 }
-                Ok(Err(ReadError::Refused(r))) => {
+                Next::Behind => {}
+                Next::Failed(ReadError::Refused(r)) => {
                     let data = serde_json::to_string(&r).unwrap_or_default();
-                    let _ = send(&tx, SseEvent::default().event("refused").data(data)).await;
-                    return;
+                    break SseEvent::default().event("refused").data(data);
                 }
-                Ok(Err(ReadError::Gateway(_))) | Err(_) => {
-                    if let Err(e) = &read {
-                        app.report("stream_read", "read_task_failed", e.to_string());
-                    }
-                    // The kernel cannot be read now. Wait for the
-                    // subscription to come back, then read again.
-                    let s = status.borrow_and_update().clone();
-                    if !send(&tx, status_event(&s)).await {
-                        return;
-                    }
-                    tokio::select! {
-                        () = tx.closed() => return,
-                        () = tokio::time::sleep_until(until) => match at_expiry(&app, digest).await {
-                            Ok(later) => until = later,
-                            Err(code) => {
-                                let _ = send(&tx, ended(code)).await;
-                                return;
-                            }
-                        },
-                        // A sign-out elsewhere ends the stream within
-                        // `recheck`, kernel or no kernel.
-                        _ = recheck.tick() => match login_recheck(&app, digest).await {
-                            Err(code) => {
-                                let _ = send(&tx, ended(code)).await;
-                                return;
-                            }
-                            Ok(Some(later)) => until = later,
-                            Ok(None) => {}
-                        },
-                        _ = live.recv() => {}
-                        _ = status.changed() => {}
-                        by = keys_recv(&mut keys) => {
-                            if by != Some(login.id) && !send(&tx, accounts_event()).await {
-                                return;
-                            }
-                        }
-                        u = outbox_recv(&mut outbox) => {
-                            if !relay_update(&tx, filter.as_ref(), &mut outbox, u).await {
-                                return;
-                            }
-                        }
-                    }
-                    continue;
-                }
-            }
-        }
-        // Live, from the one subscription.
-        loop {
-            tokio::select! {
-                () = tx.closed() => return,
-                () = tokio::time::sleep_until(until) => match at_expiry(&app, digest).await {
-                    Ok(later) => until = later,
-                    Err(code) => {
-                        let _ = send(&tx, ended(code)).await;
-                        return;
-                    }
-                },
-                _ = recheck.tick() => match login_recheck(&app, digest).await {
-                    Err(code) => {
-                        let _ = send(&tx, ended(code)).await;
-                        return;
-                    }
-                    Ok(Some(later)) => until = later,
-                    Ok(None) => {}
-                },
-                changed = status.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
+                // Said once; the log is read again when the connection
+                // changes or the subscription comes back.
+                Next::Failed(ReadError::Gateway(_)) => {
                     let s = status.borrow_and_update().clone();
                     if !send(&tx, status_event(&s)).await {
                         return;
                     }
                 }
-                by = keys_recv(&mut keys) => {
-                    if by != Some(login.id) && !send(&tx, accounts_event()).await {
-                        return;
-                    }
-                }
-                u = outbox_recv(&mut outbox) => {
-                    if !relay_update(&tx, filter.as_ref(), &mut outbox, u).await {
-                        return;
-                    }
-                }
-                msg = live.recv() => match msg {
-                    Ok(Live::Events(events)) => {
-                        // The one subscription carries every event; the
-                        // filter is this device's. The cursor moves only
-                        // past events sent: a read from it after a
-                        // resubscription passes over the others again.
-                        for e in events.iter() {
-                            if is_after(&after, e.position) && wanted(filter.as_ref(), e) {
-                                if !send(&tx, kernel_event(e)).await {
-                                    return;
-                                }
-                                after = After::Cursor(e.position);
-                            }
-                        }
-                    }
-                    Ok(Live::Resubscribed) | Err(broadcast::error::RecvError::Lagged(_)) => {
-                        continue 'catch_up;
-                    }
-                    Err(broadcast::error::RecvError::Closed) => return,
-                },
-            }
+                Next::Closed => return,
+            },
         }
-    }
+    };
+    let _ = send(&tx, last).await;
 }
 
 /// The login whose device next adds an account; `None` when this stream fell
@@ -1608,15 +1513,8 @@ where
     T: DeserializeOwned + Send + 'static,
     P: Serialize + Send + 'static,
 {
-    let kernel = app.kernel.clone();
-    let answer = match tokio::task::spawn_blocking(move || kernel.state::<T>(method, &params)).await
-    {
-        Ok(a) => a,
-        Err(e) => {
-            app.report("state_read", "read_task_failed", e.to_string());
-            return Err(refusal(GatewayCode::KernelUnreachable));
-        }
-    };
+    let ask = move |kernel: &Kernel| kernel.state::<T>(method, &params);
+    let answer = app.kernel.ask("state_read", ask).await;
     answer.map_err(|e| match e {
         ReadError::Refused(r) => refused_read(&r),
         ReadError::Gateway(code) => refusal(code),
