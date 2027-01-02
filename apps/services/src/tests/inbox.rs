@@ -241,6 +241,8 @@ pub(super) async fn a_refused_hand_over_stores_nothing(store: Store) {
         (text(String::new()), "invalid"),
         (text("a\0b".into()), "invalid"),
         (text("x".repeat(TEXT_MAX + 1)), "invalid"),
+        // The kernel reads no line this long once it is JSON.
+        (text("\u{1}".repeat(TEXT_MAX)), "invalid"),
         (late, "invalid"),
         (unmade, "unknown_group"),
         (generation(0), "unknown_group"),

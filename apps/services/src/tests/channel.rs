@@ -89,9 +89,18 @@ impl Rig {
 
     /// The gateway, its exchange complete, with these sessions and holds.
     pub(super) async fn exchanged(&self, sessions: Vec<SessionNow>, holds: &[u64]) -> Wire {
+        self.exchanged_at(cursor(1), sessions, holds).await
+    }
+
+    /// The same, where the kernel's log is at `at`.
+    pub(super) async fn exchanged_at(
+        &self,
+        at: Cursor,
+        sessions: Vec<SessionNow>,
+        holds: &[u64],
+    ) -> Wire {
         let mut gateway = self.gateway().await;
         gateway.holds(1, holds).await;
-        let at = cursor(1);
         let states = ToServices::States {
             cursor: at,
             sessions,

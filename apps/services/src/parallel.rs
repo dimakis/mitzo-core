@@ -125,7 +125,7 @@ struct Call {
 struct Calls<'a> {
     provider: &'a ParallelProvider,
     handle: &'a tokio::runtime::Handle,
-    link: &'a Link<'a>,
+    link: &'a Link,
     /// Not started yet.
     waiting: VecDeque<Invoke>,
     running: BTreeMap<OpId, Call>,
@@ -232,10 +232,10 @@ impl Calls<'_> {
 pub(crate) fn run_session(
     provider: &ParallelProvider,
     handle: &tokio::runtime::Handle,
-    stop: &AtomicBool,
+    stop: &Arc<AtomicBool>,
     status: &Mutex<Status>,
 ) -> Result<(), ProviderFailure> {
-    let (link, requests) = attach(
+    let (link, _, requests) = attach(
         &provider.name,
         &provider.credential,
         &provider.connect,

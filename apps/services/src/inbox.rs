@@ -3,8 +3,8 @@
 //!
 //! **Here is the queue and how a creator uses it**: hand a row over, read it,
 //! list what is undelivered, cancel a key and remove a group. What may be sent
-//! for a row, and when, is in [`attempts`], and [`deliver`] sends it. Nothing
-//! starts that yet, and nothing in this process hands a row over.
+//! for a row, and when, is in [`attempts`], and [`deliver`] sends it,
+//! over [`connections`]. Nothing in this process hands a row over yet.
 //!
 //! A *creator* is the module or the caller that hands rows over: rooms, the
 //! pull-request watch, the orchestrator. The caller of these functions says
@@ -41,6 +41,7 @@
 //! the write was made: the caller makes the same request again.
 
 pub mod attempts;
+pub mod connections;
 pub mod deliver;
 pub(crate) mod tables;
 
@@ -58,6 +59,16 @@ use tables::Tables;
 /// content of one input. The kernel counts more than the text, so it may
 /// still refuse one that is accepted here.
 pub const TEXT_MAX: usize = 1 << 20;
+
+/// The most bytes a row's text may have as the JSON that it is sent in. The
+/// kernel ends a connection on which a line has more than 4 MiB, and a control
+/// character takes six bytes there. Without this, a row that it can never read
+/// would end the connection each time.
+const ESCAPED_MAX: usize = 3 << 20;
+
+fn escaped_len(text: &str) -> usize {
+    serde_json::Value::from(text).to_string().len()
+}
 
 /// What a creator asks to have delivered.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,6 +235,8 @@ impl HandOver {
             "the text is empty"
         } else if self.text.len() > TEXT_MAX {
             "the text is too long"
+        } else if escaped_len(&self.text) > ESCAPED_MAX {
+            "the text has too many characters that JSON escapes"
         } else if self.text.contains('\0') {
             // PostgreSQL keeps no such character in a text.
             "the text has a NUL character"

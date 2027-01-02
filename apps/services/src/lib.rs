@@ -37,7 +37,9 @@
 //!   not touch another.
 //! - **It keeps the session inbox** ([`inbox`]): the queue of input for
 //!   existing sessions that did not come from the owner, and what sends it
-//!   ([`inbox::deliver`]). Nothing starts that yet, or hands a row over.
+//!   ([`inbox::deliver`]), over two connections to the kernel
+//!   ([`inbox::connections`]). It is sent only if the configuration has the
+//!   credential for that. Nothing hands a row over yet.
 //! - **It can read pull requests from GitHub** ([`pull_requests`]), with a
 //!   credential of its own that can only read. Nothing calls this yet: the
 //!   pull-request watch will.
@@ -51,9 +53,9 @@
 //!   gateway has its channel, and the orchestrator's hand-over interface is
 //!   not built yet.
 //!
-//! Nothing here sends a command to the kernel, in any name: that begins when
-//! the inbox delivers (slice 18). Stopping this process, or any named service
-//! in it, stops no turn. While the tool provider is stopped, the kernel denies
+//! The only commands it sends the kernel are the inbox's turns and steers, to
+//! the sessions where the owner lets it. Stopping this process, or any named
+//! service in it, stops no turn. While the tool provider is stopped, the kernel denies
 //! a call to one of its tools as `provider_unavailable`.
 
 pub mod boundary;

@@ -77,8 +77,9 @@ crate: nothing under `crates/` may depend on it.
   waits for a session is refused once the session closes. What sends them
   (`src/inbox/deliver.rs`) looks at a session when something happened to it
   or a row's time has come, and repeats no refusal on a timer. It sends one command at a time, and only while the
-  gateway's channel lets it. **Nothing starts it yet**: the connections it
-  sends over are not made, and nothing hands a row over.
+  gateway's channel lets it. It runs if the configuration has
+  `provider.inbox`; without that, rows wait. Nothing hands a row over yet.
+  See "The session inbox" below.
 - **It can read pull requests from GitHub** (slice 25,
   `src/pull_requests.rs`; `docs/app.md` section 5.2): a repository's open
   ones with a conditional read, and what each is like, several in one query.
@@ -119,9 +120,8 @@ is served, and reads on from the cursor those are as of (`docs/app.md`,
 section 3.4). The same goes for a service that has no cursor yet, if the log
 has already been rotated when it first starts.
 
-Nothing here sends a command to the kernel, in any name: that begins when
-the inbox delivers (slice 18). Stopping this process, or any named service
-in it, stops no turn.
+The only commands this process sends the kernel are the session inbox's turns
+and steers. Stopping this process, or any named service in it, stops no turn.
 
 ## What it keeps
 
@@ -183,8 +183,11 @@ denies each call as `provider_unavailable`. Stop this process, and do one of
 these:
 
 ```sql
--- The data directory was replaced: the old handovers are of no use.
-TRUNCATE services.kernel_store, services.tool_operations, services.handovers;
+-- The data directory was replaced: the old handovers are of no use, and the
+-- inbox's rows are for sessions that are gone.
+TRUNCATE services.kernel_store, services.tool_operations, services.handovers,
+    services.inbox_attempts, services.inbox_rows, services.inbox_groups,
+    services.inbox_cancels, services.sessions, services.session_feed;
 
 -- The same directory, with a new credential for the provider: keep them.
 TRUNCATE services.kernel_store;
@@ -194,6 +197,38 @@ TRUNCATE services.kernel_store;
 `callers.json` was kept or copied over, or a directory put back from an older
 copy of itself: the credential is the same. Nothing on the provider's wire
 tells either apart. After doing one of those, use the first statement.
+
+The inbox sends nothing either until the tool provider has connected once since
+this process started, so no row reaches a session of another directory.
+
+## The session inbox
+
+The inbox sends its rows over two connections, because the kernel sets an
+input's origin from who sends it (`src/inbox/connections.rs`):
+
+| A row | Goes over | The kernel's origin |
+|---|---|---|
+| that names an agent's tool operation | the tool provider's own connection, `provider:mitzo` | that agent's session |
+| that names none | a connection of its own, `service:mitzo` | the service |
+
+To have it run, three things are needed:
+
+1. `mitzo-kerneld credential add service:mitzo` makes the service's credential.
+   `kerneld.json` needs no change: `mitzo` is in its `providers` already, and a
+   name there is one the owner may grant to.
+2. `provider.inbox` in `services.json` names the file with it:
+   `"inbox": {"credential_file": "/path/service-mitzo-credential"}`.
+3. `gateway` is configured here and `services` in `gateway.json`. Without the
+   gateway's channel nothing is sent.
+
+The service's connection is the named service `inbox`, in health and for a start
+or stop. While it is stopped, rows from agents still go.
+
+**The owner decides which sessions it may reach.** The kernel takes an input
+only where he granted `deliver` to the name `mitzo`: in `serves` on the
+`session.open`, or later with `session.serve`. Anywhere else it refuses the row
+as `forbidden`, which is final, and the row says so. Nothing in this repository
+makes that grant yet.
 
 ## The owner's knowledge
 
@@ -406,7 +441,9 @@ for the search sources. To use Google Workspace, `provider.gws`
 names the file with the credential that `mitzo-kerneld credential add
 provider:gws` made and the absolute path of the `gws` program, in which the
 owner is signed in (`gws auth login`). If `gws` came from npm it is a script, so
-`node` has to be on this process's `PATH`. For the gateway's channel
+`node` has to be on this process's `PATH`. To send the session inbox's rows,
+`provider.inbox` names the file with the credential that `mitzo-kerneld
+credential add service:mitzo` made. For the gateway's channel
 it names, under `gateway`, the socket to listen on (in a directory only its
 owner can open) and the file with the credential the gateway shows there;
 `gateway.json`'s `services` names the same two. SIGTERM, which launchd sends,

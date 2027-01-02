@@ -40,9 +40,11 @@ use mitzo_client_transport::ids::OpId;
 use mitzo_client_transport::provider::{
     PROVIDER_QUEUE, ProviderQueryAnswer, ProviderRequest, ProviderResult, QueryAnswer,
 };
+use mitzo_client_transport::wire::AuthenticateResult;
 use mitzo_client_transport::{ClientError, ProviderInbound, ProviderRequests};
 
 use crate::feed::{Connect, Link, Status};
+use crate::inbox::connections::Connections;
 use crate::knowledge::Library;
 use crate::operations::{Answer, Outcome};
 use crate::service::Timing;
@@ -61,6 +63,8 @@ pub struct ToolProvider {
     pub timing: Timing,
     /// How each session reaches the kernel.
     pub connect: Connect,
+    /// Where its connection is added, for the inbox's rows from agents.
+    pub connections: Arc<Connections>,
     /// The owner's published knowledge.
     pub knowledge: Arc<Library>,
     /// The work-item service, if there is one.
@@ -84,7 +88,7 @@ impl std::fmt::Debug for ToolProvider {
 pub enum ProviderFailure {
     /// The kernel could not be reached, or the connection ended.
     Unavailable(String),
-    /// The kernel refused this provider: `kerneld.json` does not name it, or
+    /// The kernel refused this caller: `kerneld.json` does not name it, or
     /// the credential is another's. Retrying does not fix it, but the
     /// configuration can be fixed while this process runs.
     Refused(String),
@@ -100,9 +104,19 @@ impl ProviderFailure {
     pub fn code(&self) -> &'static str {
         match self {
             ProviderFailure::Unavailable(_) => "kernel_unavailable",
-            ProviderFailure::Refused(_) => "provider_refused",
+            ProviderFailure::Refused(_) => "caller_refused",
             ProviderFailure::Store(_) => "store_unavailable",
             ProviderFailure::KernelChanged => "kernel_store_changed",
+        }
+    }
+
+    /// Why a connection could not be authenticated.
+    pub(crate) fn of_authenticate(e: &ClientError) -> Self {
+        match e {
+            ClientError::Caller(r) => {
+                ProviderFailure::Refused(format!("authenticate: refused {:?}", r.code))
+            }
+            e => unavailable("authenticate", e),
         }
     }
 }
@@ -111,7 +125,7 @@ impl std::fmt::Display for ProviderFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ProviderFailure::Unavailable(d) => write!(f, "the kernel is unavailable: {d}"),
-            ProviderFailure::Refused(d) => write!(f, "the kernel refused this provider: {d}"),
+            ProviderFailure::Refused(d) => write!(f, "the kernel refused this caller: {d}"),
             ProviderFailure::Store(d) => write!(f, "the store is unavailable: {d}"),
             ProviderFailure::KernelChanged => f.write_str(
                 "the saved handovers were made with another provider credential, so they may \
@@ -163,7 +177,7 @@ struct Calls<'a> {
     provider: &'a ToolProvider,
     store: &'a Store,
     handle: &'a tokio::runtime::Handle,
-    link: &'a Link<'a>,
+    link: &'a Link,
     /// The operations outside the store that the kernel has no answer of.
     open: BTreeMap<OpId, Again>,
     /// Those whose answer the kernel was given unasked on this connection.
@@ -287,23 +301,18 @@ pub(crate) fn unavailable(what: &str, e: &dyn std::fmt::Display) -> ProviderFail
 }
 
 /// Connects to the kernel as the provider `name`.
-pub(crate) fn attach<'a>(
+pub(crate) fn attach(
     name: &Name,
     credential: &str,
     connect: &Connect,
     timing: Timing,
-    stop: &'a AtomicBool,
-) -> Result<(Link<'a>, ProviderRequests), ProviderFailure> {
+    stop: &Arc<AtomicBool>,
+) -> Result<(Link, AuthenticateResult, ProviderRequests), ProviderFailure> {
     let link = Link::connect(connect, timing, stop).map_err(|e| unavailable("connect", &e))?;
-    let (_, requests) = link
+    let (caller, requests) = link
         .call(|c| c.authenticate_provider(name.clone(), credential))
-        .map_err(|e| match e {
-            ClientError::Caller(r) => {
-                ProviderFailure::Refused(format!("authenticate: refused {:?}", r.code))
-            }
-            e => unavailable("authenticate", &e),
-        })?;
-    Ok((link, requests))
+        .map_err(|e| ProviderFailure::of_authenticate(&e))?;
+    Ok((link, caller, requests))
 }
 
 /// Takes the last failure off health.
@@ -337,7 +346,7 @@ pub fn run_session(
     provider: &ToolProvider,
     store: &Store,
     handle: &tokio::runtime::Handle,
-    stop: &AtomicBool,
+    stop: &Arc<AtomicBool>,
     status: &Mutex<Status>,
 ) -> Result<(), ProviderFailure> {
     // Before connecting: the kernel sends calls as soon as it has a provider.
@@ -349,7 +358,7 @@ pub fn run_session(
     let limit = provider.timing.call_timeout;
     ours(handle.block_on(within(limit, store.is_for(&provider.credential))))?;
 
-    let (link, requests) = attach(
+    let (link, caller, requests) = attach(
         &provider.name,
         &provider.credential,
         &provider.connect,
@@ -359,6 +368,8 @@ pub fn run_session(
     // Only a credential the kernel took says anything about its directory.
     ours(handle.block_on(within(limit, store.claim(&provider.credential))))?;
     recovered(status);
+    let link = Arc::new(link);
+    let _added = provider.connections.add(&link, caller);
 
     let mut calls = Calls {
         provider,
