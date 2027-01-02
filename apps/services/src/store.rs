@@ -35,6 +35,7 @@ use tokio_postgres::config::Host;
 use crate::inbox::MemoryInbox;
 use crate::knowledge::part::Part;
 use crate::operations::MemoryTables;
+use crate::pull_requests::MemoryPulls;
 use crate::{Diagnostic, DiagnosticSink};
 
 /// Every migration, in order. Each is idempotent and only goes forward.
@@ -59,6 +60,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0006_inbox_attempts",
         include_str!("../migrations/0006_inbox_attempts.sql"),
+    ),
+    (
+        "0007_pull_requests",
+        include_str!("../migrations/0007_pull_requests.sql"),
     ),
     (
         "0008_knowledge_part",
@@ -335,12 +340,19 @@ pub struct MemoryStore {
     pub part: Mutex<Option<Result<Part, &'static str>>>,
     /// The session inbox.
     inbox: Arc<tokio::sync::Mutex<MemoryInbox>>,
+    /// What the pull-request watch keeps.
+    pulls: Mutex<MemoryPulls>,
 }
 
 impl MemoryStore {
     /// The tool provider's tables. Holding them is one transaction.
     pub(crate) fn tools(&self) -> MutexGuard<'_, MemoryTables> {
         self.tools.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The pull-request watch's tables.
+    pub(crate) fn pulls(&self) -> MutexGuard<'_, MemoryPulls> {
+        self.pulls.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The inbox's tables. Holding them is one transaction.

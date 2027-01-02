@@ -79,13 +79,17 @@ crate: nothing under `crates/` may depend on it.
   or a row's time has come, and repeats no refusal on a timer. It sends one command at a time, and only while the
   gateway's channel lets it. **Nothing starts it yet**: the connections it
   sends over are not made, and nothing hands a row over.
-- **It can read pull requests from GitHub** (slice 25,
-  `src/pull_requests.rs`; `docs/app.md` section 5.2): a repository's open
-  ones with a conditional read, and what each is like, several in one query.
-  It can send only a `GET` or a query, and it refuses a credential that
-  GitHub says can write. What could not be read whole is an error and never an
-  empty answer. **Only the reader is built.** Nothing calls it yet, and the
-  configuration has no field for its credential.
+- **It can watch pull requests on GitHub** (slice 25,
+  `src/pull_requests.rs`; `docs/app.md` sections 5.1 to 5.3). The reader gets a
+  repository's open ones with a conditional read, and what each is like,
+  several in one query. It can send only a `GET` or a query, and it refuses a
+  credential that GitHub says can write. What could not be read whole is an
+  error and never an empty answer. The watch keeps the last reading of each,
+  with its time, and makes one wake for each change, for the session that
+  pushed the branch. See "The pull-request watch" below.
+  **Nothing starts it yet**: the gateway does not say which working copies the
+  sessions have, the kernel's events do not show pushes, the configuration has
+  no field for the credential, and nothing delivers a wake.
 - **It takes from the gateway what only the gateway knows** (slice 18,
   `src/channel.rs`; `docs/app.md` section 3.4), over one local socket on
   which it accepts no other caller: the owner's holds, his changes to what
@@ -163,6 +167,15 @@ Its PostgreSQL tables (`migrations/`):
   with the text a new chat is to start with and the revision it is from, or
   the code of why there is none, and when the publication was last looked
   at.
+
+- `services.pr_repositories` and `services.pull_requests`
+  (`0007_pull_requests.sql`), **cache**: the last reading of each pull request
+  in the repositories that are watched, when it was read, and why it cannot be
+  read now. Dropping them loses nothing: they are read again.
+- `services.pull_request_owners` (the same file), **owned**: which session
+  each pull request is, what that session was told of it, and the wake that
+  waits. A pull request's row goes once its session was told that it ended,
+  or when its repository is no longer watched.
 
 `provision.sql` creates the role and the schema, and grants the gateway's
 role read access to the tables this role later creates. Run it once, as a
@@ -357,6 +370,37 @@ told that the outcome is not known, and nothing here makes the change again.
 - After the owner signs out of `gws`, a token can still be used for up to an
   hour. Taking the access away in the Google account ends it sooner.
 - A long result stays in memory for 30 minutes, for the chat that asked for it.
+
+## The pull-request watch
+
+- **A repository is watched exactly while the working copy of a session that is
+  not closed is of it.** If the watch cannot learn which copies there are, the
+  last answer stands.
+- **A pull request is of the session that pushed the commit at its head.** That
+  comes from the application's own record of pushes, which the kernel's relay
+  makes as they pass through it (`docs/kernel.md`, section 4.7.1), and never
+  from the session or its working copy, which nothing outside a sandbox reads.
+  **There is no such record yet**: no session can push, and the kernel's events
+  do not show one. Until they do, every pull request is nobody's and wakes
+  nobody. A session that closes leaves its pull request to the open one that
+  pushed the same branch last, if there is one. One whose branch is in a fork
+  is nobody's.
+- **What a session is told**: checks that failed or were cancelled, that all
+  checks passed, a conflict with the base, an approval or a request for
+  changes, a review thread somebody else began, and that it was merged or
+  closed. The first failures of a commit's checks are told at once, and later
+  ones together when no check is pending. Comments and new commits are not
+  told.
+- **One wake for each change.** What is new and was not told is one wake. Until
+  it can be handed over it takes in what else is new. It is stored before it is
+  handed over, and goes again unchanged until there is an answer, also after
+  this process was killed.
+- **How often GitHub is asked**: each repository's list once a minute, with a
+  conditional read; a session's pull request also every two minutes, or every
+  minute while a check is pending; any other every ten minutes. When GitHub sets
+  a limit, nothing is asked until it ends, and the list says so and until when.
+- **When GitHub cannot be read**, the last reading stays, with the time it is
+  from and the reason.
 
 ## Running
 

@@ -38,9 +38,10 @@
 //! - **It keeps the session inbox** ([`inbox`]): the queue of input for
 //!   existing sessions that did not come from the owner, and what sends it
 //!   ([`inbox::deliver`]). Nothing starts that yet, or hands a row over.
-//! - **It can read pull requests from GitHub** ([`pull_requests`]), with a
-//!   credential of its own that can only read. Nothing calls this yet: the
-//!   pull-request watch will.
+//! - **It can watch pull requests on GitHub** ([`pull_requests`]), with a
+//!   credential of its own that can only read: it keeps what each was last
+//!   like, and wakes the session it is of when something changed. Nothing
+//!   starts the watch yet.
 //! - **It takes from the gateway what only the gateway knows** ([`channel`]):
 //!   the owner's holds, his changes to what services own, and every session's
 //!   state without content. No other caller is accepted there.

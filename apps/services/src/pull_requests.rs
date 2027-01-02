@@ -1,9 +1,13 @@
 //! Pull requests, as GitHub has them (application spec, section 5.2; slice
 //! 25).
 //!
-//! **What is here so far is the reader.** The watch itself, which keeps each
-//! pull request's last reading and wakes the session that owns it, is not
-//! built yet, and nothing in this process calls the reader.
+//! There are two parts. The reader asks GitHub. The watch ([`Watch`]) keeps
+//! each pull request's last reading, and wakes the session it is of when
+//! something about it changed. **Nothing starts the watch yet**: the gateway
+//! does not say which working copies the sessions have, the kernel's events do
+//! not show pushes, and nothing delivers a wake.
+//!
+//! Of the reader:
 //!
 //! - **It can only read.** A [`Request`] is a `GET` or a GraphQL query, and
 //!   there is no way to write another. The credential is one of its own, and
@@ -18,12 +22,19 @@
 
 mod github;
 mod https;
+mod news;
 mod query;
 mod reading;
+mod store;
+mod watch;
 
 pub use github::{Credential, Failure, Github, Listed, OpenPull, Read};
 pub use https::Https;
 pub use reading::{Check, Mergeable, Outcome, PullState, Reading, Review, Thread, Verdict};
+pub use store::{Pull, Tracked, Trouble, Wake, Watched};
+pub use watch::{Copies, Handed, Later, Parts, Problem, Push, Pushes, Wakes, Watch, WorkingCopy};
+
+pub(crate) use store::MemoryPulls;
 
 #[cfg(test)]
 pub(crate) use github::{AT_ONCE, limited_until};
