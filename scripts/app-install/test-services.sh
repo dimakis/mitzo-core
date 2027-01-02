@@ -94,11 +94,14 @@ for f in "$sj" "$kj" "$gj" "$r/services/web.json" "$r"/secrets/*; do [ "$(mode_o
 for f in "$r/services" "$r/secrets" "$r/instructions"; do [ "$(mode_of "$f")" = 700 ] || private="$f"; done
 [ "$private" = yes ] && pass "configuration and credentials are the owner's only" || fail "mode of $private"
 shown=""
-for f in provider-mitzo provider-web services-channel; do
+for f in provider-mitzo provider-web service-mitzo services-channel; do
   v="$(cat "$r/secrets/$f")"
   if [ -z "$v" ] || [[ "$said" == *"$v"* ]] || grep -q -- "$v" "$sj" "$kj" "$gj" "$h/calls"; then shown="$f"; fi
 done
 [ -z "$shown" ] && pass "no credential is printed, or in a configuration" || fail "$shown is missing or was shown"
+[ "$(json_field "$sj" 'd["provider"]["inbox"]')" = "{'credential_file': '$r/secrets/service-mitzo'}" ] &&
+  [[ "$said" == *"added: the session inbox: provider.inbox in services.json, with the credential in $r/secrets/service-mitzo"* ]] &&
+  pass "the session inbox has its entry, and it says what it added" || fail "the inbox: $said $(cat "$sj")"
 [[ "$said" == *"left out: knowledge"* && "$said" == *"left out: work items"* && "$said" != *"left out: web"* ]] &&
   pass "it says what is left out" || fail "left out: $said"
 [[ "$said" == *"to run it:"* ]] && pass "it prints the steps, and runs none" || fail "steps: $said"
@@ -107,6 +110,8 @@ before="$(sums)"
 LOADED="services" expect_ok "services run again" run "$h" services
 [[ "$LAST" == *"nothing changed"* && "$LAST" != *"to run it:"* && "$(sums)" = "$before" ]] &&
   pass "the second run changes nothing" || fail "second run: $LAST"
+[[ "$LAST" == *"inbox's entry in services.json is kept"* && "$LAST" != *"added:"* ]] &&
+  pass "and says that the inbox's entry is kept" || fail "second run, the inbox: $LAST"
 
 mkdir -p "$library/current"
 expect_ok "knowledge is added on its own" run "$h" services --knowledge "$library" --tree texts
@@ -135,7 +140,8 @@ expect_ok "work items are added on their own" run "$h" services "${work[@]}"
   pass "and their tool with them" || fail "work items: $LAST"
 expect_ok "and left out again, with knowledge" run "$h" services --no-work-items --no-knowledge --web
 [ "$(tools)" = "handover_read web_read" ] && pass "and the web is back" || fail "left out again: $(tools)"
-[ "$(cat "$h/credential-adds")" = 4 ] && pass "each credential was made once" || fail "credentials: $(cat "$h/credential-adds")"
+[ "$(sort "$h/credential-callers" | tr '\n' ' ')" = "owner owner provider:mitzo provider:web service:mitzo " ] &&
+  pass "each credential was made once" || fail "credentials: $(cat "$h/credential-adds")"
 
 all="postgres kerneld gateway services"
 expect_ok "plists installs the fourth agent" run "$h" plists
@@ -193,7 +199,7 @@ if [ "$(json_field "$kj" '"mitzo_tools" in d["launcher"]["harness"] or "provider
   [ "$(json_field "$gj" 'd.pop("instructions_dir")')" = "$r/instructions" ] &&
   cmp -s <(json_field "$gj" '[d.pop("instructions_dir"), d][1]') <(json_field "$WORK/gj-before" d) &&
   grep -q "bootout gui/[0-9]*/dev.mitzo.app.services" "$h/calls" && [ "$(grep -c bootout "$h/calls")" = 1 ] &&
-  [ ! -e "$agents/dev.mitzo.app.services.plist" ] && [ ! -e "$sj" ] && [ -s "$r/secrets/provider-mitzo" ]; then
+  [ ! -e "$agents/dev.mitzo.app.services.plist" ] && [ ! -e "$sj" ] && [ -s "$r/secrets/provider-mitzo" ] && [ -s "$r/secrets/service-mitzo" ]; then
   pass "both files are as before but for the chats' texts, its agent is gone, and its credentials stay"
 else
   fail "off: $(cat "$kj" "$gj" "$h/calls")"
@@ -207,8 +213,52 @@ LOADED="postgres kerneld gateway" expect_ok "status without the services" run "$
 expect_ok "the services are set up again" run "$h" services --no-web
 expect_ok "and taken out" run "$h" services --off
 expect_ok "and set up with no argument" run "$h" services
-[ "$(tools)" = handover_read ] && [ "$(cat "$h/credential-adds")" = 4 ] &&
+[ "$(tools)" = handover_read ] && [ "$(cat "$h/credential-adds")" = 5 ] &&
+  [ "$(json_field "$sj" 'd["provider"]["inbox"]["credential_file"]')" = "$r/secrets/service-mitzo" ] &&
   pass "with what was chosen before, and the same credentials" || fail "on again: $(tools)"
+
+# An installation that has services.json already: from before the inbox, with
+# the entry made by hand, and with the credential made but not the entry.
+entry='d["provider"].get("inbox", "none")'
+edit "$sj" 'del d["provider"]["inbox"]'
+cp "$sj" "$WORK/sj-no-inbox"
+mv "$r/secrets/service-mitzo" "$WORK/service-mitzo"
+cp "$kj" "$WORK/kj-no-inbox"
+cp "$gj" "$WORK/gj-no-inbox"
+expect_ok "services that run get the inbox with no argument" run "$h" services
+[[ "$LAST" == *"credential service-mitzo made for service:mitzo"*"changed: services.json"$'\n'*"added: the session inbox"*"to run it:"* ]] &&
+  [ "$(cat "$h/credential-adds")" = 6 ] && [ "$(mode_of "$r/secrets/service-mitzo")" = 600 ] &&
+  [[ "$LAST" != *"$(cat "$r/secrets/service-mitzo")"* ]] &&
+  cmp -s "$kj" "$WORK/kj-no-inbox" && cmp -s "$gj" "$WORK/gj-no-inbox" &&
+  cmp -s <(json_field "$sj" '[d["provider"].pop("inbox"), d][1]') <(json_field "$WORK/sj-no-inbox" d) &&
+  pass "only that entry and its credential are new, and both are named" || fail "the inbox added: $LAST"
+cp "$WORK/sj-no-inbox" "$sj"
+expect_ok "a credential without its entry" run "$h" services
+[ "$(cat "$h/credential-adds")" = 6 ] && [[ "$LAST" == *"service-mitzo already kept"* ]] &&
+  [ "$(json_field "$sj" "$entry")" = "{'credential_file': '$r/secrets/service-mitzo'}" ] &&
+  pass "is used, and no second one is made" || fail "a kept credential: $LAST"
+cp "$WORK/sj-no-inbox" "$sj"
+touch "$h/before-the-inbox"
+expect_refused "a build from before the inbox is refused, and why" \
+  'unknown field `inbox`'$'\n''services: mitzo-services does not take this configuration; nothing was changed' run "$h" services
+cmp -s "$sj" "$WORK/sj-no-inbox" && cmp -s "$kj" "$WORK/kj-no-inbox" && cmp -s "$gj" "$WORK/gj-no-inbox" &&
+  pass "and no file that an agent reads has changed" || fail "after an older build: $(cat "$sj")"
+rm "$h/before-the-inbox"
+printf 'by-hand\n' >"$h/by-hand"
+chmod 600 "$h/by-hand"
+mv "$r/secrets/service-mitzo" "$WORK/service-mitzo"
+for by_hand in "{'credential_file': '$h/by-hand'}" None; do
+  edit "$sj" "d['provider']['inbox'] = $by_hand"
+  cp "$sj" "$WORK/sj-by-hand"
+  expect_ok "an entry made by hand: $by_hand" run "$h" services
+  cmp -s "$sj" "$WORK/sj-by-hand" && [ "$(cat "$h/credential-adds")" = 6 ] && [ ! -e "$r/secrets/service-mitzo" ] &&
+    pass "is kept, and no credential is made" || fail "by hand: $LAST"
+done
+expect_ok "an entry made by hand: services --off" run "$h" services --off
+expect_ok "and on again" run "$h" services
+[ "$(json_field "$sj" "$entry")" = None ] && [ "$(cat "$h/credential-adds")" = 6 ] &&
+  pass "the entry put aside is the one that comes back" || fail "by hand, on again: $LAST"
+mv "$WORK/service-mitzo" "$r/secrets/service-mitzo"
 
 # A new installation, with the services before its first start.
 hf="$(installed_home)"
@@ -254,7 +304,7 @@ expect_ok "the fourth agent is installed again" run "$h" plists
 LOADED="services" expect_refused "uninstall refuses while the services are loaded" "is loaded" run "$h" uninstall
 expect_ok "uninstall with the services" run "$h" uninstall
 trash="$(ls -d "$h/.Trash"/mitzo-app-* 2>/dev/null | head -1)"
-[ ! -e "$r" ] && [ -s "$trash/mitzo-app/services/services.json" ] && [ -f "$trash/dev.mitzo.app.services.plist" ] &&
+[ ! -e "$r" ] && [ -s "$trash/mitzo-app/services/services.json" ] && [ -s "$trash/mitzo-app/secrets/service-mitzo" ] && [ -f "$trash/dev.mitzo.app.services.plist" ] &&
   [ -z "$(ls "$agents")" ] && pass "moves their agent and their directory to the Trash" || fail "uninstall: $(ls "$agents" "$trash")"
 
 # Going back to the whole earlier version, as docs/install.md says it.

@@ -43,6 +43,7 @@ case "$1 ${2:-}" in
     n=$(( $(cat "$HOME/credential-adds" 2>/dev/null || echo 0) + 1 ))
     echo "$n" >"$HOME/credential-adds"
     if [ -e "$HOME/fail-second-credential" ] && [ "$n" = 2 ]; then echo "store locked" >&2; exit 1; fi
+    echo "$3" >>"$HOME/credential-callers"
     printf 'credential %s for %s\nstub-secret-%s\n' "$n" "$3" "$RANDOM"; echo "Shown once." >&2 ;;
   "credential list") printf '1\towner\n2\towner\n' ;;
   "account list") [ ! -e "$HOME/accounts-fail" ] || exit 1; cat "$HOME/accounts" 2>/dev/null || true ;;
@@ -60,7 +61,8 @@ esac
 EOF
   # As the real one: it refuses a credential others can read and a directory
   # of publications that is not there, and its table follows the file. The
-  # file tool-text stands for what another build says of its tools.
+  # file tool-text stands for what another build says of its tools, and
+  # before-the-inbox for a build that does not know the inbox's entry.
   cat >"$b/mitzo-services" <<'EOF'
 #!/usr/bin/env python3
 import json, os, sys
@@ -73,7 +75,9 @@ if what == "serve":
 with open(path) as f:
     c = json.load(f)
 p = c["provider"]
-for f in [p, p.get("web"), p.get("work_items"), c["gateway"]]:
+if "inbox" in p and os.path.exists(os.path.join(os.environ["HOME"], "before-the-inbox")):
+    sys.exit("mitzo-services: unknown field `inbox`")
+for f in [p, p.get("web"), p.get("work_items"), p.get("inbox"), c["gateway"]]:
     if f and os.stat(f["credential_file"]).st_mode & 0o077:
         sys.exit("mitzo-services: a credential is readable by others")
 if what == "check" and "knowledge" in c and not os.path.isdir(os.path.join(c["knowledge"]["publications"], "current")):

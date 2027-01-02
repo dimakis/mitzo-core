@@ -182,6 +182,7 @@ caller_credential() {
   "$BIN/mitzo-kerneld" credential add "$caller" --data-dir "$KD" 2>>"$LOG" |
     sed -n 2p | secret_file "$SECRETS/$file" ||
     die "credential add $caller failed: $(tail -3 "$LOG"). Run $step again to retry."
+  ok "credential $file made for $caller, in $SECRETS/$file"
 }
 
 # Copies FILE to DEST through a temporary name and a rename, so a running
@@ -734,6 +735,15 @@ cmd_services() {
     # How free it is, for the owner to change. Read at every call.
     [ -e "$SV/web.json" ] || printf '{"pages": "any"}\n' | new_private_file "$SV/web.json"
   fi
+  # What the session inbox sends as. Each `credential add` makes one more, and
+  # the earlier ones stay valid, so none is made for an entry that names its own.
+  local inbox
+  inbox="$(inbox_before)" || die "services: cannot read the configuration in $SV"
+  if [ -n "$inbox" ]; then
+    ok "the session inbox's entry in services.json is kept as it is"
+  else
+    caller_credential service:mitzo service-mitzo services
+  fi
   # The gateway shows this on the channel, and the services process expects it.
   [ -s "$SECRETS/services-channel" ] ||
     python3 -c 'import secrets; print(secrets.token_urlsafe(32))' | secret_file "$SECRETS/services-channel" ||
@@ -778,6 +788,16 @@ web_choice() {
 print("on" if "web" in json.load(open(sys.argv[1]))["provider"] else "off")' "$before"
 }
 
+# Says "kept" if the services' configuration, or the one put aside, has an
+# entry for the session inbox, whatever it says.
+inbox_before() {
+  local before="$SV/services.json"
+  with_services || before="$before.off"
+  [ -e "$before" ] || return 0
+  python3 -c 'import json,sys
+if "inbox" in json.load(open(sys.argv[1]))["provider"]: print("kept")' "$before"
+}
+
 # Takes the services out of the kernel's and the gateway's configuration, and
 # their agent out of launchd. Their own configuration, credentials and tables
 # stay, for the next `services`. So does instructions_dir: a chat cannot be
@@ -813,6 +833,7 @@ services_config() {
     "feed=$GW/feed.sock" "kernel_socket=$KD/kernel.sock" "channel=$SV/channel.sock" \
     "channel_credential=$SECRETS/services-channel" "mitzo_credential=$SECRETS/provider-mitzo" \
     "web_credential=$SECRETS/provider-web" "web_setting=$SV/web.json" \
+    "inbox_credential=$SECRETS/service-mitzo" \
     "instructions=$INSTRUCTIONS" "$@" <<'PY'
 import json, os, shutil, subprocess, sys
 
@@ -833,6 +854,7 @@ def write(path, config):
 
 
 changed = []
+added = []
 
 
 def replace(path, config):
@@ -887,6 +909,11 @@ else:
     # cmd_services. Its tools and its name in `providers` follow from that.
     group(provider, "web", o["web"], credential_file=o["web_credential"], setting_file=o["web_setting"])
     group(provider, "work_items", o["work"], url=o["work"], credential_file=o["work_credential"])
+    # The session inbox sends as service:mitzo. Its name is in `providers`
+    # already, so kerneld.json needs nothing for it.
+    if "inbox" not in provider:
+        provider["inbox"] = {"credential_file": o["inbox_credential"]}
+        added.append("the session inbox: provider.inbox in services.json, with the credential in " + o["inbox_credential"])
     channel = {"socket": o["channel"], "credential_file": o["channel_credential"]}
     services = {
         "services": [],
@@ -923,6 +950,8 @@ replace(o["gateway"], gateway)
 if not changed:
     sys.exit(3)
 print("     changed: " + ", ".join(changed))
+for what in added:
+    print("     added: " + what)
 PY
 }
 

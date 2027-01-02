@@ -269,13 +269,19 @@ Each group of tools can be left out on its own:
   service, and must be yours alone (`chmod 600`).
 
 What you do not name stays as it was, so `S services` alone changes nothing but
-what a new version's tools need.
+what a new version needs.
+
+The step also sets up **the session inbox**, by which other parts of Mitzo may
+write in a chat. Only chats that you opened with the services set up let it in.
+It sends as `service:mitzo`, with a credential of its own. An `inbox` entry that
+`services.json` has already is kept as it is, and then no credential is made.
 
 ```
 tools: handover_read handover_write knowledge_read web_read
 knowledge: … documents, revision …
 web: the owner's setting can be read
      changed: services.json, kerneld.json, gateway.json
+     added: the session inbox: provider.inbox in services.json, with the credential in …/secrets/service-mitzo
 ok   the services' configuration is written; each file it changed is kept as it was, as .backup-1, .backup-2 and so on
 left out: work items (today's app does not serve them yet; docs/install.md, step 7)
 to run it: … plists && … stop && … start
@@ -299,7 +305,7 @@ What it writes:
 | `gateway/gateway.json` | `services`, the gateway's end of its channel to them |
 | both of those two | `instructions_dir`, where it is missing: an installation from before it cannot start a chat with your published knowledge |
 | `….json.backup-1`, `-2` and so on | Each of those three as it was before a change; 1 is the oldest. Nothing removes them |
-| `secrets/provider-mitzo`, `provider-web`, `services-channel` | Their credentials, made once, yours alone and never printed |
+| `secrets/provider-mitzo`, `provider-web`, `service-mitzo`, `services-channel` | Their credentials, made once, yours alone and never printed |
 
 ## 8. Start
 
