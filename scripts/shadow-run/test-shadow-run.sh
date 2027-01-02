@@ -187,6 +187,14 @@ grep -qF "account enrol personal --kind anthropic-oauth --models claude-haiku-5-
 expect_ok "enrol an account that is there" run_typed "$MARKED" "$h" enrol personal
 grep -q "account replace personal --credential id-one" "$h/account-calls" &&
   pass "it gets the new value" || fail "enrol again called $(cat "$h/account-calls")"
+[[ "$LAST" == *"this replaces its value"* ]] && pass "enrol says that it replaces" || fail "enrol says that it replaces: $LAST"
+expect_ok "a replacement may name the account's own kind" run_typed "$MARKED" "$h" enrol personal --kind anthropic-oauth
+rm -f "$h/account-calls"
+printf 'personal\tanthropic-oauth\tUsable\tid-one\nbroken\tunreadable: no such kind\nearlier\tanthropic-oauth\tUsable\n' >"$h/accounts"
+expect_refused "an account keeps its kind" "an account keeps its kind" run_typed "$MARKED" "$h" enrol personal --kind anthropic-api-key
+expect_refused "enrol does not write over an account it cannot read" "unreadable: no such kind" run_typed "$MARKED" "$h" enrol broken
+expect_refused "enrol needs a kernel that lists the IDs" "install it again" run_typed "$MARKED" "$h" enrol earlier
+[ ! -e "$h/account-calls" ] && pass "none of those reached the kernel either" || fail "a refused enrol called $(cat "$h/account-calls")"
 
 # At a real terminal: nothing of the value is shown, and echo is back after
 # it. Some sandboxes give no terminal; CI does.

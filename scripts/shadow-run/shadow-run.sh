@@ -271,7 +271,7 @@ at_terminal() { [ -t 0 ]; }
 
 # Enrols the model account, or gives the one that is there a new value.
 cmd_enrol() {
-  local account="${1:-}" kind=anthropic-oauth value accounts id
+  local account="${1:-}" kind="" value accounts line there_kind="" id=""
   shift || true
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -285,8 +285,19 @@ cmd_enrol() {
   [ -e "$KD/kerneld.json" ] || die "the kernel is not configured; run: $0 kerneld"
   at_terminal || die "enrol reads the value from the terminal; run it in a Terminal window"
   accounts="$("$BIN/mitzo-kerneld" account list --data-dir "$KD")" || die "enrol: cannot list the accounts"
-  id="$(printf '%s\n' "$accounts" | awk -F '\t' -v label="$account" '($1 "") == (label "") {print $4}')"
-  printf 'Paste the value for %s (not shown), then press Return twice: ' "$account" >&2
+  # LABEL, kind, state and credential ID, or LABEL and why it is unreadable.
+  line="$(printf '%s\n' "$accounts" | awk -F '\t' -v label="$account" '($1 "") == (label "")')"
+  if [ -n "$line" ]; then
+    there_kind="$(printf '%s\n' "$line" | cut -f 2)"
+    id="$(printf '%s\n' "$line" | cut -f 4)"
+    case "$there_kind" in unreadable:*) die "enrol: $account is there, and is $there_kind. Nothing was changed; enrol the value under another label" ;; esac
+    [ -n "$id" ] || die "enrol: the installed kernel does not say which credential $account holds; build and install it again (step 1)"
+    [ "${kind:-$there_kind}" = "$there_kind" ] ||
+      die "enrol: $account is there, of the kind $there_kind, and an account keeps its kind; enrol the $kind value under another label"
+    printf '%s is there: this replaces its value, and nothing changes if you leave it empty.\n' "$account" >&2
+  fi
+  kind="${there_kind:-${kind:-anthropic-oauth}}"
+  printf 'Paste the %s value for %s (not shown), then press Return twice: ' "$kind" "$account" >&2
   value="$(read_pasted)"
   printf '\n' >&2
   [ -n "$value" ] || die "enrol: no value"
