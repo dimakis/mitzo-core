@@ -9,7 +9,7 @@
 //! The driver is shared between harnesses (harness design section 3.4: a
 //! driver is never copied between them). Only the seam it opens differs:
 //! [`DriverConfig::new`] opens Claude Code's
-//! ([`mitzo_admission::claude::ClaudeSeam`]); [`DriverConfig::with_launcher`]
+//! ([`mitzo_claude_adapter::ClaudeSeam`]); [`DriverConfig::with_launcher`]
 //! opens the one a [`HarnessLauncher`] admits, Codex's included. It writes
 //! the kernel's inputs already rendered, through
 //! [`HarnessAdapter::prompt_rendered`] and
@@ -73,7 +73,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use mitzo_admission::claude::ClaudeSeam;
+use mitzo_claude_adapter::ClaudeSeam;
 use mitzo_harness::{
     Containment, HarnessAdapter, HarnessLauncher, LaunchPlan, Limits, Process, ProcessExit,
     SendError, Stopped,
@@ -161,7 +161,7 @@ impl std::fmt::Debug for DriverConfig {
 
 impl DriverConfig {
     /// `plan` run by Claude Code's admitted seam
-    /// ([`mitzo_admission::claude::ClaudeSeam`]), with the seam's default
+    /// ([`mitzo_claude_adapter::ClaudeSeam`]), with the seam's default
     /// limits, a queue of 64 and a 10 ms poll.
     pub fn new(plan: LaunchPlan) -> Self {
         Self::with_opener(

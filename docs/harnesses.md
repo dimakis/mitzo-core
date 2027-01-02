@@ -19,7 +19,7 @@ capabilities, launch plan and input frame (pull request 39), and the
 generic stdio driver (pull request 158); the codec helpers
 `mitzo-protocol-support` (pull request 40); the Claude adapter (pull
 request 19); the kernel with its gate and operation rows (pull requests 43
-and 38); the Claude seam, in the admission crate (pull request 48); the
+and 38); the Claude seam and launcher, in the Claude adapter; the
 kernel's Claude Code driver `mitzo-claude-driver` (pull request 86); the
 Codex codec with the fixtures of experiments X1 to X16 (pull requests 51
 and 144); the Codex adapter (pull request 163); the relay's ask-and-report
@@ -145,7 +145,7 @@ variables, and the relay has its Responses provider.
 | The kernel's `Manifest` | `crates/kernel/src/ports.rs`, lines 525 to 560 [src] | The admitted manifest as the kernel sees it: a document digest and `approval_hold_ms` | It has no harness kind field yet |
 | The fake backend and transport | `crates/kernel/src/fake.rs` (pull requests 43 and 38) [src] | Test doubles for the ports | Neutral |
 | `mitzo-claude-driver` | `crates/claude-driver`, pull request 86 (`83685ab`) [src] | The kernel's `Transport` for Claude Code (`DriverTransport`, `lib.rs` line 328): one worker thread per instance, mapping the kernel's ports to and from `mitzo-harness`'s `Command` and `Event` (`map.rs`). It drives the Claude seam; it does not implement `HarnessAdapter` or `HarnessLauncher` itself. | The mapping is neutral in shape; the crate is Claude-specific by name and by the seam it opens |
-| The Claude seam: `ClaudeSeam`, `ClaudeCode` | `crates/admission/src/claude/seam.rs` (`impl HarnessAdapter for ClaudeSeam`, line 598) and `claude/mod.rs` (`impl HarnessLauncher for ClaudeCode`, line 278), pull request 48 [src] | Claude Code on the seam of section 3.3. It lives in the protected admission crate, not in a `seam` module of `claude-adapter` as this design first proposed. | Claude-specific |
+| The Claude seam: `ClaudeSeam`, `ClaudeCode` | `crates/claude-adapter/src/seam.rs` (`impl HarnessAdapter for ClaudeSeam`) and `launch.rs` (`impl HarnessLauncher for ClaudeCode`) [src] | Claude Code on the seam of section 3.3, in its adapter as this design first proposed. Pull request 48 built both in the admission crate; they moved so that the daemon no longer builds the suites. The suites test this code, and the daemon runs sessions with it: there is one copy. | Claude-specific |
 | `Protocol` (`prepare`, `commit`, `on_output`) | `crates/claude-adapter/src/protocol.rs` (line 216), merged with pull request 19 (`942c36f19`) [src] | Claude Code's protocol state with no I/O. A command is checked, written, then recorded. | The two-step shape is neutral. The state is Claude-specific. |
 | `Adapter`, `Config` | `crates/claude-adapter/src/adapter.rs` [src] | The protocol state over real pipes: a bounded reader thread, a writer with a deadline, an exit poll, events produced only in `next_event(limit)` | Neutral in everything but the types it names |
 | `Line`, reader and writer | `crates/claude-adapter/src/wire.rs` [src] | A line can only be made from a typed message that decodes back to itself, so no caller text reaches the pipe | Neutral, given a codec |
@@ -161,8 +161,8 @@ variables, and the relay has its Responses provider.
 
 So the seam is not invented here. It is the kernel's two enums, the
 adapter's two-step protocol and its driver. For Claude Code the mapping
-between the two now exists, in two halves: the Claude seam in the
-admission crate, and `claude-driver` outside the kernel. The generic
+between the two now exists, in two halves: the Claude seam in
+`claude-adapter`, and `claude-driver` outside the kernel. The generic
 driver has since moved into `mitzo-harness` (slice S3). For Codex, what is
 still missing is the kernel's transport and the admission code.
 
@@ -401,14 +401,14 @@ must claim at least one gate route.
 | `mitzo-harness` (`crates/harness`) | On the main branch (pull request 39, with `Announced` from pull requests 49 and 104, and the stdio driver from pull request 158) | Shared | The seam of section 3.3; `HarnessKind`, `HarnessIdentity`, `ModelApi`, `ToolFunction`; and, moved from pull request 19, the stdio driver: `Line`, the bounded reader and writer, `Process`, `Transport`, `Containment`, `Stopped`, generic over a `Protocol` trait with `prepare`, `commit` and `on_output` |
 | `mitzo-protocol-support` (`crates/protocol-support`) | On the main branch (pull request 40); `claude-protocol` is built on it | Shared | `open_enum!`, the tagged-union helpers, the one `DecodeError` both codecs return, line preparation in both directions; behind a `fixtures` feature, the fixture loader, the capture redactor and the property-test generator. Serde only. |
 | `mitzo-claude-protocol` | Exists | Per harness | Claude Code's messages and fixtures |
-| `mitzo-claude-adapter` | On the main branch (pull request 19), on the shared driver | Per harness | Claude Code's protocol state, its typed events, and its launch plan (the flags of section 4.1 of the design note). Its mapping onto the seam is in the admission crate (pull request 48). |
+| `mitzo-claude-adapter` | On the main branch (pull request 19), on the shared driver | Per harness | Claude Code's protocol state, its typed events, its mapping onto the seam, and its launch plan (the flags of section 4.1 of the design note) |
 | `mitzo-claude-driver` (`crates/claude-driver`) | On the main branch (pull request 86); it opens either harness's seam since pull request 199 | Shared, though named for its first harness | The kernel's `Transport`: the seam's events and commands to and from the kernel's ports. For Codex it is tested against a scripted app-server; `kerneld` still starts Claude Code only (slice C5) |
 | `mitzo-codex-protocol` (`crates/codex-protocol`) | On the main branch (pull requests 51 and 144) | Per harness | The app-server messages, pinned to 0.171.0, with fixtures |
 | `mitzo-codex-adapter` (`crates/codex-adapter`) | On the main branch: the protocol state and seam mapping (pull request 163), the launch plan and the home's preparation (pull request 170) | Per harness | Codex's protocol state, seam mapping and launch plan, and a scripted stand-in binary for tests |
 | `mitzo-kernel` | On the main branch (pull requests 43 and 38) | Shared | Keeps its own `HarnessEvent` and `HarnessAction`; `claude-driver` maps the seam onto them from outside (slice S5, superseded) |
 | `mitzo-session-harness` | On the main branch, with slice S6 (pull request 166) and a stub that speaks Responses (pull request 171) | Shared | Unchanged in purpose. Takes the relay address and stand-in delivery from the launch plan; its stub model answers in the dialect of a `ModelApi`. |
 | `mitzo-relay`, `mitzo-relay-control` | On the main branch, with the ask-and-report channel and the provider seam (pull requests 33 and 37) the network proxy (pull request 47) and the Responses provider (pull request 167) | Shared | One relay for every harness and account kind (section 5) |
-| `mitzo-admission` (`crates/admission`) | On the main branch (pull requests 48, 49 and 104; 54 was closed and ported as 104). Its only `HarnessUnderTest` is `ClaudeCode`. | Shared | The suites, written once (section 6). A protected path: code-owner review, never changed as a side effect of kernel work (option A, section 6, "Where the suites sit"). |
+| `mitzo-admission` (`crates/admission`) | On the main branch (pull requests 48, 49 and 104; 54 was closed and ported as 104). It has a `HarnessUnderTest` for each harness: what the suites need beyond the adapter's own launcher. | Shared | The suites, written once (section 6). No crate depends on it, which a test checks (`apps/gateway/tests/dependency_direction.rs`). A protected path: code-owner review, never changed as a side effect of kernel work (option A, section 6, "Where the suites sit"). |
 
 What may never be copied between the two harnesses: the driver, the line
 safety rule, the decode error, the containment end, the stub model, a
@@ -1660,6 +1660,16 @@ witness (pull request 52).
 | B. Run the pinned suites against a protected list | The gate runs the suites as they are at the pinned judging revision, not as the pull request has them. A protected file lists every check by name; an admission run that lacks a listed check, or reports one n/a outside the rule above, is refused. | A check weakened in place, once that weakening is itself merged and pinned |
 | C. Both | A and B | The most work |
 
+**What A covers, and what it does not.** The suites are protected. The
+launchers and seams they test are not: each is in its harness's adapter, so
+a change to how Claude Code or Codex is started merges after the normal
+gate, and the protected suites judge it. That was so for Codex from the
+start, and for Claude Code since its launcher left the admission crate. The
+admitted hold is one value in `mitzo-harness` (`ADMITTED_HOLD`), which the
+suites and the kernel both read. A test in the admission crate requires it
+to be the hold the Admission workflow runs, so raising it still needs the
+owner.
+
 With A in place, review is the guard: a check weakened in a change the
 owner approves still passes. **B is still open** and is a later slice;
 until it lands, the gate runs the suites as the pull request has them.
@@ -1718,7 +1728,7 @@ listed; live runs are L1 and L2 only. The State column is as of
 | S1 | `mitzo-harness`: the types and traits of section 3.3, the descriptor for `claude-code`. No driver. | Merged (pull request 39) | Spellings round-trip; a manifest whose provider is not its harness's `model_api` is refused; the descriptor's paths match the constants the sibling probes use today | Nothing | Suites builders |
 | S2 | `mitzo-protocol-support`, and `claude-protocol` moved onto it | Merged (pull request 40) | Every existing `claude-protocol` fixture and property test passes unchanged; no public type of the codec changes | Nothing | Codex capture worker |
 | S3 | The stdio driver moves from `claude-adapter` into `mitzo-harness`, generic over `Protocol` | Merged (pull request 158), as a prerequisite of C3: the Codex adapter needs the same bounded reader, deadline writer, typed-line rule and containment end, and section 3.4 forbids copying them. `claude-adapter` moved onto the generic driver in the same slice. | Pull request 19's replay, fake-CLI and unit tests pass unchanged; host lines still equal the captured lines byte for byte | S1; S2 | Codex adapter builder; Claude adapter's owner reviews |
-| S4 | `HarnessAdapter` and `HarnessLauncher` for Claude Code, with `mcp_message` typed | **Done**, in the admission crate rather than in `claude-adapter` (`crates/admission/src/claude/seam.rs`, pull request 48) | Each fixture replay yields the expected neutral events; an in-band call round-trips on the fake CLI; the launch plan equals the design note's flag list | S1; pull request 19 | Suites builders |
+| S4 | `HarnessAdapter` and `HarnessLauncher` for Claude Code, with `mcp_message` typed | **Done** (`crates/claude-adapter/src/seam.rs` and `launch.rs`; built in the admission crate by pull request 48, and moved since) | Each fixture replay yields the expected neutral events; an in-band call round-trips on the fake CLI; the launch plan equals the design note's flag list | S1; pull request 19 | Suites builders |
 | S5 | The kernel's ports re-export the neutral types; hook and permission become one gate event with a route; steer and input events arrive | **Superseded by `claude-driver`** (pull request 86), whose `map.rs` maps the seam onto the kernel's ports from outside the kernel. One gate event is not done and is not needed for Codex, which reports only on the permission route and in band. Residual for Codex: none. | | | |
 | S6 | `session-harness` takes the relay address and stand-in delivery from the launch plan; the stub answers by `ModelApi` | Merged (pull request 166) | Existing tests pass; a plan with other variable names reaches the program; a spec that sets a variable the plan reserves is refused | S1 | A second builder |
 

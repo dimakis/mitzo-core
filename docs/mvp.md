@@ -92,7 +92,7 @@ network but the model relay, and it is marked a prototype.
 | 3.2 | The list read from the kernel's current state, with each chat's name, not folded from the log (slice 11) | merged (#99, #128, #129). Nesting a worker under its opener moves to slice 22 | |
 | 3.3 | Opening a chat, gateway half: a working copy of its own, made before the session opens | merged (#103) | |
 | 3.3b | **The harness starts in the chat's working copy**, so its shell, relative tool paths and `git` work there. `crates/launcher/src/mac.rs` launched it in the kernel's per-session work directory, with the working copy only as one more write root. Line 2.8 depends on it | merged (#147, a launcher change, not a protected path): the harness starts in the one granted write root that holds a `.git` directory; with none or several it starts in its own work directory, and several are reported as `workspace_undecided`. The profile and policy are unchanged | |
-| 3.3c | **A chat follows its repository's instructions** (`AGENTS.md`, `CLAUDE.md`). Starting in the working copy does not do it: the admitted plan passes `--setting-sources ""`, and suite 6 requires that a workspace `CLAUDE.md` never reaches the model, so re-enabling project setting sources is ruled out. Loading instruction files from the working directory upwards is Codex's behaviour, not Claude Code's under the profile. The plan already passes a session's instructions as `--append-system-prompt` (`crates/admission/src/claude/mod.rs`) | not merged; decision 12 | a worker, assigned by the seat |
+| 3.3c | **A chat follows its repository's instructions** (`AGENTS.md`, `CLAUDE.md`). Starting in the working copy does not do it: the admitted plan passes `--setting-sources ""`, and suite 6 requires that a workspace `CLAUDE.md` never reaches the model, so re-enabling project setting sources is ruled out. Loading instruction files from the working directory upwards is Codex's behaviour, not Claude Code's under the profile. The plan already passes a session's instructions as `--append-system-prompt` (`crates/claude-adapter/src/launch.rs`) | not merged; decision 12 | a worker, assigned by the seat |
 | 3.4 | Opening a chat, client half: the sheet, the account and model, controls by the harness's capabilities | merged (#105) | |
 | 3.5 | One steer at a time, messages waiting behind it, held messages taken back, Stop's hold (slice 10) | merged: gateway (#108), client (#131) | |
 | 3.6 | Changing Ask, Agent and Auto from the chat's header | merged: kernel side (#62), and the header's control (#148) | |
@@ -239,7 +239,7 @@ What each step waits for, taken from the slice tables of section 3.3
 | N7 push and pull-request grammar | N6b, N5 |
 | N8 suite 3 | N4, N5, N7, N10; the owner's merge (`crates/admission/`) |
 | N9 network prototype | N8, MVP 1's manifest |
-| 15 services as a provider | P1, P2; for loading tools on demand, its last part, also line 2.5 and the owner's merge (`crates/admission/`) |
+| 15 services as a provider | P1, P2; for loading tools on demand, its last part, also line 2.5 and the owner's merge (section 3.11 of `app.md`) |
 | Seats, inbox, work-item tools, outside reads | 15 |
 | C3 Codex manifest admitted | C1, C2, N8 |
 
@@ -311,8 +311,9 @@ kept where a slice is already there.
 and the files they rely on, `judge/waivers/`, `judge/JUDGING_REVISION`,
 `.github/`; `.github/CODEOWNERS` has the exact list) goes in its own pull
 request and waits for the owner's merge, as `AGENTS.md` requires. Of the
-slices below, those are N8, the flows design's record schemas (F-1b) and the
-last part of slice 15, which changes the launch plan in `crates/admission/`.
+slices below, those are N8 and the flows design's record schemas (F-1b). The
+last part of slice 15, which changes Claude Code's launch plan, is on no
+protected path, and waits for the owner's merge all the same.
 Other `judge/` changes (N6a) go in a pull request of their own, and merge
 after the normal gate.
 
@@ -352,7 +353,7 @@ for loading tools on demand.
 |---|---|---|---|---|
 | P1 | **The services process**: the rest of slice 1, under `apps/`, with its own PostgreSQL role and the gateway's channel. It hosts named services: the providers of slice 15, the pull-request watch, and the flow runner (decision F1) | Free | Nothing | Slice 1's checks of roles and rights, for services: it cannot load the owner's kernel credential or his GitHub login, and its role has no right on the gateway's schema. A second named service starts and stops without touching the first. |
 | P2 | **Provider connections in `mitzo-kerneld`**: `providers` in `kerneld.json` (as `services` is), the `provider:<name>` caller, dispatch of Mitzo tool calls with the provider deadline | Free | Nothing | Against a stub provider through the real daemon: a tool call is dispatched once, by operation ID. With the provider down, the call is denied as the kernel specifies and the turn goes on. After a daemon restart, no call is dispatched twice. A tool not in the table cannot be called. |
-| 15 | Services as a provider, with a tool table that follows the rules of section 3.11 of `app.md` | After P1 and P2 | The provider and its table: nothing. Turning loading on demand on, its last pull request: rule 6's evaluation, each run approved by the owner; line 2.5's record; and the owner's merge (`crates/admission/`). No slice that comes after 15 waits for that last part | Section 9, which includes section 3.11's test over the whole table and its conditions for loading on demand. |
+| 15 | Services as a provider, with a tool table that follows the rules of section 3.11 of `app.md` | After P1 and P2 | The provider and its table: nothing. Turning loading on demand on, its last pull request: rule 6's evaluation, each run approved by the owner; line 2.5's record; and the owner's merge (section 3.11 of `app.md`). No slice that comes after 15 waits for that last part | Section 9, which includes section 3.11's test over the whole table and its conditions for loading on demand. |
 | 29 | Work items: the service on its own, lifted out of today's app | Free | Nothing | Section 9. |
 | 16 | Work-item tools for agents. The Work tab's own route to the service is MVP 1 line 5.2, not this slice | After 15 | MVP 1 line 5.2's route to the service | Section 9. |
 | 17 | Knowledge | After 15 | Nothing | Section 9. |

@@ -52,8 +52,8 @@
 //!
 //! ## What is built once, at start
 //!
-//! - **The launch plan** comes from the admission suites' own
-//!   [`ClaudeCode`] launcher, so the program a session runs is the one the
+//! - **The launch plan** comes from the [`ClaudeCode`] launcher, the one
+//!   the admission suites test, so the program a session runs is the one the
 //!   suites admit. It is planned with placeholder directories and relay;
 //!   the launcher sets those per launch (`HOME`, `TMPDIR`, the relay's
 //!   variables), so they are dropped from the plan's environment, as is
@@ -93,12 +93,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use mitzo_admission::Timing;
-use mitzo_admission::claude::{ClaudeCode, DESCRIPTOR};
+use mitzo_claude_adapter::{ClaudeCode, DESCRIPTOR};
 use mitzo_crypto_provider::digest::sha256;
 use mitzo_harness::{
-    HarnessKind, HarnessLauncher, InBandTool, LaunchInputs, LaunchPlan, LoginMode, RelayEndpoint,
-    SessionDirs, ToolFunction,
+    ADMITTED_HOLD, HarnessKind, HarnessLauncher, InBandTool, LaunchInputs, LaunchPlan, LoginMode,
+    RelayEndpoint, SessionDirs, ToolFunction,
 };
 use mitzo_kernel::ids::{ProviderName, ToolName};
 use mitzo_kernel::policy::{Mark, ToolSpec, ToolTable};
@@ -696,7 +695,7 @@ pub fn manifest_line(m: &Manifest) -> String {
 /// longest approval expiry this manifest's admission can have shown to work
 /// (sections 3.8 and 4.6). A longer configured expiry is capped at it.
 pub fn admitted_hold_ms() -> u64 {
-    u64::try_from(Timing::default().hold.as_millis()).unwrap_or(u64::MAX)
+    u64::try_from(ADMITTED_HOLD.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Claude Code's timeout for an in-band (Mitzo tool) call, which section
@@ -1284,10 +1283,7 @@ mod tests {
         // Section 4.7: the installed sessions have no network.
         assert!(m.network().is_empty());
         assert_eq!(m.approval_hold_ms(), 150_000);
-        assert_eq!(
-            Duration::from_millis(m.approval_hold_ms()),
-            Timing::default().hold
-        );
+        assert_eq!(Duration::from_millis(m.approval_hold_ms()), ADMITTED_HOLD);
     }
 
     /// Section 4.6, "Timeouts": Claude Code's timeout for an in-band call is
@@ -1352,7 +1348,7 @@ mod tests {
         let plan = plan(&h, PROVIDER_DEADLINE_MS).unwrap();
         // Claude Code's name for each leads back to its own.
         for t in &h.mitzo_tools {
-            let said = mitzo_admission::claude::in_band_name(&t.name);
+            let said = mitzo_claude_adapter::launch::in_band_name(&t.name);
             let found = plan.in_band_called(&said).unwrap().unwrap();
             assert_eq!(found.name, t.name);
         }
@@ -1494,7 +1490,7 @@ mod tests {
             description: "\u{e9}".repeat(300),
             ..mitzo_tool()
         };
-        let full = mitzo_admission::claude::in_band_name(&at_the_bounds.name);
+        let full = mitzo_claude_adapter::launch::in_band_name(&at_the_bounds.name);
         assert_eq!(full.len(), 64);
         check(&[at_the_bounds]).unwrap();
     }

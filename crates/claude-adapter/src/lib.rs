@@ -23,6 +23,12 @@
 //!   here. Launch through the session harness with [`Transport::harness`],
 //!   or a plain child with [`Transport::spawn`].
 //! - [`claude_argv`]: the arguments the protocol needs.
+//! - [`ClaudeSeam`]: [`mitzo_harness::HarnessAdapter`] over the [`Adapter`],
+//!   in the seam's neutral commands and events.
+//! - [`ClaudeCode`] ([`launch`]): the launch plan, the seam's
+//!   [`mitzo_harness::HarnessLauncher`] for Claude Code, and its
+//!   [`DESCRIPTOR`]. The admission suites test this launcher and this seam,
+//!   and the kernel runs sessions with them.
 //!
 //! ## What 2.1.322 does, and how it is reported
 //!
@@ -52,8 +58,10 @@
 mod adapter;
 mod args;
 pub mod events;
+pub mod launch;
 pub mod process;
 pub mod protocol;
+mod seam;
 mod wire;
 
 pub use adapter::{Adapter, Config};
@@ -62,7 +70,9 @@ pub use events::{
     Event, HostAnswer, HostRequestKind, OpenTool, RefusalRoute, RequestId, ToolOutcome, TurnId,
     TurnOrigin, TurnOutcome, UncertainCause, UserContent, Violation,
 };
+pub use launch::{ClaudeCode, DESCRIPTOR};
 pub use mitzo_claude_protocol::{CLAUDE_CODE_VERSION, CommandState};
 pub use process::{Containment, HarnessStart, Process, ProcessExit, Stopped, Transport};
 pub use protocol::{Command, CommandError, Lifecycle, Status};
+pub use seam::ClaudeSeam;
 pub use wire::{ClaudeCodec, Line};

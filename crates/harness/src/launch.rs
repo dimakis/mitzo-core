@@ -163,6 +163,13 @@ pub struct LaunchInputs {
     pub login_mode: LoginMode,
 }
 
+/// The admitted hold: how long an approval, or an in-band call, may stay
+/// unanswered (kernel-v1 sections 3.8 and 4.6). The admission suites hold
+/// each for this long (`4.hold.gate`, `4.hold.inband`), and the kernel lets
+/// no approval of an admitted manifest wait longer. Both read this one value,
+/// so the limit in use is the limit that was tested.
+pub const ADMITTED_HOLD: Duration = Duration::from_secs(150);
+
 /// How the relay's stand-in reaches the harness. Neither mode names a
 /// credential kind or an account.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

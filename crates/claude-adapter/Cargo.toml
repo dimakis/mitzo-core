@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 mitzo-claude-protocol = { path = "../claude-protocol" }
+# The random identifiers the seam gives inputs and requests.
+mitzo-crypto-provider = { path = "../crypto-provider" }
 # The shared stdio driver and the seam's process types.
 mitzo-harness = { path = "../harness" }
 mitzo-session-harness = { path = "../session-harness" }
