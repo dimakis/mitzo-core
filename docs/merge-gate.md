@@ -6,7 +6,7 @@ commit:
 | Check | Source | What it proves |
 |---|---|---|
 | `CI` | `.github/workflows/ci.yml` | fmt, clippy (warnings denied) and tests on macOS and Linux, the workflow policy, the public-safety scan and the secrets scan all passed |
-| `Rust (macos-latest)` | same | the version 1 platform built and tested, after the Linux job passed; runs only for pull requests that are not drafts, and on `main` |
+| `Rust (macos-latest)` | same | the version 1 platform built and tested; runs only for pull requests that are not drafts, and on `main` |
 | `Conventional commits` | `.github/workflows/conventional-commits.yml` | the title and commits are conventional; re-run whenever the title is edited |
 | `Judge (default branch)` | `.github/workflows/judge.yml` (posted by the status App) | the judge named by the protected marker accepted the candidate |
 | `Centaur final LGTM` | `.github/workflows/centaur-gate.yml` | the automated reviewer posted a clean final approval, with zero findings of every kind, for this head |
@@ -80,16 +80,29 @@ posts the status on `workflow_run.head_sha` from the judge job's result alone.
 Concurrency is set on the judge job after its event filter, so a no-op run
 cannot cancel the push run on `main`.
 
-## Spending macOS runners only on heads that can merge
+## Spending runners: CI's length and macOS
 
-macOS runners are scarce and every macOS build is cold (no caches, above), so:
+Pull requests land one at a time, and each landing reruns CI on the latest
+`main`, so CI's length limits how fast they land. macOS runners are scarce and
+every macOS build is cold (no caches, below). So:
 
-- **CI** runs `Rust (ubuntu-latest)` first on every pull-request event.
-  `Rust (macos-latest)` needs it green, and runs only for pull requests that
+- **CI** starts every job at once, on every pull-request event, and takes as
+  long as its slowest job. The Linux checks are three jobs that share no build
+  output: the workspace (`Rust (ubuntu-latest)`), the Judge's runner
+  (`Judge runner (ubuntu-latest)`) and the Judge's sandbox, self-test and entry
+  point (`Judge entry point (ubuntu-latest)`). Only `Judge log`, which reads the
+  entry point's finished log, and `CI` wait for other jobs.
+- **`Rust (macos-latest)`** starts with them, but only for pull requests that
   are not drafts and for pushes to `main`. Marking a draft ready for review
   runs CI again, macOS included. The `CI` job fails on every draft and on any
   failed, cancelled or skipped job, so a skipped macOS job never counts as a
   pass.
+- **The cost:** until January 2027 the macOS job waited for Linux to pass. Now a
+  head that fails on Linux, or is replaced by a newer push before Linux ends,
+  spends a macOS runner as well: about 6 minutes for a failure, less for a
+  replaced head, whose runs are cancelled. GitHub runs at most 5 macOS jobs at
+  once for the account, so when several pull requests run together the required
+  macOS job can wait for a runner.
 - **The Judge** judges a pull request only when its CI concluded success.
   Otherwise the report job posts `Judge (default branch)` as failure, "CI not
   green" or "Superseded" when CI was cancelled by a newer push, so no head keeps
@@ -104,7 +117,7 @@ macOS runners are scarce and every macOS build is cold (no caches, above), so:
   required check and not part of `CI`, so a failure there does not stop the
   Judge.
 
-Work on drafts: iterate on the Linux job and local tests, and mark the pull
+Work on drafts: iterate on the Linux jobs and local tests, and mark the pull
 request ready only when the head is final.
 `.github/scripts/check-runner-economy.py` keeps the workflows in this shape,
 and `test-runner-economy.py` runs the report and `CI` steps as written. Both run

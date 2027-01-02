@@ -528,8 +528,8 @@ mod tests {
 
     #[test]
     fn the_shipped_known_gap_list_parses_and_names_real_kinds() {
+        // It may be empty: then no check may report a known gap.
         let list = parse_known_gaps(KNOWN_GAPS).unwrap();
-        assert!(!list.is_empty());
         for g in &list {
             assert!(
                 ["claude-code", "codex"].contains(&g.harness.as_str()),

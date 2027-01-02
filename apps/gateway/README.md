@@ -14,7 +14,8 @@ Its PostgreSQL tables (application spec, section 3.5):
   device's name, the SHA-256 of its login token and the login's expiry.
 - `gateway.push_devices` (`migrations/0002_push_devices.sql`), **owned**: a
   device's push registration, its phone shell's APNs token, which goes with
-  its login.
+  its login. With it, the SHA-256 of the phone's two notification secrets
+  (`migrations/0007_phone_answers.sql`), which end with the login too.
 - `gateway.owner_messages` (`migrations/0002_owner_messages.sql`), **owned**:
   the owner's messages waiting to be sent, under the device's ID for each,
   with the command last made for it. A finished one is kept for a week, so a
@@ -40,13 +41,32 @@ Its PostgreSQL tables (application spec, section 3.5):
   under the ID of the device's request, and what services answered. One
   without an answer is pending and is sent until it has one. An answered one
   is kept for a week. Nothing makes one yet.
+- `gateway.instructions` (`migrations/0008_instructions.sql`), **owned**:
+  what chats were told when they opened, under the digest the kernel
+  records, and what each part of it is from. Rows are only added.
+- `gateway.message_reactions` and `gateway.chat_models`
+  (`migrations/0011_message_reactions.sql`), **owned**: every change the
+  owner made to a reaction to an agent's message, in rows that are only
+  added, with when it was written and the account and model that wrote it;
+  and the model each chat was opened with.
+- `gateway.agent_profiles` and `gateway.agent_profile_revisions`
+  (`migrations/0012_agent_profiles.sql`), **owned**: the owner's agent
+  profiles, and every revision of each with its chat settings. Revisions
+  are only added: the database refuses to change or remove one.
 
 And one small file, `holds.json` in `state_dir`: a stop's hold that the
 database could not take, until it can. If that file exists and cannot be
 read, the gateway does not start; repair or remove it.
 
-The gateway's commands for a message have IDs `gw.<message id>.<n>`. A
-device's own command may not start with `gw.`. Sessions, turns, operations,
+And in `instructions_dir`, a file for each row of `gateway.instructions`,
+where the kernel's daemon finds it. None is ever removed: a chat cannot be
+opened again without its text. One that is missing is written again from the
+table when the gateway starts.
+
+The gateway's commands for a message have IDs `gw.<message id>.<n>`, and for
+an answer on a notification
+`phone.<session>.<operation>.<approval>.<approve|reject>`. A device's own
+command may not start with `gw.` or `phone.`. Sessions, turns, operations,
 approvals and content live only in the kernel's log; the gateway copies
 none of it, and the Needs-you index keeps only what the list shows, without
 content.
@@ -56,9 +76,12 @@ content.
 - Compose a command of its own. A command is made on the device (its command
   ID and the revision it expects) and forwarded as made; a lost answer is
   retried by the device with the same ID, and the kernel returns the original
-  receipt. The one exception is an owner's message (`POST /api/messages`):
-  the gateway holds its text until the session can take it and chooses only
-  whether it goes as a turn or a steer (the `deliver` module).
+  receipt. There are two exceptions. For an owner's message
+  (`POST /api/messages`) the gateway holds its text until the session can take
+  it and chooses only whether it goes as a turn or a steer (the `deliver`
+  module). For his answer on a notification (`POST /api/phone/answer`) it
+  makes the approve or the reject, only for the approval he was shown (the
+  `phone_answers` module).
 - Change a session when a device disconnects, or when a login expires or is
   signed out. That only ends the device's own requests and event stream.
 - Acknowledge, snapshot or resynchronise events. A device catches up from its
@@ -70,6 +93,9 @@ content.
   the session's: the gateway never reads, fetches, cleans or removes it, so
   a hook an agent writes there never runs with the owner's rights. Removing
   copies of closed chats is not done here yet.
+- Send the owner's reactions anywhere. They are for the owner to read back:
+  the kernel, services and agents are never told of one (the `reactions`
+  module, and the tests named there).
 
 ## Interface
 
@@ -77,7 +103,8 @@ See the `http` module's documentation: `POST /api/sign-in`, `POST /api/sign-out`
 `GET /api/devices`, `POST /api/devices/remove`, `POST /api/devices/renew`,
 `GET /api/me`, `POST /api/command`, `GET /api/events?after=start|head|CURSOR`
 (with `&session=ID` for one session's events), `GET /api/repositories`,
-`POST /api/working-copies`, and the kernel's current-state reads:
+`POST /api/working-copies`, `GET /api/knowledge`, `POST /api/instructions`,
+`GET /api/instructions/DIGEST`, and the kernel's current-state reads:
 `GET /api/sessions` (`?live_only=true`), `GET /api/sessions/ID`,
 `GET /api/installation`, `GET /api/accounts` and `GET /api/manifests`. A read's
 `cursor` is where to start the event stream to miss nothing since it. Each
@@ -87,6 +114,17 @@ written in it, `last_input_at`, from the gateway's index (the `chats`
 module). A service's background run, which the Pipelines tab lists and the
 chat list leaves out, also carries `run: {"service": NAME}`; that module has
 the rule.
+`POST /api/instructions` puts together what a chat about to open is told (the
+`instructions` module): the owner's published knowledge, which the services
+process makes, and the working-copy line. The device names its digest in the
+open. With no verified publication it is refused with the reason, and the
+owner can choose to open the chat without it.
+`GET /api/profiles` lists the owner's agent profiles, each with its newest
+revision, `GET /api/profiles/ID/revisions` reads the earlier ones by page,
+`POST /api/profiles/save` adds a revision, and `POST /api/profiles/retire`
+takes a profile out of a new chat's choices or brings it back (the
+`profiles` module). A save names the revision it was edited from, and is
+refused if there is a newer one.
 And `POST /api/work/{operation}`, the owner's reads and edits of work items
 passed through to the work-item service (the `work_items` module: a closed
 list of operations, the body and the service's answer unchanged, nothing
@@ -106,6 +144,15 @@ takes only a submit from this origin's own page with a one-use token
 `POST /api/accounts/key-tries/seen` notes that the owner has seen some on this
 device. The other devices' event streams get an `accounts` event, and those
 with push a notification.
+`GET /api/reactions?session=ID` and `POST /api/reactions` are the owner's
+reactions to agents' messages (the `reactions` module): one for each message,
+changed or removed from any device. A message is named by its session, its
+turn and its event's cursor.
+`POST /api/phone/request` and `POST /api/phone/answer` are for the phone's
+notification of a waiting approval (the `phone_answers` module): the first
+gives the whole request, in parts if it is long, and the second approves it
+once or rejects it. Each takes its own secret of the phone's as
+`Authorization: Bearer`, and no login; neither secret works anywhere else.
 The owner's messages and stops: `POST /api/messages`, `GET /api/messages`,
 `POST /api/messages/ID/take-back`, `POST /api/messages/ID/send`,
 `POST /api/stop` and `POST /api/holds/ID/lift`; their changes arrive on the
@@ -133,6 +180,9 @@ gateway's closed list of codes (`{"gateway": {"code": …}}`).
    stop's hold is kept while the database is down. `working_copies`
    names the repositories a chat can have a working copy of, and the
    directory copies are made in; leave it out for chats without one.
+   `instructions_dir` names the directory (`chmod 700`) that
+   `launcher.harness.instructions_dir` in `kerneld.json` names too; without
+   it no chat can be told the owner's knowledge.
 5. **Work items** (optional). `"work_items": {"url":
    "http://127.0.0.1:PORT/PATH", "credential_file": "FILE"}` names the
    work-item service on this machine and the gateway's credential at it,
@@ -169,7 +219,8 @@ gateway sends notifications through the Apple Push Notification service to
 the phone shell (the `apns` module). The shell registers its device token
 with `POST /api/push/device` after signing in; signing the device out ends
 its push. A notification carries the item's kind, its chat's name and the
-route to open, and no content. The signing key is a file the owner downloads
+route to open, and no content. For a waiting approval it also asks iOS to run
+the shell's extension first, which fetches the request from the gateway. The signing key is a file the owner downloads
 from Apple and makes readable by himself only; the gateway reads it at
 start-up and it never leaves the machine.
 `mitzo-gateway push-test --config gateway.json` sends one test notification

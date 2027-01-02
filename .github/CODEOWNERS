@@ -21,12 +21,15 @@
 #   log is one of their witnesses;
 /crates/admission/                          @dimakis
 /crates/session-harness/src/script.rs       @dimakis
-# - the containment suites' rows (1 the Seatbelt rows, 7 the sibling probes
-#   and the port history, 8 the refusal to start), the manifest that
-#   registers them as harness = false test targets (deleting an entry turns
-#   a suite into a binary that runs no tests and passes), and the base
-#   allowance table each kept profile line is justified in.
+# - the containment suites' rows (1 the Seatbelt rows and the paths a session
+#   may not write inside its own write roots, 7 the sibling probes and the
+#   port history, 8 the refusal to start), the manifest that
+#   registers them, but for protected_paths.rs, as harness = false test
+#   targets (deleting an entry turns a suite into a binary that runs no
+#   tests and passes), and the base allowance table each kept profile line
+#   is justified in.
 /crates/containment/tests/seatbelt.rs       @dimakis
+/crates/containment/tests/protected_paths.rs @dimakis
 /crates/containment/tests/siblings.rs       @dimakis
 /crates/containment/tests/port_history.rs   @dimakis
 /crates/containment/tests/refusal.rs        @dimakis

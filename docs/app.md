@@ -30,14 +30,17 @@ of the design as section 4.
 2e4f6ef0, which this document was written against; and revision 21,
 accepted on 2026-12-14 and amended on 2026-12-17, which replaces it. The
 note is kept in the owner's private workspace, and its public copy is
-`docs/kernel.md`, now of revision 27. Revision 22 added the
+`docs/kernel.md`, now of revision 32. Revision 22 added the
 network writes, revision 23 changed what a revocation and a change of
 mode name, revision 24 gave tool calls a size limit of their own and
 lets an API key be added from any device, revision 26 lets one be
 replaced or removed from any device, and revision 27 lets an account whose
-file is damaged be seen and removed from any device. A
+file is damaged be seen and removed from any device. Revision 25, accepted
+after them, lets a chat show a reply as it is written, the model's thinking
+and a sub-agent's work, revision 31 lets an approval be answered from a
+notification, and revision 32 lets one edit name several files. A
 citation here by section number is to that copy: the revisions
-number their sections alike, and where revisions 21 to 27 changed a rule the
+number their sections alike, and where revisions 21 to 27, 31 and 32 changed a rule the
 copy marks it with that revision and governs (section 13). Where this document
 says what the kernel does, the note governs. The orchestration
 proposal (`docs/orchestration.md`, pull request 28). Three studies of the
@@ -250,9 +253,9 @@ stores as well:
 
 | | Gateway's store | Services' store |
 |---|---|---|
-| Holds | Devices and their logins; the owner's messages waiting to be sent, which include his answers to questions; which items he has dismissed; the holds he has placed on sessions' inboxes; chat names, pins and archive marks; his notes on pull requests; the kernel-derived indexes | Seats; questions agents asked; the session inbox; the last reading of each pull request; the rooms tables |
+| Holds | Devices and their logins; the owner's messages waiting to be sent, which include his answers to questions; which items he has dismissed; the holds he has placed on sessions' inboxes; chat names, pins and archive marks; his reactions to agents' messages; his agent profiles; his notes on pull requests; the kernel-derived indexes | Seats; questions agents asked; the session inbox; the last reading of each pull request; the rooms tables |
 | Written by | The gateway only | Services only |
-| Read by | The gateway only. The services' database role has no right to it (section 3.5). | Services; and the gateway, read-only, to show it |
+| Read by | The gateway only. The services' database role has no right to it (section 3.5). | Services; and the gateway, read-only, to show it, and to work out which place of a room a running turn belongs to (section 4.5) |
 
 - **From the gateway to services there is one local channel.** It carries
   the owner's changes to things services own: an edit to a seat, the
@@ -344,10 +347,13 @@ process definition and one channel.
 | A session's state, turns, operations, approvals, transcript, usage, budget | The kernel's log | Derived indexes, in the gateway's store |
 | Which session opened which | The kernel's log (each open records what it was opened for) | Derived |
 | Work items, briefs, artifacts | The work-item service | Nothing |
-| Knowledge | The knowledge publication | Cache: which revision was last verified, and when |
+| Knowledge | The knowledge publication | Cache, services' store: what a new chat is told of it, from which revision, and when that was last checked |
+| What a chat was told when it opened | The application: the kernel's log has its digest | Owned, gateway's store |
 | Pipelines, runs, stages | The orchestrator's ledger | Nothing |
 | Pull-request state | GitHub | Cache: the last reading of each pull request, and when |
 | A chat's name, pin and archive mark | The application | Owned, gateway's store |
+| The owner's reactions to agents' messages, which no agent is told of | The application | Owned, gateway's store |
+| The owner's agent profiles, with every revision | The application | Owned, gateway's store |
 | The owner's messages waiting to be sent, and his answers | The application | Owned, gateway's store |
 | Which finished items the owner has dismissed | The application | Owned, gateway's store |
 | The holds the owner has placed on sessions' inboxes | The application | Owned, gateway's store |
@@ -487,6 +493,16 @@ service is cut over to it (section 9, slices 28 to 30).
   has one, and the chat's profile. The kernel records their digest in the
   launch record, and the chat's information sheet shows the publication's
   revision.
+- **The services process makes the knowledge part, and the gateway puts the
+  whole text together.** Services read the documents the configuration names
+  from the latest verified publication and keep the text in their store, or
+  the code of why there is none. Before an open, a device asks the gateway
+  for the chat's text. The gateway reads that row, adds the other parts, and
+  keeps the text and what each part is from under its digest, in its own
+  store and where the kernel's daemon finds it. Then it gives the device the
+  digest to open with. So what a services process that is mistaken writes in
+  its row can reach a new chat's instructions: it is as trusted as the
+  answers of the read-only tool, which come from the same process.
 - **A running instance keeps what it started with.** A newer publication
   reaches a session when its next instance is launched. There is no
   mechanism that injects one between turns.
@@ -960,7 +976,8 @@ application adds no timer and holds no pending card in memory.
   submits a standard turn asking the agent to repeat the request) and **Not
   needed**. Approving after expiry is not offered: the kernel has no such
   command in version 1.
-- **A notification** goes to the phone when an approval starts waiting.
+- **A notification** goes to the phone when an approval starts waiting, and
+  can be answered from there ("Answering from a notification", below).
 
 | How long an approval waits | For | Against |
 |---|---|---|
@@ -977,6 +994,113 @@ different**: a push or a pull-request write waits only as long as the
 manifest says, whatever is configured. That is at most nine minutes, because
 the client waits inside a shell command that ends at ten, and is under the
 same cap. The card shows the expiry the kernel recorded for its operation.
+
+**Answering from a notification** (the owner, 2027-01-01: every kind of
+approval can be approved and rejected, on the iPhone and on the Apple Watch).
+The rules are `EV-notify` and `EV-summary` of the kernel note's revision 31,
+which the owner accepted on 2027-01-01 and which `docs/kernel.md` has.
+Approving a file whose contents are not shown is new in that revision.
+
+The push that passes through Apple still carries no content. An extension of
+the phone app, run by iOS before the notification is shown, fetches the
+request from the gateway and puts it in the notification on the device.
+
+| What there is to show | The notification shows | It offers |
+|---|---|---|
+| A request | All of it, in the app's own view, by scrolling or paging: the chat, the kind of action, every argument, every warning, each earlier operation that approving would release, and when it expires | Reject, Review, and Approve once the end has been on the screen |
+| A file write or edit with long contents: over 50 lines or 4 KiB for the whole call | The same, but in place of the contents the whole path of every file, the sizes of what is put in and taken out, and that the contents are not shown | The same |
+| A request that the app's own view does not show whole: it did not load, or the text is more than the device can hold | What iOS itself shows of it | Reject, Review; once the small Watch app is installed, Review |
+| Nothing: the gateway could not be reached | The item's kind and its chat, as the push carries them | Review |
+
+- **Approve** allows it once, **Reject** is the card's, and **Review** opens
+  the item in the application. Allowing something for longer than once is not
+  offered: it stays in the application.
+- **Approve needs the whole request shown; Reject does not**, because a
+  rejection lets nothing run. That is the card's rule too, above. So Reject
+  and Review are the buttons registered with iOS, and Approve never is: only
+  the app's own view adds it. With nothing fetched there is no approval to
+  name, so there is no Reject either.
+- **Nothing but the contents of a file is ever left out**: not a shell
+  command, a target, a warning, the body of an API write, a message, or the
+  instructions of a session to be opened. With the answer, the application
+  records that contents were not shown.
+- **A text too long to come with the notification.** The view fetches the rest
+  with the reading secret, and there is no Approve until it has all of it.
+  Apple advises against fetching there, so this is **to be tried** on the
+  owner's iPhone.
+- **The gateway writes the text, by fixed rules** over the operation's own
+  fields; never a model, and never a description the session wrote. It holds
+  all of the arguments first, and they match the recorded digest. Text from
+  the session is set apart from the application's own lines, a line break
+  cannot make it look like one of them, and a character that would hide or
+  reorder text is shown as its code.
+- **On a locked device.** An answer needs the device it is given on to be
+  unlocked. Whether the request can be read before that is the device's own
+  setting for previews. Where that is "when unlocked", no part of the request
+  shows before the unlock. Where it is "always", the request can be read on
+  the lock screen. The application says so where the owner turns this on. The
+  Watch shows notifications only while it is unlocked on the wrist.
+- **The phone holds two secrets of its own for this, and not its login.** It
+  makes them, and registers only their digests, signed in. One can read a
+  waiting approval and do nothing else; the app's two extensions have it. The
+  other can approve once or reject a waiting approval and do nothing else;
+  only the app has it. Both end with the device's login: when it expires, is
+  signed out or is removed.
+- **The unlock rule is iOS's own.** Both answers are marked as needing an
+  unlocked device, and iOS asks for it before it gives the app the answer.
+  The secrets are in the Keychain for this device only, and can be read from
+  the first unlock after a restart. They cannot be held to "only while
+  unlocked": an answer from the Watch runs on a phone that is locked.
+- **An approval names the request and the digest of the text that was
+  shown**, and the gateway refuses it if either differs. **A rejection names
+  only the session, the operation and the approval**, so it can be given
+  before the whole text has come, or where the gateway cannot show it. The
+  gateway makes the command, and its ID from the approval and the answer, so
+  the same answer delivered again has one effect and gets the first receipt.
+- **What the gateway does not do yet.** Its first part (pull request 287) is
+  stricter than this section, and nothing in it is unsafe. A second gateway
+  change is part of slice 64 and adds: a rejection that names only the
+  approval, where today every answer needs what comes with the last part of
+  the text; the check of the arguments against their recorded digest, where
+  today only the recorded digests are compared; and leaving out the contents
+  of a long file, with the record that they were not shown. Until then, a
+  request whose text did not all come, or that the gateway cannot show, offers
+  Review only.
+- **A view that gets a second notification while it is open offers no
+  answer.** iOS can hand an open view another notification, and does not say
+  which of the two a button is then for. The view says that another request
+  has arrived, and asks the owner to close it and open the one to answer. On
+  the iPhone only Review is left; on the Watch there is no button. Each answer
+  button also names the request it was offered for, and the phone app sends
+  nothing if that is not the notification's own request.
+- **What became of an answer is said there.** One that worked takes the
+  notification away. One that was too late, for a request that had changed,
+  or from a device that must sign in again, is replaced by a notification
+  that says so. So is one that could not be sent, "nothing was decided", and
+  one whose reply was lost, "not known if your answer arrived". An answer is
+  never kept and sent later.
+- **On the Watch.** iOS sends a notification to the Watch when the phone is
+  locked or its screen is off and the Watch is unlocked on the wrist, with
+  the buttons the phone app registered: Reject and Review. Nothing can tell
+  whether the system's view there cut the text, so Approve on the Watch takes **a
+  small Watch app, which is a required part of this**, built after the iPhone
+  part. Its own view of the notification offers Approve for every kind of
+  approval, by the same rules as on the iPhone. It has no Review button,
+  because Review there could only open the small Watch app, which shows no
+  approvals: Review stays on the iPhone. The answer still runs on the iPhone,
+  and the iPhone gives the view any text it lacks, so the Watch holds no login
+  and no secret.
+- **Reject in the system's view on the Watch is only for the time before that
+  app.** The owner chose the app's own view as the one place to answer there.
+  So once the small Watch app is installed, the phone app registers Review
+  alone with iOS, and the app's own views, on the iPhone and on the Watch, add
+  Reject themselves as they add Approve.
+- **Not verified on the Watch**, and to be tried on the owner's devices: that
+  it uses that view for a notification sent on by the iPhone, that the view
+  gets the whole text, and what the unlock rule does there. **If one of them
+  fails**, the Watch keeps Reject and Review, slice 64 is accepted for the
+  iPhone alone, Approve on the Watch moves to slice 62, whose app has a login
+  of its own, and the owner is told.
 
 **A question** is a tool call that does not wait. The agent calls it, gets
 "asked" at once and goes on or ends its turn. The question is an owned row:
@@ -1021,6 +1145,32 @@ a reply, because prose cannot be listed.
   message waits at the gateway, in order, and says what it is waiting
   behind. So his first message during a turn is a steer, and a second one
   follows when the first has an outcome or the turn has ended.
+- **His post in a room joins a running turn only in its own place.** A room
+  has a main list and threads, and each turn of a member belongs to one of
+  them (`docs/rooms.md`, section 3.8). The gateway steers a member with a
+  post only when, besides the conditions above, it can show that the running
+  turn belongs to the place he posted in: the same thread, or the main list
+  for a post there. If the turn belongs to another place, or the gateway
+  cannot tell, the post waits, and says so. A message he writes in the
+  member's own chat is not a post: it may join any running turn, as in any
+  chat.
+- **One list for each session, and the first message that can go now goes.**
+  The gateway keeps his waiting messages for a session in the order he sent
+  them.
+  - *No turn is running*: the first in the list goes, as a new turn.
+  - *A turn is running*: the first that may join it goes, as a steer.
+    Messages that may not join it keep their place in the list and are
+    passed over. Being passed over changes nothing about a message: it may
+    still join a later turn of its own place. While a steer is pending,
+    nothing goes.
+  - *A steer was not delivered*: that message has to go as a turn, so the
+    later ones of its place wait behind it.
+
+  In a chat every message may join the running turn, so the order is simply
+  the order he sent them. In a room, the posts of one place never pass each
+  other, and a post for the running turn's place may pass posts for other
+  places. So "stop, wrong file" does not wait behind a question he asked in
+  another thread.
 - **Why only one steer at a time.** The kernel refuses a second steer while
   an earlier steer of the turn is pending: from its acceptance until it is
   read, discarded or found not delivered. So the gateway holds the second
@@ -1336,8 +1486,8 @@ reported it, and where the proposal changes, this section changes with it.
   here, and each open session's requests against its budget. A new chat is
   offered a budget of 1,000 requests (the owner's decision, 2026-12-30). The
   owner can choose another number when the chat is opened, and change it at
-  any time after: here before it is spent, or in Needs you once it is. The
-  form for a new chat shows the day's count and cap beside the budget. There
+  any time after: here before it is spent, or in Needs you once it is. A
+  new chat's settings show the day's count and cap beside the budget. There
   is no number for each account, because the kernel counts for each session
   and for the day only (note section 4.3), and a sum made here could differ
   from what it enforces. A spent budget or a refused credential is an item
@@ -1436,8 +1586,9 @@ the kernel's reason, or cancelled.
 
 The inbox holds input that is **not the owner's**, and the services process
 delivers it. The owner's own waiting messages have the same shape and obey
-the same rules, and the gateway delivers them (section 4.5), because only
-the gateway holds his credential (rule 5).
+the same rules, and the gateway delivers them, because only the gateway
+holds his credential (rule 5). Section 4.5 says in what order, and which
+running turn his post in a room may join.
 
 Rows come from five places: the application's own tools (a message between
 agents, a wake an agent sets), the pull-request watch, rooms, the
@@ -1705,12 +1856,33 @@ services, and its tables are in the services' store. An agent's mention is
 an inbox row, and the room's rules are that row's check (section 5.1).
 
 The owner's own post has one identity. The device gives it one identifier.
-The gateway stores the post, with its text and the members it mentions,
-before doing anything else. Two effects follow, each repeated until it is
-answered: services record the post once for that identifier, over the
-channel; and each mentioned member is sent the message by the owner's
-message path of section 4.5. The room shows each member's outcome from the
-kernel's records, and a post that reached one of two members says so.
+The gateway stores the post, with its text, the members it mentions and the
+thread it is in, before it sends anything. For a post in a thread it first
+checks, in the room's record, that the thread's first message is a message
+of that room and is in no thread itself, and refuses the post if it is not.
+Two effects follow, each repeated until it is answered: services record the
+post once for that identifier, over the channel; and each mentioned member
+is sent the message by the owner's message path of section 4.5. The room
+shows each member's outcome from the kernel's records, and a post that
+reached one of two members says so.
+
+**The identifier of each member's message is made from the post's, in a form
+the gateway accepts for nothing else.** The kernel puts the identifier of
+the command on the first event of the turn it causes. That event is the
+turn's start or, when the session has to reopen first, the record that the
+turn waits; the start that follows then carries the turn's ID and no command.
+A turn that a steer became has the steer's ID, and the steer's own event
+carries the command. Services work out from these which place of the room the
+turn belongs to (the rooms design, section 3.8). So they can tell a post they
+have not recorded yet from a message in the member's own chat.
+
+The gateway works out a running turn's place the same way: from the messages
+it sent itself, and, for a turn that an agent's mention started, from the
+inbox's attempts and the room's record in the services' store. It uses that
+answer only to choose between sending his post now and keeping it back.
+Nothing it reads there becomes a command or changes his text, so a wrong row
+could misplace or delay a post and do no more. If it cannot read the store,
+it cannot show the place, and the post waits.
 
 A room's stop is a stop as section 4.5 defines it: one recorded request
 from a device, with "stop incomplete" shown for any member whose restart
@@ -2059,7 +2231,7 @@ the cut-over; then the client's screens, built once, as parity screens.
 | 56 | Commands and skills typed in the composer | 2 | Not designed | Slice 50, proposed | none | Slice 50, proposed |
 | 57 | Briefings, the daily quote and the hub's inbox, shown in the app | 3 | Not designed | Slice 48, proposed | none | Slice 48, proposed |
 | 74 | The Inbox's past: read marks, archive and undo, and search over it | 2 | The Inbox | Slice 42, proposed. Needs you lists what waits now | none | Slice 42, proposed |
-| 75 | Notification settings, an alert when a turn ends, and answering from a notification | 2 | Settings | Slice 42, proposed. An approval is answered only where the whole request is shown (section 4.3) | none | Slice 42, proposed |
+| 75 | Notification settings, an alert when a turn ends, and answering from a notification | 2 | Settings | Section 4.3 and slice 64 for answering from a notification; slice 42, proposed, for the rest | none | Slice 64; slice 42, proposed |
 | 76 | Signing in to a model account, and adding, replacing and removing one, from any device | 2 | Accounts | Section 4.9; the harness proposal, sections 5.7 and 5.8 | built | 221, 224, 239: adding a key; 241, 242: the kernel's side of replacing and removing one; K6 for the gateway's route and the screens; K7 for a damaged account; K4 for a personal account |
 | 77 | The watch app: what needs the owner, and a chat | 3 | Not designed | Slice 62, proposed | none | Slice 62, proposed |
 | 78 | Settings kept for every device: the defaults of a new chat, the models the picker shows | 2 | Settings | Slice 43, proposed | none | Slice 43, proposed |
@@ -2163,7 +2335,7 @@ a stub model.**
 |---|---|---|
 | 12 | **The real kernel**: slices 5 to 11 against it | Their tests pass unchanged. And the kernel design note's two: every client connection is closed in the middle of a turn, and on return the turn is still running or ended as the harness reported, with every event since the cursor present; a login expires in the middle of a turn and nothing but the device is affected. |
 | 13 | **Opening a chat**: the sheet, the picker, the working copy | An unusable account is disabled with its reason. The choices offered are exactly the manifest's. A control whose capability the session's harness lacks is disabled and says why. An open that the kernel refuses shows the reason. Two chats on one repository get separate working copies. After a session has opened, no application process runs Git in its working copy: a hook planted there never runs. Names are shown, identifiers only under "Details". |
-| 14 | **Notifications** | An approval that starts waiting produces one notification, and answering it withdraws it. A notification carries the item's type and its chat's name and no content. Tapping it opens the item. |
+| 14 | **Notifications** | An approval that starts waiting produces one notification, and answering it withdraws it. The push for it carries the item's type and its chat's name and no content. Tapping it opens the item. (Slice 64 adds the request on the device, after the push.) |
 
 **Wave 3. When the kernel's core dispatches Mitzo tools to a provider.**
 
@@ -2219,7 +2391,7 @@ the kernel's contract starts with a revision of the kernel design note.
 | 39 | **The owner's marks on a chat**: name, archive, pins, links to other chats, reactions | 63, 65, 66, 67 | A name the owner gives replaces the computed one on every device. Archiving a chat hides it, stops nothing, and can be undone. Nothing here reaches the kernel or a session. | The gateway's store. Deletion needs the kernel's contract and is not in this slice |
 | 40 | **Search in chats**, for the owner and as a tool for agents | 16 | A phrase from an old message finds its chat and opens it there. An agent's search returns only chats it may read, with a bound and a cursor. A search over an index that is behind says so. | A design for which chats an agent may read; slice 15 |
 | 41 | **Images and files in a message** | 13 | An image sent from the phone reaches the model and is shown in the transcript on every device. A file over the limit is refused before it is sent. A harness that takes no image has the control disabled, with the reason. | The kernel's contract; the relay, which refuses images today |
-| 42 | **The Inbox's past, and notifications**: failed turns and undelivered input in Needs you, read marks, archive and undo, settings, an alert when a turn ends | 46, 74, 75 | A failed turn is one item until it is dismissed or a later turn completes. Archive hides an item on every device and can be undone; it never answers a request. Quiet hours hold back alerts and lose none of the items. No notification carries content. | The gateway |
+| 42 | **The Inbox's past, and notifications**: failed turns and undelivered input in Needs you, read marks, archive and undo, settings, an alert when a turn ends | 46, 74, 75 | A failed turn is one item until it is dismissed or a later turn completes. Archive hides an item on every device and can be undone; it never answers a request. Quiet hours hold back alerts and lose none of the items. No push carries content. | The gateway |
 | 43 | **Settings for every device**: a new chat's defaults, the models the picker shows, and on the accounts page each account's models by name, when it last worked, and Start chat | 11, 78 | A default that can no longer be used is not applied, and the new chat says why. Hiding a model never changes a chat that uses it. | The gateway's store |
 | 44 | **The owner's controls on work items**: create, priority, sort and category, archive, trash and restore, pause, upload, earlier versions | 36, 72 | Each is refused on a stale revision and changes nothing. Trash can be undone. A lost answer sends the same request again and has one effect. | The work-item service's interface; slice 29 |
 | 45 | **A chat's repositories**: add one from the application, a second one in a chat, and the chat's branch and commit | 21, 70 | An added repository is used only after the owner confirms its identity. A second working copy belongs to the same session, and its removal touches no other. The branch shown is the session's own, as of a stated time. | The gateway; for the branch, the session (section 4.5) |
@@ -2239,8 +2411,9 @@ the kernel's contract starts with a revision of the kernel design note.
 | 59 | **A design for the other engines**: the hosted sandbox backend, agent loops on other providers' interfaces, and the account kinds they need | 8, 9, 10 | A document with its own slices, reviewed and put to the owner. It says what each engine costs to admit, and what the switch would lose without it. | The kernel's contract |
 | 60 | **Lists the owner manages**: timers, watched pull requests, seats | 26, 29, 30, 31 | A paused timer wakes nothing. Stopping a watch leaves the pull request's own state readable. An archived seat keeps its ledgers and can be restored. | Slices 18, 21 and 25 |
 | 61 | **Agent tasks**: a list of tasks, approval of a breakdown, and a loop with a goal | 71 | To be written once the flow runner's picker (`docs/flows.md`, slice 9a) exists, for what it does not cover. | The flow runner |
-| 62 | **The watch app** | 77 | It shows the same Needs-you list and count as the phone. It offers Approve only where it shows the whole request. | A native application; a login it can hold |
+| 62 | **The watch app** | 77 | It shows the same Needs-you list and count as the phone. It answers an approval by the rules of section 4.3 for a notification. | A native application; a login it can hold. The small Watch app of slice 64 only shows a notification, and needs no login |
 | 63 | **An item's chats**: its lead and worker, opening and choosing them, and holding an item's work | 36 | An item names the chats assigned to it, and each chat its item. Choosing another chat is refused on a stale revision. A hold names every chat it reached and every chat it did not. | Slices 16, 21 and 22; the work-item service's interface |
+| 64 | **Answering from a notification** (asked for by the owner, 2027-01-01) | 75 | The push carries no content. The reading secret cannot answer, the answering secret can only approve once or reject, and both end with the login. An answer is refused, and the phone says why, when the request expired, was answered already, or is not the one that was shown. The same answer delivered twice has one effect. With the gateway out of reach the phone says that nothing was decided; with a lost reply, that it is not known. Approve is not there before the end of the request has been on the screen, where the app's own view did not load, or on a Watch without the small Watch app; Reject is. Once the small Watch app is installed, the system's view offers Review alone on both devices. With nothing fetched there is only Review. A rejection is taken before the last part of a long text has come, and where the gateway cannot show the request. An open view that gets a second notification offers no answer, and an answer button that names another request than its notification's sends nothing. Each kind of approval the kernel can raise is approved once and rejected once from the iPhone, and approved once and rejected once from the small Watch app, which is part of this slice and is built after the iPhone part. If the owner's Watch fails one of the checks of section 4.3, its Approve moves to slice 62. **The text**, a test for each: a long command, an API body, a message and a new session's instructions come whole; a target or a warning is never cut; file contents at 50 lines and 4 KiB are shown, and one line or one byte more gives every path, the sizes and that the contents are not shown; each earlier operation that approving releases is there with its state; bidi and zero-width characters come as their codes, in a target too; a line break in the session's text cannot pass for a line of the application's; arguments that do not match the recorded digest give no Approve | The gateway, with the second change that section 4.3 names: a rejection that names only the approval, the check of the arguments' digest, and long file contents left out; the native shell. For approving a file whose contents are not shown, revision 31 in `docs/kernel.md`, which it has. For a push or another write to GitHub, a form of it in the client schema, which has none yet |
 
 Rooms are not sliced here.
 
@@ -2418,7 +2591,7 @@ says where this document follows it.
      by revision and commit, and by section where it needs one, until the
      public copy of the note exists. That copy has landed (pull request
      58, `docs/kernel.md`), and it is now the copy
-     of revision 27, which this document cites by section.
+     of revision 32, which this document cites by section.
 
   Three more were decided in revision 20 of the kernel design note:
 
@@ -2465,10 +2638,14 @@ says where this document follows it.
   and their results limits of their own and lets an API key be added from
   any device. Revision 26, accepted on 2026-12-31, lets one be replaced or
   removed from any device. Revision 27, accepted on 2027-01-01, lets an
-  account whose file is damaged be removed from any device too, and
-  `docs/kernel.md` is now its reviewed copy.
-  Revision 25 is proposed and not in the copy. The decision
-  on the knowledge store's upkeep (section 12.2) is one of its options.
+  account whose file is damaged be removed from any device too.
+  Revision 25, accepted the same day, adds the reply as it is written, the
+  thinking and sub-agents' work, a limit for a write at a stop and an
+  installation ID. Revision 31, accepted after it, lets an approval be
+  answered from a notification. Revision 32, accepted last, lets one edit
+  name several files, and `docs/kernel.md` is now its reviewed
+  copy. The decision
+  on the knowledge store's upkeep (section 12.2) is an option of revision 21, E2(b).
   This document was written against revision 20. Its citations by
   section number still find the same sections, and where revision 21
   changed a rule this document relies on, the copy governs: for example,
@@ -2479,7 +2656,12 @@ says where this document follows it.
   passages that say what a command names were checked (section 3.2). For
   revision 24, only the passages on approval cards (section 4.3) and on
   adding an API key (section 4.9) were. For revisions 26 and 27,
-  only the passage on replacing and removing one (section 4.9) was.
+  only the passage on replacing and removing one (section 4.9) was. For
+  revision 31, only the passage on answering from a notification (section 4.3)
+  was. For revisions 25 and 32, none was. Slice 35 follows in a change of its
+  own. The passage on approval cards (section 4.3) does not say yet that the card for a file edit lists every path
+  the edit names, and where each moved file goes, as revision 32 requires
+  (kernel section 3.12, `EV-edit-paths`).
 - **That a seat's decisions and incidents become updates on its work item**
   is this document's reading of "the ledgers must work". The owner asked
   that they work, not how they are stored.
@@ -2522,9 +2704,10 @@ says where this document follows it.
   counters for them.
 - **The phone study's mockups were not opened**, and the study itself says
   they were not checked visually. Its descriptions of them were used.
-- **The rooms design was not read**, but for its tool names (its section
-  3.4), which section 3.11 cites. Section 5.4 restates the boundary its
-  author sent.
+- **The rooms design was not read in full.** Its tool names (its section
+  3.4) are cited by section 3.11, and its threads (its section 3.8) by
+  sections 4.5 and 5.4, which were written together with it. The rest of
+  section 5.4 restates the boundary its author sent.
 - **An approval held for hours has not been tested on the pinned harness.**
   Section 4.3's recommendation depends on it, and a manifest's expiry can
   be no longer than the hold its admission ran.
