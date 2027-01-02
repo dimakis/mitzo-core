@@ -297,6 +297,11 @@ called "a new account is enrolled, a subscription unless it says otherwise" \
   "account enrol personal --kind anthropic-oauth"
 unsaid "enrol never shows the value"
 [ "$(cat "$h/enrolled-value")" = "$MARKED" ] && pass "the value goes on standard input" || fail "the value on standard input"
+rm -f "$h/accounts" "$h/account-call"
+# As a narrow window gives a long token: cut into lines.
+expect_ok "enrol a value that was pasted in two lines" run_typed "marked-value-for-"$'\r\n'"  the-enrol-tests"$'\n\n'"not this" "$h" enrol personal
+[ "$(cat "$h/enrolled-value")" = "$MARKED" ] && pass "its lines are joined, up to the empty one" || fail "a value in two lines: $(cat "$h/enrolled-value")"
+rm -f "$h/account-call"
 
 printf 'personal\tanthropic-oauth\tExpired\tid-one\npersonal-two\topenai-api-key\tUsable\tid-two\nold\tanthropic-api-key\tUsable\tnone\nbroken\tunreadable: no such kind\nearlier\tanthropic-oauth\tUsable\n' >"$h/accounts"
 expect_ok "enrol an account that is there" run_typed "$MARKED" "$h" enrol personal

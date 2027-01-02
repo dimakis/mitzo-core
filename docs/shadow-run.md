@@ -284,23 +284,24 @@ a Console API key. `LABEL` is your name for the account, for example
 `personal-claude`.
 
 ```sh
-read -rs T && printf '%s\n' "$T" | ~/.mitzo-core/bin/mitzo-kerneld account enrol LABEL \
-  --kind anthropic-oauth --models claude-haiku-5-5 --data-dir ~/.mitzo-shadow/live/kerneld; unset T
-~/.mitzo-core/bin/mitzo-kerneld account list --data-dir ~/.mitzo-shadow/live/kerneld
+S enrol LABEL
 ```
 
-`read -rs` does not echo the value. `printf` is a shell built-in, so the value
-never appears in a process list. A value that contradicts its kind is refused.
+Add `--kind anthropic-api-key` for a Console key. Paste the value when asked,
+and press Return twice. It is not shown, and never appears in a process list.
+`claude setup-token` can print its token over two lines in a narrow window;
+the lines are joined again. A value that contradicts its kind is refused.
 
 ```
+Paste the value for LABEL (not shown), then press Return twice:
+read <N> characters
 enrolled LABEL (anthropic-oauth)
-LABEL	anthropic-oauth	Usable	CREDENTIAL
 ```
 
-A label holds one credential, and `CREDENTIAL` is its ID. Enrolling under a
-label in use is refused. To put a new value there, use `account replace LABEL
---credential CREDENTIAL` in place of `account enrol LABEL --kind …`. The kind
-stays, and so do the models unless `--models` is given.
+Nothing here can tell whether the provider takes the value: that shows at the
+first turn (step 10). Compare `<N>` with the token that was printed: a much
+smaller number means that it was cut short. To put a new value in, run the
+command again. An account that is there gets the new value, and keeps its kind.
 
 The value is stored under `kerneld/accounts`, readable by you alone. The
 kernel records that a credential was issued to a launch, never its value.

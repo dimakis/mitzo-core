@@ -27,7 +27,12 @@ new_home() {
 case "$1 ${2:-}" in
   "credential add") printf 'credential 1 for %s\nstub-secret-%s\n' "$3" "$RANDOM"; echo "Shown once." >&2 ;;
   "credential list") printf '1\towner\n' ;;
-  "account enrol") cat >/dev/null; echo "enrolled $3 (stub)" ;;
+  "account enrol" | "account replace")
+    cat >"$HOME/value"
+    echo "$*" >>"$HOME/account-calls"
+    printf '%s\tanthropic-oauth\tUsable\tid-one\n' "$3" >"$HOME/accounts"
+    echo "enrolled $3 (stub)" ;;
+  "account list") cat "$HOME/accounts" 2>/dev/null || true ;;
   "serve --data-dir") exec sleep 300 ;;
   *) exit 64 ;;
 esac
@@ -56,6 +61,7 @@ STUBS="$WORK/stubs.sh"
 cat >"$STUBS" <<'EOF'
     wait_socket() { :; }
     check_socket_path() { :; }
+    at_terminal() { [ -n "${TYPED:-}" ]; }
     owner() {
       case "$1" in
         open) echo 1 ;;
@@ -154,6 +160,87 @@ elif [ ! -e "$h/.mitzo-shadow/dry/.mitzo-shadow-root" ]; then
 else
   pass "a dry run whose move to the Trash fails exits $rc, claims no move and keeps its root"
 fi
+
+# --- The model account.
+
+# As if TEXT were typed at a terminal.
+run_typed() {
+  local text="$1"
+  shift
+  printf '%s\n' "$text" | TYPED=1 run "$@"
+}
+MARKED="marked-value-for-the-enrol-tests"
+h="$(new_home)"
+run "$h" kerneld --fake >/dev/null 2>&1 || fail "kerneld --fake with stubs"
+expect_refused "enrol refuses input that is not a terminal" "Terminal window" run "$h" enrol personal </dev/null
+expect_refused "enrol needs a label" "needs a LABEL" run_typed "$MARKED" "$h" enrol
+expect_refused "enrol refuses an empty value" "no value" run_typed "" "$h" enrol personal
+[ ! -e "$h/account-calls" ] && pass "none of those reached the kernel" || fail "a refused enrol called $(cat "$h/account-calls")"
+# As a narrow window gives a long token: cut into lines.
+expect_ok "enrol a value that was pasted in two lines" run_typed "marked-value-for-"$'\n'"the-enrol-tests"$'\n' "$h" enrol personal
+[ "$(cat "$h/value")" = "$MARKED" ] && pass "its lines are joined" || fail "the value's lines: $(cat "$h/value")"
+[[ "$LAST" != *"$MARKED"* ]] && pass "the value is not shown" || fail "the value was shown: $LAST"
+[[ "$LAST" == *"read ${#MARKED} characters"* ]] && pass "its length is" || fail "the value's length: $LAST"
+grep -qF "account enrol personal --kind anthropic-oauth --models claude-haiku-5-5 --data-dir" "$h/account-calls" &&
+  pass "it is enrolled as a subscription, for the run's model" || fail "enrol called $(cat "$h/account-calls")"
+
+expect_ok "enrol an account that is there" run_typed "$MARKED" "$h" enrol personal
+grep -q "account replace personal --credential id-one" "$h/account-calls" &&
+  pass "it gets the new value" || fail "enrol again called $(cat "$h/account-calls")"
+[[ "$LAST" == *"this replaces its value"* ]] && pass "enrol says that it replaces" || fail "enrol says that it replaces: $LAST"
+expect_ok "a replacement may name the account's own kind" run_typed "$MARKED" "$h" enrol personal --kind anthropic-oauth
+rm -f "$h/account-calls"
+printf 'personal\tanthropic-oauth\tUsable\tid-one\nbroken\tunreadable: no such kind\nearlier\tanthropic-oauth\tUsable\n' >"$h/accounts"
+expect_refused "an account keeps its kind" "an account keeps its kind" run_typed "$MARKED" "$h" enrol personal --kind anthropic-api-key
+expect_refused "enrol does not write over an account it cannot read" "unreadable: no such kind" run_typed "$MARKED" "$h" enrol broken
+expect_refused "enrol needs a kernel that lists the IDs" "install it again" run_typed "$MARKED" "$h" enrol earlier
+[ ! -e "$h/account-calls" ] && pass "none of those reached the kernel either" || fail "a refused enrol called $(cat "$h/account-calls")"
+
+# At a real terminal: nothing of the value is shown, and echo is back after
+# it. Some sandboxes give no terminal; CI does.
+if out="$(python3 - "$SCRIPT" "$MARKED" 2>&1 <<'PY'
+import os, pty, sys, termios, time
+
+script, value = sys.argv[1], sys.argv[2].encode()
+code = '. "$1"; v="$(read_pasted)"; printf "got %s, " "${#v}"; stty -a'
+try:
+    pid, fd = pty.fork()
+except OSError as e:
+    print(f"no terminal: {e}")
+    sys.exit(1 if os.environ.get("CI") else 0)
+if pid == 0:
+    os.execvp("bash", ["bash", "-c", code, "bash", script])
+deadline = time.monotonic() + 20
+while termios.tcgetattr(fd)[3] & termios.ECHO:
+    assert time.monotonic() < deadline, "echo is never turned off"
+    time.sleep(0.02)
+for part in (value[:20] + b"\r", value[20:] + b"\r", b"\r"):
+    os.write(fd, part)
+    time.sleep(0.2)
+shown = b""
+while True:
+    try:
+        some = os.read(fd, 4096)
+    except OSError:
+        break
+    if not some:
+        break
+    shown += some
+os.waitpid(pid, 0)
+assert value[:6] not in shown and value[-6:] not in shown, "the value was shown"
+assert f"got {len(value)}, ".encode() in shown, shown
+assert b"echo" in shown.split() and b"-echo" not in shown.split(), shown
+PY
+)"; then
+  pass "a value pasted at a terminal is joined and not shown${out:+ (not run: $out)}"
+else
+  fail "a value pasted at a terminal: $out"
+fi
+# app-install.sh asks for a value too, with a copy of the same function.
+reads_pasted() { sed -n '/^read_pasted() ($/,/^)$/p' "$1"; }
+[ -n "$(reads_pasted "$SCRIPT")" ] &&
+  [ "$(reads_pasted "$SCRIPT")" = "$(reads_pasted "$HERE/../app-install/app-install.sh")" ] &&
+  pass "both scripts read a pasted value alike" || fail "the scripts' read_pasted differ"
 
 # --- The guards.
 

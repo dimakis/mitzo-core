@@ -458,6 +458,26 @@ at_terminal() { [ -t 0 ]; }
 # a device under any of these, and is signed in again here.
 ACCOUNT_LABEL='^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$'
 
+# A value pasted at the terminal, on standard output, and not shown. A narrow
+# window can cut a long token into lines, which are copied as such: reading
+# goes on until an empty line, and joins them. Echo is off for all of it, not
+# line by line.
+read_pasted() (
+  saved="$(stty -g 2>/dev/null || true)"
+  if [ -n "$saved" ]; then
+    trap 'stty "$saved"' EXIT
+    trap 'exit 130' INT TERM
+    stty -echo
+  fi
+  all=""
+  while read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    [ -n "$line" ] || break
+    all="$all$line"
+  done
+  printf '%s' "$all"
+)
+
 # Enrols a new account, or gives one that is there a new value. The kernel
 # never puts a value over another by itself: it is told which credential to
 # replace, by the ID it lists. That is read before the question, so if a
@@ -486,7 +506,7 @@ cmd_enrol() {
     # A device can have added such a name; a new one here is a missing LABEL.
     case "$account" in --*) die "enrol needs a LABEL first, and a new one does not start with --" ;; esac
     kind="${kind:-anthropic-oauth}"
-    printf 'Paste the %s value for %s (not shown), then Return: ' "$kind" "$account" >&2
+    printf 'Paste the %s value for %s (not shown), then press Return twice: ' "$kind" "$account" >&2
   else
     there_kind="$(printf '%s\n' "$line" | cut -f 2)"
     there_id="$(printf '%s\n' "$line" | cut -f 4)"
@@ -495,11 +515,12 @@ cmd_enrol() {
     [ "${kind:-$there_kind}" = "$there_kind" ] ||
       die "enrol: $account is there, of the kind $there_kind, and an account keeps its kind; enrol the $kind value under another label"
     printf '%s is there: this replaces its value, and nothing changes if you leave it empty.\n' "$account" >&2
-    printf 'Paste the new %s value for %s (not shown), then Return: ' "$there_kind" "$account" >&2
+    printf 'Paste the new %s value for %s (not shown), then press Return twice: ' "$there_kind" "$account" >&2
   fi
-  IFS= read -rs value
+  value="$(read_pasted)"
   printf '\n' >&2
   [ -n "$value" ] || die "enrol: no value"
+  say "read ${#value} characters"
   if [ -z "$line" ]; then
     printf '%s\n' "$value" | "$BIN/mitzo-kerneld" account enrol "$account" --kind "$kind" --data-dir "$KD"
   else

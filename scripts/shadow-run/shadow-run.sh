@@ -5,6 +5,7 @@
 #
 #   shadow-run.sh install                    build from this checkout, install to ~/.mitzo-core/bin
 #   shadow-run.sh kerneld [--fake]           data dir, kerneld.json, caller credentials
+#   shadow-run.sh enrol LABEL [--kind KIND]  the model account: asks you for its value
 #   shadow-run.sh open --account LABEL       open the maintenance session (kerneld running)
 #   shadow-run.sh gateway                    database, gateway.json with the service feed
 #   shadow-run.sh maintenance                the maintenance client's configuration
@@ -20,8 +21,8 @@
 # database, mitzo_shadow_NAME. Both are fixed by the name, never taken from
 # the environment. Nothing here deletes a file tree: uninstall moves the root
 # to ~/.Trash and prints the commands for the database and the Git branch. It
-# loads no launchd job, calls no model, and reads or writes no model
-# credential.
+# loads no launchd job and calls no model. `enrol` passes the value you paste
+# to the kernel, which keeps it; nothing here shows or writes it.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -244,6 +245,70 @@ PY
   python3 -c 'import secrets; print(secrets.token_hex(32))' | secret_file "$SECRETS/$SERVICE-feed"
   ok "kerneld data dir $KD (harness $harness, model $MODEL, service $SERVICE)"
   "$BIN/mitzo-kerneld" credential list --data-dir "$KD"
+}
+
+# A value pasted at the terminal, on standard output, and not shown. A narrow
+# window can cut a long token into lines, which are copied as such: reading
+# goes on until an empty line, and joins them. Echo is off for all of it, not
+# line by line.
+read_pasted() (
+  saved="$(stty -g 2>/dev/null || true)"
+  if [ -n "$saved" ]; then
+    trap 'stty "$saved"' EXIT
+    trap 'exit 130' INT TERM
+    stty -echo
+  fi
+  all=""
+  while read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    [ -n "$line" ] || break
+    all="$all$line"
+  done
+  printf '%s' "$all"
+)
+
+at_terminal() { [ -t 0 ]; }
+
+# Enrols the model account, or gives the one that is there a new value.
+cmd_enrol() {
+  local account="${1:-}" kind="" value accounts line there_kind="" id=""
+  shift || true
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --kind) kind="${2:-}"; shift 2 || die "--kind needs a value" ;;
+      *) die "enrol: unknown argument $1" ;;
+    esac
+  done
+  [[ "$account" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$ ]] || die "enrol needs a LABEL, for example personal-claude"
+  need mitzo-kerneld
+  check_root "$ROOT" 1
+  [ -e "$KD/kerneld.json" ] || die "the kernel is not configured; run: $0 kerneld"
+  at_terminal || die "enrol reads the value from the terminal; run it in a Terminal window"
+  accounts="$("$BIN/mitzo-kerneld" account list --data-dir "$KD")" || die "enrol: cannot list the accounts"
+  # LABEL, kind, state and credential ID, or LABEL and why it is unreadable.
+  line="$(printf '%s\n' "$accounts" | awk -F '\t' -v label="$account" '($1 "") == (label "")')"
+  if [ -n "$line" ]; then
+    there_kind="$(printf '%s\n' "$line" | cut -f 2)"
+    id="$(printf '%s\n' "$line" | cut -f 4)"
+    case "$there_kind" in unreadable:*) die "enrol: $account is there, and is $there_kind. Nothing was changed; enrol the value under another label" ;; esac
+    [ -n "$id" ] || die "enrol: the installed kernel does not say which credential $account holds; build and install it again (step 1)"
+    [ "${kind:-$there_kind}" = "$there_kind" ] ||
+      die "enrol: $account is there, of the kind $there_kind, and an account keeps its kind; enrol the $kind value under another label"
+    printf '%s is there: this replaces its value, and nothing changes if you leave it empty.\n' "$account" >&2
+  fi
+  kind="${there_kind:-${kind:-anthropic-oauth}}"
+  printf 'Paste the %s value for %s (not shown), then press Return twice: ' "$kind" "$account" >&2
+  value="$(read_pasted)"
+  printf '\n' >&2
+  [ -n "$value" ] || die "enrol: no value"
+  say "read ${#value} characters"
+  if [ -n "$id" ]; then
+    printf '%s\n' "$value" | "$BIN/mitzo-kerneld" account replace "$account" --credential "$id" --data-dir "$KD"
+  else
+    printf '%s\n' "$value" | "$BIN/mitzo-kerneld" account enrol "$account" --kind "$kind" \
+      --models "$MODEL" --data-dir "$KD"
+  fi
+  value=""
 }
 
 cmd_open() {
@@ -618,6 +683,7 @@ main() {
   case "$sub" in
     install) cmd_install ;;
     kerneld) cmd_kerneld ${rest[@]+"${rest[@]}"} ;;
+    enrol) cmd_enrol ${rest[@]+"${rest[@]}"} ;;
     open) cmd_open ${rest[@]+"${rest[@]}"} ;;
     gateway) cmd_gateway ;;
     maintenance) cmd_maintenance ;;
