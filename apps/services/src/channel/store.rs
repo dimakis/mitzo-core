@@ -75,9 +75,7 @@ impl Store {
         let mut t = Tables::begin(self).await?;
         let at = t.feed().await?;
         let learned = if at == Some(after) {
-            let named: BTreeSet<SessionId> =
-                events.iter().filter_map(|e| session_of(e).ok()).collect();
-            let named: Vec<SessionId> = named.into_iter().collect();
+            let named: Vec<SessionId> = named_by(events).into_iter().collect();
             let before = t.sessions(&named).await?;
             fold(before, events)
         } else {
@@ -148,6 +146,25 @@ fn session_of(e: &LoggedEvent) -> Result<SessionId, String> {
         Some(Ok(session)) => Ok(session),
         _ => Err(format!("{} names no session", e.event.type_name())),
     }
+}
+
+/// The sessions that `events` are about.
+pub(super) fn named_by(events: &[LoggedEvent]) -> BTreeSet<SessionId> {
+    events.iter().filter_map(|e| session_of(e).ok()).collect()
+}
+
+/// Whether the kernel gets back, by what `event` tells, some of what it set
+/// aside for work: space in its log, or a launch's port (kernel design note,
+/// section 3.10).
+pub(super) fn gives_back(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::TurnEnded(_)
+            | Event::SessionQuiesced(_)
+            | Event::SessionCleanedUp(_)
+            | Event::SessionClosed(_)
+            | Event::SessionAbandoned(_)
+    )
 }
 
 /// The sessions that `events` changed, from what was known of those they

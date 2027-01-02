@@ -3,8 +3,8 @@
 //!
 //! **Here is the queue and how a creator uses it**: hand a row over, read it,
 //! list what is undelivered, cancel a key and remove a group. What may be sent
-//! for a row, and when, is in [`attempts`]. Nothing sends yet, and nothing in
-//! this process hands a row over.
+//! for a row, and when, is in [`attempts`], and [`deliver`] sends it. Nothing
+//! starts that yet, and nothing in this process hands a row over.
 //!
 //! A *creator* is the module or the caller that hands rows over: rooms, the
 //! pull-request watch, the orchestrator. The caller of these functions says
@@ -41,6 +41,7 @@
 //! the write was made: the caller makes the same request again.
 
 pub mod attempts;
+pub mod deliver;
 pub(crate) mod tables;
 
 pub(crate) use tables::MemoryInbox;
@@ -252,8 +253,9 @@ impl Store {
     }
 
     /// Stores a row, or gives the one that the same hand-over made before.
-    /// The row is stored once this returns it. `channel` is the gateway's,
-    /// which says whether the exchange that tells the sessions is complete.
+    /// The row is stored once this returns it, and its session is looked at.
+    /// `channel` is the gateway's, which says whether the exchange that tells
+    /// the sessions is complete.
     pub async fn hand_over(
         &self,
         channel: &Channel,
@@ -270,6 +272,9 @@ impl Store {
         let accepted = accept(&mut t, creator, given, exchanged).await?;
         // After a refusal there is nothing to commit.
         t.commit().await?;
+        if accepted.is_ok() {
+            channel.look_at(given.session);
+        }
         Ok(accepted)
     }
 
