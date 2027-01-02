@@ -1,8 +1,26 @@
 # Flows: versioned definitions for agent work
 
-**Status: design. Nothing here is built.** It contains no implementation.
-The owner decided every question in section 12 on 2026-12-21, each as the
-design recommended.
+**Status: design, decided and still planned. Its first slices were built,
+and their code is not on `main` now.** The owner decided every question in
+section 12 on 2026-12-21, each as the design recommended.
+
+**Where the code is.** Slices 1a, 1b, 2, 4a, 4b and 5 of section 11 were
+merged: the crate `apps/flows` and the schemas `schemas/flows`. They were
+taken out in January 2027, because nothing used them yet and every push
+built them. The schemas go in a pull request of their own, because their
+path is protected. Commit `33b956dffeb1` holds all of it in its last form.
+To bring it back when the next slice is built:
+
+```sh
+git checkout 33b956dffeb1 -- apps/flows schemas/flows
+```
+
+Then put back what that commit has for it elsewhere: `apps/flows` in
+`members` in `Cargo.toml` and in the list of application crates in
+`AGENTS.md`, `--exclude mitzo-flows` in the macOS job of
+`.github/workflows/ci.yml`, and the `flows/v1/` row in `schemas/README.md`.
+Cargo adds the packages to `Cargo.lock` at the next build. The schemas and
+the workflow are protected paths, so they need the owner's approval again.
 
 ## 1. What this is
 

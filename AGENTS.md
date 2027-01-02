@@ -55,7 +55,7 @@ Each kernel crate lives in `crates/<name>/`, inherits `[workspace.package]` and
 new kernel crates automatically (`members = ["crates/*", …]`).
 
 The application built on the kernel lives in `apps/`: `apps/gateway`,
-`apps/maintenance`, `apps/flows` and `apps/services` (Rust crates, each
+`apps/maintenance` and `apps/services` (Rust crates, each
 listed in `members` by name, and each excluded from the macOS job) and
 `apps/client` (the web client, not a crate; `apps/client/ios` is the same
 client as the Capacitor phone app,
