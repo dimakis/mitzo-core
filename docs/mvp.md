@@ -106,7 +106,7 @@ network but the model relay, and it is marked a prototype.
 |---|---|---|---|
 | 4.1 | Needs you from the kernel's rows (slice 7) | merged (#106, #109) | |
 | 4.2 | Approval cards that last and stay listed, with "Ask again" (slice 8) | merged (#114). How long they last is line 2.7 | |
-| 4.3 | A notification on the phone for each item, withdrawn when answered, carrying no content (slice 14) | merged: the push seam and APNs (#112, #119), the phone app (#118), notify and withdraw (#115), a notification opening its item (#116) | **owner's step**: the APNs key (section 5, step 7) |
+| 4.3 | A notification on the phone for each item, withdrawn when answered, its push carrying no content (slice 14) | merged: the push seam and APNs (#112, #119), the phone app (#118), notify and withdraw (#115), a notification opening its item (#116) | **owner's step**: the APNs key (section 5, step 7) |
 
 ### 2.5 Work
 
