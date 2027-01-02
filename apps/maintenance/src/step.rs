@@ -24,6 +24,9 @@
 //!    `turn.waiting` on a quiesced session); its `turn.ended` follows. Then
 //!    the reply is read. A turn that ended for another reason (a kernel
 //!    restart, say) still answers if its reply is a complete JSON object.
+//!    One that left no reply after the session was refused the model (the
+//!    provider refused the sign-in, or a budget is spent) fails with that
+//!    refusal's code, not as `no_reply`.
 //!
 //! A step that runs out of time leaves its attempt as it is; the next step
 //! carries it on. Nothing is sent again blindly, and nothing in the session
@@ -105,6 +108,13 @@ pub enum StepError {
         /// The kernel's code.
         code: &'static str,
     },
+    /// The session was refused the model during the turn, which left no
+    /// reply: the provider refused the account's sign-in, or a budget is
+    /// spent.
+    ModelRefused {
+        /// The kernel's reason, as its event names it.
+        reason: &'static str,
+    },
     /// The turn ended and left no reply.
     NoReply {
         /// Why the turn ended.
@@ -141,6 +151,7 @@ impl StepError {
             Self::NotGranted => "not_granted",
             Self::OwnerActionRequired { .. } => "owner_action_required",
             Self::Refused { .. } => "refused",
+            Self::ModelRefused { reason } => reason,
             Self::NoReply { .. } => "no_reply",
             Self::BadReply(b) => b.code(),
             Self::TimedOut => "timed_out",
@@ -162,6 +173,11 @@ impl fmt::Display for StepError {
             Self::OwnerActionRequired { code } | Self::Refused { code } => {
                 write!(f, "{}: {code}", self.code())
             }
+            Self::ModelRefused { .. } => write!(
+                f,
+                "{}: the session was refused the model, so there is no reply",
+                self.code()
+            ),
             Self::NoReply { reason } => write!(f, "{}: the turn ended {reason}", self.code()),
             _ => f.write_str(self.code()),
         }
@@ -192,6 +208,14 @@ pub struct Step<'a, D, F, C> {
 }
 
 const PAGE: u64 = 500;
+
+/// How a turn ended.
+struct End {
+    /// Why it ended.
+    reason: String,
+    /// The last refusal of the model while it ran, if there was one.
+    refused: Option<&'static str>,
+}
 
 impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
     /// Runs the step for `request` under `journal`.
@@ -272,8 +296,8 @@ impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
         };
 
         // 5.
-        let reason = match self.wait_for_end(journal, entry.from, step, deadline) {
-            Ok(reason) => reason,
+        let End { reason, refused } = match self.wait_for_end(journal, entry.from, step, deadline) {
+            Ok(end) => end,
             // The attempt's turn can no longer be found (its history was
             // rotated away, say): end the attempt, so the next step makes a
             // new one rather than waiting on it until the resume window.
@@ -305,12 +329,20 @@ impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
                 },
                 Err(StepError::BadReply(b)),
             ),
-            Found::Nothing => (
-                State::Failed {
-                    code: format!("no_reply_{reason}"),
-                },
-                Err(StepError::NoReply { reason }),
-            ),
+            Found::Nothing => match refused {
+                Some(reason) => (
+                    State::Failed {
+                        code: reason.to_owned(),
+                    },
+                    Err(StepError::ModelRefused { reason }),
+                ),
+                None => (
+                    State::Failed {
+                        code: format!("no_reply_{reason}"),
+                    },
+                    Err(StepError::NoReply { reason }),
+                ),
+            },
         };
         entry.state = state;
         entry.at = now;
@@ -518,17 +550,18 @@ impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
     }
 
     /// Follows the session from `from` until the turn the receipt's step
-    /// started has ended, and says why it ended.
+    /// started has ended, and says how it ended.
     fn wait_for_end(
         &mut self,
         journal: &mut Journal,
         from: Cursor,
         step: u64,
         deadline: u64,
-    ) -> Result<String, StepError> {
+    ) -> Result<End, StepError> {
         let mut cursor = from;
         let mut seen = journal.seen();
         let mut turn: Option<TurnId> = None;
+        let mut refused = None;
         loop {
             let page = self.page(cursor, deadline)?;
             for e in &page.events {
@@ -543,9 +576,16 @@ impl<D: Deliver, F: StateFeed, C: Clock> Step<'_, D, F, C> {
                     (Event::TurnWaiting(t), None) if e.position.seq == step => {
                         turn = Some(t.turn.clone());
                     }
+                    (Event::RelayUpstreamRefused(r), Some(_)) => {
+                        refused = Some(r.reason.as_str());
+                    }
+                    (Event::BudgetRefused(r), Some(_)) => refused = Some(r.reason.as_str()),
                     (Event::TurnEnded(t), Some(ours)) if &t.turn == ours => {
                         journal.set_seen(seen).map_err(JournalError::Io)?;
-                        return Ok(t.reason.as_str().to_owned());
+                        return Ok(End {
+                            reason: t.reason.as_str().to_owned(),
+                            refused,
+                        });
                     }
                     _ => {}
                 }

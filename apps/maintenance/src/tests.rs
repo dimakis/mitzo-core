@@ -9,7 +9,10 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-use mitzo_client_events::event::{TurnEndReason, TurnEnded, TurnStarted};
+use mitzo_client_events::event::{
+    BudgetRefusal, BudgetRefused, RelayUpstreamRefused, TurnEndReason, TurnEnded, TurnStarted,
+    UpstreamRefusal,
+};
 use mitzo_client_events::{
     CommandId, Cursor, Digest, Event, LoggedEvent, Name, Origin, Position, TurnId,
 };
@@ -39,6 +42,8 @@ enum Model {
     Reply(String),
     /// The turn ends for this reason, after writing this reply if any.
     End(TurnEndReason, Option<String>),
+    /// The session is refused the model, then the turn ends for this reason.
+    Refused(Event, TurnEndReason),
     /// The turn never ends while the step waits.
     Hang,
 }
@@ -180,6 +185,10 @@ impl World {
                 if let Some(text) = text {
                     fs::write(reply, text).expect("write reply");
                 }
+                self.ended(turn, reason);
+            }
+            Model::Refused(event, reason) => {
+                self.push(event, None);
                 self.ended(turn, reason);
             }
             Model::Hang => {}
@@ -556,6 +565,66 @@ fn a_kernel_restart_without_a_reply_fails_and_the_next_attempt_answers() {
     let out = rig.run("extract these").expect("a reply");
     assert_eq!(out.attempt, 2);
     assert_eq!(rig.turns(), 2);
+}
+
+/// A refused sign-in once came back as `no_reply`, which told nobody what to
+/// do. It names the kernel's reason, whatever the turn's own end says.
+#[test]
+fn a_turn_refused_the_model_says_so_and_not_that_there_is_no_reply() {
+    let upstream = |reason| {
+        Event::RelayUpstreamRefused(RelayUpstreamRefused {
+            reason,
+            resets_at: None,
+        })
+    };
+    let budget = Event::BudgetRefused(BudgetRefused {
+        reason: BudgetRefusal::SessionBudget,
+    });
+    for (event, end, code) in [
+        (
+            upstream(UpstreamRefusal::CredentialRefused),
+            TurnEndReason::Failed,
+            "credential_refused",
+        ),
+        (
+            upstream(UpstreamRefusal::PermissionRefused),
+            TurnEndReason::Completed,
+            "permission_refused",
+        ),
+        (budget, TurnEndReason::Failed, "session_budget"),
+    ] {
+        let rig = Rig::new();
+        rig.world.borrow_mut().model = Model::Refused(event, end);
+        let err = rig.run("extract these").expect_err("refused");
+        assert_eq!(err.code(), code);
+        assert!(!err.to_string().contains("no_reply"), "{err}");
+        assert_eq!(
+            rig.entry("extract these").state,
+            State::Failed { code: code.into() }
+        );
+        // Once the owner has cleared it, the next step makes a new attempt.
+        rig.world.borrow_mut().model = Model::Reply(REPLY.into());
+        assert_eq!(rig.run("extract these").expect("a reply").attempt, 2);
+    }
+}
+
+/// A refusal of an earlier turn is not this turn's.
+#[test]
+fn a_refusal_before_the_turn_does_not_explain_its_missing_reply() {
+    let rig = Rig::new();
+    {
+        let mut w = rig.world.borrow_mut();
+        w.push(
+            Event::RelayUpstreamRefused(RelayUpstreamRefused {
+                reason: UpstreamRefusal::CredentialRefused,
+                resets_at: None,
+            }),
+            None,
+        );
+        w.model = Model::End(TurnEndReason::Completed, None);
+    }
+    let err = rig.run("extract these").expect_err("no reply");
+    assert_eq!(err.code(), "no_reply");
 }
 
 #[test]

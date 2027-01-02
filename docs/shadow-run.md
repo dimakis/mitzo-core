@@ -443,6 +443,12 @@ Two failures only the owner can clear come back as the job's
 - `owner_action_required`: an operation's outcome is unknown after a kernel
   restart.
 
+When the session was refused the model, the client fails with the kernel's
+reason for it, and the job's failure names it. `credential_refused` is the
+provider refusing the account's sign-in: enrol a new one (step 5).
+`permission_refused` is the provider not allowing that account this, and
+`limit_reached` is its usage limit.
+
 The existing launchd job keeps running unchanged throughout. Comparing the two
 runs, and the cut-over, are later decisions.
 
