@@ -150,10 +150,7 @@ fn a_change_cut_short_is_unknown_and_is_not_made_again() {
     let question = asks(&k, a, "w1", send());
     approve(&k, a, question);
     wait_until("the command to run", || program.ran().len() == 1);
-    services
-        .registry
-        .stop(&gws::provider_name())
-        .expect("stops");
+    k.hears_stop_of(&gws::provider_name(), &services);
     program.does("echo '{}'");
     start(&services);
     answers(&k, a);
@@ -186,4 +183,83 @@ fn a_change_goes_on_to_its_end_when_its_turn_is_cancelled() {
     });
     let ended = program.path().with_file_name("ended");
     assert!(ended.exists());
+}
+
+/// Not for merging: counts how the restart ends, with and without the wait.
+#[test]
+fn experiment_restarts_under_load() {
+    const WORKERS: usize = 16;
+    const ROUNDS: usize = 20;
+    let over = std::sync::atomic::AtomicBool::new(false);
+    let counts: Mutex<BTreeMap<String, usize>> = Mutex::default();
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while !over.load(Ordering::Relaxed) {
+                    std::hint::spin_loop();
+                }
+            });
+        }
+        let workers: Vec<_> = (0..WORKERS)
+            .map(|_| {
+                scope.spawn(|| {
+                    for _ in 0..ROUNDS {
+                        for waits in [false, true] {
+                            let how = restart(waits);
+                            *counts.lock().expect("counts").entry(how).or_default() += 1;
+                        }
+                    }
+                })
+            })
+            .collect();
+        let ended: Vec<_> = workers.into_iter().map(|w| w.join()).collect();
+        over.store(true, Ordering::Relaxed);
+        assert!(ended.iter().all(Result::is_ok));
+    });
+    let mut lines = String::from("\n");
+    for (how, n) in counts.into_inner().expect("counts") {
+        lines += &format!("::notice title=restart experiment::{n} x {how}\n");
+    }
+    // Past the capture of a passing test's output.
+    std::io::Write::write_all(&mut std::io::stderr(), lines.as_bytes()).expect("written");
+}
+
+/// The body of the test above. Gives how it ended, and why calls were
+/// cancelled.
+fn restart(waits: bool) -> String {
+    let (k, program, services) = rig_on(Kerneld::with_deadline(tools::configured(), 4_000));
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let a = k.session("a");
+        answers(&k, a);
+        program.does("exec sleep 60");
+        let question = asks(&k, a, "w1", send());
+        approve(&k, a, question);
+        wait_until("the command to run", || program.ran().len() == 1);
+        if waits {
+            k.hears_stop_of(&gws::provider_name(), &services);
+        } else {
+            let name = gws::provider_name();
+            services.registry.stop(&name).expect("stops");
+        }
+        program.does("echo '{}'");
+        start(&services);
+        answers(&k, a);
+        let is = |kind: &str| k.events_of(question.0).iter().any(|e| e.0 == kind);
+        wait_until("the outcome to be unknown", || is("op.outcome_unknown"));
+        assert!(!is("op.failed") && !is("op.completed"));
+        assert_eq!(program.ran().len(), 1);
+    }));
+    let how = match ended {
+        Ok(()) => "passed".to_owned(),
+        Err(why) => why
+            .downcast_ref::<String>()
+            .map_or("another panic", String::as_str)
+            .replace('\n', " "),
+    };
+    let causes: BTreeSet<String> = all(&k, "op.cancelled")
+        .iter()
+        .map(|e| e["cause"].to_string())
+        .collect();
+    let way = if waits { "waits" } else { "old way" };
+    format!("{way}: {how}; cancelled because {causes:?}")
 }

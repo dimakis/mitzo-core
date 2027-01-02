@@ -233,11 +233,17 @@ impl Kerneld {
         }
     }
 
-    /// Stops `services`, and waits until the kernel knows. The daemon tells it
-    /// before it forgets a connection. A call made sooner may be queued for
-    /// the old connection, and is then taken back as `cancelled` (row 29).
+    /// Stops `services`, and waits until the kernel knows.
     fn hears_it_stop(&self, services: &Services) {
-        services.stop();
+        self.hears_stop_of(&tools::provider_name(), services);
+    }
+
+    /// Stops the provider `name`, the only one connected, and waits until the
+    /// kernel knows. The daemon tells it before it forgets a connection. A call
+    /// made sooner may be queued for the old connection, and is then taken back
+    /// as `cancelled` (row 29), or be sent on it and get no answer.
+    fn hears_stop_of(&self, name: &Name, services: &Services) {
+        services.registry.stop(name).expect("stops");
         wait_until("the kernel to hear that it stopped", || {
             self.daemon.server().connection_count() == 0
         });
