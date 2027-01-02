@@ -9,7 +9,7 @@
 //! written far more rarely than one write takes, so finer locks would gain
 //! nothing. The lock does not hold up a read, the gateway's included.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use mitzo_client_events::{Cursor, Name};
@@ -395,6 +395,52 @@ impl Tables {
             Tables::Memory(m) => m.rows.iter().find(|e| e.row.id == id).cloned(),
         };
         found.ok_or_else(|| format!("there is no row {id}"))
+    }
+
+    /// The sessions that have an undelivered row.
+    pub(super) async fn sessions_of_undelivered(&self) -> Result<BTreeSet<SessionId>, String> {
+        match self {
+            Tables::Postgres(c) => {
+                let sql =
+                    format!("SELECT DISTINCT session FROM services.inbox_rows WHERE {UNDELIVERED}");
+                c.query(&sql, &[])
+                    .await
+                    .map_err(|e| format!("read the sessions with undelivered rows: {e}"))?
+                    .iter()
+                    .map(|r| stored(r.get(0)))
+                    .collect()
+            }
+            Tables::Memory(m) => Ok(m
+                .rows
+                .iter()
+                .filter(|e| e.row.state.undelivered())
+                .map(|e| e.row.given.session)
+                .collect()),
+        }
+    }
+
+    /// When rows that wait fall due after `after`, and for which sessions.
+    pub(super) async fn due_after(&self, after: u64) -> Result<BTreeSet<(u64, SessionId)>, String> {
+        match self {
+            Tables::Postgres(c) => c
+                .query(
+                    "SELECT DISTINCT not_before, session FROM services.inbox_rows \
+                     WHERE state = 'pending' AND not_before > $1",
+                    &[&number(after)?],
+                )
+                .await
+                .map_err(|e| format!("read when rows fall due: {e}"))?
+                .iter()
+                .map(|r| Ok((unsigned(r.get(0))?, stored(r.get(1))?)))
+                .collect(),
+            Tables::Memory(m) => Ok(m
+                .rows
+                .iter()
+                .filter(|e| e.row.state == State::Pending)
+                .filter_map(|e| Some((e.row.given.not_before?, e.row.given.session)))
+                .filter(|(due, _)| *due > after)
+                .collect()),
+        }
     }
 
     /// The IDs of the rows that wait for `session`, in the order they came.

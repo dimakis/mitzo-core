@@ -441,6 +441,13 @@ are in PostgreSQL, and this is what lives where:
   store when the database returns, as a hold is; signing in a new device
   is refused as unavailable. When the database returns, the store, with
   those revocations applied, rewrites the file.
+  *Built so far: the copy in memory, for a stop only. A device whose login
+  the store said was live in the last 15 minutes can still stop a session;
+  everything else is refused as unavailable. So is revoking a device: one
+  revoked before the outage is refused, but during it a device keeps its
+  stop until those 15 minutes are over. There is no file, so a gateway that
+  restarts meanwhile knows no login, and it does not serve until the
+  database is back.*
 - **What it costs.** One more service to run, back up and upgrade on the
   owner's machine, where a file needed none.
 

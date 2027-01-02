@@ -21,13 +21,13 @@ use crate::inbox::{HandOver, Input, InputKind, Row, State, Withdrawn};
 use CommandRefusalCode as Code;
 
 /// The session every row here is for.
-const SESSION: SessionId = SessionId(7);
+pub(super) const SESSION: SessionId = SessionId(7);
 
-fn id(s: &str) -> GeneralId {
+pub(super) fn id(s: &str) -> GeneralId {
     s.parse().expect("an ID")
 }
 
-fn name(s: &str) -> Name {
+pub(super) fn name(s: &str) -> Name {
     Name::new(s).expect("a name")
 }
 
@@ -161,7 +161,7 @@ impl Rooms {
     }
 }
 
-fn senders(generation: u64) -> Senders {
+pub(super) fn senders(generation: u64) -> Senders {
     let sender = |caller| {
         Some(Sender {
             caller,
@@ -176,8 +176,12 @@ fn senders(generation: u64) -> Senders {
 }
 
 fn receipt(id: &AttemptId) -> Receipt {
+    receipt_of(&id.command())
+}
+
+pub(super) fn receipt_of(command: &str) -> Receipt {
     Receipt {
-        command: id.command().parse().expect("an ID"),
+        command: id(command),
         step: 9,
         admitted: Admitted::Applied,
     }
@@ -224,7 +228,7 @@ fn by(id: &AttemptId, mut events: Vec<LoggedEvent>) -> Vec<LoggedEvent> {
     events
 }
 
-fn from(origin: Origin, mut event: Event) -> Event {
+pub(super) fn from(origin: Origin, mut event: Event) -> Event {
     match &mut event {
         Event::TurnStarted(d) => d.origin = origin,
         Event::TurnSteer(d) => d.origin = origin,
@@ -233,7 +237,7 @@ fn from(origin: Origin, mut event: Event) -> Event {
     event
 }
 
-fn steer(steer: u128) -> Event {
+pub(super) fn steer(steer: u128) -> Event {
     Event::TurnSteer(TurnSteer {
         steer: SteerId::from_bits(steer),
         turn: EvTurnId::from_bits(5),
@@ -434,6 +438,20 @@ pub(super) async fn a_lost_answer_repeats_the_same_command(store: Store) {
     assert_eq!(rooms.state("shown").await, turn);
     rooms.answered(&attempt, admitted(&attempt)).await;
     assert_eq!(rooms.state("shown").await, turn);
+
+    // It may also show it last. A repeat is refused once its caller may not
+    // reach the session any more, whether or not the first one was admitted.
+    rooms.session_is(open(7)).await;
+    rooms.hands_over(Rooms::given("late")).await;
+    let (attempt, _) = rooms.sends().await;
+    rooms.answered(&attempt, Err(Code::Forbidden)).await;
+    let why = State::Refused("forbidden".into());
+    assert_eq!(rooms.state("late").await, why);
+    let ours = Origin::Service(name("mitzo"));
+    let shown = log.step(vec![from(ours, started(10))]);
+    rooms.learns(&by(&attempt, shown)).await;
+    let turn = delivered(InputKind::Turn, Some(10));
+    assert_eq!(rooms.state("late").await, turn);
 }
 
 /// An ID is its caller's own. The owner's command that has the ID of an
@@ -699,13 +717,13 @@ pub(super) async fn a_steer_that_was_not_taken_goes_as_a_turn(store: Store) {
 /// A creator's rule that answers what the test says. It counts in the store
 /// how often it answered, and takes a slot when it lets a new attempt go.
 #[derive(Default)]
-struct Rule {
+pub(super) struct Rule {
     says: Mutex<Option<Result<Verdict, String>>>,
     asked: Mutex<Vec<Case>>,
 }
 
 impl Rule {
-    fn says(&self, verdict: Result<Verdict, String>) {
+    pub(super) fn says(&self, verdict: Result<Verdict, String>) {
         *self.says.lock().expect("says") = Some(verdict);
     }
 
@@ -756,7 +774,7 @@ pub(super) async fn a_rule_is_asked_before_every_attempt(store: Store) {
         .store
         .attempt_next(SESSION, 1_000, &rooms.senders, &rooms.checks)
         .await;
-    assert_eq!(failed, Err("no answer".into()));
+    assert_eq!(failed, Err("the rule of rooms: no answer".into()));
     rule.says(Ok(Verdict::Wait));
     assert_eq!(rooms.next().await, None);
     assert_eq!(rule.was_asked(), [Case::New, Case::New]);
@@ -848,7 +866,7 @@ pub(super) async fn a_rule_that_fails_leaves_nothing_of_what_it_wrote(store: Sto
         .store
         .attempt_next(SESSION, 1_000, &rooms.senders, &rooms.checks)
         .await;
-    assert_eq!(failed, Err("the store went away".into()));
+    assert_eq!(failed, Err("the rule of rooms: the store went away".into()));
     assert!(rooms.attempts("k").await.is_empty());
     let slots = rooms.store.inbox_group(&name("rooms"), &id(SLOTS)).await;
     assert_eq!(slots, Ok(1));

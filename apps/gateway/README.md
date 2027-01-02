@@ -58,6 +58,14 @@ And one small file, `holds.json` in `state_dir`: a stop's hold that the
 database could not take, until it can. If that file exists and cannot be
 read, the gateway does not start; repair or remove it.
 
+While the database is down, a device can still stop a session if the
+database said in the last 15 minutes that its login is live. The gateway
+keeps those logins in memory only, by digest, and forgets one as it is
+signed out. Nothing else works without the database, and the gateway does
+not start without it. That includes signing a device out or removing it: a
+device that is lost during the outage can still stop sessions until the 15
+minutes are over, and has to be removed once the database is back.
+
 And in `instructions_dir`, a file for each row of `gateway.instructions`,
 where the kernel's daemon finds it. None is ever removed: a chat cannot be
 opened again without its text. One that is missing is written again from the

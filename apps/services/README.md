@@ -74,8 +74,11 @@ crate: nothing under `crates/` may depend on it.
   known, is refused; the second is not final, because a session that was just
   opened may not have been forwarded yet. What may be sent for a row, and
   when, is decided and recorded (`src/inbox/attempts.rs`), and a row that
-  waits for a session is refused once the session closes. **Nothing sends
-  yet**, and nothing hands a row over.
+  waits for a session is refused once the session closes. What sends them
+  (`src/inbox/deliver.rs`) looks at a session when something happened to it
+  or a row's time has come, and repeats no refusal on a timer. It sends one command at a time, and only while the
+  gateway's channel lets it. **Nothing starts it yet**: the connections it
+  sends over are not made, and nothing hands a row over.
 - **It can read pull requests from GitHub** (slice 25,
   `src/pull_requests.rs`; `docs/app.md` section 5.2): a repository's open
   ones with a conditional read, and what each is like, several in one query.

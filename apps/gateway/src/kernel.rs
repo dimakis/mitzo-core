@@ -228,7 +228,7 @@ pub enum CommandError {
 pub enum AddKeyError {
     /// The kernel's refusal.
     Refused(AddKeyRefusal),
-    /// The kernel was not handed it: nothing was saved.
+    /// The kernel was not handed it, or not all of it: nothing was saved.
     NotSent(GatewayCode),
     /// It was sent and its answer was lost: it may have been saved.
     Unknown,
@@ -548,6 +548,15 @@ impl Kernel {
         let conn = self.conn().map_err(AddKeyError::NotSent)?;
         let (answer, overran) = self.guarded(&conn.socket, || conn.client.add_key(params));
         answer.map_err(|e| {
+            // The line's end is written last, and the kernel acts on no line
+            // without one: a write that failed has saved nothing.
+            let (code, error) = match e {
+                ClientError::Io(_) => {
+                    let code = GatewayCode::KernelUnreachable;
+                    (code_str(code), AddKeyError::NotSent(code))
+                }
+                _ => ("outcome_unknown", AddKeyError::Unknown),
+            };
             let how = match e {
                 ClientError::AddKey(r) => return AddKeyError::Refused(r),
                 ClientError::Caller(_) => {
@@ -561,13 +570,13 @@ impl Kernel {
                 | ClientError::Read(_)
                 | ClientError::ChangeKey(_) => "the answer did not fit the wire",
             };
-            self.report("kernel_add_key", "outcome_unknown", how.into());
+            self.report("kernel_add_key", code, how.into());
             if overran {
                 self.lost(&conn, GatewayCode::KernelUnreachable);
             } else {
                 self.drop_conn(&conn);
             }
-            AddKeyError::Unknown
+            error
         })
     }
 

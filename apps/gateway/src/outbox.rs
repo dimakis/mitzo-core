@@ -331,7 +331,7 @@ pub const STORE_DEADLINE: Duration = Duration::from_secs(3);
 pub const STORE_DEADLINE: Duration = Duration::from_millis(200);
 
 /// Runs one store call within [`STORE_DEADLINE`].
-async fn bounded<T>(
+pub(crate) async fn bounded<T>(
     what: &str,
     call: impl std::future::Future<Output = Result<T, StoreError>>,
 ) -> Result<T, StoreError> {
