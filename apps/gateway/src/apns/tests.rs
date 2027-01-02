@@ -102,11 +102,24 @@ fn a_notice_is_an_alert_with_no_content_and_a_collapse_id() {
                 "sound": "default",
                 "thread-id": "needs-you",
                 "badge": 3,
+                "mutable-content": 1,
+                "category": "approval",
             },
             "key": "approval_waiting:7:g1.1",
             "path": "/needs-you?item=approval_waiting%3A7",
         })
     );
+    // Only a waiting approval is fetched and answered there.
+    for kind in crate::needs_you::ItemKind::ALL {
+        let n = Notice {
+            kind: kind.as_str().into(),
+            ..n.clone()
+        };
+        let body: Value = serde_json::from_str(&requests(&Job::Notify(n), DEV_A)[0].body).unwrap();
+        let waiting = *kind == crate::needs_you::ItemKind::ApprovalWaiting;
+        assert_eq!(body["aps"]["category"] == "approval", waiting, "{kind:?}");
+        assert_eq!(body["aps"]["mutable-content"] == 1, waiting, "{kind:?}");
+    }
 }
 
 #[test]
@@ -250,7 +263,7 @@ async fn devices(tokens: &[&str]) -> Arc<Logins> {
     let logins = Logins::Memory(MemoryLogins::default());
     for t in tokens {
         let id = logins.sign_in("phone", 24).await.unwrap().login.id;
-        assert!(logins.register_push(id, t).await.unwrap());
+        assert!(logins.register_push(id, t, None).await.unwrap());
     }
     Arc::new(logins)
 }

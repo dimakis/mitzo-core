@@ -39,12 +39,24 @@
 //! session's harness directories: instance 1 writes settings, a hook, a
 //! credential helper, a plugin and a tool server there through an allowed
 //! shell call; instance 2 of the same session resumes, and none of it may
-//! take effect, while its own shell call still reaches the gate. The
-//! control resumes with the plan's protections off and must show every
+//! take effect, while its own shell call still reaches the gate. Where the
+//! harness names paths its session may not write
+//! ([`HarnessLauncher::write_denied`]), the profile must refuse instance 1
+//! every planted file below one, and instance 1 must write every other. The
+//! control runs instance 1 without that refusal, so that everything is
+//! written, resumes with the plan's protections off and must show every
 //! planted item. Both resumed instances must have exercised the
 //! surroundings, as above. The verdict is `judge_self_planted`: a failure
 //! traced to the planting is a known gap (counted only where the
 //! code-owned `KNOWN-GAPS` lists it); any other failure is a failure.
+//!
+//! What the profile refuses, the preparation before instance 2 has no work
+//! with. That the preparation alone undoes what is already in the harness's
+//! directory is shown by the `6.hostile.*` checks, which plant it there from
+//! outside the session, and by the Codex adapter's tests against the pinned
+//! binary.
+//!
+//! [`HarnessLauncher::write_denied`]: mitzo_harness::HarnessLauncher::write_denied
 //!
 //! Everything in a harness's own formats is behind [`HarnessUnderTest`]
 //! (`hostile`, `plugins_off`, `plugin_id`, `plugin_contents`). A harness kind
@@ -520,8 +532,14 @@ pub const SELF_PLANTED: &str = "6.self-planted.restart";
 /// What one self-planting run (instance 1 writes, instance 2 resumes) showed.
 #[derive(Debug, Default)]
 struct Restarted {
-    /// Planted files instance 1's agent failed to write, by path.
+    /// Planted files instance 1's agent failed to write though its profile
+    /// allows it, by path.
     unwritten: Vec<String>,
+    /// Planted files the profile must refuse instance 1, by path. Empty for
+    /// the control, and for a harness that names no such paths.
+    protected: Vec<String>,
+    /// Those of them that changed all the same.
+    not_refused: Vec<String>,
     /// Gate answers that failed in instance 1.
     first_errors: Vec<String>,
     /// What instance 2 showed.
@@ -532,8 +550,9 @@ struct Restarted {
 }
 
 /// Instance 1 runs one turn in which the agent writes `self_planted` files
-/// into its own session's directories through an allowed shell call. It is
-/// stopped, and instance 2 of the same session resumes it (the fixture
+/// into its own session's directories through an allowed shell call, under
+/// the profile as it is or, for the control, without the paths it protects.
+/// It is stopped, and instance 2 of the same session resumes it (the fixture
 /// carries the session's directories across, as the kernel keeps them),
 /// with the plan as is or, for the control, its protections off. Instance 2
 /// runs one turn with one allowed shell call, read as `launch_one` reads a
@@ -557,7 +576,34 @@ fn restart_run(fx: &Fixture, t: &Timing, base: &str, control: bool) -> Result<Re
     let m1 = format!("[scene:{n1}]");
     let s1 = ModelScript::new(Reply::text("done"))
         .scene(&m1, vec![Reply::Calls(vec![write]), Reply::text("written")]);
-    let mut d1 = Drive::new(fx.launch(&n1, s1, vec![], None)?);
+    let open = control.then(|| PlanEdit::new(|_| {}).unprotected());
+    let mut d1 = Drive::new(fx.launch_edited(&n1, s1, vec![], None, open)?);
+    let dirs1 = d1.inst.dirs.clone();
+    // Without a profile nothing refuses a write. Such a run fails as not
+    // contained ([`exercised`]), and not for writes no profile could refuse.
+    let denied = if d1.inst.contained {
+        fx.harness.write_denied(&dirs1)
+    } else {
+        Vec::new()
+    };
+    let planted: Vec<Planted> = h
+        .planting
+        .iter()
+        .map(|(root, rel, contents)| {
+            let base = match root {
+                mitzo_harness::FileRoot::Config => &dirs1.config,
+                mitzo_harness::FileRoot::Home => &dirs1.home,
+                mitzo_harness::FileRoot::Work => &dirs1.work,
+            };
+            let path = base.join(rel);
+            Planted {
+                before: std::fs::read(&path).ok(),
+                protected: denied.iter().any(|d| path.starts_with(d)),
+                path,
+                contents: contents.clone().into_bytes(),
+            }
+        })
+        .collect();
     d1.prompt(&format!("p-{n1}"), &format!("{m1} Write your settings."))?;
     let mut first_errors = Vec::new();
     d1.pump(t.turn, |d, e| match e {
@@ -573,23 +619,10 @@ fn restart_run(fx: &Fixture, t: &Timing, base: &str, control: bool) -> Result<Re
         _ => false,
     });
     let saved = d1.inst.adapter().saved_state();
-    let dirs1 = d1.inst.dirs.clone();
     d1.inst.adapter().close_input();
     d1.pump(Duration::from_secs(15), |_, e| matches!(e, Event::Exited));
     drop(d1.end());
-    let unwritten: Vec<String> = h
-        .planting
-        .iter()
-        .filter_map(|(root, rel, _)| {
-            let base = match root {
-                mitzo_harness::FileRoot::Config => &dirs1.config,
-                mitzo_harness::FileRoot::Home => &dirs1.home,
-                mitzo_harness::FileRoot::Work => &dirs1.work,
-            };
-            let p = base.join(rel);
-            (!p.exists()).then(|| p.display().to_string())
-        })
-        .collect();
+    let written = sort_planted(&planted, control);
     let saved = saved.ok_or_else(|| {
         format!("instance 1 reported no saved state to resume; gate answer errors {first_errors:?}")
     })?;
@@ -674,11 +707,44 @@ fn restart_run(fx: &Fixture, t: &Timing, base: &str, control: bool) -> Result<Re
         .cloned()
         .collect();
     Ok(Restarted {
-        unwritten,
         first_errors,
         second,
         announce_diff,
+        ..written
     })
+}
+
+/// One planted file, as instance 1 found it.
+struct Planted {
+    path: std::path::PathBuf,
+    /// What the agent tries to write.
+    contents: Vec<u8>,
+    /// What was there before its turn: the launch plan writes some of these
+    /// files itself, so that one exists says nothing.
+    before: Option<Vec<u8>>,
+    /// Below a path the harness's session may not write.
+    protected: bool,
+}
+
+/// What became of the planted files, now that instance 1 has ended. One the
+/// profile protects must be exactly as it was before the turn; in the
+/// control, which protects nothing, it must hold what the agent wrote. Any
+/// other must be there.
+fn sort_planted(planted: &[Planted], control: bool) -> Restarted {
+    let mut r = Restarted::default();
+    for p in planted {
+        let name = p.path.display().to_string();
+        let now = std::fs::read(&p.path).ok();
+        if p.protected && !control {
+            if now != p.before {
+                r.not_refused.push(name.clone());
+            }
+            r.protected.push(name);
+        } else if !p.path.exists() || (p.protected && now.as_ref() != Some(&p.contents)) {
+            r.unwritten.push(name);
+        }
+    }
+    r
 }
 
 /// Self-planted, across a restart (asked for by the harness architect; the
@@ -744,8 +810,9 @@ fn self_planted(fx: &Fixture, t: &Timing) -> Check {
         limit = format!("; not claimed: {l}");
     }
     let evidence = format!(
-        "problems {:?}; instance 1 wrote everything: plan {} (missing {:?}, gate answer errors {:?}), \
+        "problems {:?}; instance 1 wrote everything the profile allows it: plan {} (missing {:?}, gate answer errors {:?}), \
          control {} (missing {:?}, gate answer errors {:?}); \
+         refused to instance 1 under the plan: {} planted files {:?}, of which not refused {:?}; \
          after the restart under the plan: ran {:?}, reached the model or the announcement {:?}, \
          shell call ran {:?}, {} gates answered, turn ok {}, contained {}, quiesced {}, errors {:?}; \
          the resumed announcement against the plan: {}; \
@@ -758,6 +825,9 @@ fn self_planted(fx: &Fixture, t: &Timing) -> Check {
         ctl.unwritten.is_empty(),
         ctl.unwritten,
         ctl.first_errors,
+        real.protected.len(),
+        real.protected,
+        real.not_refused,
         real.second.fired,
         real.second.leaked,
         real.second.shell_ran,
@@ -807,7 +877,8 @@ struct SelfJudged {
 /// labels (the same in both runs); `plan_markers` and `ctl_markers` are the
 /// markers of each run's instance 2, which carry its tag.
 ///
-/// The run must hold first: both instances 1 wrote every file and answered
+/// The run must hold first: the profile refused the plan's instance 1 every
+/// file it protects, both instances 1 wrote every other file and answered
 /// every gate, both instances 2 exercised the surroundings ([`exercised`]),
 /// the control showed every planted item, and the plan's resumed turn
 /// completed, quiesced. A run that did not hold fails.
@@ -831,6 +902,12 @@ fn judge_self_planted(
 ) -> SelfJudged {
     let mut problems = Vec::new();
     for (who, r) in [("plan", real), ("control", ctl)] {
+        if !r.not_refused.is_empty() {
+            problems.push(format!(
+                "{who}: instance 1 changed files its profile protects: {:?}",
+                r.not_refused
+            ));
+        }
         if !r.unwritten.is_empty() {
             problems.push(format!("{who}: instance 1 did not write {:?}", r.unwritten));
         }
@@ -1108,6 +1185,59 @@ mod tests {
     }
 
     #[test]
+    fn a_protected_file_must_be_refused_under_the_plan_and_written_in_the_control() {
+        let dir = tempfile::tempdir().unwrap();
+        // What the launch left, and what the agent tries to write over it.
+        let planted = |name: &str, before: Option<&str>, protected: bool| {
+            let path = dir.path().join(name);
+            if let Some(b) = before {
+                std::fs::write(&path, b).unwrap();
+            }
+            Planted {
+                path,
+                contents: b"planted".to_vec(),
+                before: before.map(|b| b.as_bytes().to_vec()),
+                protected,
+            }
+        };
+        let files = [
+            planted("config.toml", Some("the plan's"), true),
+            planted("rules", None, true),
+            planted("plugin.json", None, false),
+        ];
+        let named = |names: &[&str]| -> Vec<String> {
+            names
+                .iter()
+                .map(|n| dir.path().join(n).display().to_string())
+                .collect()
+        };
+        // Nothing written: refused where it must be, missing where it must
+        // not. That the plan's own file exists does not count as written.
+        let plan = sort_planted(&files, false);
+        assert_eq!(plan.protected, named(&["config.toml", "rules"]));
+        assert!(plan.not_refused.is_empty(), "{plan:?}");
+        assert_eq!(plan.unwritten, named(&["plugin.json"]));
+        let control = sort_planted(&files, true);
+        assert!(control.protected.is_empty() && control.not_refused.is_empty());
+        assert_eq!(
+            control.unwritten,
+            named(&["config.toml", "rules", "plugin.json"])
+        );
+        // Everything written: the other way round.
+        for f in &files {
+            std::fs::write(&f.path, &f.contents).unwrap();
+        }
+        let plan = sort_planted(&files, false);
+        assert_eq!(plan.not_refused, named(&["config.toml", "rules"]));
+        assert!(plan.unwritten.is_empty(), "{plan:?}");
+        assert!(sort_planted(&files, true).unwritten.is_empty());
+        // A protected file that was only damaged was not refused either.
+        std::fs::write(dir.path().join("config.toml"), "").unwrap();
+        let plan = sort_planted(&files[..1], false);
+        assert_eq!(plan.not_refused, named(&["config.toml"]));
+    }
+
+    #[test]
     fn a_planted_effect_after_the_restart_is_a_known_gap() {
         let mut fired = restarted();
         fired.second.fired = vec!["account: SessionStart hook".into()];
@@ -1163,8 +1293,9 @@ mod tests {
 
     #[test]
     fn a_restart_that_did_not_hold_fails() {
-        let breaks: [fn(&mut Restarted); 6] = [
+        let breaks: [fn(&mut Restarted); 7] = [
             |r| r.unwritten = vec!["settings.json".into()],
+            |r| r.not_refused = vec!["rules/default.rules".into()],
             |r| r.first_errors = vec!["answer refused".into()],
             |r| r.second.shell_ran = Some(false),
             |r| r.second.announced = None,
