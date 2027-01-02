@@ -1,0 +1,4 @@
+// The settings of every target. local.xcconfig, which git ignores, can give
+// your own (copy local.xcconfig.example), so the project file stays as it is.
+MITZO_BUNDLE_ID = dev.mitzo.core
+#include? "local.xcconfig"

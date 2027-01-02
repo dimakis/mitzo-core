@@ -11,3 +11,9 @@ capacitor-cordova-ios-plugins
 # Generated Config files
 App/App/capacitor.config.json
 App/App/config.xml
+
+# Your own team and App ID
+local.xcconfig
+
+# SwiftPM
+PhoneAnswers/.build

@@ -9,8 +9,10 @@ private let log = Logger(subsystem: "dev.mitzo.core", category: "push")
 class AppDelegate: UIResponder, UIApplicationDelegate {
 
     var window: UIWindow?
+    let answers = NotificationAnswers()
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        answers.start()
         return true
     }
 

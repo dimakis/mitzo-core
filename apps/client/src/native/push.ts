@@ -2,7 +2,9 @@
 //
 // The shell registers with its push service (APNs on iOS) and the token goes
 // to the gateway (`POST /api/push/device`) once for each login: after the
-// token arrives and whenever the device signs in. A tapped notification
+// token arrives and whenever the device signs in. With it go the digests of
+// the shell's two secrets for answering an approval from its notification,
+// which the shell's native code does (`ios/`). A tapped notification
 // opens its `path`, a route on this page's own origin. Removing a
 // notification the gateway withdraws is the shell's native code, because it
 // must run while the app is in the background.
@@ -46,6 +48,15 @@ export async function startPush(deps: PushDeps = defaults()): Promise<void> {
   let inFlight = false;
   let again = false;
 
+  // Every registration replaces the last one's, so each carries them. Without
+  // them notifications still come, and offer only Review.
+  const answerDigests = () =>
+    push.answerDigests().catch((e: unknown) => {
+      const code = (e as { code?: unknown } | null)?.code;
+      console.warn('[mitzo] no answers from notifications', { stage: 'push_secrets', code });
+      return null;
+    });
+
   async function registerIfSignedIn(): Promise<void> {
     if (inFlight) {
       // Looked at again when the one in flight ends: the login may have
@@ -59,7 +70,7 @@ export async function startPush(deps: PushDeps = defaults()): Promise<void> {
     if (registeredFor === login) return;
     inFlight = true;
     try {
-      const r = await deps.gateway.registerPush(token);
+      const r = await deps.gateway.registerPush(token, await answerDigests());
       if (r.ok) {
         registeredFor = login;
       } else {

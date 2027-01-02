@@ -12,4 +12,10 @@ export function nativeBridge(): NativeBridge {
   return chosen;
 }
 
-export type { NativeBridge, NativePush, NotificationData, Platform } from './bridge';
+export type {
+  AnswerDigests,
+  NativeBridge,
+  NativePush,
+  NotificationData,
+  Platform,
+} from './bridge';

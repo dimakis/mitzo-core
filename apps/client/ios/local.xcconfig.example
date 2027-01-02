@@ -1,0 +1,7 @@
+// Copy this to local.xcconfig, which git ignores, and fill it in.
+
+// Your team's ID: developer.apple.com, Account, Membership details.
+DEVELOPMENT_TEAM = XXXXXXXXXX
+
+// Only if your App ID is not dev.mitzo.core:
+// MITZO_BUNDLE_ID = dev.mitzo.core
