@@ -40,6 +40,7 @@ export const GATEWAY_CODES = [
   'unknown_profile',
   'profile_exists',
   'profile_changed',
+  'profile_retired',
   'unknown_account',
   'unknown_model',
 ] as const;

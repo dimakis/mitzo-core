@@ -503,6 +503,10 @@ service is cut over to it (section 9, slices 28 to 30).
   digest to open with. So what a services process that is mistaken writes in
   its row can reach a new chat's instructions: it is as trusted as the
   answers of the read-only tool, which come from the same process.
+- **A chat's profile is one of those parts, from one exact revision.** The
+  device names the profile and its revision, and both are kept with the
+  text's digest, which is how a chat shows its profile later. Editing the
+  profile changes no open chat. A retired profile opens no new one.
 - **A running instance keeps what it started with.** A newer publication
   reaches a session when its next instance is launched. There is no
   mechanism that injects one between turns.

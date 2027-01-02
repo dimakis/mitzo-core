@@ -116,15 +116,19 @@ chat list leaves out, also carries `run: {"service": NAME}`; that module has
 the rule.
 `POST /api/instructions` puts together what a chat about to open is told (the
 `instructions` module): the owner's published knowledge, which the services
-process makes, and the working-copy line. The device names its digest in the
-open. With no verified publication it is refused with the reason, and the
-owner can choose to open the chat without it.
+process makes, the revision of an agent profile that the device names, if any,
+and the working-copy line. The device names its digest in the open. With no
+verified publication it is refused with the reason, and the owner can choose
+to open the chat without it. An unknown or a retired profile is refused.
+`GET /api/instructions/DIGEST` reads it back, with the profile's ID and
+revision among its `parts`.
 `GET /api/profiles` lists the owner's agent profiles, each with its newest
 revision, `GET /api/profiles/ID/revisions` reads the earlier ones by page,
-`POST /api/profiles/save` adds a revision, and `POST /api/profiles/retire`
-takes a profile out of a new chat's choices or brings it back (the
-`profiles` module). A save names the revision it was edited from, and is
-refused if there is a newer one.
+`POST /api/profiles/save` adds a revision, `POST /api/profiles/preview` gives
+the text an agent would be told from one that need not be saved, and
+`POST /api/profiles/retire` takes a profile out of a new chat's choices or
+brings it back (the `profiles` module). A save names the revision it was
+edited from, and is refused if there is a newer one.
 And `POST /api/work/{operation}`, the owner's reads and edits of work items
 passed through to the work-item service (the `work_items` module: a closed
 list of operations, the body and the service's answer unchanged, nothing

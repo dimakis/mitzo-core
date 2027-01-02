@@ -35,9 +35,10 @@
 //!   message is kept in the gateway's store for him to read back, and is
 //!   never sent to the kernel, to services or to an agent ([`reactions`]).
 //! - **What a chat is told is put together before an open.** One text, from
-//!   the owner's published knowledge and the working-copy line, kept under its
-//!   digest and written where the kernel's daemon finds it
-//!   ([`instructions`]). The device names the digest in the open it makes.
+//!   the owner's published knowledge, the chat's agent profile and the
+//!   working-copy line, kept under its digest and written where the kernel's
+//!   daemon finds it ([`instructions`]). The device names the digest in the
+//!   open it makes.
 //! - **Working copies are made before an open.** For a chat on one of the
 //!   repositories the owner configured, a new clone the session will own
 //!   ([`working_copies`]). The device names it in the open it makes; the
