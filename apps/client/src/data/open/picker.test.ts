@@ -1,6 +1,29 @@
 import { describe, expect, it } from 'vitest';
-import { accountChoice, pickerChoices, type AccountView } from './picker';
-import { ACCOUNTS, CLAUDE, CODEX } from './test-fixtures';
+import { accountChoice, mayBeAllowed, pickerChoices, type AccountView } from './picker';
+import { ACCOUNTS, CLAUDE, CODEX, TOOLS } from './test-fixtures';
+
+describe('allowing a tool in a chat', () => {
+  const withTools = { ...CLAUDE, tools: TOOLS };
+  const offered = (tool: string, ...more: (typeof CLAUDE)[]) =>
+    mayBeAllowed([withTools, ...more], tool);
+
+  it('is offered for a tool that changes something and that an override settles', () => {
+    expect(TOOLS.map((t) => t.name).filter((name) => offered(name))).toEqual(['gws_run', 'note_add']);
+  });
+
+  it('is not offered for a tool no manifest has, or from a kernel that does not name its tools', () => {
+    expect(offered('gws_send')).toBe(false);
+    expect(mayBeAllowed([CLAUDE], 'gws_run')).toBe(false);
+    expect(offered('gws_run', CODEX)).toBe(true);
+  });
+
+  it('is not offered where one manifest says otherwise, or has a mark this client does not know', () => {
+    const marked = (mark: string) => ({ ...CODEX, tools: [{ ...TOOLS[0], mark }] });
+    expect(offered('gws_run', marked('always_asks'))).toBe(false);
+    expect(offered('gws_run', marked('asks_on_sunday'))).toBe(false);
+    expect(offered('gws_run', marked('none'))).toBe(true);
+  });
+});
 
 describe('the picker', () => {
   it('offers exactly the admitted manifests, in the kernel’s order', () => {

@@ -220,6 +220,43 @@
   gap: var(--space-2);
 }
 
+/* The tools allowed in this chat: rows with a line between, as today's
+   access list (components/ReusableAccessGrants.tsx, session-access.css) */
+.chat-allowed-tools {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-allowed-tools > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-block: var(--space-2);
+  border-top: 1px solid var(--color-border);
+  font-size: var(--text-sm);
+}
+
+.chat-allowed-tools > li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.chat-allowed-tools button {
+  flex: none;
+  min-height: var(--control-height);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--workspace-line);
+  border-radius: var(--radius-control);
+  color: var(--color-danger);
+  font-size: var(--text-sm);
+}
+
+.chat-allowed-tools button:disabled {
+  opacity: 0.45;
+}
+
 /* What this chat needs from the owner, above the composer */
 .chat-needs-you {
   flex-shrink: 0;
@@ -830,6 +867,11 @@
   padding-top: var(--space-2);
 }
 
+/* Three in a row, as today's Once, Session and Deny. */
+.perm-banner-actions--allow {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+}
+
 .perm-banner-response {
   grid-column: 1 / -1;
   margin: 0;
@@ -856,6 +898,11 @@
 
 .perm-banner-btn--once {
   color: var(--accent);
+}
+
+.perm-banner-btn--always {
+  padding-inline: var(--space-2);
+  color: var(--text);
 }
 
 .perm-banner-btn--deny {

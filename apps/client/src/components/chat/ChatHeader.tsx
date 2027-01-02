@@ -1,14 +1,16 @@
 // An open chat's header: its name with its state and mode under it,
 // "Settings", and a new chat. Settings hold what the kernel lets the owner
-// change in a chat: its mode and closing it. The account and model are chosen
-// when a chat is opened (NewChat.tsx); the kernel does not change them after.
+// change in a chat: its mode, the tools allowed there and closing it. The
+// account and model are chosen when a chat is opened (NewChat.tsx); the
+// kernel does not change them after.
 
 import { useCallback, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { chatStateText } from '../../data/chat/describe';
 import type { ChatSession } from '../../data/chat/model';
-import { actionKey } from '../../data/chat/store';
+import { actionKey, useChat } from '../../data/chat/store';
 import { ActionOutcome } from './ActionOutcome';
+import { AllowedTools } from './AllowedTools';
 import { CloseChat, takesClose } from './CloseChat';
 import { Icon } from './Icon';
 import { MODE_NAMES, ModeControl, takesModeChange } from './ModeControl';
@@ -27,6 +29,8 @@ export function ChatHeader({
   // route moves to another chat, which must not inherit an open question.
   const [openFor, setOpenFor] = useState<string | null>(null);
   const onOpen = useCallback((open: boolean) => setOpenFor(open ? session : null), [session]);
+  const listed = useChat((s) => s.sessions[session]?.view.overrides);
+  const allowed = chat?.view.overrides ?? listed ?? [];
   const state = chat?.view.state;
   // A closed chat can change nothing, so it offers nothing.
   const hasSettings = state !== undefined && (takesModeChange(state) || takesClose(state));
@@ -35,6 +39,7 @@ export function ChatHeader({
   const outcomes = (
     <>
       <ActionOutcome actionKey={actionKey.mode(session)} className="chat-status-message" />
+      <ActionOutcome actionKey={actionKey.tools(session)} className="chat-status-message" />
       <ActionOutcome actionKey={actionKey.close(session)} className="chat-status-message" />
     </>
   );
@@ -56,6 +61,9 @@ export function ChatHeader({
                     <h3>Permission mode</h3>
                     <ModeControl session={session} mode={chat.view.mode} />
                   </section>
+                  {takesModeChange(chat.view.state) && (
+                    <AllowedTools session={session} tools={allowed} />
+                  )}
                   <CloseChat session={session} state={chat.view.state} />
                   {outcomes}
                 </div>

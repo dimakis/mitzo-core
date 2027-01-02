@@ -217,6 +217,10 @@ describe.skipIf(!CHROME)('in a browser (skipped without one: see PREVIEW_BROWSER
       await app.getByRole(id === 'signed-out' ? 'button' : 'heading').first().waitFor();
       expect(await said.isVisible(), label).toBe(false);
     }
+    // A card's last row can be tapped: the tab bar is not over it.
+    await example.selectOption('allow');
+    await app.getByRole('button', { name: 'Allow in this chat' }).click();
+    await app.getByText('from 10:30 to 11:30').waitFor();
     expect(wrong).toEqual([]);
   }
 });

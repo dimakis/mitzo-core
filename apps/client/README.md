@@ -133,11 +133,20 @@ stream connection, an event newer than the listing winning.
   open chat. Choosing a mode (Ask, Agent, Auto) sends one `session.set_mode`
   with the policy revision of the mode shown, so a turn that starts or ends
   does not refuse it, and the header shows the kernel's mode, changing on
-  its `session.mode_changed` event, not on the tap. "Close chat"
+  its `session.mode_changed` event, not on the tap. "Allowed in this chat"
+  lists the tools that run there without asking, each with "Take back"; it is
+  there once a tool is allowed. "Close chat"
   asks first, because closing discards work; "Close the chat" then sends one
   `session.close` with the session's revision, and the chat shows "Closed"
   from the kernel's `session.closed` event, not from the answer. A closed or
   abandoned chat has no settings; its mode stays in the header.
+- An approval card of one of Mitzo's own tools offers "Allow in this chat"
+  where the kernel's manifests say an override settles the tool (`mayBeAllowed`
+  in `src/data/open/picker.ts`); where nothing says so, it is not offered. It is
+  two commands: `session.set_overrides` with the chat's whole new list and the
+  policy revision of the list it changes, and, once that is recorded,
+  `op.approve`. A lost connection between them leaves the request waiting, and
+  the card says which of the two went through.
 - What the chat needs from the owner is shown in the chat, above the
   composer: the Needs-you list's own items for that session (an unknown
   outcome with Acknowledge, a recovery hold, a chat that could not be shown

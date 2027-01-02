@@ -41,6 +41,12 @@ export interface SessionView {
    * revocation moves it without saying to what.
    */
   policy_revision?: number;
+  /**
+   * The tools allowed in this chat without asking: the grant's named-tool
+   * overrides, whole. Absent when they are not known (a kernel from before
+   * contract revision 33 does not read them out), which is not an empty list.
+   */
+  overrides?: string[];
   awaiting_approval: boolean;
   outcome_unknown: boolean;
   /** The session's budget, in requests. Unknown until the gateway's read. */
@@ -200,6 +206,9 @@ type Data = Record<string, unknown>;
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
 const num = (v: unknown): number | undefined => (typeof v === 'number' ? v : undefined);
+/** A list of names, or undefined if it is not one: part of a list is never taken for all of it. */
+const names = (v: unknown): string[] | undefined =>
+  Array.isArray(v) && v.every((n) => typeof n === 'string') ? v : undefined;
 
 function dataOf(e: KernelEvent): { data: Data; at: number; command?: string } {
   const raw = (typeof e.raw === 'object' && e.raw !== null ? e.raw : {}) as Data;
@@ -235,6 +244,7 @@ function newSession(id: string, data: Data, at: number, revision: number): ChatS
       instance: num(data.instance) ?? 0,
       steer_pending: false,
       mode: mode && MODES.has(mode) ? (mode as Mode) : 'ask',
+      overrides: names(data.overrides),
       awaiting_approval: false,
       outcome_unknown: false,
     },
@@ -386,6 +396,7 @@ function applyToSession(d: Draft, e: KernelEvent, data: Data, at: number, comman
   switch (e.type) {
     case 'session.overrides_changed':
       v.policy_revision = num(data.policy_revision);
+      v.overrides = names(data.tools);
       break;
     case 'grant.revoked':
       delete v.policy_revision;
@@ -617,6 +628,7 @@ function relaunch(d: Draft, e: KernelEvent, data: Data, at: number) {
   v.instance = num(data.instance) ?? v.instance;
   const mode = str(data.mode);
   if (mode && MODES.has(mode)) v.mode = mode as Mode;
+  v.overrides = names(data.overrides);
   delete v.unavailable_reason;
   d.push({ kind: 'notice', key: e.cursor, type: e.type, at });
 }
@@ -751,6 +763,7 @@ export function parseSessionRead(v: unknown): SessionRead | null {
     turn = { turn: str(t.turn)!, state: str(t.state) as TurnState };
   }
   const reason = str(o.unavailable_reason);
+  const overrides = names(o.overrides);
   const service = str((o.run as Data | undefined | null)?.service);
   return {
     view: {
@@ -763,6 +776,7 @@ export function parseSessionRead(v: unknown): SessionRead | null {
       steer_pending: o.steer_pending,
       mode: mode as Mode,
       policy_revision: o.policy_revision,
+      ...(overrides ? { overrides } : {}),
       awaiting_approval: o.awaiting_approval,
       outcome_unknown: o.outcome_unknown,
       ...(typeof o.budget === 'number' ? { budget: o.budget } : {}),

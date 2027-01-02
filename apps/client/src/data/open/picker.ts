@@ -7,6 +7,15 @@
 // The views are the kernel's current-state reads `manifests.list` and
 // `accounts.list` (schemas/client/v1/state-methods.schema.json).
 
+/** `tool_view`: one Mitzo tool of a manifest's table. */
+export interface ToolView {
+  name: string;
+  class: 'read_only' | 'effectful';
+  /** When the policy asks about it beyond its class. An open set: a newer kernel may know more. */
+  mark: string;
+  opens_session: boolean;
+}
+
 /** `manifest_view`: one admitted launch manifest. */
 export interface ManifestView {
   harness: string;
@@ -17,6 +26,27 @@ export interface ManifestView {
   };
   /** The credential kinds it may be opened with, each with its models. */
   accounts: Record<string, string[]>;
+  /** Its Mitzo tools. Absent from a kernel before contract revision 33. */
+  tools?: ToolView[];
+}
+
+/**
+ * Whether the owner may allow `tool` in a chat (`POL-override`): it changes
+ * something, and its mark is one an override is known to settle. Every
+ * admitted manifest that has the tool must say so, since a chat names its
+ * manifest by digest only. Where nothing says so it is not offered.
+ */
+export function mayBeAllowed(manifests: readonly ManifestView[], tool: string): boolean {
+  const found = manifests.flatMap((m) => m.tools?.filter((t) => t.name === tool) ?? []);
+  return (
+    found.length > 0 &&
+    found.every(
+      (t) =>
+        t.class === 'effectful' &&
+        !t.opens_session &&
+        (t.mark === 'none' || t.mark === 'asks_until_allowed'),
+    )
+  );
 }
 
 /** `account_view`: one enrolled credential. Never the secret. */

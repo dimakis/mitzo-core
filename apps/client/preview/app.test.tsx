@@ -58,6 +58,7 @@ describe('every page of the client', () => {
     ['/chats', 'Plan the vegetable garden'],
     ['/chats/1', 'Almost all the time goes into saving'],
     ['/chats/2', 'Write me a shopping list.'],
+    ['/chats/12', 'Allow in this chat'],
     ['/needs-you', 'Weekly backup check'],
     ['/new', /^work-key · .+ · Agent$/],
     ['/work', 'Importing a big folder takes seconds, not minutes'],
@@ -81,6 +82,7 @@ describe('every example state', () => {
     await open(undefined, id);
     const shown = {
       everyday: 'Speed up the importer',
+      allow: 'Allow in this chat',
       empty: 'Your conversations will appear here.',
       inbox: 'Storage nearly full',
       unreachable: /cannot reach the kernel/,
@@ -102,6 +104,32 @@ describe('what the owner does', () => {
     await tab(/^Inbox/);
     await screen.findByText(/Weekly backup check/, undefined, SLOW);
     expect(screen.queryByText(/Speed up the importer/)).toBeNull();
+    expect(said).toEqual([]);
+  });
+
+  it('a tool allowed in a chat runs there without asking, until it is taken back', async () => {
+    await open('/chats/12');
+    const ask = () => screen.queryByRole('region', { name: 'Approval required' });
+    await userEvent.click(within(await approval()).getByRole('button', { name: 'Allow in this chat' }));
+    // The waiting call ran, and the next one did not ask.
+    expect(await screen.findByText(/from 10:30 to 11:30/, undefined, SLOW)).toBeInTheDocument();
+    expect(ask()).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Chat settings' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Take back gws_run' }));
+    await waitFor(() => expect(screen.queryByText('Allowed in this chat')).toBeNull(), SLOW);
+    await userEvent.click(screen.getByRole('button', { name: 'Close chat settings' }));
+    await userEvent.type(screen.getByRole('textbox', { name: /message/i }), 'Is it there?');
+    await userEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    expect(within(await approval()).getByRole('button', { name: 'Allow in this chat' })).toBeEnabled();
+    expect(said).toEqual([]);
+  });
+
+  it('a tool approved once asks again for its next call', async () => {
+    await open('/chats/12');
+    await userEvent.click(within(await approval()).getByRole('button', { name: 'Approve' }));
+    await screen.findByText(/free from 10:30 to 12:00/, undefined, SLOW);
+    expect(await approval()).toHaveTextContent('Seed order');
     expect(said).toEqual([]);
   });
 

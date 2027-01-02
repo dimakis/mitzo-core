@@ -9,7 +9,7 @@ import type { KeyTry } from '../../src/data/accounts/tries';
 import type { Device, KernelStatus, NeedsYouItem } from '../../src/data/gateway';
 import { recoveryHoldItem, refusedItem, storageItem } from '../../src/data/needs-you/test-fixtures';
 import type { AccountView, ManifestView } from '../../src/data/open/picker';
-import { ACCOUNTS, CLAUDE, CODEX } from '../../src/data/open/test-fixtures';
+import { ACCOUNTS, CLAUDE, CODEX, TOOLS } from '../../src/data/open/test-fixtures';
 import type { WorkStub } from '../../src/data/work/stub';
 import { DAY, HOUR, MINUTE, turnId } from '../story';
 import { everydayChats, troubledChats, type PreviewChat } from './chats';
@@ -54,7 +54,7 @@ const everyday = (now: number): World => ({
   chats: everydayChats(now),
   needs: [],
   day: { count: 57, cap: 500 },
-  manifests: [CLAUDE, CODEX],
+  manifests: [CLAUDE, CODEX].map((m) => ({ ...m, tools: TOOLS })),
   accounts: ACCOUNTS,
   repositories: ['garden-planner', 'photo-importer'],
   keyTries: [],
@@ -99,6 +99,11 @@ const everyKind = (now: number): NeedsYouItem[] => [
 
 export const STATES: [PreviewState, ...PreviewState[]] = [
   { id: 'everyday', label: 'An ordinary day', world: everyday },
+  {
+    id: 'allow',
+    label: 'A tool that can be allowed in its chat',
+    world: (now) => ({ ...everyday(now), path: '/chats/12' }),
+  },
   {
     id: 'empty',
     label: 'Nothing yet',

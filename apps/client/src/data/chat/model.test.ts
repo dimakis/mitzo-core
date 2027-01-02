@@ -109,6 +109,7 @@ describe('the chat fold', () => {
       turn: { turn: TURN_1, state: 'running' },
       steer_pending: false,
       mode: 'agent',
+      overrides: [],
       awaiting_approval: true,
       outcome_unknown: false,
     });

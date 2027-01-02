@@ -965,9 +965,13 @@ application adds no timer and holds no pending card in memory.
 - **Approve**, **Reject**, and where the operation is a shell command in
   Agent mode, **Switch this chat to Auto**: a mode change, after which the
   kernel revalidates the waiting approval under the new mode.
-- For a Mitzo tool, **Allow this tool in this chat**: a change to the
-  grant's named-tool overrides. The kernel refuses that for a tool marked as
-  always asking, and the card does not offer it there.
+- For a Mitzo tool, **Allow in this chat**: a change to the grant's
+  named-tool overrides, and then the approval of the waiting call. The tool
+  runs in that chat without asking, in every mode, until the owner takes it
+  back in the chat's settings. If the first is refused the call still waits;
+  if the second is, the card says that the tool is allowed and that the call
+  did not run. The kernel refuses an override for a tool marked as always
+  asking, and the card does not offer it there.
 - Answered on one device, it leaves the others on the next event. An answer
   that arrives too late gets the kernel's receipt saying so, and the card
   shows it.

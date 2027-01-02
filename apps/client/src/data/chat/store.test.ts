@@ -1467,3 +1467,78 @@ describe('what a change of mode names', () => {
     expect(sent).toEqual([]);
   });
 });
+
+describe('what a change of the allowed tools names', () => {
+  const GONE = { ok: false, refusal: { source: 'network', code: 'unreachable' } } as const;
+  const toolsSent = (sent: unknown[]) => sent.map((e) => (e as CommandEnvelope).command);
+
+  it('takes one tool off the list the gateway read, at the revision of that read', async () => {
+    const { store, sent, asked } = listed(
+      [wireView('7', { policy_revision: 4, overrides: ['gws_run', 'note_add'] })],
+      'c1.40.0',
+    );
+    await follow(store);
+    expect(await store.getState().takeBackTool('7', 'gws_run')).toBe(true);
+    expect(toolsSent(sent)).toEqual([
+      { method: 'session.set_overrides', session: '7', expect_policy: 4, tools: ['note_add'] },
+    ]);
+    expect(asked).toEqual([]);
+  });
+
+  it('reads the session first where the list is not known, and never takes that for none', async () => {
+    const read = wireView('7', { policy_revision: 6, overrides: ['gws_run', 'note_add'] });
+    const { store, sent, asked } = listed([wireView('7')], 'c1.40.0', { '7': [readOf('c1.41.0', read)] });
+    await follow(store);
+    expect(store.getState().sessions['7'].view.overrides).toBeUndefined();
+    expect(await store.getState().takeBackTool('7', 'note_add')).toBe(true);
+    expect(asked).toEqual(['7']);
+    expect(toolsSent(sent)).toMatchObject([{ expect_policy: 6, tools: ['gws_run'] }]);
+  });
+
+  it('sends nothing when the list stays unknown, and says so', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { store, sent } = listed([wireView('7')], 'c1.40.0', {
+      '7': [GONE, readOf('c1.41.0', wireView('7')), readOf('c1.41.0', wireView('7', { overrides: ['gws_run', 3] }))],
+    });
+    await follow(store);
+    for (const code of ['unreachable', 'unexpected_answer', 'unexpected_answer']) {
+      expect(await store.getState().takeBackTool('7', 'gws_run')).toBe(false);
+      expect(store.getState().actions[actionKey.tools('7')]).toMatchObject({
+        state: 'refused',
+        refusal: { source: 'network', code },
+      });
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it('a tool gone from the list already needs no command', async () => {
+    const { store, sent } = listed([wireView('7', { overrides: [] })], 'c1.40.0');
+    await follow(store);
+    expect(await store.getState().takeBackTool('7', 'gws_run')).toBe(true);
+    expect(sent).toEqual([]);
+  });
+
+  it('a list another device already changed so is as good: the request is then approved', async () => {
+    const answers: Result<unknown>[] = [{ ok: true, value: { answer: 'no_effect' } }, admitted];
+    const { store, sent } = listed([wireView('1')], 'c1.40.0', {}, async () => answers.shift() ?? GONE);
+    await follow(store);
+    store.getState().openChat('1');
+    await settle();
+    const s = script();
+    FakeSource.latest().send(...waitingSession(s), s.ev('session.overrides_changed', { tools: [], policy_revision: 2 }));
+    expect(await store.getState().allowInChat('1', 'g1.1')).toBe(true);
+    expect(toolsSent(sent).map((c) => c.method)).toEqual(['session.set_overrides', 'op.approve']);
+    expect(store.getState().actions[actionKey.op('1', 'g1.1')]).toBeUndefined();
+  });
+
+  it('a request that is gone allows nothing', async () => {
+    const { store, sent } = listed([wireView('1', { overrides: [] })], 'c1.40.0');
+    await follow(store);
+    store.getState().openChat('1');
+    await settle();
+    const s = script();
+    FakeSource.latest().send(...waitingSession(s), s.ev('op.denied', { op: 'g1.1', reason: 'expired' }));
+    expect(await store.getState().allowInChat('1', 'g1.1')).toBe(false);
+    expect(sent).toEqual([]);
+  });
+});
