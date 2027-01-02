@@ -221,7 +221,7 @@ while True:
 os.waitpid(pid, 0)
 assert value[:6] not in shown and value[-6:] not in shown, "the value was shown"
 assert f"got {len(value)}, ".encode() in shown, shown
-assert b" echo " in shown and b"-echo " not in shown, shown
+assert b"echo" in shown.split() and b"-echo" not in shown.split(), shown
 PY
 )"; then
   pass "a value pasted at a terminal is joined and not shown${out:+ (not run: $out)}"
